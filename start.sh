@@ -1,0 +1,148 @@
+#!/usr/bin/env bash
+# ============================================================
+# NetAuto 开发启动脚本（Linux / macOS，前后端分离）
+#
+# 后端：FastAPI  http://localhost:8000  （只提供 API）
+# 前端：Vite     http://localhost:5173  （页面 + 热更新）
+#
+# 说明：
+# - 不再自动生成演示数据；首次启动会创建 ADMIN_USERNAME 管理员。
+# - 修改端口：BACKEND_PORT=8001 FRONTEND_PORT=5174 ./start.sh
+# ============================================================
+
+set -euo pipefail
+
+cd "$(dirname "$0")"
+
+# ---------- 0. 关键环境变量（仅当外部未设置时生效，优先于 .env） ----------
+# 注意：SECRET_KEY / CREDENTIAL_KEY 轮换后，已加密保存的设备密码将无法解密；
+# ADMIN_PASSWORD 仅对首次创建的管理员生效，已有账号请执行：
+#   python -m scripts.reset_admin_password
+export SECRET_KEY="${SECRET_KEY:-cm4R7tuB4gc61Yn-EUPz4aBRDshpwQamenZK7Sb-p7Sikuywog8Lj4YAy8omyxXA}"
+export CREDENTIAL_KEY="${CREDENTIAL_KEY:-cJ59xlkRSyQN-TF4zzx7hhbUXuob_IkBydjkLld-Vsc=}"
+export ADMIN_USERNAME="${ADMIN_USERNAME:-admin}"
+export ADMIN_PASSWORD="${ADMIN_PASSWORD:-Huawei@123}"
+
+BACKEND_PORT="${BACKEND_PORT:-8000}"
+FRONTEND_PORT="${FRONTEND_PORT:-5173}"
+VENV_PY="$PWD/.venv/bin/python"
+STAMP="$PWD/.venv/.requirements.stamp"
+
+echo "========================================"
+echo "  NetAuto 网络自动化平台（开发模式）"
+echo "========================================"
+
+# ---------- 1. 检查 Python ----------
+if command -v python3 >/dev/null 2>&1; then
+    PY=python3
+elif command -v python >/dev/null 2>&1; then
+    PY=python
+else
+    echo "[错误] 未找到 Python，请先安装 Python 3.11 或更高版本。"
+    exit 1
+fi
+
+if ! "$PY" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)'; then
+    echo "[错误] Python 版本过低，需要 3.11 或更高版本。"
+    exit 1
+fi
+echo "[检查] Python 版本正常"
+
+[ -f "backend/requirements.txt" ] || { echo "[错误] 找不到 backend/requirements.txt"; exit 1; }
+[ -d "frontend" ] || { echo "[错误] 找不到 frontend 目录"; exit 1; }
+
+# ---------- 2. 创建虚拟环境 ----------
+if [ ! -x "$VENV_PY" ]; then
+    echo "[1/3] 创建虚拟环境 .venv"
+    "$PY" -m venv .venv || { echo "[错误] 虚拟环境创建失败"; exit 1; }
+fi
+
+# ---------- 3. 安装后端依赖 ----------
+if [ ! -f "$STAMP" ] || [ "backend/requirements.txt" -nt "$STAMP" ]; then
+    echo "[2/3] 安装后端依赖，请稍候..."
+    "$VENV_PY" -m pip install -r backend/requirements.txt || { echo "[错误] 后端依赖安装失败"; exit 1; }
+    touch "$STAMP"
+else
+    echo "[2/3] 后端依赖已安装，跳过"
+fi
+
+# ---------- 4. 准备环境变量 ----------
+if [ ! -f ".env" ]; then
+    if [ -f ".env.example" ]; then
+        cp ".env.example" ".env"
+        echo "[提示] 已从 .env.example 创建根目录 .env"
+        echo "       请按需修改 SECRET_KEY、CREDENTIAL_KEY、ADMIN_PASSWORD，然后重新启动。"
+    else
+        echo "[警告] 未找到根目录 .env，请参考 .env.example 创建。"
+    fi
+fi
+
+# ---------- 5. 安装前端依赖 ----------
+if ! command -v npm >/dev/null 2>&1; then
+    echo "[错误] 未找到 npm，请先安装 Node.js 20 或更高版本。"
+    exit 1
+fi
+if [ ! -d "frontend/node_modules" ]; then
+    echo "[3/3] 安装前端依赖，请稍候..."
+    (cd frontend && npm install --no-audit --no-fund) || { echo "[错误] npm install 失败"; exit 1; }
+else
+    echo "[3/3] 前端依赖已安装，跳过"
+fi
+
+# ---------- 6. 启动后端与前端 ----------
+BACKEND_PID=""
+
+cleanup() {
+    if [ -n "$BACKEND_PID" ] && kill -0 "$BACKEND_PID" 2>/dev/null; then
+        kill "$BACKEND_PID" 2>/dev/null || true
+    fi
+}
+trap cleanup EXIT INT TERM
+
+echo ""
+echo "启动后端: http://localhost:$BACKEND_PORT"
+echo "启动前端: http://localhost:$FRONTEND_PORT"
+echo "API 文档: http://localhost:$BACKEND_PORT/api/docs"
+echo "重置管理员密码: cd backend && ../.venv/bin/python -m scripts.reset_admin_password"
+echo "按 Ctrl+C 同时停止前后端。"
+echo ""
+
+(
+    cd backend
+    exec "../.venv/bin/python" -m uvicorn app.main:app --reload --host 0.0.0.0 --port "$BACKEND_PORT"
+) &
+BACKEND_PID=$!
+
+# 等待后端健康检查通过，避免前端首次请求直接失败
+READY=0
+for ((i = 0; i < 60; i++)); do
+    if ! kill -0 "$BACKEND_PID" 2>/dev/null; then
+        echo "[错误] 后端启动失败，请查看上方日志。"
+        exit 1
+    fi
+    if "$VENV_PY" - "$BACKEND_PORT" <<'PY' >/dev/null 2>&1
+import sys
+import urllib.request
+
+port = sys.argv[1]
+try:
+    urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=1)
+except Exception:
+    raise SystemExit(1)
+PY
+    then
+        READY=1
+        break
+    fi
+    sleep 1
+done
+
+if [ "$READY" -ne 1 ]; then
+    echo "[错误] 后端健康检查超时，请查看上方日志。"
+    exit 1
+fi
+
+cd frontend
+export VITE_PORT="$FRONTEND_PORT"
+export VITE_API_PROXY="http://localhost:$BACKEND_PORT"
+npm run dev

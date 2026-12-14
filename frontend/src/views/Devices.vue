@@ -1,0 +1,1282 @@
+<script setup lang="ts">
+import { computed, onMounted, reactive, ref } from 'vue'
+import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'element-plus'
+import {
+  DocumentCopy,
+  Download,
+  Plus,
+  Refresh,
+  Search,
+  Upload,
+  VideoPlay
+} from '@element-plus/icons-vue'
+import {
+  backupDevice,
+  checkDeviceCommands,
+  createDevice,
+  deleteDevice,
+  downloadBackup,
+  downloadDeviceImportTemplate,
+  execDevice,
+  exportDevices,
+  getBackupDiff,
+  getBackups,
+  getDeviceConfig,
+  getDevices,
+  getErrorMessage,
+  getVendors,
+  importDevices,
+  testDevice,
+  updateDevice
+} from '../api'
+import ConfigDiff from '../components/ConfigDiff.vue'
+import { readPageSize, savePageSize } from '../utils/pageSize'
+import {
+  formatTime,
+  type Backup,
+  type BackupDiff,
+  type Device,
+  type DeviceImportResult,
+  type Vendor
+} from '../types'
+import { useAppSettingsStore } from '../stores/appSettings'
+
+type TagType = 'primary' | 'success' | 'info' | 'warning' | 'danger'
+
+interface DeviceForm {
+  id: number | null
+  name: string
+  host: string
+  port: number
+  vendor: string
+  protocol: string
+  username: string
+  password: string
+  enable_password: string
+  model: string
+  serial: string
+  description: string
+}
+
+const loading = ref(false)
+const devices = ref<Device[]>([])
+const total = ref(0)
+const page = ref(1)
+const pageSize = ref(readPageSize('devices', 20))
+const filters = reactive({
+  q: '',
+  vendor: '',
+  status: ''
+})
+
+const vendors = ref<Vendor[]>([])
+const metaLoading = ref(false)
+const appSettings = useAppSettingsStore()
+
+const exporting = ref(false)
+const importVisible = ref(false)
+const importFile = ref<File | null>(null)
+const importFileName = ref('')
+const importing = ref(false)
+const importResult = ref<DeviceImportResult | null>(null)
+
+const dialogVisible = ref(false)
+const dialogMode = ref<'create' | 'edit'>('create')
+const saving = ref(false)
+const formRef = ref<FormInstance>()
+const form = reactive<DeviceForm>({
+  id: null,
+  name: '',
+  host: '',
+  port: 22,
+  vendor: '',
+  protocol: 'ssh',
+  username: '',
+  password: '',
+  enable_password: '',
+  model: '',
+  serial: '',
+  description: ''
+})
+
+const rules: FormRules = {
+  name: [{ required: true, message: '请输入设备名称', trigger: 'blur' }],
+  host: [{ required: true, message: '请输入管理地址', trigger: 'blur' }],
+  port: [{ required: true, message: '请输入端口', trigger: 'blur' }],
+  vendor: [{ required: true, message: '请选择厂商', trigger: 'change' }]
+}
+
+const protocolOptions = computed(() => {
+  const vendor = vendors.value.find((item) => item.code === form.vendor)
+  return vendor?.protocols?.length ? vendor.protocols : ['ssh', 'telnet']
+})
+
+const testingId = ref<number | null>(null)
+const backingId = ref<number | null>(null)
+const backupDialogVisible = ref(false)
+const backupTargetId = ref<number | null>(null)
+const backupRows = ref<Backup[]>([])
+const selectedBackups = ref<Backup[]>([])
+const backupLoading = ref(false)
+// 配置比对：跨设备列出全部备份，可任选两份比较
+const compareVisible = ref(false)
+const compareRows = ref<Backup[]>([])
+const compareSelected = ref<Backup[]>([])
+const compareLoading = ref(false)
+const compareKeyword = ref('')
+const filteredCompareRows = computed(() => {
+  const keyword = compareKeyword.value.trim().toLowerCase()
+  if (!keyword) return compareRows.value
+  return compareRows.value.filter(
+    (row) =>
+      (row.device_name || '').toLowerCase().includes(keyword) ||
+      String(row.id).includes(keyword)
+  )
+})
+const diffVisible = ref(false)
+const diffLoading = ref(false)
+const diffResult = ref<BackupDiff | null>(null)
+const configVisible = ref(false)
+const configLoading = ref(false)
+const configDevice = ref<Device | null>(null)
+const configContent = ref('')
+const execVisible = ref(false)
+const execTarget = ref<Device | null>(null)
+const execCommands = ref('')
+const execSave = ref(true)
+const execLoading = ref(false)
+const execOutputs = ref<Array<{ command: string; output: string }>>([])
+
+const statusMap: Record<string, { label: string; type: TagType }> = {
+  online: { label: '在线', type: 'success' },
+  offline: { label: '离线', type: 'danger' },
+  unknown: { label: '未知', type: 'info' },
+  error: { label: '异常', type: 'danger' },
+  maintenance: { label: '维护中', type: 'warning' }
+}
+
+function statusInfo(status: string) {
+  return statusMap[status] || { label: status || '未知', type: 'info' as TagType }
+}
+
+async function loadMeta() {
+  metaLoading.value = true
+  try {
+    vendors.value = await getVendors()
+  } catch (error) {
+    ElMessage.error(`厂商列表加载失败：${getErrorMessage(error)}`)
+  } finally {
+    metaLoading.value = false
+  }
+}
+
+async function loadDevices() {
+  loading.value = true
+  try {
+    const params: Record<string, any> = {
+      page: page.value,
+      page_size: pageSize.value
+    }
+    if (filters.q.trim()) params.q = filters.q.trim()
+    if (filters.vendor) params.vendor = filters.vendor
+    if (filters.status) params.status = filters.status
+
+    const result = await getDevices(params)
+    devices.value = result.items
+    total.value = result.total
+  } catch (error) {
+    devices.value = []
+    total.value = 0
+    ElMessage.error(getErrorMessage(error))
+  } finally {
+    loading.value = false
+  }
+}
+
+function search() {
+  page.value = 1
+  loadDevices()
+}
+
+function resetFilters() {
+  filters.q = ''
+  filters.vendor = ''
+  filters.status = ''
+  page.value = 1
+  loadDevices()
+}
+
+function handlePageChange(value: number) {
+  page.value = value
+  loadDevices()
+}
+
+function handleSizeChange(value: number) {
+  pageSize.value = value
+  savePageSize('devices', value)
+  page.value = 1
+  loadDevices()
+}
+
+function exportParams() {
+  const params: Record<string, any> = {}
+  if (filters.q.trim()) params.q = filters.q.trim()
+  if (filters.vendor) params.vendor = filters.vendor
+  if (filters.status) params.status = filters.status
+  return params
+}
+
+async function handleExport(format: 'xlsx' | 'csv') {
+  exporting.value = true
+  try {
+    await exportDevices(exportParams(), format)
+    ElMessage.success('导出已开始')
+  } catch (error) {
+    ElMessage.error(getErrorMessage(error))
+  } finally {
+    exporting.value = false
+  }
+}
+
+function openImport() {
+  importFile.value = null
+  importFileName.value = ''
+  importResult.value = null
+  importVisible.value = true
+}
+
+function handleFileChange(uploadFile: any) {
+  importFile.value = uploadFile?.raw || null
+  importFileName.value = uploadFile?.name || ''
+}
+
+async function downloadTemplate() {
+  try {
+    await downloadDeviceImportTemplate()
+  } catch (error) {
+    ElMessage.error(getErrorMessage(error))
+  }
+}
+
+async function submitImport() {
+  if (!importFile.value || importing.value) {
+    ElMessage.warning('请先选择导入文件')
+    return
+  }
+  importing.value = true
+  try {
+    importResult.value = await importDevices(importFile.value)
+    const result = importResult.value
+    if (result.failed) {
+      ElMessage.warning(`导入完成：成功 ${result.success}，跳过 ${result.skipped}，失败 ${result.failed}`)
+    } else {
+      ElMessage.success(`导入完成：成功 ${result.success}，跳过 ${result.skipped}`)
+    }
+    loadDevices()
+  } catch (error) {
+    ElMessage.error(getErrorMessage(error))
+  } finally {
+    importing.value = false
+  }
+}
+
+function resetForm() {
+  Object.assign(form, {
+    id: null,
+    name: '',
+    host: '',
+    port: 22,
+    vendor: '',
+    protocol: 'ssh',
+    username: '',
+    password: '',
+    enable_password: '',
+    model: '',
+    serial: '',
+    description: ''
+  })
+  formRef.value?.clearValidate()
+}
+
+function openCreate() {
+  dialogMode.value = 'create'
+  resetForm()
+  dialogVisible.value = true
+}
+
+function openEdit(row: Device) {
+  dialogMode.value = 'edit'
+  Object.assign(form, {
+    id: row.id,
+    name: row.name,
+    host: row.host,
+    port: row.port,
+    vendor: row.vendor,
+    protocol: row.protocol,
+    username: row.username || '',
+    password: '',
+    enable_password: '',
+    model: row.model || '',
+    serial: row.serial || '',
+    description: row.description || ''
+  })
+  dialogVisible.value = true
+  formRef.value?.clearValidate()
+}
+
+function handleVendorChange(code: string) {
+  const vendor = vendors.value.find((item) => item.code === code)
+  if (!vendor) return
+  form.port = vendor.default_port || 22
+  form.protocol = vendor.protocols?.[0] || 'ssh'
+}
+
+async function submitForm() {
+  if (!formRef.value || saving.value) return
+  try {
+    await formRef.value.validate()
+  } catch {
+    return
+  }
+
+  saving.value = true
+  const payload: Record<string, any> = {
+    name: form.name.trim(),
+    host: form.host.trim(),
+    port: Number(form.port),
+    vendor: form.vendor,
+    protocol: form.protocol,
+    username: form.username.trim(),
+    model: form.model.trim(),
+    serial: form.serial.trim(),
+    description: form.description.trim()
+  }
+  // 编辑时密码留空表示保持原值
+  if (form.password) payload.password = form.password
+  else if (!form.id) payload.password = ''
+  if (form.enable_password) payload.enable_password = form.enable_password
+  else if (!form.id) payload.enable_password = ''
+
+  try {
+    if (form.id) {
+      await updateDevice(form.id, payload)
+      ElMessage.success('设备更新成功')
+    } else {
+      await createDevice(payload)
+      ElMessage.success('设备创建成功')
+    }
+    dialogVisible.value = false
+    loadDevices()
+  } catch (error) {
+    ElMessage.error(getErrorMessage(error))
+  } finally {
+    saving.value = false
+  }
+}
+
+async function testConnection(row: Device) {
+  testingId.value = row.id
+  try {
+    const result = await testDevice(row.id)
+    if (result.ok) {
+      ElMessage.success(result.message || '连接成功')
+    } else {
+      ElMessage.warning(result.message || '连接失败')
+    }
+    loadDevices()
+  } catch (error) {
+    ElMessage.error(getErrorMessage(error))
+  } finally {
+    testingId.value = null
+  }
+}
+
+async function openBackupDialog(row: Device) {
+  backupTargetId.value = row.id
+  backupRows.value = []
+  selectedBackups.value = []
+  backupDialogVisible.value = true
+  await loadBackupRows()
+}
+
+async function loadBackupRows() {
+  if (backupTargetId.value == null) return
+  backupLoading.value = true
+  try {
+    const result = await getBackups({
+      device_id: backupTargetId.value,
+      page: 1,
+      page_size: 200
+    })
+    backupRows.value = result.items
+  } catch (error) {
+    ElMessage.error(getErrorMessage(error))
+  } finally {
+    backupLoading.value = false
+  }
+}
+
+async function backupNowFromDialog() {
+  if (backupTargetId.value == null) return
+  backingId.value = backupTargetId.value
+  try {
+    const backup = await backupDevice(backupTargetId.value)
+    ElMessage.success(`备份完成，记录 #${backup.id}`)
+    await loadBackupRows()
+  } catch (error) {
+    ElMessage.error(getErrorMessage(error))
+  } finally {
+    backingId.value = null
+  }
+}
+
+function canSelectBackup(row: Backup) {
+  return (
+    selectedBackups.value.length < 2 ||
+    selectedBackups.value.some((item) => item.id === row.id)
+  )
+}
+
+function handleBackupSelectionChange(rows: Backup[]) {
+  selectedBackups.value = rows
+}
+
+async function handleBackupDownload(row: Backup) {
+  try {
+    await downloadBackup(row.id, `${row.device_name || 'device'}_${row.id}.cfg`)
+    ElMessage.success('已开始下载')
+  } catch (error) {
+    ElMessage.error(getErrorMessage(error))
+  }
+}
+
+function sourceLabel(source?: string) {
+  const map: Record<string, string> = {
+    manual: '手动备份',
+    pre_deploy: '下发前备份',
+    scheduled: '定时备份'
+  }
+  return source ? map[source] || source : '-'
+}
+
+async function showBackupDiff(left: Backup, right: Backup) {
+  diffVisible.value = true
+  diffLoading.value = true
+  diffResult.value = null
+  try {
+    diffResult.value = await getBackupDiff(left.id, right.id)
+  } catch (error) {
+    ElMessage.error(getErrorMessage(error))
+  } finally {
+    diffLoading.value = false
+  }
+}
+
+async function openBackupDiff() {
+  if (selectedBackups.value.length !== 2) {
+    ElMessage.warning('请先勾选两份备份')
+    return
+  }
+  await showBackupDiff(selectedBackups.value[0], selectedBackups.value[1])
+}
+
+async function openCompareDialog() {
+  compareVisible.value = true
+  compareKeyword.value = ''
+  compareRows.value = []
+  compareSelected.value = []
+  await loadCompareRows()
+}
+
+async function loadCompareRows() {
+  compareLoading.value = true
+  try {
+    const [result, devicePage] = await Promise.all([
+      getBackups({ page: 1, page_size: 500 }),
+      getDevices()
+    ])
+    const deviceMap = new Map<number, Device>()
+    for (const item of devicePage.items || []) {
+      deviceMap.set(item.id, item)
+    }
+    compareRows.value = (result.items || []).map((row) => {
+      const device = deviceMap.get(row.device_id)
+      return {
+        ...row,
+        address:
+          device ? `${device.host}:${device.port}` : '-'
+      }
+    })
+  } catch (error) {
+    ElMessage.error(getErrorMessage(error))
+  } finally {
+    compareLoading.value = false
+  }
+}
+
+function canSelectCompare(row: Backup) {
+  return (
+    compareSelected.value.length < 2 ||
+    compareSelected.value.some((item) => item.id === row.id)
+  )
+}
+
+function handleCompareSelectionChange(rows: Backup[]) {
+  compareSelected.value = rows
+}
+
+async function openCompareDiff() {
+  if (compareSelected.value.length !== 2) {
+    ElMessage.warning('请先勾选两份备份')
+    return
+  }
+  await showBackupDiff(compareSelected.value[0], compareSelected.value[1])
+}
+
+async function openConfig(row: Device) {
+  configDevice.value = row
+  configContent.value = ''
+  configVisible.value = true
+  configLoading.value = true
+  try {
+    const result = await getDeviceConfig(row.id)
+    configContent.value = result.content || ''
+  } catch (error) {
+    ElMessage.error(getErrorMessage(error))
+  } finally {
+    configLoading.value = false
+  }
+}
+
+function openExec(row: Device) {
+  execTarget.value = row
+  const vendor = vendors.value.find((item) => item.code === row.vendor)
+  execCommands.value = vendor?.show_config || ''
+  execSave.value = true
+  execOutputs.value = []
+  execVisible.value = true
+}
+
+async function runCommands() {
+  if (!execTarget.value || execLoading.value) return
+  const commands = execCommands.value
+    .split('\n')
+    .map((item) => item.trim())
+    .filter(Boolean)
+  if (!commands.length) {
+    ElMessage.warning('请至少输入一条命令')
+    return
+  }
+
+  execLoading.value = true
+  execOutputs.value = []
+  try {
+    if (appSettings.dangerCheckEnabled) {
+      const check = await checkDeviceCommands(commands)
+      if (check.findings?.length) {
+        const lines = check.findings
+          .slice(0, 10)
+          .map((item) => `第 ${item.line} 行 [${item.reason}] ${item.content}`)
+        if (check.findings.length > 10) {
+          lines.push(`... 共 ${check.findings.length} 处`)
+        }
+        try {
+          await ElMessageBox.confirm(
+            `检测到以下高危命令：\n\n${lines.join('\n')}\n\n确认继续执行？`,
+            '高危命令确认',
+            {
+              type: 'warning',
+              confirmButtonText: '确认执行',
+              cancelButtonText: '取消'
+            }
+          )
+        } catch {
+          return
+        }
+      }
+    }
+    const result = await execDevice(execTarget.value.id, {
+      commands,
+      save: execSave.value
+    })
+    execOutputs.value = result.outputs || []
+    if (result.ok) {
+      ElMessage.success('命令执行完成')
+    } else {
+      ElMessage.warning('命令执行完成，但存在失败命令')
+    }
+  } catch (error) {
+    ElMessage.error(getErrorMessage(error))
+  } finally {
+    execLoading.value = false
+  }
+}
+
+async function handleDelete(row: Device) {
+  try {
+    await ElMessageBox.confirm(
+      `确定删除设备「${row.name}」吗？删除后不可恢复。`,
+      '删除确认',
+      {
+        type: 'warning',
+        confirmButtonText: '删除',
+        cancelButtonText: '取消'
+      }
+    )
+    await deleteDevice(row.id)
+    ElMessage.success('删除成功')
+    if (devices.value.length === 1 && page.value > 1) page.value -= 1
+    loadDevices()
+  } catch (error: any) {
+    if (error !== 'cancel' && error !== 'close') {
+      ElMessage.error(getErrorMessage(error))
+    }
+  }
+}
+
+onMounted(async () => {
+  loadMeta()
+  await appSettings.load()
+  loadDevices()
+})
+</script>
+
+<template>
+  <div class="page">
+    <div class="page-header">
+      <div class="header-filters">
+        <el-input
+          v-model="filters.q"
+          placeholder="搜索名称 / 地址 / 型号"
+          clearable
+          :prefix-icon="Search"
+          @keyup.enter="search"
+          @clear="search"
+        />
+        <el-select v-model="filters.vendor" placeholder="厂商" clearable @change="search">
+          <el-option
+            v-for="item in vendors"
+            :key="item.code"
+            :label="item.label"
+            :value="item.code"
+          />
+        </el-select>
+        <el-select v-model="filters.status" placeholder="状态" clearable @change="search">
+          <el-option label="在线" value="online" />
+          <el-option label="离线" value="offline" />
+          <el-option label="异常" value="error" />
+          <el-option label="未知" value="unknown" />
+        </el-select>
+        <el-button type="primary" :icon="Search" @click="search">查询</el-button>
+        <el-button :icon="Refresh" @click="resetFilters">重置</el-button>
+      </div>
+      <div class="header-actions">
+        <el-button :icon="Upload" @click="openImport">导入</el-button>
+        <el-dropdown @command="handleExport">
+          <el-button :icon="Download" :loading="exporting">导出</el-button>
+          <template #dropdown>
+            <el-dropdown-menu>
+              <el-dropdown-item command="xlsx">导出 Excel</el-dropdown-item>
+              <el-dropdown-item command="csv">导出 CSV</el-dropdown-item>
+            </el-dropdown-menu>
+          </template>
+        </el-dropdown>
+        <el-button type="primary" :icon="Plus" @click="openCreate">新增设备</el-button>
+        <el-button type="primary" :icon="DocumentCopy" @click="openCompareDialog">配置比对</el-button>
+      </div>
+    </div>
+
+    <el-card shadow="never">
+      <el-table
+        v-loading="loading"
+        :data="devices"
+        border
+        stripe
+        empty-text="暂无设备，点击右上角新增"
+      >
+        <el-table-column prop="name" label="名称" min-width="150" show-overflow-tooltip />
+        <el-table-column label="地址" min-width="150">
+          <template #default="{ row }">
+            <span class="mono">{{ row.host }}:{{ row.port }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column prop="vendor" label="厂商" width="110" />
+        <el-table-column prop="protocol" label="协议" width="90" />
+        <el-table-column label="型号" min-width="130" show-overflow-tooltip>
+          <template #default="{ row }">{{ row.model || '-' }}</template>
+        </el-table-column>
+        <el-table-column label="序列号" min-width="150" show-overflow-tooltip>
+          <template #default="{ row }">{{ row.serial || '-' }}</template>
+        </el-table-column>
+        <el-table-column label="账号" width="130">
+          <template #default="{ row }">{{ row.username || '-' }}</template>
+        </el-table-column>
+        <el-table-column label="状态" width="90">
+          <template #default="{ row }">
+            <el-tag :type="statusInfo(row.status).type" size="small">
+              {{ statusInfo(row.status).label }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="最近在线" min-width="165">
+          <template #default="{ row }">{{ formatTime(row.last_seen_at) }}</template>
+        </el-table-column>
+        <el-table-column label="操作" width="450" fixed="right">
+          <template #default="{ row }">
+            <el-button
+              link
+              type="primary"
+              :loading="testingId === row.id"
+              @click="testConnection(row)"
+            >
+              测试连接
+            </el-button>
+            <el-button link type="primary" @click="openExec(row)">执行命令</el-button>
+            <el-button link type="primary" @click="openConfig(row)">查看配置</el-button>
+            <el-button link type="primary" @click="openBackupDialog(row)">
+              备份
+            </el-button>
+            <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
+            <el-button link type="danger" @click="handleDelete(row)">删除</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+
+      <div class="pagination">
+        <el-pagination
+          v-model:current-page="page"
+          v-model:page-size="pageSize"
+          :page-sizes="[10, 20, 50, 100]"
+          :total="total"
+          layout="total, sizes, prev, pager, next, jumper"
+          @current-change="handlePageChange"
+          @size-change="handleSizeChange"
+        />
+      </div>
+    </el-card>
+
+    <el-dialog
+      v-model="dialogVisible"
+      :title="dialogMode === 'create' ? '新增设备' : '编辑设备'"
+      width="720px"
+      destroy-on-close
+      :close-on-click-modal="false"
+    >
+      <el-form
+        ref="formRef"
+        :model="form"
+        :rules="rules"
+        label-width="88px"
+        v-loading="metaLoading"
+      >
+        <el-row :gutter="16">
+          <el-col :span="12">
+            <el-form-item label="设备名称" prop="name">
+              <el-input v-model="form.name" placeholder="例如：核心交换机-01" />
+            </el-form-item>
+          </el-col>
+          <el-col :span="12">
+            <el-form-item label="管理地址" prop="host">
+              <el-input v-model="form.host" placeholder="IP 或域名" />
+            </el-form-item>
+          </el-col>
+          <el-col :span="12">
+            <el-form-item label="厂商" prop="vendor">
+              <el-select
+                v-model="form.vendor"
+                placeholder="请选择厂商"
+                style="width: 100%"
+                @change="handleVendorChange"
+              >
+                <el-option
+                  v-for="item in vendors"
+                  :key="item.code"
+                  :label="item.label"
+                  :value="item.code"
+                />
+              </el-select>
+            </el-form-item>
+          </el-col>
+          <el-col :span="12">
+            <el-form-item label="端口" prop="port">
+              <el-input-number v-model="form.port" :min="1" :max="65535" style="width: 120px" />
+            </el-form-item>
+          </el-col>
+          <el-col :span="12">
+            <el-form-item label="协议">
+              <el-select v-model="form.protocol" style="width: 100%">
+                <el-option
+                  v-for="item in protocolOptions"
+                  :key="item"
+                  :label="item"
+                  :value="item"
+                />
+              </el-select>
+            </el-form-item>
+          </el-col>
+          <el-col :span="12">
+            <el-form-item label="型号">
+              <el-input v-model="form.model" placeholder="设备型号" />
+            </el-form-item>
+          </el-col>
+          <el-col :span="12">
+            <el-form-item label="账号">
+              <el-input v-model="form.username" placeholder="登录账号" autocomplete="off" />
+            </el-form-item>
+          </el-col>
+          <el-col :span="12">
+            <el-form-item label="密码">
+              <el-input
+                v-model="form.password"
+                type="password"
+                show-password
+                autocomplete="new-password"
+                :placeholder="form.id ? '留空表示不修改' : '登录密码'"
+              />
+            </el-form-item>
+          </el-col>
+          <el-col :span="12">
+            <el-form-item label="特权密码">
+              <el-input
+                v-model="form.enable_password"
+                type="password"
+                show-password
+                autocomplete="new-password"
+                :placeholder="form.id ? '留空表示不修改' : '可选，enable 密码'"
+              />
+            </el-form-item>
+          </el-col>
+          <el-col :span="12">
+            <el-form-item label="序列号">
+              <el-input v-model="form.serial" placeholder="设备序列号" />
+            </el-form-item>
+          </el-col>
+          <el-col :span="24">
+            <el-form-item label="描述">
+              <el-input
+                v-model="form.description"
+                type="textarea"
+                :rows="2"
+                placeholder="设备用途、备注等"
+              />
+            </el-form-item>
+          </el-col>
+        </el-row>
+      </el-form>
+
+      <template #footer>
+        <el-button @click="dialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="saving" @click="submitForm">保存</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog
+      v-model="importVisible"
+      title="导入设备"
+      width="720px"
+      destroy-on-close
+      :close-on-click-modal="false"
+    >
+      <div class="import-tip">
+        导入规则：同名设备跳过；同 IP 只保留第一条；每行设备的账号、密码、特权密码会直接写入该设备。
+      </div>
+      <div class="import-actions">
+        <el-upload
+          :auto-upload="false"
+          :limit="1"
+          accept=".xlsx,.xlsm,.csv"
+          :on-change="handleFileChange"
+        >
+          <el-button :icon="Upload">选择文件</el-button>
+        </el-upload>
+        <el-button link type="primary" @click="downloadTemplate">下载导入模板</el-button>
+        <span v-if="importFileName" class="muted">{{ importFileName }}</span>
+      </div>
+
+      <div v-if="importResult" class="import-result">
+        <el-alert
+          :title="`共 ${importResult.total} 行：成功 ${importResult.success}，跳过 ${importResult.skipped}，失败 ${importResult.failed}`"
+          :type="importResult.failed ? 'warning' : 'success'"
+          :closable="false"
+          show-icon
+        />
+        <div class="muted import-extra">
+          导出时仅管理员可包含明文密码。
+        </div>
+        <el-table
+          v-if="importResult.errors.length"
+          :data="importResult.errors"
+          size="small"
+          border
+          max-height="260"
+          class="mt-16"
+        >
+          <el-table-column prop="row" label="行号" width="70" />
+          <el-table-column prop="name" label="设备名称" min-width="130" />
+          <el-table-column prop="host" label="管理地址" min-width="130" />
+          <el-table-column prop="message" label="结果" min-width="240" />
+        </el-table>
+      </div>
+
+      <template #footer>
+        <el-button @click="importVisible = false">关闭</el-button>
+        <el-button type="primary" :loading="importing" @click="submitImport">
+          开始导入
+        </el-button>
+      </template>
+    </el-dialog>
+
+    <el-drawer v-model="execVisible" title="执行命令" size="640px">
+      <div v-if="execTarget" class="exec-header">
+        <div>
+          <strong>{{ execTarget.name }}</strong>
+          <span class="muted mono">{{ execTarget.host }}:{{ execTarget.port }}</span>
+        </div>
+        <el-tag size="small">{{ execTarget.vendor }} / {{ execTarget.protocol }}</el-tag>
+      </div>
+
+      <el-form label-position="top" class="mt-16">
+        <el-form-item label="命令（一行一条）">
+          <el-input
+            v-model="execCommands"
+            type="textarea"
+            :rows="6"
+            placeholder="例如：
+show version
+show running-config"
+          />
+        </el-form-item>
+        <el-form-item label="保存配置">
+          <el-switch v-model="execSave" active-text="执行后保存" />
+        </el-form-item>
+        <el-button
+          type="primary"
+          :icon="VideoPlay"
+          :loading="execLoading"
+          @click="runCommands"
+        >
+          执行
+        </el-button>
+      </el-form>
+
+      <div class="mt-16">
+        <div class="output-title">执行输出</div>
+        <el-empty v-if="!execOutputs.length" description="暂无输出" :image-size="60" />
+        <div v-for="(item, index) in execOutputs" :key="index" class="output-item">
+          <div class="output-command">$ {{ item.command }}</div>
+          <pre class="pre-block">{{ item.output || '(无输出)' }}</pre>
+        </div>
+      </div>
+    </el-drawer>
+
+    <el-drawer
+      v-model="configVisible"
+      :title="`运行配置 - ${configDevice?.name || ''}`"
+      size="760px"
+      class="config-drawer"
+    >
+      <div v-loading="configLoading" class="config-drawer-body">
+        <pre class="pre-block config-pre">{{ configContent || '暂无配置内容' }}</pre>
+      </div>
+    </el-drawer>
+
+    <el-dialog
+      v-model="backupDialogVisible"
+      title="设备备份"
+      width="860px"
+      top="6vh"
+      destroy-on-close
+      :close-on-click-modal="false"
+    >
+      <div class="toolbar">
+        <span class="muted">该设备的备份记录</span>
+        <el-button type="primary" :loading="backingId !== null" @click="backupNowFromDialog">
+          立即备份
+        </el-button>
+        <el-button type="primary" :disabled="selectedBackups.length !== 2" @click="openBackupDiff">
+          开始对比（{{ selectedBackups.length }}/2）
+        </el-button>
+      </div>
+      <el-table
+        v-loading="backupLoading"
+        :data="backupRows"
+        border
+        stripe
+        empty-text="暂无备份记录"
+        @selection-change="handleBackupSelectionChange"
+      >
+        <el-table-column type="selection" width="46" :selectable="canSelectBackup" />
+        <el-table-column prop="id" label="ID" width="70" />
+        <el-table-column prop="source" label="来源" width="120">
+          <template #default="{ row }">
+            <span>{{ sourceLabel(row.source) }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="变更" width="100">
+          <template #default="{ row }">
+            <el-tag v-if="row.is_changed" type="warning" size="small">有变更</el-tag>
+            <el-tag v-else type="info" size="small" effect="plain">无变更</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="大小" width="100">
+          <template #default="{ row }">{{ (row.size ?? 0) }} B</template>
+        </el-table-column>
+        <el-table-column label="创建时间" min-width="165">
+          <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
+        </el-table-column>
+        <el-table-column label="操作" width="110" fixed="right">
+          <template #default="{ row }">
+            <el-button link type="primary" :icon="Download" @click="handleBackupDownload(row)">
+              下载
+            </el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+    </el-dialog>
+
+    <el-dialog
+      v-model="compareVisible"
+      title="配置比对"
+      width="92%"
+      top="5vh"
+      destroy-on-close
+      :close-on-click-modal="false"
+    >
+      <div class="toolbar">
+        <el-input
+          v-model="compareKeyword"
+          placeholder="搜索设备名称 / 备份 ID"
+          clearable
+          :prefix-icon="Search"
+          style="width: 240px"
+        />
+        <el-button :icon="Refresh" @click="loadCompareRows">刷新</el-button>
+        <span class="muted">所有设备的备份记录，勾选任意两份进行比对</span>
+        <el-button
+          type="primary"
+          :disabled="compareSelected.length !== 2"
+          @click="openCompareDiff"
+        >
+          开始比对（{{ compareSelected.length }}/2）
+        </el-button>
+      </div>
+      <el-table
+        v-loading="compareLoading"
+        :data="filteredCompareRows"
+        border
+        stripe
+        height="58vh"
+        empty-text="暂无备份记录"
+        @selection-change="handleCompareSelectionChange"
+      >
+        <el-table-column type="selection" width="46" :selectable="canSelectCompare" />
+        <el-table-column prop="id" label="ID" width="70" />
+        <el-table-column label="设备" min-width="160" show-overflow-tooltip>
+          <template #default="{ row }">{{ row.device_name || row.device_id }}</template>
+        </el-table-column>
+        <el-table-column label="地址" min-width="160">
+          <template #default="{ row }">{{ row.address || '-' }}</template>
+        </el-table-column>
+        <el-table-column label="来源" width="110">
+          <template #default="{ row }">{{ sourceLabel(row.source) }}</template>
+        </el-table-column>
+        <el-table-column label="变更" width="90">
+          <template #default="{ row }">
+            <el-tag v-if="row.is_changed" type="warning" size="small">有变更</el-tag>
+            <el-tag v-else type="info" size="small" effect="plain">无变更</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="大小" width="100">
+          <template #default="{ row }">{{ row.size ?? 0 }} B</template>
+        </el-table-column>
+        <el-table-column label="创建人" width="120">
+          <template #default="{ row }">{{ row.created_by || '-' }}</template>
+        </el-table-column>
+        <el-table-column label="备份时间" min-width="165">
+          <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
+        </el-table-column>
+      </el-table>
+    </el-dialog>
+
+    <el-dialog
+      v-model="diffVisible"
+      title="配置对比"
+      width="96%"
+      top="2vh"
+      class="diff-dialog"
+      destroy-on-close
+    >
+      <div v-loading="diffLoading" class="diff-dialog-body">
+        <template v-if="diffResult">
+          <div class="diff-meta">
+            <div class="diff-side">
+              <div class="diff-side-title">
+                {{ diffResult.left.device_name || diffResult.left.device_id }}
+                <span class="muted">#{{ diffResult.left.id }}</span>
+                · {{ formatTime(diffResult.left.created_at) }} ·
+                {{ sourceLabel(diffResult.left.source) }} ·
+                {{ diffResult.left.size ?? 0 }} B
+              </div>
+            </div>
+            <div class="diff-side right">
+              <div class="diff-side-title">
+                {{ diffResult.right.device_name || diffResult.right.device_id }}
+                <span class="muted">#{{ diffResult.right.id }}</span>
+                · {{ formatTime(diffResult.right.created_at) }} ·
+                {{ sourceLabel(diffResult.right.source) }} ·
+                {{ diffResult.right.size ?? 0 }} B
+              </div>
+            </div>
+          </div>
+          <el-alert
+            v-if="!diffResult.same_device"
+            title="注意：两份备份来自不同设备，差异结果仅供参考"
+            type="warning"
+            :closable="false"
+            class="mb-8"
+          />
+          <ConfigDiff
+            :rows="diffResult.rows"
+            :stats="diffResult.stats"
+            :left-label="`${diffResult.left.device_name || diffResult.left.device_id} #${diffResult.left.id} · ${formatTime(diffResult.left.created_at)} · ${sourceLabel(diffResult.left.source)}`"
+            :right-label="`${diffResult.right.device_name || diffResult.right.device_id} #${diffResult.right.id} · ${formatTime(diffResult.right.created_at)} · ${sourceLabel(diffResult.right.source)}`"
+            :truncated="diffResult.truncated"
+          />
+        </template>
+        <el-empty v-else-if="!diffLoading" description="未获取到差异结果" />
+      </div>
+    </el-dialog>
+  </div>
+</template>
+
+<style scoped>
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.import-tip {
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  background: #f4f8ff;
+  border: 1px solid #d9ecff;
+  border-radius: 4px;
+  color: #606266;
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+.import-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.import-result {
+  margin-top: 10px;
+}
+
+.import-extra {
+  margin-top: 8px;
+  font-size: 12px;
+}
+
+.exec-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid #ebeef5;
+}
+
+.exec-header .muted {
+  margin-left: 10px;
+}
+
+.config-drawer :deep(.el-drawer__body) {
+  padding: 8px;
+  overflow: hidden;
+}
+
+.config-drawer-body {
+  height: 100%;
+}
+
+.config-pre {
+  height: 100%;
+  max-height: none;
+  margin: 0;
+}
+
+.diff-dialog :deep(.el-dialog__body) {
+  padding: 6px 10px 10px;
+}
+
+.diff-dialog-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  height: calc(100vh - 110px);
+  min-height: 0;
+}
+
+.diff-dialog-body :deep(.diff-view) {
+  flex: 1;
+  min-height: 0;
+}
+
+.diff-line {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.output-title {
+  font-weight: 600;
+  margin-bottom: 8px;
+}
+
+.output-item {
+  margin-bottom: 10px;
+}
+
+.output-command {
+  font-family: Consolas, Monaco, monospace;
+  font-size: 12px;
+  color: #409eff;
+  padding: 6px 10px;
+  background: #ecf5ff;
+  border-radius: 4px;
+}
+
+.diff-meta {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-bottom: 4px;
+}
+
+.diff-side {
+  flex: 1;
+  min-width: 260px;
+  padding: 4px 8px;
+  border: 1px solid #ebeef5;
+  border-radius: 6px;
+  background: #fafafa;
+}
+
+.diff-side.right {
+  text-align: right;
+}
+
+.diff-side-title {
+  font-weight: 600;
+  margin-bottom: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+</style>

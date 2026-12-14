@@ -1,0 +1,557 @@
+<script setup lang="ts">
+import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { ElMessage, ElMessageBox, type UploadUserFile } from 'element-plus'
+import { Download, Refresh, UploadFilled, VideoPlay } from '@element-plus/icons-vue'
+import {
+  cancelTransfer,
+  createTransfer,
+  downloadTransferTarget,
+  getErrorMessage,
+  getTransfer,
+  getTransfers
+} from '../api'
+import type { TransferDetail, TransferJob, TransferTarget } from '../types'
+import DevicePicker from '../components/DevicePicker.vue'
+import { readPageSize, savePageSize } from '../utils/pageSize'
+
+type TagType = 'primary' | 'success' | 'info' | 'warning' | 'danger'
+
+const PROTOCOLS = [
+  { value: 'sftp', label: 'SFTP', port: 22 },
+  { value: 'scp', label: 'SCP', port: 22 },
+  { value: 'ftp', label: 'FTP', port: 21 },
+  { value: 'tftp', label: 'TFTP', port: 69 }
+]
+
+const jobs = ref<TransferJob[]>([])
+const total = ref(0)
+const page = ref(1)
+const pageSize = ref(readPageSize('transfers', 10))
+const loading = ref(false)
+let refreshTimer: number | undefined
+
+const submitting = ref(false)
+const fileList = ref<UploadUserFile[]>([])
+const form = reactive({
+  name: '',
+  protocol: 'sftp',
+  direction: 'upload' as 'upload' | 'download',
+  device_ids: [] as number[],
+  remote_path: '',
+  port: undefined as number | undefined,
+  concurrency: 5
+})
+
+const detailVisible = ref(false)
+const detailLoading = ref(false)
+const detail = ref<TransferDetail | null>(null)
+
+const statusMap: Record<string, { label: string; type: TagType }> = {
+  pending: { label: '等待中', type: 'info' },
+  running: { label: '传输中', type: 'warning' },
+  success: { label: '成功', type: 'success' },
+  partial: { label: '部分成功', type: 'warning' },
+  failed: { label: '失败', type: 'danger' },
+  cancelled: { label: '已取消', type: 'info' },
+  skipped: { label: '已跳过', type: 'info' }
+}
+
+function statusInfo(status: string) {
+  return statusMap[status] || { label: status || '未知', type: 'info' as TagType }
+}
+
+function protocolLabel(value: string) {
+  return PROTOCOLS.find((item) => item.value === value)?.label || value.toUpperCase()
+}
+
+function formatBytes(value?: number | null): string {
+  const size = Number(value || 0)
+  if (size <= 0) return '0 B'
+  const units = ['B', 'KB', 'MB', 'GB', 'TB']
+  let current = size
+  let index = 0
+  while (current >= 1024 && index < units.length - 1) {
+    current /= 1024
+    index += 1
+  }
+  return `${current.toFixed(index === 0 ? 0 : 1)} ${units[index]}`
+}
+
+function formatSpeed(value?: number | null): string {
+  if (!value) return '-'
+  return `${formatBytes(value)}/s`
+}
+
+function targetPercent(target: TransferTarget): number {
+  if (target.status === 'success') return 100
+  const totalSize = Number(target.file_size || 0)
+  if (!totalSize) return 0
+  return Math.min(100, Math.round((Number(target.transferred || 0) / totalSize) * 100))
+}
+
+function jobPercent(job: TransferJob): number {
+  if (!job.total_bytes) {
+    return job.status === 'success' ? 100 : 0
+  }
+  return Math.min(100, Math.round((job.transferred_bytes / job.total_bytes) * 100))
+}
+
+function hasActiveJobs() {
+  return jobs.value.some((job) => ['pending', 'running'].includes(job.status))
+}
+
+function clearRefreshTimer() {
+  if (refreshTimer) {
+    window.clearInterval(refreshTimer)
+    refreshTimer = undefined
+  }
+}
+
+function scheduleRefresh() {
+  clearRefreshTimer()
+  if (hasActiveJobs()) {
+    refreshTimer = window.setInterval(() => loadJobs(false), 2000)
+  }
+}
+
+async function loadJobs(showLoading = true) {
+  if (showLoading) loading.value = true
+  try {
+    const result = await getTransfers({ page: page.value, page_size: pageSize.value })
+    jobs.value = result.items
+    total.value = result.total
+  } catch (error) {
+    if (showLoading) ElMessage.error(getErrorMessage(error))
+    else clearRefreshTimer()
+  } finally {
+    if (showLoading) loading.value = false
+    scheduleRefresh()
+    if (detailVisible.value && detail.value && ['pending', 'running'].includes(detail.value.status)) {
+      refreshDetail(detail.value.id)
+    }
+  }
+}
+
+async function refreshDetail(id: number) {
+  try {
+    detail.value = await getTransfer(id)
+  } catch {
+    // 轮询期间静默失败
+  }
+}
+
+function handlePageChange(value: number) {
+  page.value = value
+  loadJobs()
+}
+
+function handleSizeChange(value: number) {
+  pageSize.value = value
+  savePageSize('transfers', value)
+  page.value = 1
+  loadJobs()
+}
+
+function handleProtocolChange(value: string) {
+  const matched = PROTOCOLS.find((item) => item.value === value)
+  if (matched && !form.port) form.port = matched.port
+}
+
+async function submit() {
+  if (submitting.value) return
+  if (!form.device_ids.length) {
+    ElMessage.warning('请至少选择一台目标设备')
+    return
+  }
+  if (!form.remote_path.trim()) {
+    ElMessage.warning(form.direction === 'upload' ? '请填写远程目录' : '请填写远程文件路径')
+    return
+  }
+  const files: File[] = []
+  for (const item of fileList.value) {
+    if (item.raw) files.push(item.raw)
+  }
+  if (form.direction === 'upload' && !files.length) {
+    ElMessage.warning('请选择要上传的文件')
+    return
+  }
+
+  submitting.value = true
+  try {
+    await createTransfer({
+      name: form.name.trim(),
+      protocol: form.protocol as 'ftp' | 'scp' | 'sftp' | 'tftp',
+      direction: form.direction,
+      device_ids: form.device_ids,
+      remote_path: form.remote_path.trim(),
+      port: form.port,
+      concurrency: form.concurrency,
+      files: form.direction === 'upload' ? files : []
+    })
+    ElMessage.success('传输已开始')
+    form.name = ''
+    form.device_ids = []
+    form.remote_path = ''
+    fileList.value = []
+    page.value = 1
+    await loadJobs()
+  } catch (error) {
+    ElMessage.error(getErrorMessage(error))
+  } finally {
+    submitting.value = false
+  }
+}
+
+async function openDetail(row: TransferJob) {
+  detailVisible.value = true
+  detailLoading.value = true
+  detail.value = null
+  try {
+    detail.value = await getTransfer(row.id)
+  } catch (error) {
+    ElMessage.error(getErrorMessage(error))
+  } finally {
+    detailLoading.value = false
+  }
+}
+
+async function handleCancel(row: TransferJob) {
+  try {
+    await ElMessageBox.confirm(
+      `确定取消传输「${row.name}」吗？已开始的文件可能无法立即停止。`,
+      '取消传输',
+      { type: 'warning', confirmButtonText: '取消传输', cancelButtonText: '返回' }
+    )
+    await cancelTransfer(row.id)
+    ElMessage.success('已发送取消请求')
+    loadJobs(false)
+  } catch (error: any) {
+    if (error !== 'cancel' && error !== 'close') {
+      ElMessage.error(getErrorMessage(error))
+    }
+  }
+}
+
+async function handleDownloadTarget(target: TransferTarget) {
+  if (!detail.value) return
+  try {
+    await downloadTransferTarget(detail.value.id, target.id, target.file_name)
+  } catch (error) {
+    ElMessage.error(getErrorMessage(error))
+  }
+}
+
+onMounted(() => {
+  loadJobs()
+})
+
+onUnmounted(clearRefreshTimer)
+</script>
+
+<template>
+  <div class="page">
+    <div class="page-header">
+      <div class="header-filters">
+        <span class="muted">支持 FTP / SCP / SFTP / TFTP，上传文件从本地浏览器选择。</span>
+      </div>
+      <div class="header-actions">
+        <el-button :icon="Refresh" @click="loadJobs()">刷新</el-button>
+      </div>
+    </div>
+
+    <el-card shadow="never" class="mb-16">
+      <template #header>
+        <span class="card-header">新建传输</span>
+      </template>
+      <el-form label-width="76px">
+        <el-row :gutter="12">
+          <el-col :span="7">
+            <el-form-item label="名称">
+              <el-input v-model="form.name" placeholder="留空则自动命名" maxlength="128" />
+            </el-form-item>
+          </el-col>
+          <el-col :span="4">
+            <el-form-item label="协议">
+              <el-select v-model="form.protocol" style="width: 100%" @change="handleProtocolChange">
+                <el-option
+                  v-for="item in PROTOCOLS"
+                  :key="item.value"
+                  :label="item.label"
+                  :value="item.value"
+                />
+              </el-select>
+            </el-form-item>
+          </el-col>
+          <el-col :span="5">
+            <el-form-item label="方向">
+              <el-radio-group v-model="form.direction">
+                <el-radio-button value="upload">上传</el-radio-button>
+                <el-radio-button value="download">下载</el-radio-button>
+              </el-radio-group>
+            </el-form-item>
+          </el-col>
+          <el-col :span="4">
+            <el-form-item label="端口">
+              <el-input-number
+                v-model="form.port"
+                :min="1"
+                :max="65535"
+                controls-position="right"
+                placeholder="默认"
+                style="width: 100%"
+              />
+            </el-form-item>
+          </el-col>
+          <el-col :span="4">
+            <el-form-item label="并发数">
+              <el-input-number
+                v-model="form.concurrency"
+                :min="1"
+                :max="32"
+                controls-position="right"
+                style="width: 100%"
+              />
+            </el-form-item>
+          </el-col>
+        </el-row>
+
+        <el-row :gutter="12">
+          <el-col :span="12">
+            <el-form-item label="目标设备">
+              <DevicePicker v-model="form.device_ids" />
+            </el-form-item>
+          </el-col>
+          <el-col :span="12">
+            <el-form-item :label="form.direction === 'upload' ? '远程目录' : '远程文件'">
+              <el-input
+                v-model="form.remote_path"
+                :placeholder="
+                  form.direction === 'upload'
+                    ? '例如：/opt/firmware 或 flash:'
+                    : '例如：/opt/firmware/image.bin 或 flash:image.bin'
+                "
+              />
+            </el-form-item>
+          </el-col>
+        </el-row>
+
+        <el-form-item v-if="form.direction === 'upload'" label="本地文件">
+          <el-upload
+            v-model:file-list="fileList"
+            :auto-upload="false"
+            multiple
+            drag
+            class="upload-box"
+          >
+            <el-icon class="el-icon--upload"><UploadFilled /></el-icon>
+            <div class="el-upload__text">拖拽文件到此处，或<em>点击选择</em></div>
+          </el-upload>
+        </el-form-item>
+
+        <el-form-item>
+          <el-button type="primary" :icon="VideoPlay" :loading="submitting" @click="submit">
+            开始传输
+          </el-button>
+          <span class="form-tip">
+            每个「设备 × 文件」独立记录进度、速率与结果，多账号之间互不影响。
+          </span>
+        </el-form-item>
+      </el-form>
+    </el-card>
+
+    <el-card shadow="never">
+      <template #header>
+        <span class="card-header">传输记录</span>
+      </template>
+      <el-table v-loading="loading" :data="jobs" border stripe empty-text="暂无传输记录">
+        <el-table-column prop="name" label="名称" min-width="180" show-overflow-tooltip />
+        <el-table-column label="协议" width="90">
+          <template #default="{ row }">
+            <el-tag size="small" effect="plain">{{ protocolLabel(row.protocol) }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="方向" width="80">
+          <template #default="{ row }">{{ row.direction === 'upload' ? '上传' : '下载' }}</template>
+        </el-table-column>
+        <el-table-column prop="remote_path" label="远程路径" min-width="200" show-overflow-tooltip />
+        <el-table-column label="文件数" width="80">
+          <template #default="{ row }">{{ row.total_files }}</template>
+        </el-table-column>
+        <el-table-column label="总大小" width="110">
+          <template #default="{ row }">{{ formatBytes(row.total_bytes) }}</template>
+        </el-table-column>
+        <el-table-column label="进度" width="190">
+          <template #default="{ row }">
+            <el-progress
+              :percentage="jobPercent(row)"
+              :stroke-width="8"
+              :status="row.status === 'failed' ? 'exception' : undefined"
+            />
+            <div class="muted progress-text">
+              {{ formatBytes(row.transferred_bytes) }} / {{ formatBytes(row.total_bytes) }}
+            </div>
+          </template>
+        </el-table-column>
+        <el-table-column label="状态" width="100">
+          <template #default="{ row }">
+            <el-tag :type="statusInfo(row.status).type" size="small">
+              {{ statusInfo(row.status).label }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="创建时间" min-width="165">
+          <template #default="{ row }">{{ row.created_at ? new Date(row.created_at).toLocaleString() : '-' }}</template>
+        </el-table-column>
+        <el-table-column label="创建人" width="110">
+          <template #default="{ row }">{{ row.created_by || '-' }}</template>
+        </el-table-column>
+        <el-table-column label="操作" width="150" fixed="right">
+          <template #default="{ row }">
+            <el-button link type="primary" @click="openDetail(row)">详情</el-button>
+            <el-button
+              v-if="['pending', 'running'].includes(row.status)"
+              link
+              type="warning"
+              @click="handleCancel(row)"
+            >
+              取消
+            </el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+
+      <div class="pagination">
+        <el-pagination
+          v-model:current-page="page"
+          v-model:page-size="pageSize"
+          :page-sizes="[10, 20, 50]"
+          :total="total"
+          layout="total, sizes, prev, pager, next"
+          @current-change="handlePageChange"
+          @size-change="handleSizeChange"
+        />
+      </div>
+    </el-card>
+
+    <el-drawer v-model="detailVisible" title="传输详情" size="1000px">
+      <div v-loading="detailLoading" class="detail-body">
+        <template v-if="detail">
+          <el-descriptions :column="3" border size="small">
+            <el-descriptions-item label="名称" :span="2">{{ detail.name }}</el-descriptions-item>
+            <el-descriptions-item label="状态">
+              <el-tag :type="statusInfo(detail.status).type" size="small">
+                {{ statusInfo(detail.status).label }}
+              </el-tag>
+            </el-descriptions-item>
+            <el-descriptions-item label="协议">{{ protocolLabel(detail.protocol) }}</el-descriptions-item>
+            <el-descriptions-item label="方向">
+              {{ detail.direction === 'upload' ? '上传' : '下载' }}
+            </el-descriptions-item>
+            <el-descriptions-item label="并发数">{{ detail.concurrency }}</el-descriptions-item>
+            <el-descriptions-item label="远程路径" :span="3">
+              <span class="mono">{{ detail.remote_path }}</span>
+            </el-descriptions-item>
+            <el-descriptions-item label="文件数">{{ detail.total_files }}</el-descriptions-item>
+            <el-descriptions-item label="总大小">{{ formatBytes(detail.total_bytes) }}</el-descriptions-item>
+            <el-descriptions-item label="已传输">
+              {{ formatBytes(detail.transferred_bytes) }}
+            </el-descriptions-item>
+            <el-descriptions-item label="创建人">{{ detail.created_by || '-' }}</el-descriptions-item>
+            <el-descriptions-item label="创建时间" :span="2">
+              {{ detail.created_at ? new Date(detail.created_at).toLocaleString() : '-' }}
+            </el-descriptions-item>
+            <el-descriptions-item v-if="detail.message" label="消息" :span="3">
+              {{ detail.message }}
+            </el-descriptions-item>
+          </el-descriptions>
+
+          <div class="section-title">设备与文件进度</div>
+          <el-table :data="detail.targets" border size="small" empty-text="暂无传输明细">
+            <el-table-column label="设备" min-width="150">
+              <template #default="{ row }">
+                <div>{{ row.device_name || row.device_id }}</div>
+                <div class="muted device-host">{{ row.device_host || '-' }}</div>
+              </template>
+            </el-table-column>
+            <el-table-column prop="file_name" label="文件" min-width="170" show-overflow-tooltip />
+            <el-table-column label="状态" width="100">
+              <template #default="{ row }">
+                <el-tag :type="statusInfo(row.status).type" size="small">
+                  {{ statusInfo(row.status).label }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="文件大小 / 已传输 / 速度" min-width="300">
+              <template #default="{ row }">
+                <el-progress
+                  :percentage="targetPercent(row)"
+                  :stroke-width="8"
+                  :status="row.status === 'failed' ? 'exception' : undefined"
+                />
+                <div class="muted progress-text">
+                  {{ formatBytes(row.transferred) }} / {{ formatBytes(row.file_size) }} ·
+                  {{ formatSpeed(row.speed) }}
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column prop="message" label="消息" min-width="180" show-overflow-tooltip>
+              <template #default="{ row }">{{ row.message || '-' }}</template>
+            </el-table-column>
+            <el-table-column label="操作" width="90">
+              <template #default="{ row }">
+                <el-button
+                  v-if="detail.direction === 'download' && row.status === 'success'"
+                  link
+                  type="primary"
+                  :icon="Download"
+                  @click="handleDownloadTarget(row)"
+                >
+                  下载
+                </el-button>
+              </template>
+            </el-table-column>
+          </el-table>
+        </template>
+        <el-empty v-else-if="!detailLoading" description="未获取到传输详情" />
+      </div>
+    </el-drawer>
+  </div>
+</template>
+
+<style scoped>
+.mb-16 {
+  margin-bottom: 10px;
+}
+
+.card-header {
+  font-weight: 600;
+}
+
+.form-tip {
+  margin-left: 12px;
+  font-size: 12px;
+  color: #909399;
+}
+
+.upload-box {
+  width: 100%;
+}
+
+.progress-text {
+  margin-top: 4px;
+  font-size: 12px;
+}
+
+.device-host {
+  font-size: 12px;
+}
+
+.detail-body {
+  min-height: 200px;
+}
+
+.section-title {
+  margin: 12px 0 8px;
+  font-weight: 600;
+}
+</style>

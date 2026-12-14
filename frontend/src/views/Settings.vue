@@ -1,0 +1,273 @@
+<script setup lang="ts">
+import { computed, onMounted, reactive, ref } from 'vue'
+import { ElMessage } from 'element-plus'
+import { Refresh } from '@element-plus/icons-vue'
+import {
+  getErrorMessage,
+  getLogInfo,
+  getSystemInfo,
+  getSystemSettings,
+  saveSystemSettings
+} from '../api'
+import { useAppSettingsStore } from '../stores/appSettings'
+import {
+  formatTime,
+  type LogInfo,
+  type SystemInfo,
+  type SystemSettingItem
+} from '../types'
+
+const appSettings = useAppSettingsStore()
+const loading = ref(false)
+const saving = ref(false)
+const items = ref<SystemSettingItem[]>([])
+const systemInfo = ref<SystemInfo | null>(null)
+const logInfo = ref<LogInfo | null>(null)
+const activeTab = ref('device')
+const form = reactive<Record<string, any>>({})
+
+const rotationMode = computed(() => form['log.rotation'] || 'time')
+
+const SELECT_OPTION_LABELS: Record<string, string> = {
+  time: '时间',
+  size: '大小',
+  'time+size': '时间和大小',
+  weekly: '每周',
+  monthly: '每月'
+}
+
+function optionLabel(value: string): string {
+  return SELECT_OPTION_LABELS[value] || value
+}
+
+function visibleLogItems(items: SystemSettingItem[]): SystemSettingItem[] {
+  if (rotationMode.value === 'time') {
+    return items.filter((item) => item.key !== 'log.max_bytes')
+  }
+  if (rotationMode.value === 'size') {
+    return items.filter((item) => item.key !== 'log.when')
+  }
+  return items
+}
+
+const groups = computed(() => {
+  const map = new Map<string, { label: string; items: SystemSettingItem[] }>()
+  for (const item of items.value) {
+    if (!map.has(item.group)) {
+      map.set(item.group, { label: item.group_label, items: [] })
+    }
+    map.get(item.group)!.items.push(item)
+  }
+  return Array.from(map.entries()).map(([key, value]) => ({
+    key,
+    label: value.label,
+    items: key === 'log' ? visibleLogItems(value.items) : value.items
+  }))
+})
+
+async function load() {
+  loading.value = true
+  try {
+    const [settingResult, info, log] = await Promise.all([
+      getSystemSettings(),
+      getSystemInfo(),
+      getLogInfo()
+    ])
+    items.value = settingResult.items
+    systemInfo.value = info
+    logInfo.value = log
+    for (const item of settingResult.items) {
+      form[item.key] = item.value
+    }
+    if (groups.value.length && !groups.value.some((group) => group.key === activeTab.value)) {
+      activeTab.value = groups.value[0].key
+    }
+  } catch (error) {
+    ElMessage.error(getErrorMessage(error))
+  } finally {
+    loading.value = false
+  }
+}
+
+async function save() {
+  if (saving.value) return
+  saving.value = true
+  try {
+    const result = await saveSystemSettings({ ...form })
+    items.value = result.items
+    for (const item of result.items) form[item.key] = item.value
+    await appSettings.load(true)
+    ElMessage.success('系统设置已保存，新的任务会立即使用这些配置')
+  } catch (error) {
+    ElMessage.error(getErrorMessage(error))
+  } finally {
+    saving.value = false
+  }
+}
+
+function resetItem(item: SystemSettingItem) {
+  form[item.key] = item.default
+}
+
+function formatBytes(value?: number): string {
+  if (!value) return '0 B'
+  const units = ['B', 'KB', 'MB', 'GB']
+  let size = value
+  let index = 0
+  while (size >= 1024 && index < units.length - 1) {
+    size /= 1024
+    index += 1
+  }
+  return `${size.toFixed(index === 0 ? 0 : 1)} ${units[index]}`
+}
+
+onMounted(load)
+</script>
+
+<template>
+  <div class="page" v-loading="loading">
+    <div class="page-header">
+      <div class="header-actions">
+        <el-button :icon="Refresh" @click="load">刷新</el-button>
+        <el-button type="primary" :loading="saving" @click="save">保存设置</el-button>
+      </div>
+    </div>
+
+    <el-card v-if="systemInfo" shadow="never" class="mb-16">
+      <template #header>
+        <span class="card-header">系统信息</span>
+      </template>
+      <el-descriptions :column="4" border size="small">
+        <el-descriptions-item label="服务">{{ systemInfo.app_name }}</el-descriptions-item>
+        <el-descriptions-item label="版本">{{ systemInfo.version }}</el-descriptions-item>
+        <el-descriptions-item label="环境">{{ systemInfo.app_env }}</el-descriptions-item>
+        <el-descriptions-item label="任务模式">{{ systemInfo.task_mode }}</el-descriptions-item>
+        <el-descriptions-item label="数据库">{{ systemInfo.database }}</el-descriptions-item>
+        <el-descriptions-item label="时区">{{ systemInfo.timezone }}</el-descriptions-item>
+        <el-descriptions-item label="设备数">{{ systemInfo.device_count }}</el-descriptions-item>
+        <el-descriptions-item label="备份数">{{ systemInfo.backup_count }}</el-descriptions-item>
+        <el-descriptions-item label="Mock 驱动">
+          {{ systemInfo.mock_driver_enabled ? '已启用' : '已关闭' }}
+        </el-descriptions-item>
+        <el-descriptions-item label="日志目录" :span="2">
+          {{ logInfo?.log_dir || '-' }}
+        </el-descriptions-item>
+        <el-descriptions-item label="应用日志">
+          {{
+            logInfo
+              ? logInfo.app_log_exists
+                ? formatBytes(logInfo.app_log_size)
+                : '未生成'
+              : '-'
+          }}
+        </el-descriptions-item>
+        <el-descriptions-item label="服务器时间" :span="4">
+          {{ formatTime(systemInfo.server_time) }}
+        </el-descriptions-item>
+      </el-descriptions>
+    </el-card>
+
+    <el-card shadow="never">
+      <el-tabs v-model="activeTab">
+        <el-tab-pane
+          v-for="group in groups"
+          :key="group.key"
+          :label="group.label"
+          :name="group.key"
+        >
+          <el-form label-width="180px" class="setting-form">
+            <el-form-item
+              v-for="item in group.items"
+              :key="item.key"
+              :label="item.label"
+            >
+              <div class="setting-row">
+                <el-switch
+                  v-if="item.type === 'bool'"
+                  v-model="form[item.key]"
+                />
+                <el-input-number
+                  v-else-if="item.type === 'int'"
+                  v-model="form[item.key]"
+                  :min="item.min"
+                  :max="item.max"
+                  controls-position="right"
+                  style="width: 120px"
+                />
+                <el-select
+                  v-else-if="item.type === 'select'"
+                  v-model="form[item.key]"
+                  style="width: 160px"
+                >
+                  <el-option
+                    v-for="opt in item.options || []"
+                    :key="opt"
+                    :label="optionLabel(opt)"
+                    :value="opt"
+                  />
+                </el-select>
+                <el-input
+                  v-else
+                  v-model="form[item.key]"
+                  style="width: 260px"
+                />
+                <el-button link type="primary" @click="resetItem(item)">
+                  恢复默认
+                </el-button>
+                <span class="setting-tip">
+                  {{ item.description }}
+                  <span class="muted">（默认 {{ item.default }}）</span>
+                </span>
+              </div>
+            </el-form-item>
+          </el-form>
+        </el-tab-pane>
+      </el-tabs>
+
+      <el-alert
+        title="SECRET_KEY、CREDENTIAL_KEY、数据库地址等启动级配置仍由 .env 管理，页面不提供修改。"
+        type="info"
+        :closable="false"
+        class="mt-8"
+      />
+    </el-card>
+  </div>
+</template>
+
+<style scoped>
+.mb-16 {
+  margin-bottom: 10px;
+}
+
+.card-header {
+  font-weight: 600;
+}
+
+.card-header-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.header-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.setting-form {
+  max-width: 900px;
+}
+
+.setting-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.setting-tip {
+  color: #909399;
+  font-size: 12px;
+  line-height: 1.5;
+}
+</style>

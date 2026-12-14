@@ -1,0 +1,354 @@
+<script setup lang="ts">
+import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { ElMessage } from 'element-plus'
+import { Plus } from '@element-plus/icons-vue'
+import {
+  createCommandTemplate,
+  deleteCommandTemplate,
+  getCommandTemplates,
+  getDhcpServers,
+  getErrorMessage,
+  getNetworkDevices,
+  updateCommandTemplate
+} from '../../api'
+import type { CommandTemplateItem, NetworkModule } from '../../types'
+
+interface TemplateForm {
+  name: string
+  device_type: string
+  business_type: NetworkModule | ''
+  template_content: string
+  model: string
+  mac_format: string
+  description: string
+}
+
+const loading = ref(false)
+const saving = ref(false)
+const templates = ref<CommandTemplateItem[]>([])
+const filterBizType = ref<NetworkModule | ''>('')
+const dialogVisible = ref(false)
+const editingId = ref<number | null>(null)
+const networkModels = ref<string[]>([])
+const dhcpModels = ref<string[]>([])
+
+const BIZ_LABELS: Record<NetworkModule, string> = {
+  mac_whitelist: 'MAC白名单',
+  ip_binding: 'IP-MAC绑定',
+  international: '国际网权限'
+}
+
+const NETWORK_MAC_FORMATS = ['xxxx.xxxx.xxxx', 'xxxx-xxxx-xxxx']
+
+const form = reactive<TemplateForm>(emptyForm())
+
+// IP-MAC绑定匹配 DHCP 服务器型号；MAC白名单/国际网匹配网络设备品牌型号
+const modelOptions = computed(() =>
+  form.business_type === 'ip_binding' ? dhcpModels.value : networkModels.value
+)
+
+// IP-MAC绑定固定 12 位无分隔格式；网络设备只支持思科/华为两种格式
+const macFormatOptions = computed(() =>
+  form.business_type === 'ip_binding'
+    ? [{ label: 'xxxxxxxxxxxx（如 AABBCCDDEEFF）', value: 'xxxxxxxxxxxx' }]
+    : [
+        { label: 'xxxx.xxxx.xxxx（如 AABB.CCDD.EEFF）', value: 'xxxx.xxxx.xxxx' },
+        { label: 'xxxx-xxxx-xxxx（如 AABB-CCDD-EEFF）', value: 'xxxx-xxxx-xxxx' }
+      ]
+)
+
+function emptyForm(): TemplateForm {
+  return {
+    name: '',
+    device_type: '',
+    business_type: '',
+    template_content: '',
+    model: '',
+    mac_format: 'xxxx.xxxx.xxxx',
+    description: ''
+  }
+}
+
+function applyBizTypeMacFormat(bizType: NetworkModule | '') {
+  if (bizType === 'ip_binding') {
+    form.mac_format = 'xxxxxxxxxxxx'
+  } else if (!NETWORK_MAC_FORMATS.includes(form.mac_format)) {
+    form.mac_format = 'xxxx.xxxx.xxxx'
+  }
+}
+
+watch(
+  () => form.business_type,
+  (value) => applyBizTypeMacFormat(value)
+)
+
+async function loadTemplates() {
+  loading.value = true
+  try {
+    templates.value = await getCommandTemplates({
+      business_type: filterBizType.value || undefined
+    })
+  } catch (error) {
+    templates.value = []
+    ElMessage.error(getErrorMessage(error))
+  } finally {
+    loading.value = false
+  }
+}
+
+async function loadDeviceModels() {
+  try {
+    const [devices, servers] = await Promise.all([getNetworkDevices(), getDhcpServers()])
+    const net = new Set<string>()
+    for (const item of devices) {
+      if (item.brand_model) net.add(item.brand_model)
+    }
+    networkModels.value = [...net]
+    const dhcp = new Set<string>()
+    for (const item of servers) {
+      if (item.model) dhcp.add(item.model)
+    }
+    dhcpModels.value = [...dhcp]
+  } catch {
+    // 型号下拉仅用于辅助选择，加载失败不阻塞模板编辑
+  }
+}
+
+function openDialog(template?: CommandTemplateItem) {
+  editingId.value = template?.id ?? null
+  Object.assign(
+    form,
+    template
+      ? {
+          name: template.name,
+          device_type: template.device_type,
+          business_type: template.business_type,
+          template_content: template.template_content,
+          model: template.model || '',
+          mac_format: template.mac_format || 'xxxx.xxxx.xxxx',
+          description: template.description || ''
+        }
+      : emptyForm()
+  )
+  applyBizTypeMacFormat(form.business_type)
+  dialogVisible.value = true
+}
+
+async function saveTemplate() {
+  if (!form.name.trim() || !form.device_type || !form.business_type || !form.template_content.trim()) {
+    ElMessage.warning('请填写模板名称、命令类型、申请类型与模板内容')
+    return
+  }
+  if (!form.model.trim()) {
+    ElMessage.warning('设备型号为必填项（需与设备清单的品牌型号/DHCP服务器型号一致）')
+    return
+  }
+  if (!form.mac_format) {
+    ElMessage.warning('MAC格式为必填项')
+    return
+  }
+  saving.value = true
+  try {
+    if (editingId.value) {
+      await updateCommandTemplate(editingId.value, { ...form })
+      ElMessage.success('模板更新成功')
+    } else {
+      await createCommandTemplate({ ...form })
+      ElMessage.success('模板创建成功')
+    }
+    dialogVisible.value = false
+    await Promise.all([loadTemplates(), loadDeviceModels()])
+  } catch (error) {
+    ElMessage.error(getErrorMessage(error))
+  } finally {
+    saving.value = false
+  }
+}
+
+async function removeTemplate(id: number) {
+  try {
+    await deleteCommandTemplate(id)
+    ElMessage.success('模板已删除')
+    await loadTemplates()
+  } catch (error) {
+    ElMessage.error(getErrorMessage(error))
+  }
+}
+
+onMounted(() => {
+  loadTemplates()
+  loadDeviceModels()
+})
+</script>
+
+<template>
+  <div class="page">
+    <el-card shadow="never">
+      <template #header>
+        <div class="card-header">
+          <span>命令模板管理</span>
+          <div class="header-actions">
+            <el-select
+              v-model="filterBizType"
+              placeholder="申请类型"
+              clearable
+              style="width: 140px"
+              @change="loadTemplates"
+            >
+              <el-option label="MAC白名单" value="mac_whitelist" />
+              <el-option label="IP-MAC绑定" value="ip_binding" />
+              <el-option label="国际网权限" value="international" />
+            </el-select>
+            <el-button type="primary" :icon="Plus" @click="openDialog()">新增模板</el-button>
+          </div>
+        </div>
+      </template>
+
+      <el-table :data="templates" v-loading="loading" size="small" border stripe>
+        <el-table-column prop="name" label="模板名称" min-width="130" show-overflow-tooltip />
+        <el-table-column prop="device_type" label="命令类型" width="85" align="center">
+          <template #default="{ row }">
+            <el-tag v-if="row.device_type === 'deploy'" size="small" type="success">下发</el-tag>
+            <el-tag v-else-if="row.device_type === 'undo'" size="small" type="danger">撤销</el-tag>
+            <span v-else>-</span>
+          </template>
+        </el-table-column>
+        <el-table-column prop="business_type" label="申请类型" width="110">
+          <template #default="{ row }">{{ BIZ_LABELS[row.business_type] || row.business_type }}</template>
+        </el-table-column>
+        <el-table-column prop="model" label="设备型号" width="140" show-overflow-tooltip>
+          <template #default="{ row }">{{ row.model || '-' }}</template>
+        </el-table-column>
+        <el-table-column prop="mac_format" label="MAC格式" width="140" show-overflow-tooltip>
+          <template #default="{ row }">{{ row.mac_format || '-' }}</template>
+        </el-table-column>
+        <el-table-column prop="template_content" label="模板内容" min-width="260">
+          <template #default="{ row }">
+            <code class="template-content">{{ row.template_content }}</code>
+          </template>
+        </el-table-column>
+        <el-table-column prop="description" label="备注" min-width="160" show-overflow-tooltip>
+          <template #default="{ row }">{{ row.description || '-' }}</template>
+        </el-table-column>
+        <el-table-column label="操作" width="110" fixed="right" align="center">
+          <template #default="{ row }">
+            <el-button link type="primary" size="small" @click="openDialog(row)">编辑</el-button>
+            <el-popconfirm
+              title="确定删除此模板?"
+              width="200"
+              @confirm="removeTemplate(row.id)"
+            >
+              <template #reference>
+                <el-button link type="danger" size="small">删除</el-button>
+              </template>
+            </el-popconfirm>
+          </template>
+        </el-table-column>
+      </el-table>
+    </el-card>
+
+    <el-dialog
+      v-model="dialogVisible"
+      :title="editingId ? '编辑命令模板' : '新增命令模板'"
+      width="660px"
+      destroy-on-close
+    >
+      <el-form :model="form" label-width="90px">
+        <el-form-item label="模板名称" required>
+          <el-input v-model="form.name" />
+        </el-form-item>
+        <el-form-item label="命令类型" required>
+          <el-select v-model="form.device_type" style="width: 100%">
+            <el-option label="下发（关联申请单的申请下发）" value="deploy" />
+            <el-option label="撤销（关联申请单的删除）" value="undo" />
+          </el-select>
+          <div class="form-hint">业务下发使用“下发”类命令；删除已生效工单时自动下发“撤销”类命令。</div>
+        </el-form-item>
+        <el-form-item label="申请类型" required>
+          <el-select v-model="form.business_type" style="width: 100%">
+            <el-option label="MAC白名单" value="mac_whitelist" />
+            <el-option label="IP-MAC绑定" value="ip_binding" />
+            <el-option label="国际网权限" value="international" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="设备型号" required>
+          <el-select
+            v-model="form.model"
+            filterable
+            allow-create
+            default-first-option
+            style="width: 100%"
+            placeholder="选择或输入设备型号（需与设备清单一致）"
+          >
+            <el-option v-for="item in modelOptions" :key="item" :label="item" :value="item" />
+          </el-select>
+          <div class="form-hint">
+            下发时仅执行到与该申请类型对应、且型号一致的设备（IP-MAC绑定匹配DHCP服务器型号；MAC白名单/国际网匹配网络设备品牌型号）。
+          </div>
+        </el-form-item>
+        <el-form-item label="MAC格式" required>
+          <el-select v-model="form.mac_format" style="width: 100%">
+            <el-option
+              v-for="option in macFormatOptions"
+              :key="option.value"
+              :label="option.label"
+              :value="option.value"
+            />
+          </el-select>
+          <div class="form-hint">申请单中的MAC将按此格式自动转换后渲染到命令变量 {MAC}。</div>
+        </el-form-item>
+        <el-form-item label="模板内容" required>
+          <el-input
+            v-model="form.template_content"
+            type="textarea"
+            :rows="6"
+            placeholder="用花括号引用变量，如: dot1x mac-auth whitelist add mac {MAC} ssid {WIFI}"
+          />
+          <div class="form-hint">
+            {MAC} 按上方“MAC格式”自动转换；支持的全部变量（按申请类型）：<br />
+            MAC白名单：{MAC} MAC地址、{IP} 设备管理IP、{申请人} 使用人、{事由} 事由、{WIFI} WiFi名称<br />
+            国际网权限：{MAC} MAC地址、{申请人} 申请人、{事由} 事由、{WIFI} WiFi名称<br />
+            IP-MAC绑定(DHCP)：{SERVER} DHCP服务器、{SCOPE_ID} 作用域、{IP} IP地址、{MAC} MAC地址、{申请人} 使用人、{事由} 事由
+          </div>
+        </el-form-item>
+        <el-form-item label="备注">
+          <el-input v-model="form.description" type="textarea" :rows="2" placeholder="模板用途、注意事项等" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="dialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="saving" @click="saveTemplate">保存</el-button>
+      </template>
+    </el-dialog>
+  </div>
+</template>
+
+<style scoped>
+.card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.template-content {
+  font-size: 12px;
+  color: #606266;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.form-hint {
+  color: #909399;
+  font-size: 12px;
+  line-height: 1.7;
+  margin-top: 4px;
+}
+</style>

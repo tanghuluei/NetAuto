@@ -1,0 +1,136 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: netauto
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-netauto}
+      POSTGRES_DB: netauto
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U netauto -d netauto"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: backend
+    environment:
+      APP_ENV: production
+      DATABASE_URL: postgresql+psycopg://netauto:${POSTGRES_PASSWORD:-netauto}@db:5432/netauto
+      REDIS_URL: redis://redis:6379/0
+      TASK_MODE: celery
+      SECRET_KEY: ${SECRET_KEY:?请在项目根目录 .env 中设置 SECRET_KEY}
+      CREDENTIAL_KEY: ${CREDENTIAL_KEY:?请在项目根目录 .env 中设置 CREDENTIAL_KEY}
+      ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?请在项目根目录 .env 中设置 ADMIN_PASSWORD}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:8080}
+      DATA_DIR: /app/data
+      LOG_DIR: /app/logs
+      ENABLE_MOCK_DRIVER: "false"
+    volumes:
+      - appdata:/app/data
+      - applogs:/app/logs
+    expose:
+      - "8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: web
+    ports:
+      - "8080:80"
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: backend
+    command: ["celery", "-A", "app.workers.celery_app.celery_app", "worker", "-l", "info", "-c", "8"]
+    environment:
+      APP_ENV: production
+      DATABASE_URL: postgresql+psycopg://netauto:${POSTGRES_PASSWORD:-netauto}@db:5432/netauto
+      REDIS_URL: redis://redis:6379/0
+      TASK_MODE: celery
+      SECRET_KEY: ${SECRET_KEY:?请在项目根目录 .env 中设置 SECRET_KEY}
+      CREDENTIAL_KEY: ${CREDENTIAL_KEY:?请在项目根目录 .env 中设置 CREDENTIAL_KEY}
+      DATA_DIR: /app/data
+      LOG_DIR: /app/logs
+      ENABLE_MOCK_DRIVER: "false"
+    volumes:
+      - appdata:/app/data
+      - applogs:/app/logs
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+
+  beat:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: backend
+    command: ["celery", "-A", "app.workers.celery_app.celery_app", "beat", "-l", "info"]
+    environment:
+      APP_ENV: production
+      DATABASE_URL: postgresql+psycopg://netauto:${POSTGRES_PASSWORD:-netauto}@db:5432/netauto
+      REDIS_URL: redis://redis:6379/0
+      TASK_MODE: celery
+      SECRET_KEY: ${SECRET_KEY:?请在项目根目录 .env 中设置 SECRET_KEY}
+      CREDENTIAL_KEY: ${CREDENTIAL_KEY:?请在项目根目录 .env 中设置 CREDENTIAL_KEY}
+      DATA_DIR: /app/data
+      LOG_DIR: /app/logs
+      ENABLE_MOCK_DRIVER: "false"
+    volumes:
+      - appdata:/app/data
+      - applogs:/app/logs
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  redisdata:
+  appdata:
+  applogs:

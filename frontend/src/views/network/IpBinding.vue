@@ -1,0 +1,510 @@
+<script setup lang="ts">
+import { onMounted, reactive, ref } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { Plus, Refresh, Search } from '@element-plus/icons-vue'
+import {
+  batchDeleteNetworkRequests,
+  createNetworkRequest,
+  deleteNetworkRequest,
+  getDhcpBusinessTypes,
+  getDhcpCampuses,
+  getErrorMessage,
+  getNetworkRequests,
+  resolveNetworkScope,
+  updateNetworkRequest
+} from '../../api'
+import DeployDialog from '../../components/network/DeployDialog.vue'
+import DeployLogDialog from '../../components/network/DeployLogDialog.vue'
+import { useAppSettingsStore } from '../../stores/appSettings'
+import { useAuthStore } from '../../stores/auth'
+import { formatTime, type NetworkRequest } from '../../types'
+import { networkStatusLabel, networkStatusType } from '../../utils/network'
+import { readPageSize, savePageSize } from '../../utils/pageSize'
+
+interface IpForm {
+  ip_address: string
+  mac_address: string
+  user_name: string
+  biz_type: string
+  campus: string
+  reason: string
+}
+
+interface ScopeInfo {
+  scope_id: string
+  server_name: string
+  server_ip: string
+  matched?: boolean
+}
+
+const auth = useAuthStore()
+const appSettings = useAppSettingsStore()
+
+const loading = ref(false)
+const saving = ref(false)
+const list = ref<NetworkRequest[]>([])
+const total = ref(0)
+const page = ref(1)
+const pageSize = ref(readPageSize('network-ip-binding', 20))
+const filters = reactive({ status: '', keyword: '', campus: '' })
+const bizTypes = ref<string[]>([])
+const campuses = ref<string[]>([])
+const selection = ref<NetworkRequest[]>([])
+
+const dialogVisible = ref(false)
+const editingId = ref<number | null>(null)
+const form = reactive<IpForm>(emptyForm())
+const scopeInfo = ref<ScopeInfo | null>(null)
+const scopeError = ref('')
+const deployVisible = ref(false)
+const deployRef = ref<InstanceType<typeof DeployDialog>>()
+const logVisible = ref(false)
+const logRef = ref<InstanceType<typeof DeployLogDialog>>()
+
+function emptyForm(): IpForm {
+  return { ip_address: '', mac_address: '', user_name: '', biz_type: '', campus: '', reason: '' }
+}
+
+async function loadList() {
+  loading.value = true
+  try {
+    const result = await getNetworkRequests('ip_binding', {
+      page: page.value,
+      page_size: pageSize.value,
+      status: filters.status || undefined,
+      keyword: filters.keyword.trim() || undefined,
+      campus: filters.campus || undefined
+    })
+    list.value = result.items
+    total.value = result.total
+  } catch (error) {
+    list.value = []
+    total.value = 0
+    ElMessage.error(getErrorMessage(error))
+  } finally {
+    loading.value = false
+  }
+}
+
+async function loadMeta() {
+  try {
+    const [types, campusList] = await Promise.all([getDhcpBusinessTypes(), getDhcpCampuses()])
+    bizTypes.value = types
+    campuses.value = campusList
+  } catch {
+    // 下拉选项来源于DHCP服务器清单，加载失败时允许手动输入
+  }
+}
+
+function search() {
+  page.value = 1
+  loadList()
+}
+
+function resetFilters() {
+  filters.status = ''
+  filters.keyword = ''
+  filters.campus = ''
+  search()
+}
+
+function handlePageChange(value: number) {
+  page.value = value
+  loadList()
+}
+
+function handleSizeChange(value: number) {
+  pageSize.value = value
+  savePageSize('network-ip-binding', value)
+  page.value = 1
+  loadList()
+}
+
+/** IP/园区/业务类型变化时实时解析Scope，仅用于表单提示，最终以提交接口解析结果为准 */
+async function resolveScope() {
+  scopeInfo.value = null
+  scopeError.value = ''
+  if (!form.ip_address.trim() || !form.campus.trim()) return
+  try {
+    const result = await resolveNetworkScope({
+      ip_address: form.ip_address.trim(),
+      campus: form.campus.trim(),
+      biz_type: form.biz_type.trim() || undefined
+    })
+    scopeInfo.value = result
+  } catch (error) {
+    scopeError.value = getErrorMessage(error)
+  }
+}
+
+function openDialog() {
+  editingId.value = null
+  Object.assign(form, emptyForm())
+  scopeInfo.value = null
+  scopeError.value = ''
+  dialogVisible.value = true
+  appSettings.load()
+}
+
+function openEdit(row: NetworkRequest) {
+  editingId.value = row.id
+  Object.assign(form, {
+    ip_address: row.ip_address || '',
+    mac_address: row.mac_address || '',
+    user_name: row.user_name || '',
+    biz_type: row.biz_type || '',
+    campus: row.campus || '',
+    reason: row.reason || ''
+  })
+  scopeInfo.value = {
+    matched: true,
+    server_name: row.dhcp_server_name || '',
+    server_ip: '',
+    scope_id: row.scope_id || ''
+  }
+  scopeError.value = ''
+  dialogVisible.value = true
+}
+
+async function submit() {
+  if (
+    !form.ip_address.trim() ||
+    !form.mac_address.trim() ||
+    !form.user_name.trim() ||
+    !form.biz_type.trim() ||
+    !form.campus.trim()
+  ) {
+    ElMessage.warning('请填写必填项（IP地址、MAC地址、使用人、业务类型、所属园区）')
+    return
+  }
+  saving.value = true
+  try {
+    const payload = { ...form }
+    if (editingId.value) {
+      const result = await updateNetworkRequest('ip_binding', editingId.value, payload)
+      ElMessage.success(result?.message || '修改成功, 已重新提交审批')
+    } else {
+      const result = await createNetworkRequest('ip_binding', payload)
+      if (result?.auto_deployed) {
+        ElMessage.success(result.message || '已自动下发')
+      } else if (result?.auto_deployed === false) {
+        ElMessage.warning(result.message || '已提交, 但自动下发失败')
+      } else {
+        ElMessage.success(
+          result?.message ||
+            (appSettings.networkApproval('ip_binding')
+              ? '已提交, 等待审批'
+              : '已提交, 进入待下发')
+        )
+      }
+    }
+    dialogVisible.value = false
+    editingId.value = null
+    scopeInfo.value = null
+    scopeError.value = ''
+    await loadList()
+  } catch (error) {
+    ElMessage.error(getErrorMessage(error))
+  } finally {
+    saving.value = false
+  }
+}
+
+function openDeploy(id: number) {
+  deployRef.value?.open(id)
+}
+
+function openLog(row: NetworkRequest) {
+  logRef.value?.open(row.deploy_log || [])
+}
+
+async function removeRow(row: NetworkRequest) {
+  try {
+    await ElMessageBox.confirm(
+      row.status === 'deployed'
+        ? '该工单已生效, 删除时将自动下发撤销命令, 确认删除?'
+        : '确认删除该工单? 删除操作将记录系统日志。',
+      '删除确认',
+      { type: 'warning' }
+    )
+  } catch {
+    return
+  }
+  try {
+    const result = await deleteNetworkRequest('ip_binding', row.id)
+    ElMessage.success(result.message || '已删除')
+    await loadList()
+  } catch (error) {
+    ElMessage.error(getErrorMessage(error))
+  }
+}
+
+async function batchDelete() {
+  if (!selection.value.length) return
+  const hasDeployed = selection.value.some((row) => row.status === 'deployed')
+  try {
+    await ElMessageBox.confirm(
+      `确认删除选中的 ${selection.value.length} 条工单?${
+        hasDeployed ? '其中含已生效工单, 删除时将自动下发撤销命令。' : ''
+      }删除操作将记录日志。`,
+      '批量删除',
+      { type: 'warning' }
+    )
+  } catch {
+    return
+  }
+  try {
+    const result = await batchDeleteNetworkRequests(
+      'ip_binding',
+      selection.value.map((row) => row.id)
+    )
+    ElMessage.success(result.message || `已删除 ${result.deleted} 条`)
+    await loadList()
+  } catch (error) {
+    ElMessage.error(getErrorMessage(error))
+  }
+}
+
+onMounted(() => {
+  loadList()
+  loadMeta()
+  appSettings.load()
+})
+</script>
+
+<template>
+  <div class="page">
+    <div class="page-header">
+      <div class="header-filters">
+        <el-select v-model="filters.status" placeholder="状态" clearable @change="search">
+          <el-option label="待审批" value="pending" />
+          <el-option label="待下发" value="approved" />
+          <el-option label="已生效" value="deployed" />
+          <el-option label="下发失败" value="failed" />
+          <el-option label="已驳回" value="rejected" />
+        </el-select>
+        <el-select v-model="filters.campus" placeholder="所属园区" clearable @change="search">
+          <el-option v-for="item in campuses" :key="item" :label="item" :value="item" />
+        </el-select>
+        <el-input
+          v-model="filters.keyword"
+          placeholder="搜索IP/MAC/使用人"
+          clearable
+          :prefix-icon="Search"
+          @keyup.enter="search"
+          @clear="search"
+        />
+        <el-button type="primary" :icon="Search" @click="search">查询</el-button>
+        <el-button @click="resetFilters">重置</el-button>
+      </div>
+      <div class="header-actions">
+        <el-button
+          v-if="auth.isAdmin"
+          type="danger"
+          :disabled="!selection.length"
+          @click="batchDelete"
+        >
+          批量删除({{ selection.length }})
+        </el-button>
+        <el-button :icon="Refresh" @click="loadList">刷新</el-button>
+        <el-button type="primary" :icon="Plus" @click="openDialog">新增申请</el-button>
+      </div>
+    </div>
+
+    <el-card shadow="never">
+      <el-table
+        :data="list"
+        v-loading="loading"
+        size="small"
+        border
+        stripe
+        @selection-change="(rows: NetworkRequest[]) => (selection = rows)"
+      >
+        <el-table-column v-if="auth.isAdmin" type="selection" width="40" />
+        <el-table-column prop="id" label="ID" width="60" />
+        <el-table-column prop="ip_address" label="IP地址" width="130" />
+        <el-table-column prop="mac_address" label="MAC地址" width="150" />
+        <el-table-column prop="user_name" label="使用人" width="95" />
+        <el-table-column prop="biz_type" label="业务类型" width="95">
+          <template #default="{ row }">
+            <el-tag v-if="row.biz_type" size="small">{{ row.biz_type }}</el-tag>
+            <span v-else>-</span>
+          </template>
+        </el-table-column>
+        <el-table-column prop="campus" label="所属园区" width="110" />
+        <el-table-column prop="scope_id" label="Scope ID" width="130">
+          <template #default="{ row }">
+            <el-tag v-if="row.scope_id" size="small" type="success">{{ row.scope_id }}</el-tag>
+            <span v-else>-</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="DHCP服务器" width="130" show-overflow-tooltip>
+          <template #default="{ row }">
+            {{ row.dhcp_server_name || (row.dhcp_server_id ? `#${row.dhcp_server_id}` : '-') }}
+          </template>
+        </el-table-column>
+        <el-table-column prop="reason" label="事由" min-width="110" show-overflow-tooltip />
+        <el-table-column prop="status" label="状态" width="92">
+          <template #default="{ row }">
+            <el-tag :type="networkStatusType(row.status)" size="small">
+              {{ networkStatusLabel(row.status) }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="审批意见" width="120" show-overflow-tooltip>
+          <template #default="{ row }">
+            {{ row.approval_comment || row.approver_name || '-' }}
+          </template>
+        </el-table-column>
+        <el-table-column label="提交时间" width="160">
+          <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
+        </el-table-column>
+        <el-table-column label="操作" width="185" fixed="right">
+          <template #default="{ row }">
+            <el-button
+              v-if="row.status === 'rejected' && (auth.isAdmin || row.applicant_id === auth.user?.id)"
+              type="warning"
+              link
+              size="small"
+              @click="openEdit(row)"
+            >
+              编辑
+            </el-button>
+            <el-button
+              v-if="auth.isAdmin && (row.status === 'failed' || (appSettings.networkDeployConfirm('ip_binding') && row.status === 'approved'))"
+              type="primary"
+              link
+              size="small"
+              @click="openDeploy(row.id)"
+            >
+              下发
+            </el-button>
+            <el-button
+              v-if="row.deploy_log?.length"
+              type="info"
+              link
+              size="small"
+              @click="openLog(row)"
+            >
+              日志
+            </el-button>
+            <el-button
+              v-if="auth.isAdmin"
+              type="danger"
+              link
+              size="small"
+              @click="removeRow(row)"
+            >
+              删除
+            </el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+      <div class="pagination">
+        <el-pagination
+          v-model:current-page="page"
+          v-model:page-size="pageSize"
+          :page-sizes="[10, 20, 50, 100]"
+          :total="total"
+          layout="total, sizes, prev, pager, next, jumper"
+          @current-change="handlePageChange"
+          @size-change="handleSizeChange"
+        />
+      </div>
+    </el-card>
+
+    <DeployDialog
+      ref="deployRef"
+      v-model="deployVisible"
+      module="ip_binding"
+      @success="loadList"
+    />
+    <DeployLogDialog ref="logRef" v-model="logVisible" />
+
+    <el-dialog
+      v-model="dialogVisible"
+      :title="editingId ? '编辑被驳回的申请' : 'IP-MAC绑定登记'"
+      width="580px"
+      destroy-on-close
+    >
+      <el-alert
+        v-if="appSettings.networkApproval('ip_binding')"
+        title="本模块已开启审批流程: 提交后需审批通过才可下发"
+        type="info"
+        :closable="false"
+        style="margin-bottom: 12px"
+      />
+      <el-form :model="form" label-width="100px">
+        <el-form-item label="IP地址" required>
+          <el-input v-model="form.ip_address" placeholder="格式: 192.168.1.100" @blur="resolveScope" />
+        </el-form-item>
+        <el-form-item label="MAC地址" required>
+          <el-input
+            v-model="form.mac_address"
+            placeholder="支持 AA:BB:CC:DD:EE:FF / AA-BB-CC-DD-EE-FF / AABB-CCDD-EEFF 等格式"
+          />
+        </el-form-item>
+        <el-form-item label="使用人" required>
+          <el-input v-model="form.user_name" />
+        </el-form-item>
+        <el-form-item label="业务类型" required>
+          <el-select
+            v-model="form.biz_type"
+            filterable
+            allow-create
+            default-first-option
+            style="width: 100%"
+            placeholder="选择或输入业务类型（OA/MES等）"
+            @change="resolveScope"
+          >
+            <el-option v-for="item in bizTypes" :key="item" :label="item" :value="item" />
+          </el-select>
+          <div class="form-hint">下发时按 所属园区 + 业务类型 匹配DHCP服务器清单中的目标服务器。</div>
+        </el-form-item>
+        <el-form-item label="所属园区" required>
+          <el-select
+            v-model="form.campus"
+            filterable
+            clearable
+            style="width: 100%"
+            placeholder="选项来自DHCP服务器清单"
+            @change="resolveScope"
+          >
+            <el-option v-for="item in campuses" :key="item" :label="item" :value="item" />
+          </el-select>
+          <div class="form-hint">选项来自设备清单-DHCP服务器列表的所属园区。</div>
+        </el-form-item>
+        <el-form-item v-if="scopeInfo" label="Scope信息">
+          <el-tag type="success" size="small">Scope ID: {{ scopeInfo.scope_id }}</el-tag>
+          <el-tag size="small" type="info" style="margin-left: 6px">
+            {{ scopeInfo.server_name }}<template v-if="scopeInfo.server_ip"> ({{ scopeInfo.server_ip }})</template>
+          </el-tag>
+        </el-form-item>
+        <el-form-item v-if="scopeError" label=" ">
+          <el-text type="danger" size="small">{{ scopeError }}</el-text>
+        </el-form-item>
+        <el-form-item label="事由">
+          <el-input v-model="form.reason" type="textarea" :rows="2" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="dialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="saving" @click="submit">提交</el-button>
+      </template>
+    </el-dialog>
+  </div>
+</template>
+
+<style scoped>
+.tag-gap {
+  margin-right: 4px;
+  margin-bottom: 2px;
+}
+
+.form-hint {
+  color: #909399;
+  font-size: 12px;
+  line-height: 1.4;
+  margin-top: 4px;
+}
+</style>

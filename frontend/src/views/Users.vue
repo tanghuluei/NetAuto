@@ -1,0 +1,335 @@
+<script setup lang="ts">
+import { onMounted, reactive, ref } from 'vue'
+import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'element-plus'
+import { Plus, Refresh } from '@element-plus/icons-vue'
+import {
+  createUser,
+  deleteUser,
+  getErrorMessage,
+  getUsers,
+  updateUser
+} from '../api'
+import { formatTime, type Role, type User } from '../types'
+import { useAuthStore } from '../stores/auth'
+import { readPageSize, savePageSize } from '../utils/pageSize'
+
+type TagType = 'primary' | 'success' | 'info' | 'warning' | 'danger'
+
+const auth = useAuthStore()
+
+const loading = ref(false)
+const users = ref<User[]>([])
+const total = ref(0)
+const page = ref(1)
+const pageSize = ref(readPageSize('users', 20))
+
+const dialogVisible = ref(false)
+const dialogMode = ref<'create' | 'edit'>('create')
+const saving = ref(false)
+const formRef = ref<FormInstance>()
+const form = reactive({
+  id: null as number | null,
+  username: '',
+  password: '',
+  full_name: '',
+  email: '',
+  role: 'viewer' as Role,
+  is_active: true
+})
+
+const rules: FormRules = {
+  username: [{ required: true, message: '请输入用户名', trigger: 'blur' }],
+  role: [{ required: true, message: '请选择角色', trigger: 'change' }]
+}
+
+const roleOptions: Array<{ value: Role; label: string; type: TagType }> = [
+  { value: 'admin', label: '管理员', type: 'danger' },
+  { value: 'operator', label: '操作员', type: 'primary' },
+  { value: 'approver', label: '审批员', type: 'warning' },
+  { value: 'viewer', label: '查看者', type: 'info' }
+]
+
+function roleLabel(role: string) {
+  return roleOptions.find((item) => item.value === role)?.label || role || '-'
+}
+
+function roleType(role: string): TagType {
+  return roleOptions.find((item) => item.value === role)?.type || 'info'
+}
+
+async function loadUsers() {
+  loading.value = true
+  try {
+    const result = await getUsers({
+      page: page.value,
+      page_size: pageSize.value
+    })
+    users.value = result.items
+    total.value = result.total
+  } catch (error) {
+    users.value = []
+    total.value = 0
+    ElMessage.error(getErrorMessage(error))
+  } finally {
+    loading.value = false
+  }
+}
+
+function handlePageChange(value: number) {
+  page.value = value
+  loadUsers()
+}
+
+function handleSizeChange(value: number) {
+  pageSize.value = value
+  savePageSize('users', value)
+  page.value = 1
+  loadUsers()
+}
+
+function openCreate() {
+  dialogMode.value = 'create'
+  Object.assign(form, {
+    id: null,
+    username: '',
+    password: '',
+    full_name: '',
+    email: '',
+    role: 'viewer' as Role,
+    is_active: true
+  })
+  dialogVisible.value = true
+  formRef.value?.clearValidate()
+}
+
+function openEdit(row: User) {
+  dialogMode.value = 'edit'
+  Object.assign(form, {
+    id: row.id,
+    username: row.username,
+    password: '',
+    full_name: row.full_name || '',
+    email: row.email || '',
+    role: row.role,
+    is_active: row.is_active
+  })
+  dialogVisible.value = true
+  formRef.value?.clearValidate()
+}
+
+async function submitForm() {
+  if (!formRef.value || saving.value) return
+  try {
+    await formRef.value.validate()
+  } catch {
+    return
+  }
+
+  if (!form.id && !form.password) {
+    ElMessage.warning('新增用户时必须填写密码')
+    return
+  }
+
+  saving.value = true
+  const payload: Record<string, any> = {
+    username: form.username.trim(),
+    full_name: form.full_name.trim(),
+    email: form.email.trim(),
+    role: form.role,
+    is_active: form.is_active
+  }
+  if (form.password) payload.password = form.password
+
+  try {
+    if (form.id) {
+      await updateUser(form.id, payload)
+      ElMessage.success('用户更新成功')
+    } else {
+      await createUser(payload)
+      ElMessage.success('用户创建成功')
+    }
+    dialogVisible.value = false
+    loadUsers()
+  } catch (error) {
+    ElMessage.error(getErrorMessage(error))
+  } finally {
+    saving.value = false
+  }
+}
+
+async function handleDelete(row: User) {
+  if (row.id === auth.user?.id) {
+    ElMessage.warning('不能删除当前登录用户')
+    return
+  }
+
+  try {
+    await ElMessageBox.confirm(
+      `确定删除用户「${row.username}」吗？删除后不可恢复。`,
+      '删除确认',
+      { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' }
+    )
+    await deleteUser(row.id)
+    ElMessage.success('删除成功')
+    if (users.value.length === 1 && page.value > 1) page.value -= 1
+    loadUsers()
+  } catch (error: any) {
+    if (error !== 'cancel' && error !== 'close') {
+      ElMessage.error(getErrorMessage(error))
+    }
+  }
+}
+
+onMounted(loadUsers)
+</script>
+
+<template>
+  <div class="page">
+    <div class="page-header">
+      <div class="header-filters">
+        <span class="muted">共 {{ total }} 个用户</span>
+      </div>
+      <div class="header-actions">
+        <el-button :icon="Refresh" @click="loadUsers">刷新</el-button>
+        <el-button type="primary" :icon="Plus" @click="openCreate">新增用户</el-button>
+      </div>
+    </div>
+
+    <el-card shadow="never">
+      <el-table
+        v-loading="loading"
+        :data="users"
+        border
+        stripe
+        empty-text="暂无用户"
+      >
+        <el-table-column prop="username" label="用户名" min-width="140">
+          <template #default="{ row }">
+            <span>{{ row.username }}</span>
+            <el-tag v-if="row.id === auth.user?.id" size="small" type="success" effect="plain" class="self-tag">
+              当前
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column prop="full_name" label="姓名" min-width="130">
+          <template #default="{ row }">{{ row.full_name || '-' }}</template>
+        </el-table-column>
+        <el-table-column prop="email" label="邮箱" min-width="190">
+          <template #default="{ row }">{{ row.email || '-' }}</template>
+        </el-table-column>
+        <el-table-column label="角色" width="110">
+          <template #default="{ row }">
+            <el-tag :type="roleType(row.role)" size="small">{{ roleLabel(row.role) }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="状态" width="150">
+          <template #default="{ row }">
+            <el-tag v-if="row.is_active" type="success" size="small">启用</el-tag>
+            <el-tag v-else type="info" size="small">停用</el-tag>
+            <el-tag
+              v-if="row.must_change_password"
+              type="warning"
+              size="small"
+              effect="plain"
+              class="ml-6"
+            >
+              待改密
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="创建时间" min-width="165">
+          <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
+        </el-table-column>
+        <el-table-column label="操作" width="150" fixed="right">
+          <template #default="{ row }">
+            <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
+            <el-button link type="danger" @click="handleDelete(row)">删除</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+
+      <div class="pagination">
+        <el-pagination
+          v-model:current-page="page"
+          v-model:page-size="pageSize"
+          :page-sizes="[10, 20, 50, 100]"
+          :total="total"
+          layout="total, sizes, prev, pager, next"
+          @current-change="handlePageChange"
+          @size-change="handleSizeChange"
+        />
+      </div>
+    </el-card>
+
+    <el-dialog
+      v-model="dialogVisible"
+      :title="dialogMode === 'create' ? '新增用户' : '编辑用户'"
+      width="640px"
+      destroy-on-close
+      :close-on-click-modal="false"
+    >
+      <el-form ref="formRef" :model="form" :rules="rules" label-width="84px">
+        <el-row :gutter="12">
+          <el-col :span="12">
+            <el-form-item label="用户名" prop="username">
+              <el-input v-model="form.username" placeholder="登录用户名" />
+            </el-form-item>
+          </el-col>
+          <el-col :span="12">
+            <el-form-item label="密码">
+              <el-input
+                v-model="form.password"
+                type="password"
+                show-password
+                :placeholder="dialogMode === 'edit' ? '留空表示不修改' : '请输入初始密码'"
+              />
+            </el-form-item>
+          </el-col>
+        </el-row>
+        <el-row :gutter="12">
+          <el-col :span="12">
+            <el-form-item label="姓名">
+              <el-input v-model="form.full_name" placeholder="真实姓名" />
+            </el-form-item>
+          </el-col>
+          <el-col :span="12">
+            <el-form-item label="邮箱">
+              <el-input v-model="form.email" placeholder="name@example.com" />
+            </el-form-item>
+          </el-col>
+        </el-row>
+        <el-row :gutter="12">
+          <el-col :span="12">
+            <el-form-item label="角色" prop="role">
+              <el-select v-model="form.role" style="width: 100%">
+                <el-option
+                  v-for="item in roleOptions"
+                  :key="item.value"
+                  :label="item.label"
+                  :value="item.value"
+                />
+              </el-select>
+            </el-form-item>
+          </el-col>
+          <el-col :span="12">
+            <el-form-item label="启用">
+              <el-switch v-model="form.is_active" />
+            </el-form-item>
+          </el-col>
+        </el-row>
+      </el-form>
+
+      <template #footer>
+        <el-button @click="dialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="saving" @click="submitForm">保存</el-button>
+      </template>
+    </el-dialog>
+  </div>
+</template>
+
+<style scoped>
+.self-tag,
+.ml-6 {
+  margin-left: 6px;
+}
+</style>

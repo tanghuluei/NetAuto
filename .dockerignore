@@ -1,0 +1,43 @@
+# 构建上下文为项目根目录，仅排除本地环境、数据与构建产物。
+# 后端与前端镜像由同一个根 Dockerfile 的不同 target 构建。
+
+# Git / 工具
+.git
+.gitignore
+.opencode
+.venv
+venv
+**/.venv
+
+# Python
+**/__pycache__
+**/*.py[cod]
+**/*.egg-info
+**/.pytest_cache
+
+# 本地数据与日志
+backend/data
+data
+logs
+**/*.db
+**/*.sqlite3
+**/*.log
+
+# 前端依赖与构建产物（镜像内会重新构建）
+frontend/node_modules
+frontend/dist
+frontend/.vite
+frontend/npm-debug.log
+**/node_modules
+
+# 环境与编辑器
+**/.env
+**/.env.local
+**/.idea
+**/.vscode
+**/.DS_Store
+Thumbs.db
+
+# 旧版独立 Dockerfile（如果本地仍存在也不进入构建上下文）
+backend/Dockerfile
+frontend/Dockerfile
