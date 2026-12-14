@@ -14,7 +14,8 @@ const activeTab = useTabQuery<ApplyTab>(TAB_NAMES, 'mac_whitelist')
 
 <template>
   <div class="page">
-    <!-- 当前标签页的页头（筛选 + 操作区）通过 Teleport 渲染到标签页上方 -->
+    <!-- 当前标签页的页头（筛选 + 操作区）通过 Teleport 渲染到标签页上方；
+         子页面的 Teleport 带 defer，等本节点随首次渲染插入文档后再挂载，保证刷新后页头仍然在标签页上方 -->
     <div id="apply-page-header"></div>
     <el-tabs v-model="activeTab" class="page-tabs">
       <el-tab-pane label="MAC白名单" name="mac_whitelist" lazy>

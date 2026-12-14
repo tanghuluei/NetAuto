@@ -295,7 +295,9 @@ onMounted(() => {
 
 <template>
   <div class="page">
-    <Teleport to="#apply-page-header" :disabled="!props.embedded">
+    <!-- defer：目标节点由工单申请页在同一次渲染中创建，需等本轮渲染完成（节点已插入文档）后再挂载，
+         否则首次打开页面时 querySelector 找不到 #apply-page-header，页头会整块丢失 -->
+    <Teleport to="#apply-page-header" :disabled="!props.embedded" defer>
       <div class="page-header">
         <div class="header-filters">
           <el-select v-model="filters.status" placeholder="状态" clearable @change="search">
