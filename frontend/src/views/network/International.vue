@@ -29,6 +29,9 @@ interface InternationalForm {
   reason: string
 }
 
+// embedded 为 true 时把页头交给工单申请页，渲染在标签页上方
+const props = withDefaults(defineProps<{ embedded?: boolean }>(), { embedded: false })
+
 const auth = useAuthStore()
 const appSettings = useAppSettingsStore()
 
@@ -252,47 +255,49 @@ onMounted(() => {
 
 <template>
   <div class="page">
-    <div class="page-header">
-      <div class="header-filters">
-        <el-select v-model="filters.status" placeholder="状态" clearable @change="search">
-          <el-option label="待审批" value="pending" />
-          <el-option label="待下发" value="approved" />
-          <el-option label="已生效" value="deployed" />
-          <el-option label="下发失败" value="failed" />
-          <el-option label="已驳回" value="rejected" />
-        </el-select>
-        <el-input
-          v-model="filters.keyword"
-          placeholder="搜索MAC/事由"
-          clearable
-          :prefix-icon="Search"
-          @keyup.enter="search"
-          @clear="search"
-        />
-        <el-button type="primary" :icon="Search" @click="search">查询</el-button>
-        <el-button :icon="Refresh" @click="resetFilters">重置</el-button>
+    <Teleport to="#apply-page-header" :disabled="!props.embedded">
+      <div class="page-header">
+        <div class="header-filters">
+          <el-select v-model="filters.status" placeholder="状态" clearable @change="search">
+            <el-option label="待审批" value="pending" />
+            <el-option label="待下发" value="approved" />
+            <el-option label="已生效" value="deployed" />
+            <el-option label="下发失败" value="failed" />
+            <el-option label="已驳回" value="rejected" />
+          </el-select>
+          <el-input
+            v-model="filters.keyword"
+            placeholder="搜索MAC/事由"
+            clearable
+            :prefix-icon="Search"
+            @keyup.enter="search"
+            @clear="search"
+          />
+          <el-button type="primary" :icon="Search" @click="search">查询</el-button>
+          <el-button :icon="Refresh" @click="resetFilters">重置</el-button>
+        </div>
+        <div class="header-actions">
+          <el-button
+            v-if="auth.isAdmin"
+            type="danger"
+            :disabled="!selection.length"
+            @click="batchDelete"
+          >
+            批量删除({{ selection.length }})
+          </el-button>
+          <el-button :icon="Refresh" @click="loadList">刷新</el-button>
+          <el-button
+            v-if="auth.isAdmin && appSettings.network.import_export_enabled"
+            type="success"
+            :loading="exporting"
+            @click="exportList"
+          >
+            导出
+          </el-button>
+          <el-button type="primary" :icon="Plus" @click="openDialog">新增申请</el-button>
+        </div>
       </div>
-      <div class="header-actions">
-        <el-button
-          v-if="auth.isAdmin"
-          type="danger"
-          :disabled="!selection.length"
-          @click="batchDelete"
-        >
-          批量删除({{ selection.length }})
-        </el-button>
-        <el-button :icon="Refresh" @click="loadList">刷新</el-button>
-        <el-button
-          v-if="auth.isAdmin && appSettings.network.import_export_enabled"
-          type="success"
-          :loading="exporting"
-          @click="exportList"
-        >
-          导出
-        </el-button>
-        <el-button type="primary" :icon="Plus" @click="openDialog">新增申请</el-button>
-      </div>
-    </div>
+    </Teleport>
 
     <el-card shadow="never">
       <el-table

@@ -14,15 +14,17 @@ const activeTab = useTabQuery<ApplyTab>(TAB_NAMES, 'mac_whitelist')
 
 <template>
   <div class="page">
+    <!-- 当前标签页的页头（筛选 + 操作区）通过 Teleport 渲染到标签页上方 -->
+    <div id="apply-page-header"></div>
     <el-tabs v-model="activeTab" class="page-tabs">
       <el-tab-pane label="MAC白名单" name="mac_whitelist" lazy>
-        <MacWhitelist />
+        <MacWhitelist :embedded="activeTab === 'mac_whitelist'" />
       </el-tab-pane>
       <el-tab-pane label="IP-MAC绑定" name="ip_binding" lazy>
-        <IpBinding />
+        <IpBinding :embedded="activeTab === 'ip_binding'" />
       </el-tab-pane>
       <el-tab-pane label="国际网权限" name="international" lazy>
-        <International />
+        <International :embedded="activeTab === 'international'" />
       </el-tab-pane>
     </el-tabs>
   </div>
