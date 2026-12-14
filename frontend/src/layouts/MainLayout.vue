@@ -51,8 +51,7 @@ const menuGroups: MenuGroup[] = [
       { path: '/network/apply', title: '工单申请', icon: Tickets },
       { path: '/network/approval', title: '工单审批', icon: UserFilled, approver: true },
       { path: '/network/devices', title: '设备清单', icon: Monitor, admin: true },
-      { path: '/network/templates', title: '命令模板', icon: Document, admin: true },
-      { path: '/network/import-export', title: '导入导出', icon: UploadFilled, admin: true }
+      { path: '/network/templates', title: '命令模板', icon: Document, admin: true }
     ]
   },
   {

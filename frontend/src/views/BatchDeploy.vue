@@ -412,8 +412,8 @@ onUnmounted(clearRefreshTimer)
         <el-button type="primary" @click="search">查询</el-button>
       </div>
       <div class="header-actions">
-        <el-button type="primary" :icon="Plus" @click="openCreate">新建下发</el-button>
         <el-button :icon="Refresh" @click="loadTasks()">刷新</el-button>
+        <el-button type="primary" :icon="Plus" @click="openCreate">新建下发</el-button>
       </div>
     </div>
 

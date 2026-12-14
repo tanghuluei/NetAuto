@@ -671,6 +671,7 @@ onMounted(async () => {
         <el-button :icon="Refresh" @click="resetFilters">重置</el-button>
       </div>
       <div class="header-actions">
+        <el-button :icon="Refresh" @click="loadDevices()">刷新</el-button>
         <el-button :icon="Upload" @click="openImport">导入</el-button>
         <el-dropdown @command="handleExport">
           <el-button :icon="Download" :loading="exporting">导出</el-button>
@@ -681,8 +682,8 @@ onMounted(async () => {
             </el-dropdown-menu>
           </template>
         </el-dropdown>
-        <el-button type="primary" :icon="Plus" @click="openCreate">新增设备</el-button>
         <el-button type="primary" :icon="DocumentCopy" @click="openCompareDialog">配置比对</el-button>
+        <el-button type="primary" :icon="Plus" @click="openCreate">新增设备</el-button>
       </div>
     </div>
 

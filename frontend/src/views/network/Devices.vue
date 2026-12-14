@@ -422,14 +422,14 @@ onMounted(() => {
       <div class="header-actions">
         <el-button :icon="Refresh" @click="refreshActive">刷新</el-button>
         <template v-if="activeTab === 'device'">
-          <el-button type="primary" :icon="Plus" @click="openDeviceForm()">添加设备</el-button>
           <el-button type="warning" plain :icon="Upload" @click="openImport('devices')">导入</el-button>
           <el-button type="success" plain @click="exportList('devices')">导出</el-button>
+          <el-button type="primary" :icon="Plus" @click="openDeviceForm()">添加设备</el-button>
         </template>
         <template v-else>
-          <el-button type="primary" :icon="Plus" @click="openDhcpForm()">添加DHCP服务器</el-button>
           <el-button type="warning" plain :icon="Upload" @click="openImport('dhcp-servers')">导入</el-button>
           <el-button type="success" plain @click="exportList('dhcp-servers')">导出</el-button>
+          <el-button type="primary" :icon="Plus" @click="openDhcpForm()">添加DHCP服务器</el-button>
         </template>
       </div>
     </div>

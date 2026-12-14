@@ -270,8 +270,8 @@ onUnmounted(clearRefreshTimer)
         <span class="muted">支持 FTP / SCP / SFTP / TFTP，上传文件从本地浏览器选择。</span>
       </div>
       <div class="header-actions">
-        <el-button type="primary" :icon="Plus" @click="openCreate">新建传输</el-button>
         <el-button :icon="Refresh" @click="loadJobs()">刷新</el-button>
+        <el-button type="primary" :icon="Plus" @click="openCreate">新建传输</el-button>
       </div>
     </div>
 

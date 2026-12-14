@@ -128,5 +128,4 @@ echo 管理员密码: 由 start.bat / .env 中的 ADMIN_PASSWORD 决定（仅首
 echo 重置管理员密码: 进入 backend 目录后执行 ..\.venv\Scripts\python.exe -m scripts.reset_admin_password
 echo 关闭弹出的命令行窗口即可停止服务。
 echo.
-pause
 endlocal

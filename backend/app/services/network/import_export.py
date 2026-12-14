@@ -1,6 +1,6 @@
-"""业务工单数据导入导出：设备清单与三类工单的 Excel/CSV 业务逻辑。
+"""业务工单数据导出：设备 / DHCP 台账导入导出与三类工单 Excel 导出的业务逻辑。
 
-路由层负责文件解析与 StreamingResponse；本模块负责逐行业务校验与入库。
+路由层负责文件解析与 StreamingResponse；本模块负责逐行业务校验与数据组装。
 """
 
 from __future__ import annotations
@@ -9,7 +9,6 @@ import ipaddress
 import re
 from typing import Any
 
-from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
 from app.core.crypto import encrypt_value
@@ -22,14 +21,7 @@ from app.models import (
     User,
 )
 from app.services.network.audit import audit
-from app.services.network.config import initial_status
-from app.services.network.mac_utils import MAC_FORMAT_HINT, is_valid_mac, normalize_mac
-from app.services.network.workflow import (
-    ACTIVE_STATUSES,
-    IP_PATTERN,
-    display_name,
-    resolve_scope,
-)
+from app.services.network.workflow import IP_PATTERN
 
 SPLIT_PATTERN = re.compile(r"[,;；、]")
 
@@ -242,72 +234,17 @@ def export_dhcp_servers(db: Session, user: User):
 # ---------------------------------------------------------------- MAC 白名单 ----
 
 
-def import_mac_whitelist(rows: list[dict[str, Any]], db: Session, user: User) -> dict[str, Any]:
-    errors: list[dict[str, Any]] = []
-    success = 0
-    seen_macs: set[str] = set()
-    status = initial_status(db, "mac_whitelist")
-    applicant = display_name(user)
-    for index, row in enumerate(rows, start=2):
-        row_errors: list[str] = []
-        raw_mac = _value(row, "MAC地址", "mac_address")
-        mac = normalize_mac(raw_mac) if is_valid_mac(raw_mac) else ""
-        user_name = _value(row, "使用人", "user_name")
-        biz_type = _value(row, "业务类型", "biz_type")
-        locations = _split_list(_value(row, "位置", "楼栋/位置", "locations"))
-        wifi_name = _value(row, "WiFi名称", "wifi_name")
-
-        if not mac:
-            row_errors.append(f"MAC地址格式不正确: {raw_mac}。{MAC_FORMAT_HINT}")
-        if not user_name:
-            row_errors.append("使用人为空")
-        if not biz_type:
-            row_errors.append("业务类型为空")
-        if not locations:
-            row_errors.append("位置为空")
-        if not wifi_name:
-            row_errors.append("WiFi名称为空(必填)")
-        if mac and (
-            mac in seen_macs
-            or db.query(MacWhitelist)
-            .filter(
-                MacWhitelist.mac_address == mac,
-                MacWhitelist.status.in_(ACTIVE_STATUSES),
-            )
-            .first()
-        ):
-            row_errors.append(f"MAC {mac} 已存在")
-
-        if row_errors:
-            errors.append({"row": index, "errors": row_errors, "data": row})
-            continue
-
-        db.add(
-            MacWhitelist(
-                mac_address=mac,
-                user_name=user_name,
-                biz_type=biz_type,
-                locations=locations,
-                wifi_name=wifi_name,
-                reason=_value(row, "事由", "reason"),
-                applicant_id=user.id,
-                applicant_name=applicant,
-                status=status,
-            )
-        )
-        seen_macs.add(mac)
-        success += 1
-
-    if success:
-        db.commit()
-        audit(user, "import", "mac_whitelist", "", f"导入MAC白名单: 成功{success}条, 失败{len(errors)}条")
-    return _result(success, errors)
-
-
-def export_mac_whitelist(db: Session, status: str | None, user: User):
+def export_mac_whitelist(
+    db: Session, status: str | None, keyword: str | None, user: User
+):
     query = db.query(MacWhitelist)
     if status:
         query = query.filter(MacWhitelist.status == status)
+    if keyword:
+        query = query.filter(
+            MacWhitelist.mac_address.contains(keyword)
+            | MacWhitelist.user_name.contains(keyword)
+        )
     items = query.order_by(MacWhitelist.id).all()
     headers = ["ID", "MAC地址", "使用人", "业务类型", "楼栋/位置", "WiFi名称", "事由", "状态", "申请人", "提交时间"]
     rows = [
@@ -332,92 +269,18 @@ def export_mac_whitelist(db: Session, status: str | None, user: User):
 # ---------------------------------------------------------------- IP-MAC 绑定 ----
 
 
-def import_ip_bindings(rows: list[dict[str, Any]], db: Session, user: User) -> dict[str, Any]:
-    errors: list[dict[str, Any]] = []
-    success = 0
-    seen_ips: set[str] = set()
-    seen_macs: set[str] = set()
-    status = initial_status(db, "ip_binding")
-    applicant = display_name(user)
-    for index, row in enumerate(rows, start=2):
-        row_errors: list[str] = []
-        ip = _value(row, "IP地址", "ip_address")
-        raw_mac = _value(row, "MAC地址", "mac_address")
-        mac = normalize_mac(raw_mac) if is_valid_mac(raw_mac) else ""
-        user_name = _value(row, "使用人", "user_name")
-        biz_type = _value(row, "业务类型", "biz_type")
-        campus = _value(row, "所属园区", "campus")
-
-        if not IP_PATTERN.match(ip):
-            row_errors.append(f"IP地址格式不正确: {ip}")
-        if not mac:
-            row_errors.append(f"MAC地址格式不正确: {raw_mac}。{MAC_FORMAT_HINT}")
-        if not user_name:
-            row_errors.append("使用人为空")
-        if not biz_type:
-            row_errors.append("业务类型为空(必填)")
-        if not campus:
-            row_errors.append("所属园区为空(必填)")
-        if ip and (
-            ip in seen_ips
-            or db.query(IpBinding)
-            .filter(IpBinding.ip_address == ip, IpBinding.status.in_(ACTIVE_STATUSES))
-            .first()
-        ):
-            row_errors.append(f"IP {ip} 已被绑定")
-        if mac and (
-            mac in seen_macs
-            or db.query(IpBinding)
-            .filter(IpBinding.mac_address == mac, IpBinding.status.in_(ACTIVE_STATUSES))
-            .first()
-        ):
-            row_errors.append(f"MAC {mac} 已被绑定")
-
-        server = None
-        scope_id = None
-        if ip and campus and biz_type and not row_errors:
-            try:
-                server, scope_id = resolve_scope(db, ip, campus, biz_type)
-            except HTTPException as exc:
-                row_errors.append(str(exc.detail))
-            if server is None:
-                row_errors.append(
-                    f"IP {ip} 在园区「{campus}」+ 业务类型「{biz_type}」的DHCP网段中未匹配到Scope"
-                )
-
-        if row_errors:
-            errors.append({"row": index, "errors": row_errors, "data": row})
-            continue
-
-        db.add(
-            IpBinding(
-                ip_address=ip,
-                mac_address=mac,
-                user_name=user_name,
-                biz_type=biz_type,
-                campus=campus,
-                scope_id=scope_id or "",
-                dhcp_server_id=server.id if server else None,
-                reason=_value(row, "事由", "reason"),
-                applicant_id=user.id,
-                applicant_name=applicant,
-                status=status,
-            )
-        )
-        seen_ips.add(ip)
-        seen_macs.add(mac)
-        success += 1
-
-    if success:
-        db.commit()
-        audit(user, "import", "ip_binding", "", f"导入IP-MAC绑定: 成功{success}条, 失败{len(errors)}条")
-    return _result(success, errors)
-
-
-def export_ip_bindings(db: Session, status: str | None, user: User):
+def export_ip_bindings(
+    db: Session, status: str | None, keyword: str | None, user: User
+):
     query = db.query(IpBinding)
     if status:
         query = query.filter(IpBinding.status == status)
+    if keyword:
+        query = query.filter(
+            IpBinding.ip_address.contains(keyword)
+            | IpBinding.mac_address.contains(keyword)
+            | IpBinding.user_name.contains(keyword)
+        )
     items = query.order_by(IpBinding.id).all()
     headers = ["ID", "IP地址", "MAC地址", "使用人", "业务类型", "所属园区", "Scope ID", "DHCP服务器", "事由", "状态", "提交时间"]
     rows = [
@@ -443,56 +306,17 @@ def export_ip_bindings(db: Session, status: str | None, user: User):
 # ---------------------------------------------------------------- 国际网权限 ----
 
 
-def import_international(rows: list[dict[str, Any]], db: Session, user: User) -> dict[str, Any]:
-    errors: list[dict[str, Any]] = []
-    success = 0
-    status = initial_status(db, "international")
-    applicant = display_name(user)
-    for index, row in enumerate(rows, start=2):
-        row_errors: list[str] = []
-        raw_mac = _value(row, "MAC地址", "mac_address")
-        mac = normalize_mac(raw_mac) if is_valid_mac(raw_mac) else ""
-        biz_type = _value(row, "业务类型", "biz_type")
-        locations = _split_list(_value(row, "楼栋/位置", "位置", "locations"))
-        wifi_name = _value(row, "WiFi名称", "wifi_name")
-
-        if not mac:
-            row_errors.append(f"MAC地址格式不正确: {raw_mac}。{MAC_FORMAT_HINT}")
-        if not biz_type:
-            row_errors.append("业务类型为空(必填)")
-        if not locations:
-            row_errors.append("楼栋/位置为空")
-        if not wifi_name:
-            row_errors.append("WiFi名称为空(必填)")
-
-        if row_errors:
-            errors.append({"row": index, "errors": row_errors, "data": row})
-            continue
-
-        db.add(
-            InternationalRequest(
-                mac_address=mac,
-                biz_type=biz_type,
-                locations=locations,
-                wifi_name=wifi_name,
-                reason=_value(row, "事由", "reason"),
-                applicant_id=user.id,
-                applicant_name=applicant,
-                status=status,
-            )
-        )
-        success += 1
-
-    if success:
-        db.commit()
-        audit(user, "import", "international", "", f"导入国际网权限: 成功{success}条, 失败{len(errors)}条")
-    return _result(success, errors)
-
-
-def export_international(db: Session, status: str | None, user: User):
+def export_international(
+    db: Session, status: str | None, keyword: str | None, user: User
+):
     query = db.query(InternationalRequest)
     if status:
         query = query.filter(InternationalRequest.status == status)
+    if keyword:
+        query = query.filter(
+            InternationalRequest.mac_address.contains(keyword)
+            | InternationalRequest.reason.contains(keyword)
+        )
     items = query.order_by(InternationalRequest.id).all()
     headers = ["ID", "MAC地址", "业务类型", "楼栋/位置", "WiFi名称", "事由", "状态", "申请人", "提交时间"]
     rows = [

@@ -942,9 +942,10 @@ export async function clearNetworkDeployLogs(
   return data
 }
 
-export type NetworkImportKind =
-  | 'devices'
-  | 'dhcp-servers'
+/** 设备 / DHCP 台账支持导入，三类工单仅支持导出 */
+export type NetworkImportKind = 'devices' | 'dhcp-servers'
+export type NetworkExportKind =
+  | NetworkImportKind
   | 'mac-whitelist'
   | 'ip-binding'
   | 'international'
@@ -962,23 +963,8 @@ export async function importNetworkData(
 }
 
 export async function exportNetworkData(
-  kind: NetworkImportKind,
+  kind: NetworkExportKind,
   params: { status?: string; keyword?: string; device_type?: string } = {}
 ): Promise<void> {
   return downloadBlob(`/network/export/${kind}`, `network_${kind}.xlsx`, params)
-}
-
-export async function exportNetworkDatabase(): Promise<void> {
-  return downloadBlob('/network/export/database', 'netauto_backup.json')
-}
-
-export async function importNetworkDatabase(
-  file: File
-): Promise<{ message: string; restored_rows: number; backup_before_restore: string }> {
-  const form = new FormData()
-  form.append('file', file)
-  const { data } = await client.post('/network/import/database', form, {
-    timeout: 190000
-  })
-  return data
 }

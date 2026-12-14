@@ -87,17 +87,13 @@ const routes: RouteRecordRaw[] = [
         path: 'network/international',
         redirect: () => ({ path: '/network/apply', query: { tab: 'international' } })
       },
+      // 导入导出菜单已移除：工单导出迁到工单申请各标签，台账导入导出保留在设备清单
+      { path: 'network/import-export', redirect: '/network/apply' },
       {
         path: 'network/approval',
         name: 'network-approval',
         component: () => import('../views/network/Approval.vue'),
         meta: { title: '工单审批', approver: true, description: '审批 MAC白名单 / IP-MAC绑定 / 国际网权限工单' }
-      },
-      {
-        path: 'network/import-export',
-        name: 'network-import-export',
-        component: () => import('../views/network/ImportExport.vue'),
-        meta: { title: '导入导出', admin: true, description: '业务数据 Excel 导入导出与全库备份还原' }
       },
       {
         path: 'system/logs',

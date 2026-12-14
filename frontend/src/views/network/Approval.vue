@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
-import { Refresh } from '@element-plus/icons-vue'
+import { Refresh, Search } from '@element-plus/icons-vue'
 import {
   approveNetworkRequest,
   getErrorMessage,
@@ -39,7 +39,29 @@ const tabs = computed(() => {
   return all.filter((tab) => appSettings.canApprove(tab.module))
 })
 
-const currentRows = computed(() => pending.value[activeTab.value] || [])
+const filters = reactive({ keyword: '' })
+const appliedKeyword = ref('')
+
+// 待审批列表由后端按状态返回，关键词过滤在前端完成，切换标签后仍保留查询条件
+const currentRows = computed(() => {
+  const rows = pending.value[activeTab.value] || []
+  const keyword = appliedKeyword.value.trim().toLowerCase()
+  if (!keyword) return rows
+  return rows.filter((row) =>
+    [row.mac_address, row.ip_address, row.user_name, row.applicant_name, row.reason]
+      .filter(Boolean)
+      .some((value) => String(value).toLowerCase().includes(keyword))
+  )
+})
+
+function search() {
+  appliedKeyword.value = filters.keyword.trim()
+}
+
+function resetFilters() {
+  filters.keyword = ''
+  appliedKeyword.value = ''
+}
 
 async function loadAll() {
   loading.value = true
@@ -126,10 +148,25 @@ onMounted(async () => {
 <template>
   <div class="page">
     <div class="page-header">
-      <div class="muted">仅展示您有权限审批的模块；审批通过后按系统设置决定是否自动下发。</div>
+      <div class="header-filters">
+        <el-input
+          v-model="filters.keyword"
+          placeholder="搜索 MAC / IP / 使用人 / 申请人"
+          clearable
+          :prefix-icon="Search"
+          @keyup.enter="search"
+          @clear="search"
+        />
+        <el-button type="primary" :icon="Search" @click="search">查询</el-button>
+        <el-button @click="resetFilters">重置</el-button>
+      </div>
       <div class="header-actions">
         <el-button :icon="Refresh" @click="loadAll">刷新</el-button>
       </div>
+    </div>
+
+    <div class="muted approval-hint">
+      仅展示您有权限审批的模块；审批通过后按系统设置决定是否自动下发。
     </div>
 
     <el-card shadow="never">
@@ -232,6 +269,11 @@ onMounted(async () => {
 </template>
 
 <style scoped>
+.approval-hint {
+  margin-bottom: 8px;
+  font-size: 12px;
+}
+
 .tag-gap {
   margin-right: 4px;
   margin-bottom: 2px;

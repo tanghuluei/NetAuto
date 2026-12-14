@@ -149,8 +149,7 @@ const TARGET_TYPE_LABELS: Record<string, string> = {
   command_template: '命令模板',
   mac_whitelist: 'MAC白名单',
   ip_binding: 'IP-MAC绑定',
-  international: '国际网权限',
-  database: '整库备份'
+  international: '国际网权限'
 }
 
 function formatTargetType(value?: string): string {

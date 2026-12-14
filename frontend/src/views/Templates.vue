@@ -374,6 +374,7 @@ onMounted(() => {
         <el-button :icon="Refresh" @click="resetFilters">重置</el-button>
       </div>
       <div class="header-actions">
+        <el-button :icon="Refresh" @click="loadTemplates()">刷新</el-button>
         <el-button type="primary" :icon="Plus" @click="openCreate">新建模板</el-button>
       </div>
     </div>

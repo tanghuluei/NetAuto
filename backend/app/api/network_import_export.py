@@ -1,11 +1,9 @@
-"""业务工单导入导出与整库备份还原接口。"""
+"""业务工单数据导出接口：三类工单 Excel 导出，以及设备 / DHCP 台账导入导出。"""
 
 from __future__ import annotations
 
 import csv
-import datetime
 import io
-import json
 from typing import Any
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
@@ -16,15 +14,14 @@ from app.core.db import get_db
 from app.core.deps import require_admin
 from app.models import User
 from app.services.network import config as network_config
-from app.services.network import db_backup, import_export
-from app.services.network.audit import audit
+from app.services.network import import_export
 
 router = APIRouter(prefix="/network", tags=["业务工单-导入导出"])
 
 
 def _ensure_ie_enabled(db: Session) -> None:
     if not bool(network_config.get_setting_value(db, "network.import_export_enabled", True)):
-        raise HTTPException(status_code=403, detail="工单数据导入导出功能已在系统配置中关闭")
+        raise HTTPException(status_code=403, detail="工单数据导出功能已在系统配置中关闭")
 
 
 def _parse_excel(content: bytes) -> list[dict[str, Any]]:
@@ -129,112 +126,43 @@ def export_dhcp_servers(
 # ------------------------------------------------------------------ 工单类 ----
 
 
-@router.post("/import/mac-whitelist")
-async def import_mac_whitelist(
-    file: UploadFile = File(...),
-    db: Session = Depends(get_db),
-    user: User = Depends(require_admin),
-):
-    _ensure_ie_enabled(db)
-    rows = await _read_rows(file)
-    return import_export.import_mac_whitelist(rows, db, user)
-
-
 @router.get("/export/mac-whitelist")
 def export_mac_whitelist(
     status: str = "",
+    keyword: str = "",
     db: Session = Depends(get_db),
     user: User = Depends(require_admin),
 ):
     _ensure_ie_enabled(db)
-    title, headers, rows = import_export.export_mac_whitelist(db, status or None, user)
+    title, headers, rows = import_export.export_mac_whitelist(
+        db, status or None, keyword or None, user
+    )
     return _xlsx_response(title, headers, rows, "mac_whitelist.xlsx")
-
-
-@router.post("/import/ip-binding")
-async def import_ip_binding(
-    file: UploadFile = File(...),
-    db: Session = Depends(get_db),
-    user: User = Depends(require_admin),
-):
-    _ensure_ie_enabled(db)
-    rows = await _read_rows(file)
-    return import_export.import_ip_bindings(rows, db, user)
 
 
 @router.get("/export/ip-binding")
 def export_ip_binding(
     status: str = "",
+    keyword: str = "",
     db: Session = Depends(get_db),
     user: User = Depends(require_admin),
 ):
     _ensure_ie_enabled(db)
-    title, headers, rows = import_export.export_ip_bindings(db, status or None, user)
+    title, headers, rows = import_export.export_ip_bindings(
+        db, status or None, keyword or None, user
+    )
     return _xlsx_response(title, headers, rows, "ip_binding.xlsx")
-
-
-@router.post("/import/international")
-async def import_international(
-    file: UploadFile = File(...),
-    db: Session = Depends(get_db),
-    user: User = Depends(require_admin),
-):
-    _ensure_ie_enabled(db)
-    rows = await _read_rows(file)
-    return import_export.import_international(rows, db, user)
 
 
 @router.get("/export/international")
 def export_international(
     status: str = "",
+    keyword: str = "",
     db: Session = Depends(get_db),
     user: User = Depends(require_admin),
 ):
     _ensure_ie_enabled(db)
-    title, headers, rows = import_export.export_international(db, status or None, user)
+    title, headers, rows = import_export.export_international(
+        db, status or None, keyword or None, user
+    )
     return _xlsx_response(title, headers, rows, "international.xlsx")
-
-
-# -------------------------------------------------------------- 整库备份还原 ----
-
-
-@router.get("/export/database")
-def export_database(
-    db: Session = Depends(get_db),
-    user: User = Depends(require_admin),
-):
-    """导出 NetAuto 全库 JSON 快照（仅 SQLite）。"""
-    snapshot = db_backup.dump_database(db)
-    payload = json.dumps(snapshot, ensure_ascii=False, indent=2, default=str)
-    total_rows = sum(len(rows) for rows in snapshot["tables"].values())
-    audit(user, "export", "database", "", f"整库备份导出: 共{total_rows}行数据")
-    stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-    return StreamingResponse(
-        io.BytesIO(payload.encode("utf-8")),
-        media_type="application/json",
-        headers={"Content-Disposition": f"attachment; filename=netauto_backup_{stamp}.json"},
-    )
-
-
-@router.post("/import/database")
-async def import_database(
-    file: UploadFile = File(...),
-    db: Session = Depends(get_db),
-    user: User = Depends(require_admin),
-):
-    """上传 NetAuto 全库 JSON 快照，清空并按快照恢复。"""
-    content = await file.read()
-    try:
-        snapshot = json.loads(content.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise HTTPException(status_code=400, detail=f"备份文件解析失败: {exc}") from exc
-
-    result = db_backup.restore_database(db, snapshot)
-    audit(
-        user,
-        "import",
-        "database",
-        "",
-        f"整库还原完成: 共还原{result['restored_rows']}行; 还原前备份: {result['backup_before_restore']}",
-    )
-    return result

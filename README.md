@@ -26,7 +26,7 @@
 | 系统设置 | 设备超时、任务并发、备份保留、密码策略、日志轮转等运行期配置，保存后无需重启 |
 | 日志管理 | 应用日志、下发日志、采集日志、系统日志写入 `logs/` 文件目录，按时间或大小轮转，所有日志类型统一按「保留历史文件数」自动清理 |
 | 账号中心 | 个人资料、自助修改密码、管理员重置后强制改密、旧 JWT 自动失效 |
-| 业务工单 | 独立的网络设备 / DHCP 服务器台账、命令模板、MAC 白名单 / IP-MAC 绑定 / 国际网权限三类工单（工单申请页三个标签页）；支持按模块开关审批与下发确认、SSH / PowerShell 下发、删除已生效工单自动撤销、Excel 导入导出、下发预览与下发日志 |
+| 业务工单 | 独立的网络设备 / DHCP 服务器台账、命令模板、MAC 白名单 / IP-MAC 绑定 / 国际网权限三类工单（工单申请页三个标签页）；支持按模块开关审批与下发确认、SSH / PowerShell 下发、删除已生效工单自动撤销、台账 Excel 导入与工单导出、下发预览与下发日志 |
 | 平台能力 | 分组侧边菜单、JWT 登录、RBAC（管理员 / 操作员 / 审批人 / 只读）、仪表盘、系统日志、Docker Compose 部署 |
 **内置厂商驱动**：华为 VRP、华三 Comware、思科 IOS / NX-OS、锐捷 RGOS、中兴 ZXROS、Juniper Junos、Fortinet FortiOS、Palo Alto PAN-OS。Mock 模拟驱动默认关闭。
 
@@ -313,7 +313,7 @@ ENABLE_MOCK_DRIVER=false
 | 业务工单 | 国际网权限需要审批 | 默认开启；开启后提交进入待审批 |
 | 业务工单 | 各模块下发前确认 | 开启时管理员下发前先预览命令；关闭时审批通过后自动下发 |
 | 业务工单 | 各模块审批人 | 逗号分隔的用户名列表；留空表示 `approver` 角色可审批；`admin` 始终可审批 |
-| 业务工单 | 工单导入导出开关 | 只控制三类工单的导入导出，不影响台账导入导出与整库备份 |
+| 业务工单 | 工单导出开关 | 只控制三类工单的 Excel 导出，不影响台账导入导出 |
 | 业务工单 | DHCP PowerShell 超时 | DHCP 保留命令通过 PowerShell 执行的最长等待时间 |
 
 说明：
@@ -454,12 +454,12 @@ Celery 模式下由 beat 每分钟扫描一次；eager 开发模式不会启动 
 - 台账：`network_devices`（业务设备）与 `dhcp_servers`（DHCP 服务器），密码沿用 NetAuto 的 Fernet 加密，接口只返回 `has_password`。
 - 模板：`command_templates`，`device_type` 表示命令类型（`deploy` 下发 / `undo` 撤销），`business_type` 表示申请类型。
 - 工单：MAC 白名单、IP-MAC 绑定、国际网权限三张表，共用同一套审批 / 下发 / 撤销流程。
-- 页面：仪表盘展示业务工单统计与待办；`业务工单` 菜单位于 `网络自动化` 之上，包含工单申请、工单审批、设备清单、命令模板与导入导出。
+- 页面：仪表盘展示业务工单统计与待办；`业务工单` 菜单位于 `网络自动化` 之上，包含工单申请、工单审批、设备清单与命令模板。
 - 工单申请：MAC 白名单 / IP-MAC 绑定 / 国际网权限合并为一个页面的三个标签页，标签页与 URL 查询参数 `tab` 同步，刷新或从仪表盘跳转后仍停留在对应工单类型。
 
 **权限（NetAuto RBAC）**
 
-- `admin`：维护台账与模板、审批、下发、删除（含批量删除）、查看下发日志、导入导出与整库备份。
+- `admin`：维护台账与模板、审批、下发、删除（含批量删除）、查看下发日志，以及导出台账 / 工单数据。
 - `approver`：按系统设置中配置的模块审批人名单审批；名单为空时默认 `approver` 角色可审批，`admin` 始终可审批。
 - `operator` / `viewer`：提交工单，只能看到自己的工单，不能下发或删除。
 
@@ -471,14 +471,14 @@ Celery 模式下由 beat 每分钟扫描一次；eager 开发模式不会启动 
 - 目标匹配：MAC 白名单 / 国际网按「楼栋位置 + 业务类型」匹配网络设备；IP-MAC 绑定按「园区 + 业务类型」匹配 DHCP 服务器，并按 IP 与网段解析 Scope ID。
 - 命令匹配：模板的 `business_type` + `device_type` + `model`（设备品牌型号 / DHCP 服务器型号）三者同时匹配；MAC 按模板 `mac_format` 转换后渲染 `{MAC}`。
 - 删除 `deployed` 工单时尽力下发对应的 `undo` 命令；空下发结果强制标记为 `failed`，避免假成功。
-- 导入导出：设备 / DHCP / 三类工单均支持 Excel；整库备份还原为全库 JSON（仅 SQLite），还原前自动在 `logs/db_backups/` 留一份当前库备份。
-- 审计：台账、模板、工单提交 / 审批 / 驳回 / 下发 / 撤销 / 导入导出 / 整库还原统一写入系统日志（`network.*`），并可在系统日志页查看业务下发日志。
+- 导入导出：设备 / DHCP 台账支持 Excel 导入导出；三类工单在工单申请页对应标签下按当前状态 / 关键词导出 Excel。
+- 审计：台账、模板、工单提交 / 审批 / 驳回 / 下发 / 撤销 / 导入导出统一写入系统日志（`network.*`），并可在系统日志页查看业务下发日志。
 
 ### 9. 前端路由与标签页
 
 - 网络自动化：`/automation/devices`、`/automation/templates`、`/automation/batch-deploy`、`/automation/transfers`、`/automation/collectors`、`/automation/schedules`。
 - 系统管理：`/system/users`、`/system/settings`、`/system/logs`。
-- 业务工单：保持 `/network/apply`、`/network/approval`、`/network/devices`、`/network/templates`、`/network/import-export`。
+- 业务工单：保持 `/network/apply`、`/network/approval`、`/network/devices`、`/network/templates`。
 - 带标签页的页面使用 `?tab=` 记录当前标签，刷新、分享链接或浏览器前进 / 后退后仍停留在同一标签：`/automation/collectors?tab=tasks|templates`、`/system/settings?tab=<分组键>`、`/system/logs?tab=audit|deploy`、`/network/apply?tab=mac_whitelist|ip_binding|international`、`/network/approval?tab=<模块>`、`/network/devices?tab=device|dhcp`。
 - 早期的扁平地址（如 `/devices`、`/system-logs`）保留重定向，查询参数一并保留，历史书签不会失效。
 
@@ -573,9 +573,8 @@ API 按菜单分组为多层路径：网络自动化为 `/api/automation/*`，�
 | GET | `/api/network/my-requests` | 我的工单申请 |
 | GET | `/api/network/pending-tasks` | 待办（审批 / 下发） |
 | GET/DELETE | `/api/network/deploy-logs` | 读取 / 清理业务下发日志（管理员） |
-| POST | `/api/network/import/{kind}` | 导入台账或工单（Excel / CSV） |
-| GET | `/api/network/export/{kind}` | 导出台账或工单（Excel） |
-| GET/POST | `/api/network/export/database`、`/api/network/import/database` | 全库 JSON 备份 / 还原（管理员，仅 SQLite） |
+| POST | `/api/network/import/{kind}` | 导入台账（设备 / DHCP，Excel / CSV） |
+| GET | `/api/network/export/{kind}` | 导出台账或工单（Excel，支持状态 / 关键词筛选） |
 
 完整 OpenAPI 见 `/api/docs`。
 
@@ -629,7 +628,7 @@ API 按菜单分组为多层路径：网络自动化为 `/api/automation/*`，�
 - 自动任务：自动备份 / 自动巡检 / 自动保存，自动巡检可多选采集模板，支持多设备目标、定时执行与运行记录
 - 执行记录统一展示并记录创建人：批量下发、信息采集、文件传输、备份与调度运行记录所有账号均可查看
 - 高危命令检查开关、提交前二次确认
-- 业务工单：独立网络设备 / DHCP 台账、命令模板、MAC 白名单 / IP-MAC 绑定 / 国际网权限三类工单（合并为工单申请页的三个标签页），按模块配置审批与下发确认、SSH / PowerShell 下发、删除已生效工单自动撤销、导入导出与全库备份还原、业务下发日志
+- 业务工单：独立网络设备 / DHCP 台账、命令模板、MAC 白名单 / IP-MAC 绑定 / 国际网权限三类工单（合并为工单申请页的三个标签页），按模块配置审批与下发确认、SSH / PowerShell 下发、删除已生效工单自动撤销、台账 / 工单导出、业务下发日志
 - 系统日志、RBAC、仪表盘
 - 前后端分离开发与 Docker Compose（Nginx + API + Worker + Beat）
 

@@ -10,6 +10,7 @@ import {
   getDhcpCampuses,
   getErrorMessage,
   getNetworkRequests,
+  exportNetworkData,
   resolveNetworkScope,
   updateNetworkRequest
 } from '../../api'
@@ -50,6 +51,7 @@ const filters = reactive({ status: '', keyword: '', campus: '' })
 const bizTypes = ref<string[]>([])
 const campuses = ref<string[]>([])
 const selection = ref<NetworkRequest[]>([])
+const exporting = ref(false)
 
 const dialogVisible = ref(false)
 const editingId = ref<number | null>(null)
@@ -99,6 +101,22 @@ async function loadMeta() {
 function search() {
   page.value = 1
   loadList()
+}
+
+async function exportList() {
+  if (exporting.value) return
+  exporting.value = true
+  try {
+    await exportNetworkData('ip-binding', {
+      status: filters.status || undefined,
+      keyword: filters.keyword.trim() || undefined
+    })
+    ElMessage.success('导出已开始')
+  } catch (error) {
+    ElMessage.error(getErrorMessage(error))
+  } finally {
+    exporting.value = false
+  }
 }
 
 function resetFilters() {
@@ -307,6 +325,14 @@ onMounted(() => {
           批量删除({{ selection.length }})
         </el-button>
         <el-button :icon="Refresh" @click="loadList">刷新</el-button>
+        <el-button
+          v-if="auth.isAdmin && appSettings.network.import_export_enabled"
+          type="success"
+          :loading="exporting"
+          @click="exportList"
+        >
+          导出
+        </el-button>
         <el-button type="primary" :icon="Plus" @click="openDialog">新增申请</el-button>
       </div>
     </div>
