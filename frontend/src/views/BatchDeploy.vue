@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'element-plus'
-import { Plus, Refresh, VideoPlay } from '@element-plus/icons-vue'
+import { Plus, Refresh, Search, VideoPlay } from '@element-plus/icons-vue'
 import {
   cancelBatchDeploy,
   checkBatchDeploy,
@@ -127,6 +127,12 @@ async function loadTasks(showLoading = true) {
 }
 
 function search() {
+  page.value = 1
+  loadTasks()
+}
+
+function resetFilters() {
+  statusFilter.value = ''
   page.value = 1
   loadTasks()
 }
@@ -409,7 +415,8 @@ onUnmounted(clearRefreshTimer)
           <el-option label="部分成功" value="partial" />
           <el-option label="已取消" value="cancelled" />
         </el-select>
-        <el-button type="primary" @click="search">查询</el-button>
+        <el-button type="primary" :icon="Search" @click="search">查询</el-button>
+        <el-button :icon="Refresh" @click="resetFilters">重置</el-button>
       </div>
       <div class="header-actions">
         <el-button :icon="Refresh" @click="loadTasks()">刷新</el-button>

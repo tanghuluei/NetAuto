@@ -456,6 +456,7 @@ Celery 模式下由 beat 每分钟扫描一次；eager 开发模式不会启动 
 - 工单：MAC 白名单、IP-MAC 绑定、国际网权限三张表，共用同一套审批 / 下发 / 撤销流程。
 - 页面：仪表盘展示业务工单统计与待办；`业务工单` 菜单位于 `网络自动化` 之上，包含工单申请、工单审批、设备清单与命令模板。
 - 工单申请：MAC 白名单 / IP-MAC 绑定 / 国际网权限合并为一个页面的三个标签页，标签页与 URL 查询参数 `tab` 同步，刷新或从仪表盘跳转后仍停留在对应工单类型。
+- 页面交互：各菜单列表页统一使用页头筛选区（查询 / 重置）与右上角操作区（刷新，新建按钮位于最右侧），标签页使用 `page-tabs`，样式与网络自动化页面保持一致。
 
 **权限（NetAuto RBAC）**
 
@@ -517,7 +518,7 @@ API 按菜单分组为多层路径：网络自动化为 `/api/automation/*`，�
 | GET | `/api/automation/batch-deploy/{id}/targets/{target_id}/log` | 下载单设备下发日志 |
 | POST | `/api/automation/batch-deploy/{id}/cancel` | 取消批量下发 |
 | POST | `/api/automation/batch-deploy/{id}/retry` | 重试失败 / 跳过设备 |
-| GET/POST | `/api/automation/transfers` | 文件传输列表 / 创建（multipart 上传） |
+| GET/POST | `/api/automation/transfers` | 文件传输列表（支持 `q` / `status` 查询）/ 创建（multipart 上传） |
 | GET | `/api/automation/transfers/{id}` | 传输详情 + 每台设备进度 |
 | POST | `/api/automation/transfers/{id}/cancel` | 取消传输 |
 | GET | `/api/automation/transfers/{id}/targets/{target_id}/download` | 下载已下载到服务端的文件 |
@@ -545,7 +546,7 @@ API 按菜单分组为多层路径：网络自动化为 `/api/automation/*`，�
 | GET/PUT | `/api/system/settings` | 系统设置（管理员） |
 | GET | `/api/system/settings/system-info` | 系统信息（管理员） |
 | GET | `/api/system/log-files/info` | 日志目录与轮转配置（管理员） |
-| GET/POST | `/api/system/users` | 用户列表 / 新建（管理员） |
+| GET/POST | `/api/system/users` | 用户列表（支持 `q` 查询）/ 新建（管理员） |
 | GET | `/api/dashboard/summary` | 仪表盘统计 |
 | GET | `/api/system/logs` | 系统日志 |
 | GET/POST | `/api/network/devices` | 网络设备台账（管理员） |
@@ -556,7 +557,7 @@ API 按菜单分组为多层路径：网络自动化为 `/api/automation/*`，�
 | PUT/DELETE | `/api/network/dhcp-servers/{id}` | 更新 / 删除 DHCP 服务器 |
 | GET | `/api/network/dhcp-servers/campuses` | DHCP 服务器所属园区 |
 | GET | `/api/network/dhcp-servers/business-types` | DHCP 业务类型去重 |
-| GET/POST | `/api/network/command-templates` | 命令模板（管理员） |
+| GET/POST | `/api/network/command-templates` | 命令模板（支持 `q` 查询，管理员） |
 | PUT/DELETE | `/api/network/command-templates/{id}` | 更新 / 删除命令模板 |
 | GET/POST | `/api/network/mac-whitelist` | MAC 白名单工单列表 / 提交 |
 | GET/POST | `/api/network/ip-binding` | IP-MAC 绑定工单列表 / 提交（提交时自动解析 Scope） |

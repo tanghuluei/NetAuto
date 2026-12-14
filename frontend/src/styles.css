@@ -21,6 +21,10 @@ body {
   min-height: 100%;
 }
 
+.page-tabs {
+  margin-top: -4px;
+}
+
 .page-header {
   display: flex;
   align-items: center;

@@ -369,6 +369,8 @@ export async function createTransfer(payload: {
 export async function getTransfers(params: {
   page?: number
   page_size?: number
+  q?: string
+  status?: string
 } = {}): Promise<Paginated<TransferJob>> {
   const { data } = await client.get('/automation/transfers', { params })
   return toPage<TransferJob>(data)
@@ -782,6 +784,7 @@ export async function deleteDhcpServer(id: number): Promise<void> {
 export async function getCommandTemplates(params: {
   device_type?: string
   business_type?: string
+  q?: string
 } = {}): Promise<CommandTemplateItem[]> {
   const { data } = await client.get('/network/command-templates', { params })
   return Array.isArray(data) ? data : []

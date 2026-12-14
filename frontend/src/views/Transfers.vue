@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox, type UploadUserFile } from 'element-plus'
-import { Download, Plus, Refresh, UploadFilled, VideoPlay } from '@element-plus/icons-vue'
+import { Download, Plus, Refresh, Search, UploadFilled, VideoPlay } from '@element-plus/icons-vue'
 import {
   cancelTransfer,
   createTransfer,
@@ -27,6 +27,8 @@ const jobs = ref<TransferJob[]>([])
 const total = ref(0)
 const page = ref(1)
 const pageSize = ref(readPageSize('transfers', 10))
+const keyword = ref('')
+const statusFilter = ref('')
 const loading = ref(false)
 let refreshTimer: number | undefined
 
@@ -118,7 +120,12 @@ function scheduleRefresh() {
 async function loadJobs(showLoading = true) {
   if (showLoading) loading.value = true
   try {
-    const result = await getTransfers({ page: page.value, page_size: pageSize.value })
+    const result = await getTransfers({
+      page: page.value,
+      page_size: pageSize.value,
+      q: keyword.value || undefined,
+      status: statusFilter.value || undefined
+    })
     jobs.value = result.items
     total.value = result.total
   } catch (error) {
@@ -139,6 +146,18 @@ async function refreshDetail(id: number) {
   } catch {
     // 轮询期间静默失败
   }
+}
+
+function search() {
+  page.value = 1
+  loadJobs()
+}
+
+function resetFilters() {
+  keyword.value = ''
+  statusFilter.value = ''
+  page.value = 1
+  loadJobs()
 }
 
 function handlePageChange(value: number) {
@@ -267,7 +286,31 @@ onUnmounted(clearRefreshTimer)
   <div class="page">
     <div class="page-header">
       <div class="header-filters">
-        <span class="muted">支持 FTP / SCP / SFTP / TFTP，上传文件从本地浏览器选择。</span>
+        <el-input
+          v-model="keyword"
+          placeholder="搜索名称 / 远端路径 / 创建人"
+          clearable
+          :prefix-icon="Search"
+          @keyup.enter="search"
+          @clear="search"
+        />
+        <el-select
+          v-model="statusFilter"
+          placeholder="传输状态"
+          clearable
+          style="width: 130px"
+          @change="search"
+          @clear="search"
+        >
+          <el-option label="等待中" value="pending" />
+          <el-option label="传输中" value="running" />
+          <el-option label="成功" value="success" />
+          <el-option label="部分成功" value="partial" />
+          <el-option label="失败" value="failed" />
+          <el-option label="已取消" value="cancelled" />
+        </el-select>
+        <el-button type="primary" :icon="Search" @click="search">查询</el-button>
+        <el-button :icon="Refresh" @click="resetFilters">重置</el-button>
       </div>
       <div class="header-actions">
         <el-button :icon="Refresh" @click="loadJobs()">刷新</el-button>

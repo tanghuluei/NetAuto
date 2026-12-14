@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
-import { Plus, Refresh } from '@element-plus/icons-vue'
+import { Plus, Refresh, Search } from '@element-plus/icons-vue'
 import {
   createCommandTemplate,
   deleteCommandTemplate,
@@ -27,6 +27,7 @@ const loading = ref(false)
 const saving = ref(false)
 const templates = ref<CommandTemplateItem[]>([])
 const filterBizType = ref<NetworkModule | ''>('')
+const filterKeyword = ref('')
 const dialogVisible = ref(false)
 const editingId = ref<number | null>(null)
 const networkModels = ref<string[]>([])
@@ -86,7 +87,8 @@ async function loadTemplates() {
   loading.value = true
   try {
     templates.value = await getCommandTemplates({
-      business_type: filterBizType.value || undefined
+      business_type: filterBizType.value || undefined,
+      q: filterKeyword.value || undefined
     })
   } catch (error) {
     templates.value = []
@@ -94,6 +96,12 @@ async function loadTemplates() {
   } finally {
     loading.value = false
   }
+}
+
+function resetFilters() {
+  filterKeyword.value = ''
+  filterBizType.value = ''
+  loadTemplates()
 }
 
 async function loadDeviceModels() {
@@ -185,6 +193,14 @@ onMounted(() => {
   <div class="page">
     <div class="page-header">
       <div class="header-filters">
+        <el-input
+          v-model="filterKeyword"
+          placeholder="搜索模板名称 / 描述 / 型号"
+          clearable
+          :prefix-icon="Search"
+          @keyup.enter="loadTemplates"
+          @clear="loadTemplates"
+        />
         <el-select
           v-model="filterBizType"
           placeholder="申请类型"
@@ -196,6 +212,8 @@ onMounted(() => {
           <el-option label="IP-MAC绑定" value="ip_binding" />
           <el-option label="国际网权限" value="international" />
         </el-select>
+        <el-button type="primary" :icon="Search" @click="loadTemplates">查询</el-button>
+        <el-button :icon="Refresh" @click="resetFilters">重置</el-button>
       </div>
       <div class="header-actions">
         <el-button :icon="Refresh" @click="loadTemplates">刷新</el-button>

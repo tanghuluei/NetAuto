@@ -158,32 +158,31 @@ onMounted(async () => {
           @clear="search"
         />
         <el-button type="primary" :icon="Search" @click="search">查询</el-button>
-        <el-button @click="resetFilters">重置</el-button>
+        <el-button :icon="Refresh" @click="resetFilters">重置</el-button>
+        <span class="muted approval-hint">
+          仅展示您有权限审批的模块；审批通过后按系统设置决定是否自动下发。
+        </span>
       </div>
       <div class="header-actions">
         <el-button :icon="Refresh" @click="loadAll">刷新</el-button>
       </div>
     </div>
 
-    <div class="muted approval-hint">
-      仅展示您有权限审批的模块；审批通过后按系统设置决定是否自动下发。
-    </div>
-
-    <el-card shadow="never">
-      <el-alert
-        v-if="!tabs.length"
-        title="当前账号没有业务工单的审批权限，请联系管理员在系统设置中配置审批人。"
-        type="warning"
-        :closable="false"
-        show-icon
-      />
-      <el-tabs v-else v-model="activeTab">
-        <el-tab-pane
-          v-for="tab in tabs"
-          :key="tab.module"
-          :label="`${tab.label} (${pending[tab.module].length})`"
-          :name="tab.module"
-        >
+    <el-alert
+      v-if="!tabs.length"
+      title="当前账号没有业务工单的审批权限，请联系管理员在系统设置中配置审批人。"
+      type="warning"
+      :closable="false"
+      show-icon
+    />
+    <el-tabs v-else v-model="activeTab" class="page-tabs">
+      <el-tab-pane
+        v-for="tab in tabs"
+        :key="tab.module"
+        :label="`${tab.label} (${pending[tab.module].length})`"
+        :name="tab.module"
+      >
+        <el-card shadow="never">
           <el-table :data="currentRows" v-loading="loading" border stripe>
             <el-table-column prop="id" label="ID" width="60" />
             <template v-if="tab.module === 'ip_binding'">
@@ -248,9 +247,9 @@ onMounted(async () => {
             description="暂无待审批申请"
             :image-size="70"
           />
-        </el-tab-pane>
+        </el-card>
+      </el-tab-pane>
       </el-tabs>
-    </el-card>
 
     <el-dialog v-model="dialogVisible" title="审批意见" width="480px" destroy-on-close>
       <el-alert :title="approveTitle" type="info" :closable="false" style="margin-bottom: 12px" />
@@ -270,8 +269,8 @@ onMounted(async () => {
 
 <style scoped>
 .approval-hint {
-  margin-bottom: 8px;
   font-size: 12px;
+  white-space: nowrap;
 }
 
 .tag-gap {

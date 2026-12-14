@@ -354,6 +354,12 @@ function searchCollTasks() {
   loadCollTasks()
 }
 
+function resetCollFilters() {
+  collStatus.value = ''
+  collPage.value = 1
+  loadCollTasks()
+}
+
 function handleCollPageChange(value: number) {
   collPage.value = value
   loadCollTasks()
@@ -505,6 +511,7 @@ onUnmounted(clearCollTimer)
           <el-option label="已取消" value="cancelled" />
         </el-select>
         <el-button type="primary" :icon="Search" @click="searchCollTasks">查询</el-button>
+        <el-button :icon="Refresh" @click="resetCollFilters">重置</el-button>
       </div>
       <div v-else class="header-filters">
         <el-input

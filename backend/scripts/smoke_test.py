@@ -379,6 +379,15 @@ def main() -> None:
         # ========== 文件传输：浏览器上传前必须选择文件 ==========
         transfers = check(client.get("/api/automation/transfers", headers=headers), "传输列表")
         assert "items" in transfers, transfers
+        filtered_transfers = check(
+            client.get(
+                "/api/automation/transfers",
+                params={"q": "none", "status": "success"},
+                headers=headers,
+            ),
+            "传输列表查询过滤",
+        )
+        assert filtered_transfers["total"] == 0, filtered_transfers
         empty_upload = client.post(
             "/api/automation/transfers",
             data={
@@ -414,6 +423,11 @@ def main() -> None:
             "操作员登录",
         )
         op_headers = {"Authorization": "Bearer " + op_login["access_token"]}
+        searched_users = check(
+            client.get("/api/system/users", params={"q": "smoke-op"}, headers=headers),
+            "用户列表查询过滤",
+        )
+        assert searched_users["total"] == 1, searched_users
 
         def _total(client, path: str, hdrs) -> int:
             data = check(client.get(path, headers=hdrs), f"查询 {path}")

@@ -58,10 +58,21 @@ def _parse_device_ids(raw: str) -> list[int]:
 def list_transfers(
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=200),
+    q: str = "",
+    status: str = "",
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     query = db.query(TransferJob)
+    if q:
+        term = f"%{q}%"
+        query = query.filter(
+            TransferJob.name.ilike(term)
+            | TransferJob.remote_path.ilike(term)
+            | TransferJob.created_by.ilike(term)
+        )
+    if status:
+        query = query.filter(TransferJob.status == status)
     total = query.count()
     items = (
         query.order_by(TransferJob.created_at.desc(), TransferJob.id.desc())

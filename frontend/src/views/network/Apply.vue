@@ -14,7 +14,7 @@ const activeTab = useTabQuery<ApplyTab>(TAB_NAMES, 'mac_whitelist')
 
 <template>
   <div class="page">
-    <el-tabs v-model="activeTab">
+    <el-tabs v-model="activeTab" class="page-tabs">
       <el-tab-pane label="MAC白名单" name="mac_whitelist" lazy>
         <MacWhitelist />
       </el-tab-pane>

@@ -270,7 +270,7 @@ onMounted(() => {
           @clear="search"
         />
         <el-button type="primary" :icon="Search" @click="search">查询</el-button>
-        <el-button @click="resetFilters">重置</el-button>
+        <el-button :icon="Refresh" @click="resetFilters">重置</el-button>
       </div>
       <div class="header-actions">
         <el-button

@@ -395,7 +395,7 @@ onMounted(() => {
           <el-option v-for="item in locationTags" :key="item" :label="item" :value="item" />
         </el-select>
         <el-button type="primary" :icon="Search" @click="loadDevices">查询</el-button>
-        <el-button @click="resetDeviceFilters">重置</el-button>
+        <el-button :icon="Refresh" @click="resetDeviceFilters">重置</el-button>
       </div>
       <div v-else class="header-filters">
         <el-input
@@ -417,7 +417,7 @@ onMounted(() => {
           <el-option v-for="item in campuses" :key="item" :label="item" :value="item" />
         </el-select>
         <el-button type="primary" :icon="Search" @click="loadDhcpServers">查询</el-button>
-        <el-button @click="resetDhcpFilters">重置</el-button>
+        <el-button :icon="Refresh" @click="resetDhcpFilters">重置</el-button>
       </div>
       <div class="header-actions">
         <el-button :icon="Refresh" @click="refreshActive">刷新</el-button>
@@ -434,7 +434,7 @@ onMounted(() => {
       </div>
     </div>
 
-    <el-tabs v-model="activeTab">
+    <el-tabs v-model="activeTab" class="page-tabs">
       <el-tab-pane label="网络设备清单" name="device">
         <el-card shadow="never">
           <el-table :data="devices" v-loading="devLoading" border stripe>

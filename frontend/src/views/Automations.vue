@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'element-plus'
-import { Plus, Refresh, VideoPlay } from '@element-plus/icons-vue'
+import { Plus, Refresh, Search, VideoPlay } from '@element-plus/icons-vue'
 import {
   createSchedule,
   deleteSchedule,
@@ -26,6 +26,35 @@ type TagType = 'primary' | 'success' | 'info' | 'warning' | 'danger'
 const loading = ref(false)
 const schedules = ref<Schedule[]>([])
 const collectors = ref<Collector[]>([])
+
+// 自动任务接口未分页，查询条件在前端对已加载列表过滤
+const filterKeyword = ref('')
+const filterKind = ref('')
+const appliedKeyword = ref('')
+const appliedKind = ref('')
+
+const filteredSchedules = computed(() => {
+  const keyword = appliedKeyword.value.trim().toLowerCase()
+  return schedules.value.filter((item) => {
+    // 历史数据的自动巡检 kind 为 collector，筛选时与 inspect 视为同一类型
+    const kind = item.kind === 'collector' ? 'inspect' : item.kind
+    if (appliedKind.value && kind !== appliedKind.value) return false
+    if (!keyword) return true
+    return item.name.toLowerCase().includes(keyword)
+  })
+})
+
+function search() {
+  appliedKeyword.value = filterKeyword.value
+  appliedKind.value = filterKind.value
+}
+
+function resetFilters() {
+  filterKeyword.value = ''
+  filterKind.value = ''
+  appliedKeyword.value = ''
+  appliedKind.value = ''
+}
 
 const dialogVisible = ref(false)
 const dialogMode = ref<'create' | 'edit'>('create')
@@ -312,6 +341,30 @@ onMounted(() => {
 <template>
   <div class="page">
     <div class="page-header">
+      <div class="header-filters">
+        <el-input
+          v-model="filterKeyword"
+          placeholder="搜索任务名称"
+          clearable
+          :prefix-icon="Search"
+          @keyup.enter="search"
+          @clear="search"
+        />
+        <el-select
+          v-model="filterKind"
+          placeholder="任务类型"
+          clearable
+          style="width: 130px"
+          @change="search"
+          @clear="search"
+        >
+          <el-option label="自动备份" value="backup" />
+          <el-option label="自动巡检" value="inspect" />
+          <el-option label="自动保存" value="save" />
+        </el-select>
+        <el-button type="primary" :icon="Search" @click="search">查询</el-button>
+        <el-button :icon="Refresh" @click="resetFilters">重置</el-button>
+      </div>
       <div class="header-actions">
         <el-button :icon="Refresh" @click="loadAll">刷新</el-button>
         <el-button type="primary" :icon="Plus" @click="openCreate">新建自动任务</el-button>
@@ -321,7 +374,7 @@ onMounted(() => {
     <el-card shadow="never">
       <el-table
         v-loading="loading"
-        :data="schedules"
+        :data="filteredSchedules"
         border
         stripe
         empty-text="暂无自动任务"

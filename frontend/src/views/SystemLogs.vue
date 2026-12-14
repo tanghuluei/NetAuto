@@ -119,6 +119,13 @@ function resetFilters() {
   loadLogs()
 }
 
+function resetDeployFilters() {
+  deployKeyword.value = ''
+  deployLevel.value = ''
+  deployLines.value = 200
+  loadDeployLog()
+}
+
 function handlePageChange(value: number) {
   page.value = value
   loadLogs()
@@ -338,7 +345,7 @@ onMounted(reloadActive)
               @clear="search"
             />
             <el-button type="primary" :icon="Search" @click="search">查询</el-button>
-            <el-button @click="resetFilters">重置</el-button>
+            <el-button :icon="Refresh" @click="resetFilters">重置</el-button>
           </div>
 
           <el-table
@@ -410,6 +417,7 @@ onMounted(reloadActive)
               <el-option label="最近1000行" :value="1000" />
             </el-select>
             <el-button type="primary" :icon="Search" @click="loadDeployLog">查询</el-button>
+            <el-button :icon="Refresh" @click="resetDeployFilters">重置</el-button>
             <span class="muted">
               共 {{ deployMeta.total_lines }} 行, 命中 {{ deployMeta.matched_lines }} 行
             </span>

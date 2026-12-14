@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'element-plus'
-import { Plus, Refresh } from '@element-plus/icons-vue'
+import { Plus, Refresh, Search } from '@element-plus/icons-vue'
 import {
   createUser,
   deleteUser,
@@ -22,6 +22,7 @@ const users = ref<User[]>([])
 const total = ref(0)
 const page = ref(1)
 const pageSize = ref(readPageSize('users', 20))
+const keyword = ref('')
 
 const dialogVisible = ref(false)
 const dialogMode = ref<'create' | 'edit'>('create')
@@ -62,7 +63,8 @@ async function loadUsers() {
   try {
     const result = await getUsers({
       page: page.value,
-      page_size: pageSize.value
+      page_size: pageSize.value,
+      q: keyword.value || undefined
     })
     users.value = result.items
     total.value = result.total
@@ -73,6 +75,17 @@ async function loadUsers() {
   } finally {
     loading.value = false
   }
+}
+
+function search() {
+  page.value = 1
+  loadUsers()
+}
+
+function resetFilters() {
+  keyword.value = ''
+  page.value = 1
+  loadUsers()
 }
 
 function handlePageChange(value: number) {
@@ -187,6 +200,16 @@ onMounted(loadUsers)
   <div class="page">
     <div class="page-header">
       <div class="header-filters">
+        <el-input
+          v-model="keyword"
+          placeholder="搜索用户名 / 姓名"
+          clearable
+          :prefix-icon="Search"
+          @keyup.enter="search"
+          @clear="search"
+        />
+        <el-button type="primary" :icon="Search" @click="search">查询</el-button>
+        <el-button :icon="Refresh" @click="resetFilters">重置</el-button>
         <span class="muted">共 {{ total }} 个用户</span>
       </div>
       <div class="header-actions">

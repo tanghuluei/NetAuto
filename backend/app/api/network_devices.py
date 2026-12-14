@@ -407,6 +407,7 @@ def _normalize_mac_format(business_type: str, mac_format: str) -> str:
 def list_command_templates(
     device_type: str = "",
     business_type: str = "",
+    q: str = "",
     db: Session = Depends(get_db),
     _: User = Depends(require_admin),
 ):
@@ -415,6 +416,13 @@ def list_command_templates(
         query = query.filter(CommandTemplate.device_type == device_type)
     if business_type:
         query = query.filter(CommandTemplate.business_type == business_type)
+    if q:
+        term = f"%{q}%"
+        query = query.filter(
+            CommandTemplate.name.ilike(term)
+            | CommandTemplate.description.ilike(term)
+            | CommandTemplate.model.ilike(term)
+        )
     templates = query.order_by(CommandTemplate.id.desc()).all()
     return [template_dict(template) for template in templates]
 
