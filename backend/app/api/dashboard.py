@@ -85,7 +85,7 @@ def summary(user: User = Depends(get_current_user), db: Session = Depends(get_db
         "recent_tasks": [batch_deploy_dict(t) for t in recent_tasks],
         "recent_backups": [backup_dict(b) for b in recent_backups],
         "today": {"tasks": today_tasks, "backups": today_backups},
-        # 网络管理业务概览：按角色返回全量或本人统计，并附带少量待办/我的申请
+        # 业务工单概览：按角色返回全量或本人统计，并附带少量待办/我的申请
         "network": {
             **network_dashboard.stats(db, user),
             "my_requests": network_dashboard.my_requests(db, user, limit=5),

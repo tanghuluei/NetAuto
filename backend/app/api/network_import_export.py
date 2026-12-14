@@ -1,4 +1,4 @@
-"""网络管理导入导出与整库备份还原接口。"""
+"""业务工单导入导出与整库备份还原接口。"""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ from app.services.network import config as network_config
 from app.services.network import db_backup, import_export
 from app.services.network.audit import audit
 
-router = APIRouter(prefix="/network", tags=["网络管理-导入导出"])
+router = APIRouter(prefix="/network", tags=["业务工单-导入导出"])
 
 
 def _ensure_ie_enabled(db: Session) -> None:

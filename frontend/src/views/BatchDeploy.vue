@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'element-plus'
-import { Refresh, VideoPlay } from '@element-plus/icons-vue'
+import { Plus, Refresh, VideoPlay } from '@element-plus/icons-vue'
 import {
   cancelBatchDeploy,
   checkBatchDeploy,
@@ -49,6 +49,7 @@ const versionLoading = ref(false)
 const formRef = ref<FormInstance>()
 const submitting = ref(false)
 const editTaskId = ref<number | null>(null)
+const formVisible = ref(false)
 const form = reactive({
   name: '',
   mode: 'template' as 'template' | 'raw',
@@ -171,6 +172,11 @@ function resetForm() {
   formRef.value?.clearValidate()
 }
 
+function openCreate() {
+  resetForm()
+  formVisible.value = true
+}
+
 async function handleTemplateChange(templateId: number | undefined) {
   templateDetail.value = null
   generatedConfig.value = ''
@@ -271,6 +277,7 @@ async function submit() {
       ElMessage.success('已开始下发')
     }
     resetForm()
+    formVisible.value = false
     page.value = 1
     await loadTasks()
   } catch (error) {
@@ -302,7 +309,7 @@ async function openEdit(row: BatchDeployTask) {
     templateDetail.value = null
     generatedConfig.value = record.raw_config || ''
     formRef.value?.clearValidate()
-    window.scrollTo({ top: 0, behavior: 'smooth' })
+    formVisible.value = true
   } catch (error) {
     ElMessage.error(getErrorMessage(error))
   }
@@ -405,20 +412,19 @@ onUnmounted(clearRefreshTimer)
         <el-button type="primary" @click="search">查询</el-button>
       </div>
       <div class="header-actions">
+        <el-button type="primary" :icon="Plus" @click="openCreate">新建下发</el-button>
         <el-button :icon="Refresh" @click="loadTasks()">刷新</el-button>
       </div>
     </div>
 
-    <el-card shadow="never" class="mb-16">
-      <template #header>
-        <div class="card-header-row">
-          <span>{{ editTaskId != null ? `编辑并重新下发 #${editTaskId}` : '新建批量下发' }}</span>
-          <el-button v-if="editTaskId != null" link type="primary" @click="resetForm">
-            取消编辑
-          </el-button>
-        </div>
-      </template>
-
+    <el-dialog
+      v-model="formVisible"
+      :title="editTaskId != null ? `编辑并重新下发 #${editTaskId}` : '新建批量下发'"
+      width="900px"
+      top="6vh"
+      destroy-on-close
+      :close-on-click-modal="false"
+    >
       <el-form
         ref="formRef"
         v-loading="optionsLoading"
@@ -502,21 +508,20 @@ onUnmounted(clearRefreshTimer)
           <DevicePicker v-model="form.device_ids" />
         </el-form-item>
 
-        <el-form-item>
-          <el-button
-            type="primary"
-            :icon="VideoPlay"
-            :loading="submitting"
-            @click="submit"
-          >
-            {{ editTaskId != null ? '保存并重新下发' : '开始下发' }}
-          </el-button>
-          <span class="form-tip">
-            创建后立即执行，可在下方列表实时查看每台设备的进度与日志。
-          </span>
-        </el-form-item>
       </el-form>
-    </el-card>
+      <div class="form-tip">创建后立即执行，可在下方列表实时查看每台设备的进度与日志。</div>
+      <template #footer>
+        <el-button @click="formVisible = false">取消</el-button>
+        <el-button
+          type="primary"
+          :icon="VideoPlay"
+          :loading="submitting"
+          @click="submit"
+        >
+          {{ editTaskId != null ? '保存并重新下发' : '开始下发' }}
+        </el-button>
+      </template>
+    </el-dialog>
 
     <el-card shadow="never">
       <template #header>

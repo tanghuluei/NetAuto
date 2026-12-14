@@ -205,7 +205,7 @@ SETTING_DEFINITIONS: list[dict[str, Any]] = [
     {
         "key": "network.mac_whitelist_require_approval",
         "group": "network",
-        "group_label": "网络管理",
+        "group_label": "业务工单",
         "label": "MAC白名单需要审批",
         "type": "bool",
         "default": False,
@@ -214,7 +214,7 @@ SETTING_DEFINITIONS: list[dict[str, Any]] = [
     {
         "key": "network.ip_binding_require_approval",
         "group": "network",
-        "group_label": "网络管理",
+        "group_label": "业务工单",
         "label": "IP-MAC绑定需要审批",
         "type": "bool",
         "default": False,
@@ -223,7 +223,7 @@ SETTING_DEFINITIONS: list[dict[str, Any]] = [
     {
         "key": "network.international_require_approval",
         "group": "network",
-        "group_label": "网络管理",
+        "group_label": "业务工单",
         "label": "国际网权限需要审批",
         "type": "bool",
         "default": True,
@@ -232,7 +232,7 @@ SETTING_DEFINITIONS: list[dict[str, Any]] = [
     {
         "key": "network.mac_whitelist_deploy_confirm",
         "group": "network",
-        "group_label": "网络管理",
+        "group_label": "业务工单",
         "label": "MAC白名单下发前确认",
         "type": "bool",
         "default": True,
@@ -241,7 +241,7 @@ SETTING_DEFINITIONS: list[dict[str, Any]] = [
     {
         "key": "network.ip_binding_deploy_confirm",
         "group": "network",
-        "group_label": "网络管理",
+        "group_label": "业务工单",
         "label": "IP-MAC绑定下发前确认",
         "type": "bool",
         "default": True,
@@ -250,7 +250,7 @@ SETTING_DEFINITIONS: list[dict[str, Any]] = [
     {
         "key": "network.international_deploy_confirm",
         "group": "network",
-        "group_label": "网络管理",
+        "group_label": "业务工单",
         "label": "国际网权限下发前确认",
         "type": "bool",
         "default": True,
@@ -259,7 +259,7 @@ SETTING_DEFINITIONS: list[dict[str, Any]] = [
     {
         "key": "network.mac_whitelist_approvers",
         "group": "network",
-        "group_label": "网络管理",
+        "group_label": "业务工单",
         "label": "MAC白名单审批人",
         "type": "str",
         "default": "",
@@ -268,7 +268,7 @@ SETTING_DEFINITIONS: list[dict[str, Any]] = [
     {
         "key": "network.ip_binding_approvers",
         "group": "network",
-        "group_label": "网络管理",
+        "group_label": "业务工单",
         "label": "IP-MAC绑定审批人",
         "type": "str",
         "default": "",
@@ -277,7 +277,7 @@ SETTING_DEFINITIONS: list[dict[str, Any]] = [
     {
         "key": "network.international_approvers",
         "group": "network",
-        "group_label": "网络管理",
+        "group_label": "业务工单",
         "label": "国际网权限审批人",
         "type": "str",
         "default": "",
@@ -286,7 +286,7 @@ SETTING_DEFINITIONS: list[dict[str, Any]] = [
     {
         "key": "network.import_export_enabled",
         "group": "network",
-        "group_label": "网络管理",
+        "group_label": "业务工单",
         "label": "工单导入导出开关",
         "type": "bool",
         "default": True,
@@ -295,7 +295,7 @@ SETTING_DEFINITIONS: list[dict[str, Any]] = [
     {
         "key": "network.dhcp_ps_timeout",
         "group": "network",
-        "group_label": "网络管理",
+        "group_label": "业务工单",
         "label": "DHCP PowerShell 超时（秒）",
         "type": "int",
         "default": 60,

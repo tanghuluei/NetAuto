@@ -34,7 +34,7 @@ const recentTasks = computed(() => summary.value?.recent_tasks ?? [])
 const recentBackups = computed(() => summary.value?.recent_backups ?? [])
 const today = computed(() => summary.value?.today ?? { tasks: 0, backups: 0 })
 
-// 网络管理工单概览：scope=all 表示管理员/审批人看到全量统计，mine 表示只看本人
+// 业务工单概览：scope=all 表示管理员/审批人看到全量统计，mine 表示只看本人
 const network = computed(() => summary.value?.network)
 const networkTotals = computed(
   () =>
@@ -198,7 +198,7 @@ onUnmounted(() => {
       <el-col :xs="12" :sm="6">
         <el-card shadow="never" class="stat-card network-card">
           <div class="stat-head">
-            <span class="stat-label">网络待审批</span>
+            <span class="stat-label">工单待审批</span>
           </div>
           <div class="stat-value warning">{{ networkTotals.pending }}</div>
           <div class="stat-extra">
@@ -209,7 +209,7 @@ onUnmounted(() => {
       <el-col :xs="12" :sm="6">
         <el-card shadow="never" class="stat-card network-card">
           <div class="stat-head">
-            <span class="stat-label">网络待下发</span>
+            <span class="stat-label">工单待下发</span>
           </div>
           <div class="stat-value primary">{{ networkTotals.approved }}</div>
           <div class="stat-extra">
@@ -220,7 +220,7 @@ onUnmounted(() => {
       <el-col :xs="12" :sm="6">
         <el-card shadow="never" class="stat-card network-card">
           <div class="stat-head">
-            <span class="stat-label">网络已生效</span>
+            <span class="stat-label">工单已生效</span>
           </div>
           <div class="stat-value success">{{ networkTotals.deployed }}</div>
           <div class="stat-extra">
@@ -231,7 +231,7 @@ onUnmounted(() => {
       <el-col :xs="12" :sm="6">
         <el-card shadow="never" class="stat-card network-card">
           <div class="stat-head">
-            <span class="stat-label">网络下发失败</span>
+            <span class="stat-label">工单下发失败</span>
           </div>
           <div class="stat-value danger">{{ networkTotals.failed }}</div>
           <div class="stat-extra">
@@ -246,7 +246,7 @@ onUnmounted(() => {
         <el-card shadow="never" class="panel-card">
           <template #header>
             <div class="card-header">
-              <span>网络管理待办</span>
+              <span>业务工单待办</span>
               <span class="muted">{{ network.scope === 'all' ? '全部工单' : '本人工单' }}</span>
             </div>
           </template>
@@ -277,7 +277,7 @@ onUnmounted(() => {
         <el-card shadow="never" class="panel-card">
           <template #header>
             <div class="card-header">
-              <span>我的网络申请</span>
+              <span>我的工单申请</span>
             </div>
           </template>
           <el-table :data="networkMyRequests" size="small" empty-text="暂无申请记录">

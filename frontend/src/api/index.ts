@@ -695,7 +695,7 @@ export async function getScheduleRuns(
   return toPage<ScheduleRun>(data)
 }
 
-// ---------- 网络管理 ----------
+// ---------- 业务工单 ----------
 
 export const NETWORK_MODULE_LABELS: Record<NetworkModule, string> = {
   mac_whitelist: 'MAC白名单',

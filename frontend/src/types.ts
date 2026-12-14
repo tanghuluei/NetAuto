@@ -332,7 +332,7 @@ export interface PublicSettings {
   task_default_max_concurrency: number
   task_default_stop_on_error: boolean
   danger_check_enabled: boolean
-  /** 网络管理开关与当前用户审批权限 */
+  /** 业务工单开关与当前用户审批权限 */
   network: NetworkPublicSettings
 }
 
@@ -420,7 +420,7 @@ export interface DashboardSummary {
   recent_tasks: BatchDeployTask[]
   recent_backups: Backup[]
   today: { tasks: number; backups: number }
-  /** 网络管理工单概览（按角色统计） */
+  /** 业务工单概览（按角色统计） */
   network?: NetworkDashboardSummary
 }
 
@@ -435,7 +435,7 @@ export interface SystemLog {
   timestamp?: string
 }
 
-// ---------- 网络管理 ----------
+// ---------- 业务工单 ----------
 
 export type NetworkModule = 'mac_whitelist' | 'ip_binding' | 'international'
 

@@ -1,4 +1,4 @@
-"""网络管理内置数据：首次启动时补齐内置命令模板。
+"""业务工单内置数据：首次启动时补齐内置命令模板。
 
 系统配置项由 settings_service.SETTING_DEFINITIONS 提供默认值，无需写入数据库。
 不创建任何示例设备 / DHCP 服务器 / 工单，避免污染真实环境。
@@ -92,9 +92,9 @@ def ensure_network_seed() -> None:
                 created += 1
         if created:
             session.commit()
-            logger.info("已补齐 %s 个网络管理内置命令模板", created)
+            logger.info("已补齐 %s 个业务工单内置命令模板", created)
     except Exception:
         session.rollback()
-        logger.exception("网络管理内置数据初始化失败")
+        logger.exception("业务工单内置数据初始化失败")
     finally:
         session.close()

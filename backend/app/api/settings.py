@@ -23,7 +23,7 @@ router = APIRouter(prefix="/settings", tags=["系统设置"])
 def public_settings(
     user: User = Depends(get_current_user), db: Session = Depends(get_db)
 ):
-    # 附带当前用户的网络管理审批权限，供前端菜单/按钮控制
+    # 附带当前用户的业务工单审批权限，供前端菜单/按钮控制
     return get_public_settings(db, user)
 
 

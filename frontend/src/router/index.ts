@@ -60,43 +60,44 @@ const routes: RouteRecordRaw[] = [
         path: 'network/devices',
         name: 'network-devices',
         component: () => import('../views/network/Devices.vue'),
-        meta: { title: '网络设备清单', admin: true, description: '维护网络设备与 DHCP 服务器台账，供业务下发匹配目标资源' }
+        meta: { title: '设备清单', admin: true, description: '维护业务设备与 DHCP 服务器台账，供工单下发匹配目标资源' }
       },
       {
         path: 'network/templates',
         name: 'network-templates',
         component: () => import('../views/network/CommandTemplates.vue'),
-        meta: { title: '网络命令模板', admin: true, description: '维护 MAC白名单 / IP-MAC绑定 / 国际网权限的下发与撤销命令模板' }
+        meta: { title: '命令模板', admin: true, description: '维护 MAC白名单 / IP-MAC绑定 / 国际网权限的下发与撤销命令模板' }
       },
       {
+        path: 'network/apply',
+        name: 'network-apply',
+        component: () => import('../views/network/Apply.vue'),
+        meta: { title: '工单申请', description: '提交 MAC白名单 / IP-MAC绑定 / 国际网权限申请，并查看本人申请记录' }
+      },
+      // 旧地址保留跳转，避免历史链接或书签失效；统一落到工单申请的对应标签页
+      {
         path: 'network/mac-whitelist',
-        name: 'network-mac-whitelist',
-        component: () => import('../views/network/MacWhitelist.vue'),
-        meta: { title: 'MAC白名单', description: '登记并下发无线 MAC 白名单，按楼栋与业务类型匹配设备' }
+        redirect: () => ({ path: '/network/apply', query: { tab: 'mac_whitelist' } })
       },
       {
         path: 'network/ip-binding',
-        name: 'network-ip-binding',
-        component: () => import('../views/network/IpBinding.vue'),
-        meta: { title: 'IP-MAC绑定', description: '自动解析 DHCP Scope 并下发保留绑定' }
+        redirect: () => ({ path: '/network/apply', query: { tab: 'ip_binding' } })
       },
       {
         path: 'network/international',
-        name: 'network-international',
-        component: () => import('../views/network/International.vue'),
-        meta: { title: '国际网权限', description: '申请并下发国际网络访问权限' }
+        redirect: () => ({ path: '/network/apply', query: { tab: 'international' } })
       },
       {
         path: 'network/approval',
         name: 'network-approval',
         component: () => import('../views/network/Approval.vue'),
-        meta: { title: '工单审批', approver: true, description: '审批 MAC白名单 / IP-MAC绑定 / 国际网权限申请' }
+        meta: { title: '工单审批', approver: true, description: '审批 MAC白名单 / IP-MAC绑定 / 国际网权限工单' }
       },
       {
         path: 'network/import-export',
         name: 'network-import-export',
         component: () => import('../views/network/ImportExport.vue'),
-        meta: { title: '网络数据导入导出', admin: true, description: '工单数据 Excel 导入导出与全库备份还原' }
+        meta: { title: '导入导出', admin: true, description: '业务数据 Excel 导入导出与全库备份还原' }
       },
       {
         path: 'system-logs',
@@ -161,7 +162,7 @@ router.beforeEach(async (to) => {
     const appSettings = useAppSettingsStore()
     await appSettings.load()
     if (!appSettings.canApproveAny) {
-      ElMessage.error('当前账号没有网络管理工单的审批权限')
+      ElMessage.error('当前账号没有业务工单的审批权限')
       return { path: '/' }
     }
   }

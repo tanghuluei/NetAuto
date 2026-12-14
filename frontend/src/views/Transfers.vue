@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox, type UploadUserFile } from 'element-plus'
-import { Download, Refresh, UploadFilled, VideoPlay } from '@element-plus/icons-vue'
+import { Download, Plus, Refresh, UploadFilled, VideoPlay } from '@element-plus/icons-vue'
 import {
   cancelTransfer,
   createTransfer,
@@ -31,6 +31,7 @@ const loading = ref(false)
 let refreshTimer: number | undefined
 
 const submitting = ref(false)
+const formVisible = ref(false)
 const fileList = ref<UploadUserFile[]>([])
 const form = reactive({
   name: '',
@@ -157,6 +158,22 @@ function handleProtocolChange(value: string) {
   if (matched && !form.port) form.port = matched.port
 }
 
+function resetForm() {
+  form.name = ''
+  form.protocol = 'sftp'
+  form.direction = 'upload'
+  form.device_ids = []
+  form.remote_path = ''
+  form.port = undefined
+  form.concurrency = 5
+  fileList.value = []
+}
+
+function openCreate() {
+  resetForm()
+  formVisible.value = true
+}
+
 async function submit() {
   if (submitting.value) return
   if (!form.device_ids.length) {
@@ -189,10 +206,8 @@ async function submit() {
       files: form.direction === 'upload' ? files : []
     })
     ElMessage.success('传输已开始')
-    form.name = ''
-    form.device_ids = []
-    form.remote_path = ''
-    fileList.value = []
+    resetForm()
+    formVisible.value = false
     page.value = 1
     await loadJobs()
   } catch (error) {
@@ -255,14 +270,19 @@ onUnmounted(clearRefreshTimer)
         <span class="muted">支持 FTP / SCP / SFTP / TFTP，上传文件从本地浏览器选择。</span>
       </div>
       <div class="header-actions">
+        <el-button type="primary" :icon="Plus" @click="openCreate">新建传输</el-button>
         <el-button :icon="Refresh" @click="loadJobs()">刷新</el-button>
       </div>
     </div>
 
-    <el-card shadow="never" class="mb-16">
-      <template #header>
-        <span class="card-header">新建传输</span>
-      </template>
+    <el-dialog
+      v-model="formVisible"
+      title="新建传输"
+      width="900px"
+      top="6vh"
+      destroy-on-close
+      :close-on-click-modal="false"
+    >
       <el-form label-width="76px">
         <el-row :gutter="12">
           <el-col :span="7">
@@ -348,16 +368,15 @@ onUnmounted(clearRefreshTimer)
           </el-upload>
         </el-form-item>
 
-        <el-form-item>
-          <el-button type="primary" :icon="VideoPlay" :loading="submitting" @click="submit">
-            开始传输
-          </el-button>
-          <span class="form-tip">
-            每个「设备 × 文件」独立记录进度、速率与结果，多账号之间互不影响。
-          </span>
-        </el-form-item>
       </el-form>
-    </el-card>
+      <div class="form-tip">每个「设备 × 文件」独立记录进度、速率与结果，多账号之间互不影响。</div>
+      <template #footer>
+        <el-button @click="formVisible = false">取消</el-button>
+        <el-button type="primary" :icon="VideoPlay" :loading="submitting" @click="submit">
+          开始传输
+        </el-button>
+      </template>
+    </el-dialog>
 
     <el-card shadow="never">
       <template #header>

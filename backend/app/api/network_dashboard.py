@@ -1,4 +1,4 @@
-"""网络管理工作台与下发日志接口。"""
+"""业务工单工作台与下发日志接口。"""
 
 from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
@@ -9,7 +9,7 @@ from app.models import User
 from app.services.network import dashboard as network_dashboard
 from app.services.network.deploy_log import clear_deploy_log, read_deploy_log
 
-router = APIRouter(prefix="/network", tags=["网络管理-工作台"])
+router = APIRouter(prefix="/network", tags=["业务工单-工作台"])
 
 
 @router.get("/stats")

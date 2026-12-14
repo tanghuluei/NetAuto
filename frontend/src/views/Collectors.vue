@@ -253,6 +253,7 @@ const runCollectorIds = ref<number[]>([])
 const runDeviceIds = ref<number[]>([])
 const runMaxConcurrency = ref(20)
 const runSaving = ref(false)
+const runVisible = ref(false)
 
 const hasActiveCollTasks = computed(() =>
   (collTasks.value || []).some((task) => ['running', 'queued', 'pending'].includes(task.status))
@@ -364,6 +365,18 @@ function handleCollSizeChange(value: number) {
   loadCollTasks()
 }
 
+function resetRunForm() {
+  runName.value = ''
+  runCollectorIds.value = []
+  runDeviceIds.value = []
+  runMaxConcurrency.value = appSettings.taskDefaultMaxConcurrency || 20
+}
+
+function openRunDialog() {
+  resetRunForm()
+  runVisible.value = true
+}
+
 async function submitRun() {
   if (runSaving.value) return
   if (!runCollectorIds.value.length) {
@@ -383,9 +396,8 @@ async function submitRun() {
       max_concurrency: runMaxConcurrency.value
     })
     ElMessage.success('采集已开始')
-    runName.value = ''
-    runCollectorIds.value = []
-    runDeviceIds.value = []
+    resetRunForm()
+    runVisible.value = false
     collPage.value = 1
     await loadCollTasks()
   } catch (error) {
@@ -507,6 +519,9 @@ onUnmounted(clearCollTimer)
       </div>
       <div class="header-actions">
         <el-button :icon="Refresh" @click="refreshCurrent">刷新</el-button>
+        <el-button v-if="activeTab === 'tasks'" type="primary" :icon="Plus" @click="openRunDialog">
+          新建采集
+        </el-button>
         <el-button v-if="activeTab === 'templates'" type="primary" :icon="Plus" @click="openCreate">
           新建模板
         </el-button>
@@ -515,10 +530,14 @@ onUnmounted(clearCollTimer)
 
     <el-tabs v-model="activeTab" class="page-tabs">
       <el-tab-pane label="信息采集" name="tasks">
-        <el-card shadow="never" class="mb-16">
-          <template #header>
-            <span class="card-header">直接采集</span>
-          </template>
+        <el-dialog
+          v-model="runVisible"
+          title="新建信息采集"
+          width="760px"
+          top="6vh"
+          destroy-on-close
+          :close-on-click-modal="false"
+        >
           <el-form label-width="88px">
             <el-row :gutter="12">
               <el-col :span="8">
@@ -566,21 +585,22 @@ onUnmounted(clearCollTimer)
                 </el-form-item>
               </el-col>
             </el-row>
-            <el-form-item>
-              <el-button
-                type="primary"
-                :icon="VideoPlay"
-                :loading="runSaving"
-                @click="submitRun"
-              >
-                开始采集
-              </el-button>
-            </el-form-item>
-            <div class="form-tip">
-              采集模板会按设备厂商自动选择对应的命令与 TextFSM；同一个模板可为不同厂商分别配置。
-            </div>
           </el-form>
-        </el-card>
+          <div class="form-tip">
+            采集模板会按设备厂商自动选择对应的命令与 TextFSM；同一个模板可为不同厂商分别配置。
+          </div>
+          <template #footer>
+            <el-button @click="runVisible = false">取消</el-button>
+            <el-button
+              type="primary"
+              :icon="VideoPlay"
+              :loading="runSaving"
+              @click="submitRun"
+            >
+              开始采集
+            </el-button>
+          </template>
+        </el-dialog>
 
         <el-card shadow="never">
           <template #header>

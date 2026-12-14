@@ -1,4 +1,4 @@
-"""网络管理下发日志：写入 logs/network/deploy.log，支持按大小轮转与读取。"""
+"""业务工单下发日志：写入 logs/network/deploy.log，支持按大小轮转与读取。"""
 
 from __future__ import annotations
 

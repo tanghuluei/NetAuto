@@ -11,7 +11,7 @@ interface AppSettingsState {
   taskDefaultMaxConcurrency: number
   taskDefaultStopOnError: boolean
   dangerCheckEnabled: boolean
-  /** 网络管理审批/下发确认开关与当前用户审批权限 */
+  /** 业务工单审批/下发确认开关与当前用户审批权限 */
   network: NetworkPublicSettings
   loaded: boolean
 }

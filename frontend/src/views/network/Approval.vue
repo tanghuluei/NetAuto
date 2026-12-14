@@ -131,7 +131,7 @@ onMounted(async () => {
     <el-card shadow="never">
       <el-alert
         v-if="!tabs.length"
-        title="当前账号没有网络管理工单的审批权限，请联系管理员在系统设置中配置审批人。"
+        title="当前账号没有业务工单的审批权限，请联系管理员在系统设置中配置审批人。"
         type="warning"
         :closable="false"
         show-icon

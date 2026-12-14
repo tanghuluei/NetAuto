@@ -54,7 +54,7 @@ const SYSTEM_LOG_WHITELIST = [
   'user.update',
   'user.delete',
   'settings.update',
-  // 网络管理业务审计（写入 network.<action>）
+  // 业务工单审计（写入 network.<action>）
   'network.create',
   'network.update',
   'network.delete',
@@ -157,7 +157,7 @@ function formatTargetType(value?: string): string {
 function formatSystemLogDetail(action: string, detail: any): string {
   if (detail === null || detail === undefined || detail === '') return '无'
   if (typeof detail !== 'object') return formatSystemLogValue(detail)
-  // 网络管理审计统一写入 { message }，直接展示后端生成的中文描述
+  // 业务工单审计统一写入 { message }，直接展示后端生成的中文描述
   if (action.startsWith('network.')) {
     return detail.message ? String(detail.message) : formatSystemLogValue(detail)
   }

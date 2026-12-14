@@ -1,4 +1,4 @@
-"""网络管理审计日志：统一写入 NetAuto 系统日志。"""
+"""业务工单审计日志：统一写入 NetAuto 系统日志。"""
 
 from typing import Any
 

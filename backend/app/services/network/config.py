@@ -1,4 +1,4 @@
-"""网络管理运行期配置：审批开关、下发确认、审批人、DHCP 超时。"""
+"""业务工单运行期配置：审批开关、下发确认、审批人、DHCP 超时。"""
 
 from typing import Any
 
@@ -99,7 +99,7 @@ def dhcp_ps_timeout(db: Session) -> int:
 
 
 def network_public_settings(db: Session, user: User) -> dict[str, Any]:
-    """返回给前端的网络管理开关与当前用户审批权限。"""
+    """返回给前端的业务工单开关与当前用户审批权限。"""
     return {
         "mac_whitelist_require_approval": is_approval_required(db, "mac_whitelist"),
         "ip_binding_require_approval": is_approval_required(db, "ip_binding"),

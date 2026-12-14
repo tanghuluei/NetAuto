@@ -1,4 +1,4 @@
-"""网络管理基础资料接口：网络设备、DHCP 服务器、命令模板。"""
+"""业务工单基础资料接口：网络设备、DHCP 服务器、命令模板。"""
 
 import ipaddress
 
@@ -44,7 +44,7 @@ def _validate_subnets(subnets: list[str]) -> list[str]:
     return items
 
 
-router = APIRouter(prefix="/network", tags=["网络管理-基础资料"])
+router = APIRouter(prefix="/network", tags=["业务工单-基础资料"])
 
 
 # ---------------------------------------------------------------- 网络设备 ----

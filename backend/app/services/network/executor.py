@@ -1,4 +1,4 @@
-"""网络管理下发执行器：命令渲染、SSH 真实下发、DHCP PowerShell 保留下发。
+"""业务工单下发执行器：命令渲染、SSH 真实下发、DHCP PowerShell 保留下发。
 
 从 network-mgmt-platform 移植，并按 NetAuto 架构调整：
 - 网络设备/DHCP 登录密码使用 NetAuto 的 Fernet 加密字段（*_enc）

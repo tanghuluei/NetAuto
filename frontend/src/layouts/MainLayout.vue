@@ -31,7 +31,7 @@ interface MenuItem {
   title: string
   icon: Component
   admin?: boolean
-  /** 仅管理员或有网络管理审批权限的账号可见 */
+  /** 仅管理员或有业务工单审批权限的账号可见 */
   approver?: boolean
 }
 
@@ -45,6 +45,17 @@ const dashboardItem: MenuItem = { path: '/', title: '仪表盘', icon: Odometer 
 
 const menuGroups: MenuGroup[] = [
   {
+    title: '业务工单',
+    icon: Connection,
+    items: [
+      { path: '/network/apply', title: '工单申请', icon: Tickets },
+      { path: '/network/approval', title: '工单审批', icon: UserFilled, approver: true },
+      { path: '/network/devices', title: '设备清单', icon: Monitor, admin: true },
+      { path: '/network/templates', title: '命令模板', icon: Document, admin: true },
+      { path: '/network/import-export', title: '导入导出', icon: UploadFilled, admin: true }
+    ]
+  },
+  {
     title: '网络自动化',
     icon: Monitor,
     items: [
@@ -54,19 +65,6 @@ const menuGroups: MenuGroup[] = [
       { path: '/transfers', title: '文件传输', icon: UploadFilled },
       { path: '/collectors', title: '信息采集', icon: DataLine },
       { path: '/automations', title: '自动任务', icon: Timer }
-    ]
-  },
-  {
-    title: '网络管理',
-    icon: Connection,
-    items: [
-      { path: '/network/devices', title: '设备清单', icon: Monitor, admin: true },
-      { path: '/network/templates', title: '命令模板', icon: Document, admin: true },
-      { path: '/network/mac-whitelist', title: 'MAC白名单', icon: Tickets },
-      { path: '/network/ip-binding', title: 'IP-MAC绑定', icon: Connection },
-      { path: '/network/international', title: '国际网权限', icon: Download },
-      { path: '/network/approval', title: '工单审批', icon: UserFilled, approver: true },
-      { path: '/network/import-export', title: '导入导出', icon: UploadFilled, admin: true }
     ]
   },
   {
@@ -156,6 +154,7 @@ function handleCommand(command: string) {
       <el-menu
         :default-active="route.path"
         :default-openeds="openedGroups"
+        unique-opened
         router
         background-color="#1f2d3d"
         text-color="#bfcbd9"
