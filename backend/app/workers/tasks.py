@@ -4,6 +4,7 @@ from app.models import Device
 from app.services.backup_service import create_backup
 from app.services.batch_deploy_service import run_batch_deploy
 from app.services.collector_service import execute_runs
+from app.services.config_check_service import execute_run
 from app.services.scheduler_service import check_due_schedules
 from app.services.transfer_service import run_transfer_job
 from app.workers.celery_app import celery_app
@@ -17,6 +18,11 @@ def run_batch_deploy_task(task_id: int) -> None:
 @celery_app.task(name="collector.run")
 def run_collector_runs_task(run_ids: list[int]) -> None:
     execute_runs(run_ids)
+
+
+@celery_app.task(name="config_check.run")
+def run_config_check_task(run_id: int) -> None:
+    execute_run(run_id)
 
 
 @celery_app.task(name="transfer.run")

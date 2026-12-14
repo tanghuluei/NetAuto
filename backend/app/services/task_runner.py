@@ -47,6 +47,22 @@ def dispatch_collector_runs(run_ids: list[int]) -> str:
     return "eager"
 
 
+def dispatch_config_check(run_id: int) -> str:
+    settings = get_settings()
+    if settings.task_mode == "celery":
+        try:
+            from app.workers.tasks import run_config_check_task
+
+            run_config_check_task.delay(run_id)
+            return "celery"
+        except Exception:
+            logger.exception("Celery 任务分发失败，回退到本地线程")
+    from app.services.config_check_service import execute_run
+
+    _run_in_thread(execute_run, run_id)
+    return "eager"
+
+
 def dispatch_transfer(job_id: int) -> str:
     settings = get_settings()
     if settings.task_mode == "celery":

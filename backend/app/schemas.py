@@ -197,3 +197,36 @@ class ScheduleIn(BaseModel):
     device_ids: list[int] = Field(default_factory=list)
     cron: str = "0 2 * * *"
     enabled: bool = True
+
+
+class ConfigCheckItemIn(BaseModel):
+    """一条检查项：配置片段 + 匹配方式。"""
+
+    content: str = Field(min_length=1)
+    mode: Literal["contains", "regex"] = "contains"
+
+
+class ConfigCheckStepIn(BaseModel):
+    """一个检查步骤：步骤内检查项按 and（且）/ or（或）组合。"""
+
+    relation: Literal["and", "or"] = "and"
+    remark: str = Field(default="", max_length=255)
+    items: list[ConfigCheckItemIn] = Field(default_factory=list)
+
+
+class ConfigCheckRuleIn(BaseModel):
+    name: str = Field(min_length=1, max_length=128)
+    description: str = ""
+    steps: list[ConfigCheckStepIn] = Field(default_factory=list)
+
+
+class ConfigCheckRuleUpdate(BaseModel):
+    name: str | None = None
+    description: str | None = None
+    steps: list[ConfigCheckStepIn] | None = None
+
+
+class ConfigCheckRunIn(BaseModel):
+    rule_id: int
+    device_ids: list[int] = Field(default_factory=list)
+    source: Literal["live", "backup"] = "live"

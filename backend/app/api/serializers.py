@@ -315,3 +315,73 @@ def schedule_run_dict(run) -> dict[str, Any]:
         "started_at": iso(run.started_at),
         "finished_at": iso(run.finished_at),
     }
+
+
+def config_check_item_dict(item) -> dict[str, Any]:
+    return {
+        "id": item.id,
+        "content": item.content or "",
+        "mode": item.mode or "contains",
+    }
+
+
+def config_check_step_dict(step) -> dict[str, Any]:
+    return {
+        "id": step.id,
+        "step_no": step.step_no,
+        "relation": step.relation or "and",
+        "remark": step.remark or "",
+        "items": [config_check_item_dict(item) for item in step.items or []],
+    }
+
+
+def config_check_rule_dict(rule) -> dict[str, Any]:
+    steps = [config_check_step_dict(step) for step in rule.steps or []]
+    return {
+        "id": rule.id,
+        "name": rule.name,
+        "description": rule.description or "",
+        "created_by": rule.created_by or "",
+        "created_at": iso(rule.created_at),
+        "updated_at": iso(rule.updated_at),
+        "steps": steps,
+        "step_count": len(steps),
+        "item_count": sum(len(step["items"]) for step in steps),
+    }
+
+
+def config_check_result_dict(result) -> dict[str, Any]:
+    return {
+        "id": result.id,
+        "run_id": result.run_id,
+        "device_id": result.device_id,
+        "device_name": result.device_name,
+        "status": result.status,
+        "message": result.message or "",
+        "detail": result.detail or {},
+        "started_at": iso(result.started_at),
+        "finished_at": iso(result.finished_at),
+    }
+
+
+def config_check_run_dict(run, with_results: bool = False) -> dict[str, Any]:
+    data = {
+        "id": run.id,
+        "rule_id": run.rule_id,
+        "rule_name": run.rule_name,
+        "source": run.source,
+        "status": run.status,
+        "total": run.total,
+        "passed": run.passed,
+        "failed": run.failed,
+        "message": run.message or "",
+        "created_by": run.created_by or "",
+        "created_at": iso(run.created_at),
+        "started_at": iso(run.started_at),
+        "finished_at": iso(run.finished_at),
+    }
+    if with_results:
+        data["results"] = [
+            config_check_result_dict(result) for result in run.results or []
+        ]
+    return data

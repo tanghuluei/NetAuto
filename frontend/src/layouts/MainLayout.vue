@@ -6,6 +6,7 @@ import {
   Connection,
   DataLine,
   Document,
+  DocumentChecked,
   Download,
   Monitor,
   Odometer,
@@ -63,6 +64,7 @@ const menuGroups: MenuGroup[] = [
       { path: '/automation/batch-deploy', title: '批量下发', icon: Download },
       { path: '/automation/transfers', title: '文件传输', icon: UploadFilled },
       { path: '/automation/collectors', title: '信息采集', icon: DataLine },
+      { path: '/automation/config-check', title: '配置检查', icon: DocumentChecked },
       { path: '/automation/schedules', title: '自动任务', icon: Timer }
     ]
   },

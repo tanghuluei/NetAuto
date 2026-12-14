@@ -1,6 +1,6 @@
 # NetAuto 网络自动化平台
 
-面向网络设备的 Web 自动化平台：**设备资产管理 + 配置生成 + 批量下发 + 文件传输 + 信息采集 + 配置对比 + 自动任务 + 业务工单（MAC 白名单 / IP-MAC 绑定 / 国际网权限）+ 系统日志 / RBAC**。
+面向网络设备的 Web 自动化平台：**设备资产管理 + 配置生成 + 批量下发 + 文件传输 + 信息采集 + 配置检查 + 配置对比 + 自动任务 + 业务工单（MAC 白名单 / IP-MAC 绑定 / 国际网权限）+ 系统日志 / RBAC**。
 
 当前采用 **前后端分离** 架构：
 
@@ -21,6 +21,7 @@
 | 批量下发 | 读取配置生成中已保存的配置 / 原始配置，单台 / 批量目标设备，设备模糊搜索与批量选择，创建即执行，下发前自动备份，差异预览，并发控制，失败即停，逐设备日志，取消 / 重试，高危命令提交前二次确认 |
 | 文件传输 | 支持 FTP / SCP / SFTP / TFTP 上传与下载；浏览器选择本地文件，按「设备 × 文件」展示实时进度、文件大小与速率；可配置协议端口与并发数 |
 | 信息采集 | 选择采集模板与目标设备后直接执行；一个模板可按厂商维护不同命令 + TextFSM，采集时自动匹配设备厂商；结果支持导出 Excel / CSV |
+| 配置检查 | 自定义检查规则，按步骤串联核对设备配置是否存在；步骤内检查项支持「且 / 或」，每项可选「包含」或「正则」；配置可实时抓取或取最近备份，保存执行历史与逐项命中明细 |
 | 配置对比 | 手动 / 下发前 / 定时备份，SHA256 变更标记，任意两份备份对比，Beyond Compare 风格并排差异，单份下载 |
 | 自动任务 | 自动备份、自动巡检（可多选采集模板）、自动保存（厂商保存命令），支持多设备目标，定时执行、手动执行和运行记录 |
 | 系统设置 | 设备超时、任务并发、备份保留、密码策略、日志轮转等运行期配置，保存后无需重启 |
@@ -412,7 +413,30 @@ send_command / send_config / save_config / get_config / restore_config
 
 自动巡检任务支持同时选择多个采集模板。
 
-### 5. 配置对比
+### 5. 配置检查
+
+配置检查按自定义规则对一批设备做配置基线核对，菜单位于 `网络自动化 → 配置检查`，页面分为「检查记录」和「检查规则」两个标签页。
+
+**规则结构**
+
+- 规则由多个步骤组成，步骤按顺序执行：前一步全部满足后才会继续检查下一步，某一步不通过即停止（即“先检查 A/B/C，存在后再检查 a/b/c”的链式逻辑）。
+- 每个步骤内可添加多条检查项，并由用户选择组合关系：`且`（全部存在才通过）/ `或`（任一存在即通过）。
+- 每条检查项可单独选择匹配方式：`包含`（按配置原文包含匹配，区分大小写）/ `正则`（多行正则匹配）。
+- 保存时校验：至少一个步骤、每步至少一条检查项、正则表达式必须合法。
+
+**配置来源**
+
+- 实时抓取：通过 SSH 读取设备当前运行配置（准确，但受设备可达性与耗时影响）。
+- 最近备份：使用设备最近一次备份内容（速度快，但可能不是最新配置；无备份时该设备标记为异常）。
+
+**执行与结果**
+
+- 选择规则、配置来源与目标设备后立即执行，后台逐台检查并实时更新进度。
+- 记录每台设备的通过 / 未通过 / 异常状态，以及每个步骤、每条检查项的命中或缺失明细；未通过的步骤会直接给出缺失内容预览。
+- 检查记录长期保存，支持按状态与关键词查询、查看详情、删除已完成记录；规则删除后历史记录保留（记录中的 `rule_id` 置空）。
+- 规则支持新建、编辑（整体替换步骤）和删除；执行、规则变更与删除均写入系统日志（`config_check.*`）。
+
+### 6. 配置对比
 
 - 备份来源：手动、下发前、定时。
 - 勾选任意两份备份对比；设备管理页提供“配置比对”入口，可跨设备选择。
@@ -425,7 +449,7 @@ send_command / send_config / save_config / get_config / restore_config
 - 单份备份可直接下载为 `.cfg`，下载动作写系统日志。
 - 支持跨设备对比，但会提示结构可能不可比。
 
-### 6. 文件传输
+### 7. 文件传输
 
 - 页面通过「新建传输」按钮打开弹窗填写参数，不再把表单平铺在列表上方。
 - 支持 FTP / SCP / SFTP / TFTP 上传与下载。
@@ -434,7 +458,7 @@ send_command / send_config / save_config / get_config / restore_config
 - 每个「设备 × 文件」独立记录已传输字节、文件大小和瞬时速率，而不是单一总进度条。
 - 传输记录展示创建人，所有账号可查看全部记录。
 
-### 7. 定时任务
+### 8. 定时任务
 
 `Schedule` 支持 cron 表达式，类型为：
 
@@ -444,7 +468,7 @@ send_command / send_config / save_config / get_config / restore_config
 
 Celery 模式下由 beat 每分钟扫描一次；eager 开发模式不会启动 beat，需要手动调用接口或在 Celery 模式下使用。自动任务页面支持创建、编辑、启停、立即执行和查看运行记录。
 
-### 8. 业务工单（合并自 network-mgmt-platform）
+### 9. 业务工单（合并自 network-mgmt-platform）
 
 业务工单是 NetAuto 内的独立业务模块，复用 NetAuto 的登录、用户、角色、系统设置、系统日志与数据库，但使用独立的业务台账，不复用自动化 `devices` 表。
 
@@ -474,12 +498,12 @@ Celery 模式下由 beat 每分钟扫描一次；eager 开发模式不会启动 
 - 导入导出：设备 / DHCP 台账支持 Excel 导入导出；三类工单在工单申请页对应标签下由管理员按当前状态 / 关键词导出 Excel（不受系统设置开关限制，始终可用）。
 - 审计：台账、模板、工单提交 / 审批 / 驳回 / 下发 / 撤销 / 导入导出统一写入系统日志（`network.*`），并可在系统日志页查看业务下发日志。
 
-### 9. 前端路由与标签页
+### 10. 前端路由与标签页
 
-- 网络自动化：`/automation/devices`、`/automation/templates`、`/automation/batch-deploy`、`/automation/transfers`、`/automation/collectors`、`/automation/schedules`。
+- 网络自动化：`/automation/devices`、`/automation/templates`、`/automation/batch-deploy`、`/automation/transfers`、`/automation/collectors`、`/automation/config-check`、`/automation/schedules`。
 - 系统管理：`/system/users`、`/system/settings`、`/system/logs`。
 - 业务工单：保持 `/network/apply`、`/network/approval`、`/network/devices`、`/network/templates`。
-- 带标签页的页面使用 `?tab=` 记录当前标签，刷新、分享链接或浏览器前进 / 后退后仍停留在同一标签：`/automation/collectors?tab=tasks|templates`、`/system/settings?tab=<分组键>`、`/system/logs?tab=audit|deploy`、`/network/apply?tab=mac_whitelist|ip_binding|international`、`/network/approval?tab=<模块>`、`/network/devices?tab=device|dhcp`。
+- 带标签页的页面使用 `?tab=` 记录当前标签，刷新、分享链接或浏览器前进 / 后退后仍停留在同一标签：`/automation/collectors?tab=tasks|templates`、`/automation/config-check?tab=runs|rules`、`/system/settings?tab=<分组键>`、`/system/logs?tab=audit|deploy`、`/network/apply?tab=mac_whitelist|ip_binding|international`、`/network/approval?tab=<模块>`、`/network/devices?tab=device|dhcp`。
 - 早期的扁平地址（如 `/devices`、`/system-logs`）保留重定向，查询参数一并保留，历史书签不会失效。
 
 ---
@@ -538,6 +562,11 @@ API 按菜单分组为多层路径：网络自动化为 `/api/automation/*`，�
 | GET | `/api/automation/collectors/runs` | 全部采集运行记录 |
 | GET | `/api/automation/collectors/{id}/runs` | 单个采集模板的运行记录 |
 | GET | `/api/automation/collectors/{id}/runs/{run_id}/log` | 下载单次采集日志 |
+| GET/POST | `/api/automation/config-check/rules` | 配置检查规则列表 / 新建 |
+| GET/PUT/DELETE | `/api/automation/config-check/rules/{id}` | 查看 / 更新（整体替换步骤）/ 删除规则 |
+| POST | `/api/automation/config-check/runs` | 创建并立即执行配置检查 |
+| GET | `/api/automation/config-check/runs` | 检查记录列表（支持状态 / 关键词） |
+| GET/DELETE | `/api/automation/config-check/runs/{id}` | 检查详情（含逐设备明细）/ 删除记录 |
 | GET | `/api/automation/backups` | 备份列表 |
 | GET | `/api/automation/backups/diff` | 任意两份备份的结构化 diff |
 | GET | `/api/automation/backups/{id}/download` | 下载单份配置 |
@@ -618,6 +647,7 @@ API 按菜单分组为多层路径：网络自动化为 `/api/automation/*`，�
 - 批量下发读取已生成配置或原始配置（创建即执行、并发 / 失败即停 / 备份 / 日志 / 取消 / 重试）
 - 文件传输：FTP / SCP / SFTP / TFTP 上传下载，通过「新建传输」按钮弹窗填写参数，浏览器选择文件，按设备与文件展示实时进度和速率
 - 信息采集：选择模板与设备后直接执行；一个模板可按厂商维护多套“命令 + TextFSM”；结果可导出 Excel / CSV
+- 配置检查：规则按步骤串联检查设备配置是否存在，步骤内支持「且 / 或」，每项可选「包含 / 正则」，配置可实时抓取或取最近备份，保存执行历史与逐项命中明细
 - 配置对比任意两份备份的差异，并排差异视图，设备管理提供“配置比对”入口
 - 系统设置中心（运行期配置 + 公共设置）
 - 日志文件化：应用日志按时间 / 大小轮转，下发 / 采集 / 系统日志按日期目录保存，所有类型统一按保留文件数自动清理

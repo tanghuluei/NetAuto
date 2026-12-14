@@ -257,6 +257,86 @@ export interface CollectionTaskDetail extends CollectionTask {
   runs: CollectorRun[]
 }
 
+
+export interface ConfigCheckItem {
+  id?: number
+  content: string
+  mode: 'contains' | 'regex'
+}
+
+export interface ConfigCheckStep {
+  id?: number
+  step_no?: number
+  relation: 'and' | 'or'
+  remark?: string
+  items: ConfigCheckItem[]
+}
+
+export interface ConfigCheckRule {
+  id: number
+  name: string
+  description?: string
+  created_by?: string
+  created_at?: string
+  updated_at?: string
+  steps: ConfigCheckStep[]
+  step_count: number
+  item_count: number
+}
+
+export interface ConfigCheckItemResult {
+  content: string
+  mode: string
+  matched: boolean
+  error?: string
+}
+
+export interface ConfigCheckStepResult {
+  step_no: number
+  relation: string
+  remark?: string
+  passed: boolean
+  items: ConfigCheckItemResult[]
+}
+
+export interface ConfigCheckDetail {
+  passed: boolean
+  failed_step: number | null
+  steps: ConfigCheckStepResult[]
+}
+
+export interface ConfigCheckResult {
+  id: number
+  run_id: number
+  device_id?: number | null
+  device_name: string
+  status: string
+  message?: string
+  detail?: ConfigCheckDetail | null
+  started_at?: string | null
+  finished_at?: string | null
+}
+
+export interface ConfigCheckRun {
+  id: number
+  rule_id?: number | null
+  rule_name: string
+  source: 'live' | 'backup' | string
+  status: string
+  total: number
+  passed: number
+  failed: number
+  message?: string
+  created_by?: string
+  created_at?: string
+  started_at?: string | null
+  finished_at?: string | null
+}
+
+export interface ConfigCheckRunDetail extends ConfigCheckRun {
+  results: ConfigCheckResult[]
+}
+
 export interface Backup {
   id: number
   device_id: number

@@ -5,6 +5,7 @@ from app.api import (
     backups,
     batch_deploy,
     collectors,
+    config_check,
     dashboard,
     devices,
     logs,
@@ -34,6 +35,7 @@ api_router.include_router(collectors.router, prefix="/automation")
 api_router.include_router(transfers.router, prefix="/automation")
 api_router.include_router(backups.router, prefix="/automation")
 api_router.include_router(schedules.router, prefix="/automation")
+api_router.include_router(config_check.router, prefix="/automation")
 
 # 系统管理：统一收拢到 /api/system 下
 api_router.include_router(users.router, prefix="/system")

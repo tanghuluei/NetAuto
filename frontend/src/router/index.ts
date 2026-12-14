@@ -57,6 +57,12 @@ const routes: RouteRecordRaw[] = [
         meta: { title: '自动任务', description: '定时备份、巡检和保存设备配置' }
       },
       {
+        path: 'automation/config-check',
+        name: 'config-check',
+        component: () => import('../views/ConfigCheck.vue'),
+        meta: { title: '配置检查', description: '按自定义规则分步骤检查设备配置，步骤之间串联、步骤内支持且/或' }
+      },
+      {
         path: 'network/devices',
         name: 'network-devices',
         component: () => import('../views/network/Devices.vue'),

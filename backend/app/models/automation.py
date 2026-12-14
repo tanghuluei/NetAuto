@@ -362,3 +362,122 @@ class ScheduleRun(Base, TimestampMixin):
     )
 
     schedule: Mapped[Schedule | None] = relationship(back_populates="runs")
+
+
+class ConfigCheckRule(Base, TimestampMixin):
+    """配置检查规则：由若干步骤组成，步骤内多个检查项按「且 / 或」组合。"""
+
+    __tablename__ = "config_check_rules"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(128), unique=True, index=True)
+    description: Mapped[str] = mapped_column(Text, default="")
+    created_by: Mapped[str] = mapped_column(String(64), default="")
+
+    steps: Mapped[list["ConfigCheckStep"]] = relationship(
+        back_populates="rule",
+        cascade="all, delete-orphan",
+        order_by="ConfigCheckStep.step_no",
+    )
+
+
+class ConfigCheckStep(Base, TimestampMixin):
+    """检查步骤：步骤内检查项按 relation 组合（and=全部存在 / or=任一存在）。
+
+    执行时按 step_no 顺序串联，前一步通过后才会继续检查下一步。
+    """
+
+    __tablename__ = "config_check_steps"
+    __table_args__ = (
+        UniqueConstraint("rule_id", "step_no", name="uq_config_check_step_rule_no"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    rule_id: Mapped[int] = mapped_column(
+        ForeignKey("config_check_rules.id", ondelete="CASCADE"), index=True
+    )
+    step_no: Mapped[int] = mapped_column(Integer, default=1)
+    relation: Mapped[str] = mapped_column(String(8), default="and")  # and | or
+    remark: Mapped[str] = mapped_column(String(255), default="")
+
+    rule: Mapped[ConfigCheckRule] = relationship(back_populates="steps")
+    items: Mapped[list["ConfigCheckItem"]] = relationship(
+        back_populates="step",
+        cascade="all, delete-orphan",
+        order_by="ConfigCheckItem.sort_order",
+    )
+
+
+class ConfigCheckItem(Base, TimestampMixin):
+    """检查项：一段配置文本，按 contains（包含）/ regex（正则）判断是否存在。"""
+
+    __tablename__ = "config_check_items"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    step_id: Mapped[int] = mapped_column(
+        ForeignKey("config_check_steps.id", ondelete="CASCADE"), index=True
+    )
+    content: Mapped[str] = mapped_column(Text, default="")
+    mode: Mapped[str] = mapped_column(String(12), default="contains")  # contains | regex
+    sort_order: Mapped[int] = mapped_column(Integer, default=0)
+
+    step: Mapped[ConfigCheckStep] = relationship(back_populates="items")
+
+
+class ConfigCheckRun(Base, TimestampMixin):
+    """配置检查执行记录：一条规则 × 一批设备。"""
+
+    __tablename__ = "config_check_runs"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    rule_id: Mapped[int | None] = mapped_column(
+        ForeignKey("config_check_rules.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    rule_name: Mapped[str] = mapped_column(String(128), default="")
+    # live=实时抓取运行配置 / backup=使用最近一次备份
+    source: Mapped[str] = mapped_column(String(16), default="live")
+    status: Mapped[str] = mapped_column(String(16), default="pending", index=True)
+    total: Mapped[int] = mapped_column(Integer, default=0)
+    passed: Mapped[int] = mapped_column(Integer, default=0)
+    failed: Mapped[int] = mapped_column(Integer, default=0)
+    message: Mapped[str] = mapped_column(Text, default="")
+    created_by: Mapped[str] = mapped_column(String(64), default="")
+    started_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    finished_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+    results: Mapped[list["ConfigCheckResult"]] = relationship(
+        back_populates="run",
+        cascade="all, delete-orphan",
+        order_by="ConfigCheckResult.id",
+    )
+
+
+class ConfigCheckResult(Base, TimestampMixin):
+    """单台设备的配置检查结果：detail 保存每步命中/缺失明细。"""
+
+    __tablename__ = "config_check_results"
+    __table_args__ = (Index("ix_config_check_results_run", "run_id"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    run_id: Mapped[int] = mapped_column(
+        ForeignKey("config_check_runs.id", ondelete="CASCADE"), index=True
+    )
+    device_id: Mapped[int | None] = mapped_column(
+        ForeignKey("devices.id", ondelete="SET NULL"), nullable=True
+    )
+    device_name: Mapped[str] = mapped_column(String(128), default="")
+    status: Mapped[str] = mapped_column(String(16), default="pending", index=True)
+    message: Mapped[str] = mapped_column(Text, default="")
+    detail: Mapped[dict] = mapped_column(JSON, default=dict)
+    started_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    finished_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+    run: Mapped[ConfigCheckRun] = relationship(back_populates="results")
