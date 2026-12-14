@@ -292,7 +292,7 @@ onMounted(() => {
           </el-button>
           <el-button :icon="Refresh" @click="loadList">刷新</el-button>
           <el-button
-            v-if="auth.isAdmin && appSettings.network.import_export_enabled"
+            v-if="auth.isAdmin"
             type="success"
             :loading="exporting"
             @click="exportList"

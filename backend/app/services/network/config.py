@@ -107,9 +107,6 @@ def network_public_settings(db: Session, user: User) -> dict[str, Any]:
         "mac_whitelist_deploy_confirm": deploy_confirm_enabled(db, "mac_whitelist"),
         "ip_binding_deploy_confirm": deploy_confirm_enabled(db, "ip_binding"),
         "international_deploy_confirm": deploy_confirm_enabled(db, "international"),
-        "import_export_enabled": bool(
-            get_setting_value(db, "network.import_export_enabled", True)
-        ),
         "can_approve": {
             module: can_approve(db, module, user)
             for module in MODULE_KEYS

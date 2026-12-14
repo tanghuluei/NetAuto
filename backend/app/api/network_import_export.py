@@ -13,15 +13,9 @@ from sqlalchemy.orm import Session
 from app.core.db import get_db
 from app.core.deps import require_admin
 from app.models import User
-from app.services.network import config as network_config
 from app.services.network import import_export
 
 router = APIRouter(prefix="/network", tags=["业务工单-导入导出"])
-
-
-def _ensure_ie_enabled(db: Session) -> None:
-    if not bool(network_config.get_setting_value(db, "network.import_export_enabled", True)):
-        raise HTTPException(status_code=403, detail="工单数据导出功能已在系统配置中关闭")
 
 
 def _parse_excel(content: bytes) -> list[dict[str, Any]]:
@@ -133,7 +127,6 @@ def export_mac_whitelist(
     db: Session = Depends(get_db),
     user: User = Depends(require_admin),
 ):
-    _ensure_ie_enabled(db)
     title, headers, rows = import_export.export_mac_whitelist(
         db, status or None, keyword or None, user
     )
@@ -147,7 +140,6 @@ def export_ip_binding(
     db: Session = Depends(get_db),
     user: User = Depends(require_admin),
 ):
-    _ensure_ie_enabled(db)
     title, headers, rows = import_export.export_ip_bindings(
         db, status or None, keyword or None, user
     )
@@ -161,7 +153,6 @@ def export_international(
     db: Session = Depends(get_db),
     user: User = Depends(require_admin),
 ):
-    _ensure_ie_enabled(db)
     title, headers, rows = import_export.export_international(
         db, status or None, keyword or None, user
     )

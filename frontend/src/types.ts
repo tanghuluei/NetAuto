@@ -446,7 +446,6 @@ export interface NetworkPublicSettings {
   mac_whitelist_deploy_confirm: boolean
   ip_binding_deploy_confirm: boolean
   international_deploy_confirm: boolean
-  import_export_enabled: boolean
   can_approve: Record<NetworkModule, boolean>
 }
 

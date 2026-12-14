@@ -284,15 +284,6 @@ SETTING_DEFINITIONS: list[dict[str, Any]] = [
         "description": "多个用户名用逗号分隔；留空表示 approver 角色可审批；admin 始终可审批。",
     },
     {
-        "key": "network.import_export_enabled",
-        "group": "network",
-        "group_label": "业务工单",
-        "label": "工单导出开关",
-        "type": "bool",
-        "default": True,
-        "description": "仅控制三类工单的 Excel 导出；设备 / DHCP 台账导入导出不受影响。",
-    },
-    {
         "key": "network.dhcp_ps_timeout",
         "group": "network",
         "group_label": "业务工单",

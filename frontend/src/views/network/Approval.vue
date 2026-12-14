@@ -159,9 +159,6 @@ onMounted(async () => {
         />
         <el-button type="primary" :icon="Search" @click="search">查询</el-button>
         <el-button :icon="Refresh" @click="resetFilters">重置</el-button>
-        <span class="muted approval-hint">
-          仅展示您有权限审批的模块；审批通过后按系统设置决定是否自动下发。
-        </span>
       </div>
       <div class="header-actions">
         <el-button :icon="Refresh" @click="loadAll">刷新</el-button>
@@ -268,11 +265,6 @@ onMounted(async () => {
 </template>
 
 <style scoped>
-.approval-hint {
-  font-size: 12px;
-  white-space: nowrap;
-}
-
 .tag-gap {
   margin-right: 4px;
   margin-bottom: 2px;

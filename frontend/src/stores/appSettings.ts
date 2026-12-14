@@ -24,7 +24,6 @@ function defaultNetworkSettings(): NetworkPublicSettings {
     mac_whitelist_deploy_confirm: true,
     ip_binding_deploy_confirm: true,
     international_deploy_confirm: true,
-    import_export_enabled: true,
     can_approve: {
       mac_whitelist: false,
       ip_binding: false,
