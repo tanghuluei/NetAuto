@@ -173,8 +173,9 @@ function handleSizeChange(value: number) {
 }
 
 function handleProtocolChange(value: string) {
+  // 切换协议时始终同步为该协议的默认端口，仍可再手动修改
   const matched = PROTOCOLS.find((item) => item.value === value)
-  if (matched && !form.port) form.port = matched.port
+  if (matched) form.port = matched.port
 }
 
 function resetForm() {

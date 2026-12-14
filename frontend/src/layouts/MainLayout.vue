@@ -49,9 +49,9 @@ const menuGroups: MenuGroup[] = [
     title: '业务工单',
     icon: Connection,
     items: [
+      { path: '/network/devices', title: '设备清单', icon: Monitor, admin: true },
       { path: '/network/apply', title: '工单申请', icon: Tickets },
       { path: '/network/approval', title: '工单审批', icon: UserFilled, approver: true },
-      { path: '/network/devices', title: '设备清单', icon: Monitor, admin: true },
       { path: '/network/templates', title: '命令模板', icon: Document, admin: true }
     ]
   },

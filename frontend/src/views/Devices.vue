@@ -111,6 +111,16 @@ const protocolOptions = computed(() => {
   return vendor?.protocols?.length ? vendor.protocols : ['ssh', 'telnet']
 })
 
+// 自动化设备各协议的默认端口，切换协议时同步填入
+const PROTOCOL_DEFAULT_PORTS: Record<string, number> = {
+  ssh: 22,
+  telnet: 23
+}
+
+function handleProtocolChange(value: string) {
+  form.port = PROTOCOL_DEFAULT_PORTS[value] || 22
+}
+
 const testingId = ref<number | null>(null)
 const backingId = ref<number | null>(null)
 const backupDialogVisible = ref(false)
@@ -805,7 +815,7 @@ onMounted(async () => {
           </el-col>
           <el-col :span="12">
             <el-form-item label="协议">
-              <el-select v-model="form.protocol" style="width: 100%">
+              <el-select v-model="form.protocol" style="width: 100%" @change="handleProtocolChange">
                 <el-option
                   v-for="item in protocolOptions"
                   :key="item"
