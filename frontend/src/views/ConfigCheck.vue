@@ -76,7 +76,9 @@ function resultStatusInfo(status: string) {
 }
 
 function sourceLabel(source: string) {
-  return source === 'backup' ? '最近备份' : '实时抓取'
+  if (source === 'backup') return '最近备份'
+  if (source === 'live') return '实时抓取'
+  return '-'
 }
 
 function runPercent(run: ConfigCheckRun): number {
@@ -701,7 +703,7 @@ onUnmounted(clearRefreshTimer)
         <template v-if="detail">
           <el-descriptions :column="4" border size="small">
             <el-descriptions-item label="检查规则">{{ detail.rule_name }}</el-descriptions-item>
-            <el-descriptions-item label="配置来源">{{ sourceLabel(detail.source) }}</el-descriptions-item>
+            <el-descriptions-item label="请求来源">{{ sourceLabel(detail.source) }}</el-descriptions-item>
             <el-descriptions-item label="状态">
               <el-tag :type="runStatusInfo(detail.status).type" size="small">
                 {{ runStatusInfo(detail.status).label }}
@@ -728,6 +730,14 @@ onUnmounted(clearRefreshTimer)
           <el-table :data="detail.results" border stripe class="detail-table">
             <el-table-column type="expand">
               <template #default="{ row }">
+                <el-alert
+                  v-if="row.detail?.fallback"
+                  class="fallback-alert"
+                  type="warning"
+                  :closable="false"
+                  show-icon
+                  :title="`已回退到${row.detail?.source ? sourceLabel(row.detail.source) : '备用来源'}：${row.detail.fallback}`"
+                />
                 <div v-if="row.detail?.steps?.length" class="detail-steps">
                   <div
                     v-for="step in row.detail.steps"
@@ -762,6 +772,23 @@ onUnmounted(clearRefreshTimer)
               </template>
             </el-table-column>
             <el-table-column prop="device_name" label="设备" min-width="160" show-overflow-tooltip />
+            <el-table-column label="实际来源" width="120">
+              <template #default="{ row }">
+                <el-tooltip
+                  v-if="row.detail?.fallback"
+                  :content="row.detail.fallback"
+                  placement="top"
+                >
+                  <el-tag size="small" type="warning">
+                    {{ row.detail?.source ? sourceLabel(row.detail.source) : '-' }}（回退）
+                  </el-tag>
+                </el-tooltip>
+                <el-tag v-else-if="row.detail?.source" size="small" type="info">
+                  {{ sourceLabel(row.detail.source) }}
+                </el-tag>
+                <span v-else class="muted">-</span>
+              </template>
+            </el-table-column>
             <el-table-column label="结果" width="100">
               <template #default="{ row }">
                 <el-tag :type="resultStatusInfo(row.status).type" size="small">
@@ -832,6 +859,10 @@ onUnmounted(clearRefreshTimer)
 
 .detail-table {
   margin-top: 12px;
+}
+
+.fallback-alert {
+  margin: 8px 12px 0;
 }
 
 .detail-steps {

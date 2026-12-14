@@ -150,19 +150,43 @@ def summarize_result(detail: dict[str, Any]) -> str:
     return text
 
 
-def load_device_config(db: Session, device: Device, source: str) -> str:
-    """读取检查用的设备配置：实时抓取运行配置，或使用最近一次备份。"""
+def _latest_backup(db: Session, device: Device) -> Backup | None:
+    return (
+        db.query(Backup)
+        .filter(Backup.device_id == device.id)
+        .order_by(Backup.created_at.desc(), Backup.id.desc())
+        .first()
+    )
+
+
+def load_device_config(db: Session, device: Device, source: str) -> tuple[str, str, str]:
+    """读取检查用的设备配置，并在首选来源不可用时自动回退。
+
+    返回 (配置内容, 实际来源, 回退说明)：
+    - 最近备份：没有备份时回退到实时抓取；
+    - 实时抓取：SSH 读取失败时回退到最近一次备份；
+    - 两种方式都不可用时抛出异常，由调用方标记为异常结果。
+    """
     if source == "backup":
-        backup = (
-            db.query(Backup)
-            .filter(Backup.device_id == device.id)
-            .order_by(Backup.created_at.desc(), Backup.id.desc())
-            .first()
-        )
-        if backup is None:
-            raise RuntimeError("该设备暂无备份记录，请改用实时抓取")
-        return backup.content or ""
-    return fetch_config(db, device)
+        backup = _latest_backup(db, device)
+        if backup is not None:
+            return backup.content or "", "backup", ""
+        try:
+            return fetch_config(db, device), "live", "该设备暂无备份记录，已回退到实时抓取"
+        except Exception as exc:
+            raise RuntimeError(f"暂无备份记录，实时抓取也失败: {exc}") from exc
+
+    try:
+        return fetch_config(db, device), "live", ""
+    except Exception as live_exc:
+        backup = _latest_backup(db, device)
+        if backup is not None:
+            return (
+                backup.content or "",
+                "backup",
+                f"实时抓取失败，已回退到最近一次备份: {live_exc}",
+            )
+        raise RuntimeError(f"实时抓取失败: {live_exc}；该设备也没有可用备份") from live_exc
 
 
 def create_config_check_run(
@@ -246,7 +270,7 @@ def execute_run(run_id: int) -> None:
                 result.message = "设备已被删除"
             else:
                 try:
-                    config = load_device_config(db, device, run.source)
+                    config, actual_source, fallback = load_device_config(db, device, run.source)
                 except (DriverError, RuntimeError) as exc:
                     result.status = "error"
                     result.message = f"读取配置失败: {exc}"
@@ -256,9 +280,13 @@ def execute_run(run_id: int) -> None:
                     result.message = f"读取配置失败: {exc}"
                 else:
                     detail = evaluate_config(config, steps)
+                    # 记录实际使用的配置来源与回退原因，前端据此提示
+                    detail["source"] = actual_source
+                    detail["fallback"] = fallback
                     result.status = "passed" if detail["passed"] else "failed"
                     result.detail = detail
-                    result.message = summarize_result(detail)
+                    summary = summarize_result(detail)
+                    result.message = f"[回退] {fallback}；{summary}" if fallback else summary
             result.finished_at = utcnow()
             if result.status == "passed":
                 passed += 1

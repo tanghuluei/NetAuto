@@ -1,7 +1,9 @@
-"""业务工单下发执行器：命令渲染、SSH 真实下发、DHCP PowerShell 保留下发。
+"""业务工单下发执行器：命令渲染、SSH / Telnet 真实下发、DHCP PowerShell 保留下发。
 
 从 network-mgmt-platform 移植，并按 NetAuto 架构调整：
 - 网络设备/DHCP 登录密码使用 NetAuto 的 Fernet 加密字段（*_enc）
+- 网络设备按 protocol 选择 SSH（paramiko）或 Telnet（原生 socket）执行
+- 配置特权密码时，登录后先进入 enable 特权模式再下发命令
 - 超时复用 NetAuto 系统配置：device.connect_timeout / device.command_timeout
 - DHCP PowerShell 超时使用新增配置 network.dhcp_ps_timeout
 - 下发日志写入 NetAuto 日志目录下的 network/deploy.log
@@ -10,7 +12,9 @@
 from __future__ import annotations
 
 import datetime
+import re
 import shutil
+import socket
 import subprocess
 import time
 from typing import Any
@@ -219,6 +223,25 @@ def _decrypt_password(device) -> str:
     return decrypt_value(enc)
 
 
+def _decrypt_enable_password(device) -> str:
+    enc = getattr(device, "enable_password_enc", "") or ""
+    if not enc:
+        return ""
+    return decrypt_value(enc)
+
+
+def _ssh_enter_enable(channel, device, timeout: int) -> str:
+    """配置了特权密码时，登录后先进入 enable 模式；返回交互回显。"""
+    if not getattr(device, "enable_password_enc", ""):
+        return ""
+    channel.send("enable\n")
+    resp = _shell_read_until_idle(channel, timeout=timeout)
+    if re.search(r"password\s*:", resp, re.I):
+        channel.send(_decrypt_enable_password(device) + "\n")
+        resp += _shell_read_until_idle(channel, timeout=timeout)
+    return resp
+
+
 def execute_ssh_command(
     device,
     command: str,
@@ -254,6 +277,9 @@ def execute_ssh_command(
             channel.recv(9999)  # 吞掉登录 banner / 提示符
 
         outputs: list[str] = []
+        enable_output = _ssh_enter_enable(channel, device, command_timeout)
+        if enable_output.strip():
+            outputs.append(f"$ enable\n{enable_output.strip()}")
         status = "success"
         fail_detail = ""
         lines = [line.strip() for line in command.splitlines() if line.strip()]
@@ -354,6 +380,266 @@ def _no_command_result(module: str, item, target_devices, db: Session, command_t
     ]
 
 
+
+# ------------------------------------------------------------------ Telnet ----
+
+TELNET_IAC = 255
+TELNET_DONT = 254
+TELNET_DO = 253
+TELNET_WONT = 252
+TELNET_WILL = 251
+TELNET_SB = 250
+TELNET_SE = 240
+
+_TELNET_LOGIN_PROMPTS = (r"login\s*:", r"username\s*:", r"user\s*name\s*:", r"用户名\s*[:：]")
+_TELNET_PASSWORD_PROMPTS = (r"password\s*:", r"passwd\s*:", r"密码\s*[:：]")
+_TELNET_PROMPT = (r"(?m)[>#\$]\s*$",)
+_DEVICE_ERROR_PATTERN = re.compile(
+    r"(invalid|%\s*error|syntax error|unrecognized|incomplete command|incorrect|access denied|authentication failed)",
+    re.I,
+)
+
+
+class _TelnetSession:
+    """最小化的 Telnet 会话：处理 IAC 协商、按提示符读取、按行发送命令。"""
+
+    def __init__(self, host: str, port: int, timeout: int) -> None:
+        self.sock = socket.create_connection((host, port), timeout=timeout)
+        self.sock.settimeout(0.3)
+        # 跨多次 recv 被截断的 IAC 控制序列
+        self._pending = b""
+
+    def _parse(self, chunk: bytes) -> str:
+        data = self._pending + chunk
+        self._pending = b""
+        out = bytearray()
+        index = 0
+        while index < len(data):
+            byte = data[index]
+            if byte != TELNET_IAC:
+                out.append(byte)
+                index += 1
+                continue
+            if index + 1 >= len(data):
+                self._pending = data[index:]
+                break
+            command = data[index + 1]
+            if command == TELNET_IAC:
+                out.append(TELNET_IAC)
+                index += 2
+            elif command in (TELNET_DO, TELNET_DONT, TELNET_WILL, TELNET_WONT):
+                if index + 2 >= len(data):
+                    self._pending = data[index:]
+                    break
+                option = data[index + 2]
+                # 婉拒所有选项，保持纯文本通道；对端 WILL 时回 DONT
+                if command == TELNET_DO:
+                    self.sock.sendall(bytes([TELNET_IAC, TELNET_WONT, option]))
+                elif command == TELNET_WILL:
+                    self.sock.sendall(bytes([TELNET_IAC, TELNET_DONT, option]))
+                index += 3
+            elif command == TELNET_SB:
+                end = data.find(bytes([TELNET_IAC, TELNET_SE]), index + 2)
+                if end == -1:
+                    self._pending = data[index:]
+                    break
+                index = end + 2
+            else:
+                index += 2
+        return out.decode("utf-8", errors="replace")
+
+    def read(self, timeout: float, idle: float = 0.8) -> str:
+        """读取到超时或连续 idle 秒无新数据为止。"""
+        deadline = time.time() + timeout
+        last_data = time.time()
+        text = ""
+        while time.time() < deadline:
+            try:
+                chunk = self.sock.recv(4096)
+            except socket.timeout:
+                if text and time.time() - last_data >= idle:
+                    break
+                # 短暂让出 CPU，避免等待提示符时空转
+                time.sleep(0.02)
+                continue
+            if not chunk:
+                break
+            text += self._parse(chunk)
+            last_data = time.time()
+        return text
+
+    def read_until(self, patterns: tuple[str, ...], timeout: float) -> str:
+        deadline = time.time() + timeout
+        text = ""
+        while time.time() < deadline:
+            text += self.read(min(0.4, max(0.05, deadline - time.time())), idle=0.25)
+            if any(re.search(pattern, text, re.I | re.M) for pattern in patterns):
+                break
+        return text
+
+    def send(self, line: str) -> None:
+        self.sock.sendall((line + "\r\n").encode("utf-8", errors="replace"))
+
+    def close(self) -> None:
+        try:
+            self.sock.close()
+        except Exception:
+            pass
+
+
+def _telnet_login(session: _TelnetSession, device, timeout: int) -> str:
+    """处理 Telnet 登录提示；账号/密码未配置但设备要求时给出明确错误。"""
+    user = getattr(device, "login_user", "") or ""
+    password = _decrypt_password(device)
+    text = session.read_until(
+        _TELNET_LOGIN_PROMPTS + _TELNET_PASSWORD_PROMPTS + _TELNET_PROMPT,
+        timeout,
+    )
+    if any(re.search(pattern, text, re.I) for pattern in _TELNET_LOGIN_PROMPTS):
+        if not user:
+            raise RuntimeError("设备要求登录账号，但设备清单未配置登录账号")
+        session.send(user)
+        text = session.read_until(_TELNET_PASSWORD_PROMPTS + _TELNET_PROMPT, timeout)
+    if any(re.search(pattern, text, re.I) for pattern in _TELNET_PASSWORD_PROMPTS):
+        if not password:
+            raise RuntimeError("设备要求登录密码，但设备清单未配置登录密码")
+        session.send(password)
+        text = session.read_until(_TELNET_PROMPT, timeout)
+    if _DEVICE_ERROR_PATTERN.search(text) and not any(
+        re.search(pattern, text, re.M) for pattern in _TELNET_PROMPT
+    ):
+        raise RuntimeError(f"Telnet 登录失败: {' '.join(text.split())[-200:]}")
+    if not any(re.search(pattern, text, re.M) for pattern in _TELNET_PROMPT):
+        # 部分设备登录成功后不会立刻输出提示符，再等一小段时间
+        text += session.read(2, idle=0.5)
+    if not any(re.search(pattern, text, re.M) for pattern in _TELNET_PROMPT):
+        raise RuntimeError("Telnet 登录后未获取到命令提示符")
+    return text
+
+
+def _telnet_enter_enable(session: _TelnetSession, device, timeout: int) -> str:
+    """配置了特权密码时，登录后先进入 enable 模式；返回交互回显。"""
+    if not getattr(device, "enable_password_enc", ""):
+        return ""
+    session.send("enable")
+    resp = session.read_until(_TELNET_PASSWORD_PROMPTS + _TELNET_PROMPT, timeout)
+    if any(re.search(pattern, resp, re.I) for pattern in _TELNET_PASSWORD_PROMPTS):
+        session.send(_decrypt_enable_password(device))
+        resp += session.read_until(_TELNET_PROMPT, timeout)
+    return resp
+
+
+def execute_telnet_command(
+    device,
+    command: str,
+    operator: str = "",
+    module: str = "",
+    connect_timeout: int = 10,
+    command_timeout: int = 30,
+) -> dict:
+    """通过原生 Telnet 会话在设备上逐行执行命令。"""
+    device_label = (
+        f"{getattr(device, 'name', '?')}"
+        f"({getattr(device, 'management_ip', '?')}:{getattr(device, 'ssh_port', 23)})"
+    )
+    timestamp = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    session: _TelnetSession | None = None
+
+    try:
+        session = _TelnetSession(
+            device.management_ip,
+            int(getattr(device, "ssh_port", 23) or 23),
+            connect_timeout,
+        )
+        _telnet_login(session, device, connect_timeout)
+
+        outputs: list[str] = []
+        enable_output = _telnet_enter_enable(session, device, command_timeout)
+        if enable_output.strip():
+            outputs.append(f"$ enable\n{enable_output.strip()}")
+        status = "success"
+        fail_detail = ""
+        lines = [line.strip() for line in command.splitlines() if line.strip()]
+        for idx, line in enumerate(lines, start=1):
+            session.send(line)
+            resp_clean = session.read(command_timeout, idle=0.8).strip()
+            outputs.append(f"$ {line}\n{resp_clean}")
+            if _DEVICE_ERROR_PATTERN.search(resp_clean):
+                status = "failed"
+                err_lines = [
+                    item.strip()
+                    for item in resp_clean.splitlines()
+                    if _DEVICE_ERROR_PATTERN.search(item)
+                ]
+                fail_detail = (
+                    f"失败详情: 第{idx}条命令 '{line}' 执行异常; "
+                    f"设备回显: {' / '.join(err_lines[:3]) if err_lines else resp_clean[-200:] or '(无回显)'}"
+                )
+
+        message = "\n".join(outputs).strip()[:1500] if outputs else "执行成功"
+        if not message:
+            message = "执行成功(无回显)"
+        if status == "failed" and fail_detail:
+            message = f"{message}\n{fail_detail}"
+    except Exception as exc:
+        status = "failed"
+        exc_type = type(exc).__name__
+        message = (
+            f"Telnet连接失败({exc_type}): {exc}。"
+            f"排查建议: 确认设备管理IP({getattr(device, 'management_ip', '?')})与Telnet端口"
+            f"({getattr(device, 'ssh_port', 23)})可达、账号密码/特权密码正确、设备已开启Telnet服务。"
+        )
+    finally:
+        if session is not None:
+            session.close()
+
+    write_deploy_log(
+        module or "telnet",
+        getattr(device, "id", "-"),
+        operator,
+        device_label,
+        status,
+        command,
+        message,
+    )
+    return {
+        "device_id": getattr(device, "id", None),
+        "device_name": getattr(device, "name", "?"),
+        "status": status,
+        "message": message,
+        "timestamp": timestamp,
+    }
+
+
+def execute_device_commands(
+    device,
+    command: str,
+    operator: str = "",
+    module: str = "",
+    connect_timeout: int = 10,
+    command_timeout: int = 30,
+) -> dict:
+    """按设备配置的协议选择 SSH / Telnet 执行。"""
+    protocol = (getattr(device, "protocol", "") or "ssh").lower()
+    if protocol == "telnet":
+        return execute_telnet_command(
+            device,
+            command,
+            operator=operator,
+            module=module,
+            connect_timeout=connect_timeout,
+            command_timeout=command_timeout,
+        )
+    return execute_ssh_command(
+        device,
+        command,
+        operator=operator,
+        module=module,
+        connect_timeout=connect_timeout,
+        command_timeout=command_timeout,
+    )
+
+
 def execute_deployment(
     item,
     target_devices,
@@ -380,7 +666,7 @@ def execute_deployment(
         if not device:
             continue
         for cmd_info in device_cmds["commands"]:
-            result = execute_ssh_command(
+            result = execute_device_commands(
                 device,
                 cmd_info["command"],
                 operator=operator,

@@ -137,6 +137,20 @@ def _ensure_columns() -> None:
                 "max_concurrency",
                 "max_concurrency INTEGER NOT NULL DEFAULT 20",
             )
+        if "network_devices" in tables:
+            # 业务网络设备支持 SSH / Telnet 与特权密码
+            _add_column(
+                connection,
+                "network_devices",
+                "protocol",
+                "protocol VARCHAR(16) NOT NULL DEFAULT 'ssh'",
+            )
+            _add_column(
+                connection,
+                "network_devices",
+                "enable_password_enc",
+                "enable_password_enc TEXT NOT NULL DEFAULT ''",
+            )
         if "config_templates" in tables:
             # 配置生成页保存的最新渲染结果
             _add_column(

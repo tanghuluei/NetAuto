@@ -303,6 +303,10 @@ export interface ConfigCheckDetail {
   passed: boolean
   failed_step: number | null
   steps: ConfigCheckStepResult[]
+  /** 实际读取配置的来源：live=实时抓取 / backup=最近备份 */
+  source?: 'live' | 'backup' | string
+  /** 发生回退时的说明，例如“实时抓取失败，已回退到最近一次备份” */
+  fallback?: string
 }
 
 export interface ConfigCheckResult {
@@ -533,9 +537,11 @@ export interface NetworkDevice {
   id: number
   name: string
   management_ip: string
+  protocol: string
   ssh_port: number
   login_user: string
   has_password: boolean
+  has_enable_password: boolean
   device_type: string
   brand_model: string
   location_tags: string[]

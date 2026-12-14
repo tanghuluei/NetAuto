@@ -26,14 +26,22 @@ interface DeviceForm {
   id: number | null
   name: string
   management_ip: string
+  protocol: string
   ssh_port: number
   login_user: string
   login_password: string
+  enable_password: string
   device_type: string
   brand_model: string
   location_tags: string[]
   description: string
 }
+
+// 业务设备下发协议；选择协议时自动带出默认端口
+const PROTOCOLS = [
+  { value: 'ssh', label: 'SSH', port: 22 },
+  { value: 'telnet', label: 'Telnet', port: 23 }
+]
 
 interface DhcpForm {
   id: number | null
@@ -82,9 +90,11 @@ function emptyDeviceForm(): DeviceForm {
     id: null,
     name: '',
     management_ip: '',
+    protocol: 'ssh',
     ssh_port: 22,
     login_user: '',
     login_password: '',
+    enable_password: '',
     device_type: '',
     brand_model: '',
     location_tags: [],
@@ -172,22 +182,33 @@ function openDeviceForm(row?: NetworkDevice) {
     emptyDeviceForm(),
     row
       ? {
-          ...row,
+          id: row.id,
+          name: row.name,
+          management_ip: row.management_ip,
+          protocol: row.protocol || 'ssh',
+          ssh_port: row.ssh_port,
+          login_user: row.login_user || '',
           login_password: '',
-          location_tags: [...(row.location_tags || [])]
+          enable_password: '',
+          device_type: row.device_type || '',
+          brand_model: row.brand_model || '',
+          location_tags: [...(row.location_tags || [])],
+          description: row.description || ''
         }
       : {}
   )
   devFormVisible.value = true
 }
 
+function handleProtocolChange(value: string) {
+  const matched = PROTOCOLS.find((item) => item.value === value)
+  if (matched) devForm.ssh_port = matched.port
+}
+
 async function saveDevice() {
-  if (!devForm.name.trim() || !devForm.management_ip.trim() || !devForm.login_user.trim()) {
-    ElMessage.warning('请填写设备名称、管理IP与登录账号')
-    return
-  }
-  if (!devForm.id && !devForm.login_password) {
-    ElMessage.warning('新增设备时必须填写登录密码')
+  // 登录账号 / 登录密码 / 特权密码均为可选项，只校验业务必填字段
+  if (!devForm.name.trim() || !devForm.management_ip.trim()) {
+    ElMessage.warning('请填写设备名称与管理IP')
     return
   }
   if (!devForm.device_type.trim()) {
@@ -204,7 +225,19 @@ async function saveDevice() {
   }
   saving.value = true
   try {
-    const payload = { ...devForm }
+    const payload = {
+      name: devForm.name.trim(),
+      management_ip: devForm.management_ip.trim(),
+      protocol: devForm.protocol,
+      ssh_port: Number(devForm.ssh_port),
+      login_user: devForm.login_user.trim(),
+      login_password: devForm.login_password,
+      enable_password: devForm.enable_password,
+      device_type: devForm.device_type.trim(),
+      brand_model: devForm.brand_model.trim(),
+      location_tags: devForm.location_tags,
+      description: devForm.description
+    }
     if (devForm.id) {
       await updateNetworkDevice(devForm.id, payload)
     } else {
@@ -441,8 +474,19 @@ onMounted(() => {
             <el-table-column prop="id" label="ID" width="60" />
             <el-table-column prop="name" label="设备名称" min-width="130" show-overflow-tooltip />
             <el-table-column prop="management_ip" label="管理IP" min-width="120" show-overflow-tooltip />
-            <el-table-column prop="ssh_port" label="SSH端口" width="85" align="center" />
+            <el-table-column label="协议" width="80" align="center">
+              <template #default="{ row }">
+                {{ (row.protocol || 'ssh') === 'telnet' ? 'Telnet' : 'SSH' }}
+              </template>
+            </el-table-column>
+            <el-table-column prop="ssh_port" label="端口" width="75" align="center" />
             <el-table-column prop="login_user" label="登录账号" min-width="100" show-overflow-tooltip />
+            <el-table-column label="特权密码" width="90" align="center">
+              <template #default="{ row }">
+                <el-tag v-if="row.has_enable_password" size="small" type="success">已配置</el-tag>
+                <span v-else class="muted">未配置</span>
+              </template>
+            </el-table-column>
             <el-table-column label="业务类型" width="95" align="center">
               <template #default="{ row }">
                 <el-tag v-if="row.device_type" size="small">{{ row.device_type }}</el-tag>
@@ -506,63 +550,118 @@ onMounted(() => {
     <el-dialog
       v-model="devFormVisible"
       :title="devForm.id ? '编辑网络设备' : '添加网络设备'"
-      width="580px"
+      width="720px"
       destroy-on-close
+      :close-on-click-modal="false"
     >
-      <el-form :model="devForm" label-width="100px">
-        <el-form-item label="设备名称" required>
-          <el-input v-model="devForm.name" />
-        </el-form-item>
-        <el-form-item label="管理IP" required>
-          <el-input v-model="devForm.management_ip" placeholder="如 10.0.0.10" />
-        </el-form-item>
-        <el-form-item label="SSH端口" required>
-          <el-input-number v-model="devForm.ssh_port" :min="1" :max="65535" />
-        </el-form-item>
-        <el-form-item label="登录账号" required>
-          <el-input v-model="devForm.login_user" />
-        </el-form-item>
-        <el-form-item label="登录密码" :required="!devForm.id">
-          <el-input
-            v-model="devForm.login_password"
-            type="password"
-            show-password
-            :placeholder="devForm.id ? '留空表示不修改原密码' : '请输入设备登录密码'"
-          />
-        </el-form-item>
-        <el-form-item label="业务类型" required>
-          <el-select
-            v-model="devForm.device_type"
-            filterable
-            allow-create
-            default-first-option
-            style="width: 100%"
-            placeholder="选择或输入业务类型（OA/MES等）"
-          >
-            <el-option v-for="item in deviceBizTypes" :key="item" :label="item" :value="item" />
-          </el-select>
-          <div class="form-hint">业务下发时按 楼栋/位置 + 业务类型 匹配目标设备。</div>
-        </el-form-item>
-        <el-form-item label="品牌型号" required>
-          <el-input v-model="devForm.brand_model" placeholder="如 锐捷RG-S5760，需与命令模板的设备型号一致" />
-        </el-form-item>
-        <el-form-item label="楼栋/位置" required>
-          <el-select
-            v-model="devForm.location_tags"
-            multiple
-            filterable
-            allow-create
-            default-first-option
-            style="width: 100%"
-            placeholder="选择或输入位置标签（如 A栋）"
-          >
-            <el-option v-for="item in locationTags" :key="item" :label="item" :value="item" />
-          </el-select>
-          <div class="form-hint">位置标签用于业务下发时按楼栋解析设备，请全平台统一命名。</div>
-        </el-form-item>
-        <el-form-item label="备注">
-          <el-input v-model="devForm.description" type="textarea" :rows="2" />
-        </el-form-item>
+      <el-form :model="devForm" label-width="88px">
+        <el-row :gutter="16">
+          <el-col :span="12">
+            <el-form-item label="设备名称" required>
+              <el-input v-model="devForm.name" placeholder="例如：核心交换机-01" />
+            </el-form-item>
+          </el-col>
+          <el-col :span="12">
+            <el-form-item label="管理IP" required>
+              <el-input v-model="devForm.management_ip" placeholder="如 10.0.0.10" />
+            </el-form-item>
+          </el-col>
+          <el-col :span="12">
+            <el-form-item label="协议">
+              <el-select
+                v-model="devForm.protocol"
+                style="width: 100%"
+                @change="handleProtocolChange"
+              >
+                <el-option
+                  v-for="item in PROTOCOLS"
+                  :key="item.value"
+                  :label="item.label"
+                  :value="item.value"
+                />
+              </el-select>
+            </el-form-item>
+          </el-col>
+          <el-col :span="12">
+            <el-form-item label="端口">
+              <el-input-number
+                v-model="devForm.ssh_port"
+                :min="1"
+                :max="65535"
+                controls-position="right"
+                style="width: 100%"
+              />
+            </el-form-item>
+          </el-col>
+          <el-col :span="12">
+            <el-form-item label="登录账号">
+              <el-input v-model="devForm.login_user" placeholder="可选，远程执行凭据" autocomplete="off" />
+            </el-form-item>
+          </el-col>
+          <el-col :span="12">
+            <el-form-item label="登录密码">
+              <el-input
+                v-model="devForm.login_password"
+                type="password"
+                show-password
+                autocomplete="new-password"
+                :placeholder="devForm.id ? '留空表示不修改原密码' : '可选，远程执行凭据'"
+              />
+            </el-form-item>
+          </el-col>
+          <el-col :span="12">
+            <el-form-item label="特权密码">
+              <el-input
+                v-model="devForm.enable_password"
+                type="password"
+                show-password
+                autocomplete="new-password"
+                :placeholder="devForm.id ? '留空表示不修改原密码' : '可选，有值时先 enable 再下发'"
+              />
+            </el-form-item>
+          </el-col>
+          <el-col :span="12">
+            <el-form-item label="业务类型" required>
+              <el-select
+                v-model="devForm.device_type"
+                filterable
+                allow-create
+                default-first-option
+                style="width: 100%"
+                placeholder="选择或输入业务类型（OA/MES等）"
+              >
+                <el-option v-for="item in deviceBizTypes" :key="item" :label="item" :value="item" />
+              </el-select>
+              <div class="form-hint">按 楼栋/位置 + 业务类型 匹配目标设备。</div>
+            </el-form-item>
+          </el-col>
+          <el-col :span="12">
+            <el-form-item label="品牌型号" required>
+              <el-input v-model="devForm.brand_model" placeholder="如 锐捷RG-S5760，需与命令模板型号一致" />
+            </el-form-item>
+          </el-col>
+          <el-col :span="12">
+            <el-form-item label="楼栋/位置" required>
+              <el-select
+                v-model="devForm.location_tags"
+                multiple
+                filterable
+                allow-create
+                default-first-option
+                style="width: 100%"
+                placeholder="选择或输入位置标签（如 A栋）"
+              >
+                <el-option v-for="item in locationTags" :key="item" :label="item" :value="item" />
+              </el-select>
+              <div class="form-hint">位置标签用于按楼栋解析设备，请全平台统一命名。</div>
+            </el-form-item>
+          </el-col>
+          <el-col :span="24">
+            <el-form-item label="备注">
+              <el-input v-model="devForm.description" type="textarea" :rows="2" />
+            </el-form-item>
+          </el-col>
+        </el-row>
       </el-form>
       <template #footer>
         <el-button @click="devFormVisible = false">取消</el-button>
@@ -644,7 +743,7 @@ onMounted(() => {
         style="margin-bottom: 12px"
         :title="
           importKind === 'devices'
-            ? 'Excel/CSV 列: 设备名称、管理IP、SSH端口、登录账号、登录密码、业务类型(必填)、品牌型号(必填)、位置标签(逗号分隔)、备注'
+            ? 'Excel/CSV 列: 设备名称、管理IP、协议(ssh/telnet，默认ssh)、端口(留空按协议默认22/23)、登录账号(可选)、登录密码(可选)、特权密码(可选)、业务类型(必填)、品牌型号(必填)、位置标签(逗号分隔)、备注'
             : 'Excel/CSV 列: 名称、IP地址、登录账号、登录密码、设备型号(必填)、业务类型(必填)、所属园区、网段掩码(逗号分隔)、备注'
         "
       />

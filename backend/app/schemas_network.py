@@ -1,16 +1,20 @@
 """业务工单接口的请求/响应模型。"""
 
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
+
+ProtocolLiteral = Literal["ssh", "telnet"]
 
 
 class NetworkDevicePayload(BaseModel):
     name: str
     management_ip: str
+    protocol: ProtocolLiteral = "ssh"
     ssh_port: int = 22
     login_user: str = ""
     login_password: str = ""
+    enable_password: str = ""
     device_type: str
     brand_model: str
     location_tags: list[str] = Field(default_factory=list)
@@ -20,6 +24,7 @@ class NetworkDevicePayload(BaseModel):
 class NetworkDeviceUpdate(NetworkDevicePayload):
     name: str | None = None
     management_ip: str | None = None
+    protocol: ProtocolLiteral | None = None
     ssh_port: int | None = None
     login_user: str | None = None
     device_type: str | None = None

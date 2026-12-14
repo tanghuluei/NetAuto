@@ -123,9 +123,11 @@ def create_device(
     device = NetworkDevice(
         name=payload.name.strip(),
         management_ip=management_ip,
+        protocol=payload.protocol or "ssh",
         ssh_port=payload.ssh_port,
         login_user=payload.login_user or "",
         login_password_enc=encrypt_value(payload.login_password),
+        enable_password_enc=encrypt_value(payload.enable_password),
         device_type=device_type,
         brand_model=brand_model,
         location_tags=tags,
@@ -173,12 +175,16 @@ def update_device(
         if conflict:
             raise HTTPException(status_code=400, detail=f"管理IP {management_ip} 已存在")
         device.management_ip = management_ip
+    if "protocol" in data and data["protocol"]:
+        device.protocol = data["protocol"]
     if "ssh_port" in data and data["ssh_port"] is not None:
         device.ssh_port = int(data["ssh_port"])
     if "login_user" in data:
         device.login_user = data["login_user"] or ""
     if data.get("login_password"):
         device.login_password_enc = encrypt_value(data["login_password"])
+    if data.get("enable_password"):
+        device.enable_password_enc = encrypt_value(data["enable_password"])
     if "device_type" in data:
         device.device_type = (data["device_type"] or "").strip()
         if not device.device_type:

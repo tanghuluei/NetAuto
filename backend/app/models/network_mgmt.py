@@ -34,9 +34,13 @@ class NetworkDevice(Base, TimestampMixin):
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String(128), nullable=False)
     management_ip: Mapped[str] = mapped_column(String(64), index=True)
+    # 远程执行协议：ssh / telnet；端口字段沿用 ssh_port 以兼容旧库与导入模板
+    protocol: Mapped[str] = mapped_column(String(16), default="ssh")
     ssh_port: Mapped[int] = mapped_column(Integer, default=22)
     login_user: Mapped[str] = mapped_column(String(128), default="")
     login_password_enc: Mapped[str] = mapped_column(Text, default="")
+    # 特权密码（enable/特权模式），与登录密码一样加密存储
+    enable_password_enc: Mapped[str] = mapped_column(Text, default="")
     # 业务类型：OA / MES / ERP 等，用于申请单匹配
     device_type: Mapped[str] = mapped_column(String(64), index=True, default="")
     brand_model: Mapped[str] = mapped_column(String(128), default="")

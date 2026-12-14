@@ -59,7 +59,9 @@ def import_devices(rows: list[dict[str, Any]], db: Session, user: User) -> dict[
         device_type = _value(row, "业务类型", "设备类型", "device_type")
         login_user = _value(row, "登录账号", "login_user")
         password = _value(row, "登录密码", "login_password")
+        enable_password = _value(row, "特权密码", "enable_password")
         brand = _value(row, "品牌型号", "brand_model")
+        protocol = (_value(row, "协议", "protocol", default="ssh") or "ssh").strip().lower()
 
         if not name:
             row_errors.append("设备名称为空")
@@ -67,23 +69,28 @@ def import_devices(rows: list[dict[str, Any]], db: Session, user: User) -> dict[
             row_errors.append("管理IP为空")
         if not device_type:
             row_errors.append("业务类型为空")
-        if not login_user:
-            row_errors.append("登录账号为空")
-        if not password:
-            row_errors.append("登录密码为空")
-        elif password == "******":
+        # 登录账号 / 登录密码 / 特权密码均为可选项，支持无凭据设备
+        if password == "******":
             row_errors.append("登录密码为脱敏值, 请填写真实密码后再导入")
+        if enable_password == "******":
+            row_errors.append("特权密码为脱敏值, 请填写真实密码后再导入")
         if not brand:
             row_errors.append("品牌型号为空")
+        if protocol not in ("ssh", "telnet"):
+            row_errors.append("协议只能是 ssh 或 telnet")
         if ip and (ip in seen_ips or db.query(NetworkDevice).filter(NetworkDevice.management_ip == ip).first()):
             row_errors.append(f"管理IP {ip} 已存在")
+        default_port = "23" if protocol == "telnet" else "22"
         try:
-            ssh_port = int(_value(row, "SSH端口", "ssh_port", default="22") or 22)
+            ssh_port = int(
+                _value(row, "端口", "SSH端口", "port", "ssh_port", default=default_port)
+                or default_port
+            )
             if ssh_port < 1 or ssh_port > 65535:
                 raise ValueError
         except ValueError:
-            row_errors.append("SSH端口必须是 1-65535 的整数")
-            ssh_port = 22
+            row_errors.append("端口必须是 1-65535 的整数")
+            ssh_port = int(default_port)
 
         if row_errors:
             errors.append({"row": index, "errors": row_errors, "data": row})
@@ -93,9 +100,11 @@ def import_devices(rows: list[dict[str, Any]], db: Session, user: User) -> dict[
             NetworkDevice(
                 name=name,
                 management_ip=ip,
+                protocol=protocol,
                 ssh_port=ssh_port,
                 login_user=login_user,
                 login_password_enc=encrypt_value(password),
+                enable_password_enc=encrypt_value(enable_password),
                 device_type=device_type,
                 brand_model=brand,
                 location_tags=_split_list(_value(row, "位置标签", "楼栋/位置", "location_tags")),
@@ -120,14 +129,28 @@ def export_devices(db: Session, keyword: str | None, device_type: str | None, us
     if device_type:
         query = query.filter(NetworkDevice.device_type == device_type)
     devices = query.order_by(NetworkDevice.id).all()
-    headers = ["设备名称", "管理IP", "SSH端口", "登录账号", "登录密码", "业务类型", "品牌型号", "楼栋/位置", "备注"]
+    headers = [
+        "设备名称",
+        "管理IP",
+        "协议",
+        "端口",
+        "登录账号",
+        "登录密码",
+        "特权密码",
+        "业务类型",
+        "品牌型号",
+        "楼栋/位置",
+        "备注",
+    ]
     rows = [
         [
             device.name,
             device.management_ip,
+            device.protocol or "ssh",
             device.ssh_port,
             device.login_user,
             "******" if device.login_password_enc else "",
+            "******" if device.enable_password_enc else "",
             device.device_type,
             device.brand_model or "",
             ",".join(device.location_tags or []),
