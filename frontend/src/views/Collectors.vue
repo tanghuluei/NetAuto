@@ -28,12 +28,13 @@ import {
 import DevicePicker from '../components/DevicePicker.vue'
 import { useAppSettingsStore } from '../stores/appSettings'
 import { readPageSize, savePageSize } from '../utils/pageSize'
+import { useTabQuery } from '../utils/tabQuery'
 
 type TagType = 'primary' | 'success' | 'info' | 'warning' | 'danger'
 
 const appSettings = useAppSettingsStore()
 
-const activeTab = ref<'tasks' | 'templates'>('tasks')
+const activeTab = useTabQuery<'tasks' | 'templates'>(['tasks', 'templates'], 'tasks')
 
 // ---------- 采集模板 ----------
 const loading = ref(false)
@@ -530,17 +531,17 @@ onUnmounted(clearCollTimer)
 
     <el-tabs v-model="activeTab" class="page-tabs">
       <el-tab-pane label="信息采集" name="tasks">
-        <el-dialog
+                <el-dialog
           v-model="runVisible"
           title="新建信息采集"
-          width="760px"
+          width="780px"
           top="6vh"
           destroy-on-close
           :close-on-click-modal="false"
         >
-          <el-form label-width="88px">
-            <el-row :gutter="12">
-              <el-col :span="8">
+          <el-form label-width="90px">
+            <el-row :gutter="16">
+              <el-col :span="12">
                 <el-form-item label="名称">
                   <el-input
                     v-model="runName"
@@ -549,32 +550,7 @@ onUnmounted(clearCollTimer)
                   />
                 </el-form-item>
               </el-col>
-              <el-col :span="16">
-                <el-form-item label="采集模板">
-                  <el-select
-                    v-model="runCollectorIds"
-                    multiple
-                    filterable
-                    placeholder="请选择采集模板（可多选）"
-                    style="width: 100%"
-                  >
-                    <el-option
-                      v-for="item in collectors"
-                      :key="item.id"
-                      :label="`${item.name}（${(item.vendors || []).map(vendorLabel).join(' / ') || '未配置厂商'}）`"
-                      :value="item.id"
-                    />
-                  </el-select>
-                </el-form-item>
-              </el-col>
-            </el-row>
-            <el-row :gutter="12">
-              <el-col :span="18">
-                <el-form-item label="目标设备">
-                  <DevicePicker v-model="runDeviceIds" />
-                </el-form-item>
-              </el-col>
-              <el-col :span="6">
+              <el-col :span="12">
                 <el-form-item label="最大并发">
                   <el-input-number
                     v-model="runMaxConcurrency"
@@ -585,6 +561,27 @@ onUnmounted(clearCollTimer)
                 </el-form-item>
               </el-col>
             </el-row>
+
+            <el-form-item label="采集模板">
+              <el-select
+                v-model="runCollectorIds"
+                multiple
+                filterable
+                placeholder="请选择采集模板（可多选）"
+                style="width: 100%"
+              >
+                <el-option
+                  v-for="item in collectors"
+                  :key="item.id"
+                  :label="`${item.name}（${(item.vendors || []).map(vendorLabel).join(' / ') || '未配置厂商'}）`"
+                  :value="item.id"
+                />
+              </el-select>
+            </el-form-item>
+
+            <el-form-item label="目标设备">
+              <DevicePicker v-model="runDeviceIds" />
+            </el-form-item>
           </el-form>
           <div class="form-tip">
             采集模板会按设备厂商自动选择对应的命令与 TextFSM；同一个模板可为不同厂商分别配置。

@@ -8,11 +8,15 @@ import {
   getPendingNetworkRequests
 } from '../../api'
 import { useAppSettingsStore } from '../../stores/appSettings'
+import { useTabQuery } from '../../utils/tabQuery'
 import { formatTime, type NetworkModule, type NetworkRequest } from '../../types'
 
 const appSettings = useAppSettingsStore()
 
-const activeTab = ref<NetworkModule>('mac_whitelist')
+const activeTab = useTabQuery<NetworkModule>(
+  ['mac_whitelist', 'ip_binding', 'international'],
+  'mac_whitelist'
+)
 const loading = ref(false)
 const pending = ref<Record<NetworkModule, NetworkRequest[]>>({
   mac_whitelist: [],
@@ -143,7 +147,7 @@ onMounted(async () => {
           :label="`${tab.label} (${pending[tab.module].length})`"
           :name="tab.module"
         >
-          <el-table :data="currentRows" v-loading="loading" size="small" border stripe>
+          <el-table :data="currentRows" v-loading="loading" border stripe>
             <el-table-column prop="id" label="ID" width="60" />
             <template v-if="tab.module === 'ip_binding'">
               <el-table-column prop="ip_address" label="IP地址" width="140" />

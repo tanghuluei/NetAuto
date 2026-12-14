@@ -23,7 +23,7 @@ from app.services.backup_service import create_backup
 from app.services.device_service import exec_commands, fetch_config, test_device
 from app.services.settings_service import get_runtime_settings
 
-router = APIRouter(prefix="/devices", tags=["设备管理"])
+router = APIRouter(prefix="/devices", tags=["网络自动化-设备管理"])
 
 XLSX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 

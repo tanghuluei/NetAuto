@@ -6,7 +6,7 @@ from app.core.log_setup import app_log_path
 from app.models import User
 from app.services.settings_service import get_runtime_settings
 
-router = APIRouter(prefix="/logs", tags=["日志"])
+router = APIRouter(prefix="/log-files", tags=["系统管理-日志文件"])
 
 
 @router.get("/info")

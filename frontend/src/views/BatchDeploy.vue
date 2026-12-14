@@ -417,10 +417,10 @@ onUnmounted(clearRefreshTimer)
       </div>
     </div>
 
-    <el-dialog
+        <el-dialog
       v-model="formVisible"
       :title="editTaskId != null ? `编辑并重新下发 #${editTaskId}` : '新建批量下发'"
-      width="900px"
+      width="820px"
       top="6vh"
       destroy-on-close
       :close-on-click-modal="false"
@@ -430,35 +430,20 @@ onUnmounted(clearRefreshTimer)
         v-loading="optionsLoading"
         :model="form"
         :rules="rules"
-        label-width="88px"
+        label-width="96px"
       >
-        <el-row :gutter="12">
-          <el-col :span="7">
+        <el-row :gutter="16">
+          <el-col :span="12">
             <el-form-item label="名称" prop="name">
               <el-input v-model="form.name" placeholder="例如：接入交换机 NTP 配置" />
             </el-form-item>
           </el-col>
-          <el-col :span="7">
+          <el-col :span="12">
             <el-form-item label="配置来源">
               <el-radio-group v-model="form.mode">
                 <el-radio-button value="template">已生成配置</el-radio-button>
                 <el-radio-button value="raw">原始配置</el-radio-button>
               </el-radio-group>
-            </el-form-item>
-          </el-col>
-          <el-col :span="5">
-            <el-form-item label="最大并发">
-              <el-input-number
-                v-model="form.max_concurrency"
-                :min="1"
-                :max="200"
-                style="width: 100%"
-              />
-            </el-form-item>
-          </el-col>
-          <el-col :span="5">
-            <el-form-item label="失败即停">
-              <el-switch v-model="form.stop_on_error" />
             </el-form-item>
           </el-col>
         </el-row>
@@ -484,7 +469,7 @@ onUnmounted(clearRefreshTimer)
             <el-input
               :model-value="generatedConfig"
               type="textarea"
-              :rows="6"
+              :rows="8"
               readonly
               :placeholder="
                 versionLoading
@@ -499,7 +484,7 @@ onUnmounted(clearRefreshTimer)
           <el-input
             v-model="form.rawConfig"
             type="textarea"
-            :rows="6"
+            :rows="8"
             placeholder="直接输入要下发的配置，每行一条。高危命令会在提交前二次确认。"
           />
         </el-form-item>
@@ -508,6 +493,23 @@ onUnmounted(clearRefreshTimer)
           <DevicePicker v-model="form.device_ids" />
         </el-form-item>
 
+        <el-row :gutter="16">
+          <el-col :span="12">
+            <el-form-item label="最大并发">
+              <el-input-number
+                v-model="form.max_concurrency"
+                :min="1"
+                :max="200"
+                style="width: 100%"
+              />
+            </el-form-item>
+          </el-col>
+          <el-col :span="12">
+            <el-form-item label="失败即停">
+              <el-switch v-model="form.stop_on_error" />
+            </el-form-item>
+          </el-col>
+        </el-row>
       </el-form>
       <div class="form-tip">创建后立即执行，可在下方列表实时查看每台设备的进度与日志。</div>
       <template #footer>

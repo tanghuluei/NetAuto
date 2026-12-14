@@ -20,6 +20,7 @@ import {
   updateNetworkDevice
 } from '../../api'
 import type { DhcpServer, NetworkDevice, NetworkImportResult } from '../../types'
+import { useTabQuery } from '../../utils/tabQuery'
 
 interface DeviceForm {
   id: number | null
@@ -47,7 +48,7 @@ interface DhcpForm {
   description: string
 }
 
-const activeTab = ref('device')
+const activeTab = useTabQuery<'device' | 'dhcp'>(['device', 'dhcp'], 'device')
 
 // ---- 网络设备清单 ----
 const devices = ref<NetworkDevice[]>([])
@@ -116,6 +117,24 @@ async function loadDevices() {
   } finally {
     devLoading.value = false
   }
+}
+
+function resetDeviceFilters() {
+  devQuery.keyword = ''
+  devQuery.device_type = ''
+  devQuery.location = ''
+  loadDevices()
+}
+
+function resetDhcpFilters() {
+  dhcpQuery.keyword = ''
+  dhcpQuery.campus = ''
+  loadDhcpServers()
+}
+
+function refreshActive() {
+  if (activeTab.value === 'device') loadDevices()
+  else loadDhcpServers()
 }
 
 async function loadDhcpServers() {
@@ -344,50 +363,81 @@ onMounted(() => {
 
 <template>
   <div class="page">
+    <div class="page-header">
+      <div v-if="activeTab === 'device'" class="header-filters">
+        <el-input
+          v-model="devQuery.keyword"
+          placeholder="设备名称 / 管理IP"
+          clearable
+          :prefix-icon="Search"
+          style="width: 180px"
+          @keyup.enter="loadDevices"
+          @clear="loadDevices"
+        />
+        <el-select
+          v-model="devQuery.device_type"
+          placeholder="业务类型"
+          clearable
+          filterable
+          style="width: 130px"
+          @change="loadDevices"
+        >
+          <el-option v-for="item in deviceBizTypes" :key="item" :label="item" :value="item" />
+        </el-select>
+        <el-select
+          v-model="devQuery.location"
+          placeholder="楼栋/位置"
+          clearable
+          filterable
+          style="width: 140px"
+          @change="loadDevices"
+        >
+          <el-option v-for="item in locationTags" :key="item" :label="item" :value="item" />
+        </el-select>
+        <el-button type="primary" :icon="Search" @click="loadDevices">查询</el-button>
+        <el-button @click="resetDeviceFilters">重置</el-button>
+      </div>
+      <div v-else class="header-filters">
+        <el-input
+          v-model="dhcpQuery.keyword"
+          placeholder="服务器名称 / IP"
+          clearable
+          :prefix-icon="Search"
+          style="width: 180px"
+          @keyup.enter="loadDhcpServers"
+          @clear="loadDhcpServers"
+        />
+        <el-select
+          v-model="dhcpQuery.campus"
+          placeholder="所属园区"
+          clearable
+          style="width: 140px"
+          @change="loadDhcpServers"
+        >
+          <el-option v-for="item in campuses" :key="item" :label="item" :value="item" />
+        </el-select>
+        <el-button type="primary" :icon="Search" @click="loadDhcpServers">查询</el-button>
+        <el-button @click="resetDhcpFilters">重置</el-button>
+      </div>
+      <div class="header-actions">
+        <el-button :icon="Refresh" @click="refreshActive">刷新</el-button>
+        <template v-if="activeTab === 'device'">
+          <el-button type="primary" :icon="Plus" @click="openDeviceForm()">添加设备</el-button>
+          <el-button type="warning" plain :icon="Upload" @click="openImport('devices')">导入</el-button>
+          <el-button type="success" plain @click="exportList('devices')">导出</el-button>
+        </template>
+        <template v-else>
+          <el-button type="primary" :icon="Plus" @click="openDhcpForm()">添加DHCP服务器</el-button>
+          <el-button type="warning" plain :icon="Upload" @click="openImport('dhcp-servers')">导入</el-button>
+          <el-button type="success" plain @click="exportList('dhcp-servers')">导出</el-button>
+        </template>
+      </div>
+    </div>
+
     <el-tabs v-model="activeTab">
       <el-tab-pane label="网络设备清单" name="device">
         <el-card shadow="never">
-          <template #header>
-            <div class="card-header">
-              <span>网络设备清单</span>
-              <div class="header-actions">
-                <el-input
-                  v-model="devQuery.keyword"
-                  placeholder="设备名称 / 管理IP"
-                  clearable
-                  :prefix-icon="Search"
-                  style="width: 180px"
-                  @keyup.enter="loadDevices"
-                  @clear="loadDevices"
-                />
-                <el-select
-                  v-model="devQuery.device_type"
-                  placeholder="业务类型"
-                  clearable
-                  filterable
-                  style="width: 130px"
-                  @change="loadDevices"
-                >
-                  <el-option v-for="item in deviceBizTypes" :key="item" :label="item" :value="item" />
-                </el-select>
-                <el-select
-                  v-model="devQuery.location"
-                  placeholder="楼栋/位置"
-                  clearable
-                  filterable
-                  style="width: 140px"
-                  @change="loadDevices"
-                >
-                  <el-option v-for="item in locationTags" :key="item" :label="item" :value="item" />
-                </el-select>
-                <el-button type="primary" plain :icon="Search" @click="loadDevices">查询</el-button>
-                <el-button type="primary" :icon="Plus" @click="openDeviceForm()">添加设备</el-button>
-                <el-button type="warning" plain :icon="Upload" @click="openImport('devices')">导入</el-button>
-                <el-button type="success" plain @click="exportList('devices')">导出</el-button>
-              </div>
-            </div>
-          </template>
-          <el-table :data="devices" v-loading="devLoading" size="small" border stripe>
+          <el-table :data="devices" v-loading="devLoading" border stripe>
             <el-table-column prop="id" label="ID" width="60" />
             <el-table-column prop="name" label="设备名称" min-width="130" show-overflow-tooltip />
             <el-table-column prop="management_ip" label="管理IP" min-width="120" show-overflow-tooltip />
@@ -426,36 +476,7 @@ onMounted(() => {
 
       <el-tab-pane label="DHCP服务器清单" name="dhcp">
         <el-card shadow="never">
-          <template #header>
-            <div class="card-header">
-              <span>DHCP服务器清单</span>
-              <div class="header-actions">
-                <el-input
-                  v-model="dhcpQuery.keyword"
-                  placeholder="服务器名称 / IP"
-                  clearable
-                  :prefix-icon="Search"
-                  style="width: 180px"
-                  @keyup.enter="loadDhcpServers"
-                  @clear="loadDhcpServers"
-                />
-                <el-select
-                  v-model="dhcpQuery.campus"
-                  placeholder="所属园区"
-                  clearable
-                  style="width: 140px"
-                  @change="loadDhcpServers"
-                >
-                  <el-option v-for="item in campuses" :key="item" :label="item" :value="item" />
-                </el-select>
-                <el-button type="primary" plain :icon="Search" @click="loadDhcpServers">查询</el-button>
-                <el-button type="primary" :icon="Plus" @click="openDhcpForm()">添加DHCP服务器</el-button>
-                <el-button type="warning" plain :icon="Upload" @click="openImport('dhcp-servers')">导入</el-button>
-                <el-button type="success" plain @click="exportList('dhcp-servers')">导出</el-button>
-              </div>
-            </div>
-          </template>
-          <el-table :data="dhcpServers" v-loading="dhcpLoading" size="small" border stripe>
+          <el-table :data="dhcpServers" v-loading="dhcpLoading" border stripe>
             <el-table-column prop="id" label="ID" width="60" />
             <el-table-column prop="name" label="名称" min-width="130" show-overflow-tooltip />
             <el-table-column prop="ip" label="IP地址" min-width="120" show-overflow-tooltip />
@@ -663,21 +684,6 @@ onMounted(() => {
 </template>
 
 <style scoped>
-.card-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-
-.header-actions {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
 .tag-gap {
   margin-right: 4px;
   margin-bottom: 2px;

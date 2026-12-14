@@ -21,37 +21,37 @@ const routes: RouteRecordRaw[] = [
         meta: { title: '仪表盘', description: '网络设备与自动化任务概览' }
       },
       {
-        path: 'devices',
+        path: 'automation/devices',
         name: 'devices',
         component: () => import('../views/Devices.vue'),
         meta: { title: '设备管理', description: '维护网络设备资产与连接信息' }
       },
       {
-        path: 'templates',
+        path: 'automation/templates',
         name: 'templates',
         component: () => import('../views/Templates.vue'),
         meta: { title: '配置生成', description: '维护配置模板内容，渲染后生成配置，供批量下发直接使用' }
       },
       {
-        path: 'batch-deploy',
+        path: 'automation/batch-deploy',
         name: 'batch-deploy',
         component: () => import('../views/BatchDeploy.vue'),
         meta: { title: '批量下发', description: '读取配置生成中已保存的配置，直接批量下发到设备' }
       },
       {
-        path: 'transfers',
+        path: 'automation/transfers',
         name: 'transfers',
         component: () => import('../views/Transfers.vue'),
         meta: { title: '文件传输', description: '通过 FTP / SCP / SFTP / TFTP 向设备上传或下载文件' }
       },
       {
-        path: 'collectors',
+        path: 'automation/collectors',
         name: 'collectors',
         component: () => import('../views/Collectors.vue'),
         meta: { title: '信息采集', description: '选择采集模板与设备后直接执行，结果可导出 Excel / CSV' }
       },
       {
-        path: 'automations',
+        path: 'automation/schedules',
         name: 'automations',
         component: () => import('../views/Automations.vue'),
         meta: { title: '自动任务', description: '定时备份、巡检和保存设备配置' }
@@ -100,19 +100,31 @@ const routes: RouteRecordRaw[] = [
         meta: { title: '导入导出', admin: true, description: '业务数据 Excel 导入导出与全库备份还原' }
       },
       {
-        path: 'system-logs',
+        path: 'system/logs',
         name: 'system-logs',
         component: () => import('../views/SystemLogs.vue'),
         meta: { title: '系统日志', description: '记录平台内的关键操作行为，并查看业务下发日志' }
       },
+      // 旧地址保留跳转，避免历史链接或书签失效；查询参数一并保留（如信息采集的 tab）
+      { path: 'devices', redirect: (to) => ({ path: '/automation/devices', query: to.query }) },
+      { path: 'templates', redirect: (to) => ({ path: '/automation/templates', query: to.query }) },
+      { path: 'batch-deploy', redirect: (to) => ({ path: '/automation/batch-deploy', query: to.query }) },
+      { path: 'transfers', redirect: (to) => ({ path: '/automation/transfers', query: to.query }) },
+      { path: 'collectors', redirect: (to) => ({ path: '/automation/collectors', query: to.query }) },
+      { path: 'automations', redirect: (to) => ({ path: '/automation/schedules', query: to.query }) },
+      { path: 'users', redirect: (to) => ({ path: '/system/users', query: to.query }) },
+      { path: 'settings', redirect: (to) => ({ path: '/system/settings', query: to.query }) },
+      { path: 'system-logs', redirect: (to) => ({ path: '/system/logs', query: to.query }) },
+      { path: 'automation', redirect: '/automation/devices' },
+      { path: 'system', redirect: '/system/users' },
       {
-        path: 'users',
+        path: 'system/users',
         name: 'users',
         component: () => import('../views/Users.vue'),
         meta: { title: '用户管理', admin: true, description: '管理平台账号、角色与启用状态' }
       },
       {
-        path: 'settings',
+        path: 'system/settings',
         name: 'settings',
         component: () => import('../views/Settings.vue'),
         meta: { title: '系统设置', admin: true, description: '设备超时、日志轮转与备份保留策略；修改后无需重启服务' }

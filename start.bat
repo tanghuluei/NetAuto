@@ -4,17 +4,16 @@ setlocal
 cd /d "%~dp0"
 
 rem ============================================================
-rem NetAuto development launcher (Windows)
-rem Backend: FastAPI API only. Frontend: Vite dev server.
-rem Change ports with BACKEND_PORT / FRONTEND_PORT.
+rem NetAuto 开发启动脚本（Windows）
+rem 后端：FastAPI，仅提供 API；前端：Vite 开发服务器。
+rem 可通过 BACKEND_PORT / FRONTEND_PORT 修改端口。
 rem ============================================================
 
-rem ---------- 0. Key environment variables ----------
-rem Only applied when not already set; values here take precedence over .env.
-rem Keep them in sync with the root .env when launching by other means.
-rem SECRET_KEY / CREDENTIAL_KEY: rotating them makes already encrypted
-rem device passwords undecryptable; ADMIN_PASSWORD only takes effect when
-rem the admin account is first created (see scripts\reset_admin_password.py).
+rem ---------- 0. 关键环境变量 ----------
+rem 仅在外部未设置时生效，且优先于 .env。
+rem 通过其他方式启动时，请与根目录 .env 保持一致。
+rem SECRET_KEY / CREDENTIAL_KEY：轮换后已加密保存的设备密码将无法解密；
+rem ADMIN_PASSWORD 仅在首次创建管理员账号时生效（重置密码见 scripts\reset_admin_password.py）。
 if not defined SECRET_KEY set "SECRET_KEY=cm4R7tuB4gc61Yn-EUPz4aBRDshpwQamenZK7Sb-p7Sikuywog8Lj4YAy8omyxXA"
 if not defined CREDENTIAL_KEY set "CREDENTIAL_KEY=cJ59xlkRSyQN-TF4zzx7hhbUXuob_IkBydjkLld-Vsc="
 if not defined ADMIN_USERNAME set "ADMIN_USERNAME=admin"
@@ -23,10 +22,10 @@ if not defined BACKEND_PORT set "BACKEND_PORT=8000"
 if not defined FRONTEND_PORT set "FRONTEND_PORT=5173"
 
 echo ========================================
-echo   NetAuto network automation platform
+echo   NetAuto 网络自动化平台
 echo ========================================
 
-rem ---------- 1. Check Python ----------
+rem ---------- 1. 检查 Python ----------
 set "PY_CMD=python"
 set "PY_ARGS="
 
@@ -41,25 +40,25 @@ if not errorlevel 1 (
 
 %PY_CMD% %PY_ARGS% --version >nul 2>nul
 if errorlevel 1 (
-    echo [ERROR] Python not found. Install Python 3.11 or newer.
+    echo [错误] 未找到 Python，请先安装 Python 3.11 或更高版本。
     pause
     exit /b 1
 )
 
 %PY_CMD% %PY_ARGS% -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)" >nul 2>nul
 if errorlevel 1 (
-    echo [ERROR] Python 3.11 or newer is required.
+    echo [错误] Python 版本过低，需要 3.11 或更高版本。
     pause
     exit /b 1
 )
-echo [OK] Python version check passed
+echo [检查] Python 版本正常
 
-rem ---------- 2. Create virtualenv and install backend deps ----------
+rem ---------- 2. 创建虚拟环境并安装后端依赖 ----------
 if not exist ".venv\Scripts\python.exe" (
-    echo [1/4] Creating virtualenv .venv
+    echo [1/4] 正在创建虚拟环境 .venv
     %PY_CMD% %PY_ARGS% -m venv .venv
     if errorlevel 1 (
-        echo [ERROR] Failed to create virtualenv.
+        echo [错误] 虚拟环境创建失败。
         pause
         exit /b 1
     )
@@ -68,66 +67,66 @@ if not exist ".venv\Scripts\python.exe" (
 set "VENV_PY=%CD%\.venv\Scripts\python.exe"
 
 if not exist ".venv\.requirements.stamp" (
-    echo [2/4] Installing backend dependencies...
+    echo [2/4] 正在安装后端依赖...
     "%VENV_PY%" -m pip install -r backend\requirements.txt
     if errorlevel 1 (
-        echo [ERROR] Failed to install backend dependencies.
+        echo [错误] 后端依赖安装失败。
         pause
         exit /b 1
     )
     type nul > ".venv\.requirements.stamp"
 ) else (
-    echo [2/4] Backend dependencies already installed
+    echo [2/4] 后端依赖已安装，跳过
 )
 
-rem ---------- 3. Prepare root .env ----------
+rem ---------- 3. 准备根目录 .env ----------
 if not exist ".env" (
     if exist ".env.example" (
         copy /Y ".env.example" ".env" >nul
-        echo [INFO] Created .env from .env.example
-        echo        Please set SECRET_KEY, CREDENTIAL_KEY and ADMIN_PASSWORD.
+        echo [提示] 已从 .env.example 创建根目录 .env
+        echo        请按需修改 SECRET_KEY、CREDENTIAL_KEY、ADMIN_PASSWORD。
     ) else (
-        echo [WARN] Root .env not found. Create one from .env.example.
+        echo [警告] 未找到根目录 .env，请参考 .env.example 创建。
     )
 )
 
-rem ---------- 4. Install frontend deps ----------
+rem ---------- 4. 安装前端依赖 ----------
 where npm >nul 2>nul
 if errorlevel 1 (
-    echo [ERROR] npm not found. Install Node.js 20 or newer.
+    echo [错误] 未找到 npm，请先安装 Node.js 20 或更高版本。
     pause
     exit /b 1
 )
 
 if not exist "frontend\node_modules" (
-    echo [3/4] Installing frontend dependencies...
+    echo [3/4] 正在安装前端依赖...
     pushd frontend
     call npm install --no-audit --no-fund
     if errorlevel 1 (
         popd
-        echo [ERROR] npm install failed.
+        echo [错误] 前端依赖安装失败。
         pause
         exit /b 1
     )
     popd
 ) else (
-    echo [3/4] Frontend dependencies already installed
+    echo [3/4] 前端依赖已安装，跳过
 )
 
-rem ---------- 5. Start backend and frontend ----------
-echo [4/4] Starting backend and frontend...
+rem ---------- 5. 启动后端与前端 ----------
+echo [4/4] 正在启动后端与前端...
 set "VITE_PORT=%FRONTEND_PORT%"
 set "VITE_API_PROXY=http://localhost:%BACKEND_PORT%"
 
-start "NetAuto API" /D "%~dp0backend" cmd /k ""%VENV_PY%" -m uvicorn app.main:app --reload --host 0.0.0.0 --port %BACKEND_PORT%"
-start "NetAuto Web" /D "%~dp0frontend" cmd /k "npm run dev"
+start "NetAuto 后端" /D "%~dp0backend" cmd /k ""%VENV_PY%" -m uvicorn app.main:app --reload --host 0.0.0.0 --port %BACKEND_PORT%"
+start "NetAuto 前端" /D "%~dp0frontend" cmd /k "npm run dev"
 
 echo.
-echo Frontend: http://localhost:%FRONTEND_PORT%
-echo API docs: http://localhost:%BACKEND_PORT%/api/docs
-echo Admin password: ADMIN_PASSWORD in start.bat / .env (first creation only).
-echo Reset admin password: cd backend, then run ..\.venv\Scripts\python.exe -m scripts.reset_admin_password
-echo Close the opened windows to stop the services.
+echo 前端地址: http://localhost:%FRONTEND_PORT%
+echo API 文档: http://localhost:%BACKEND_PORT%/api/docs
+echo 管理员密码: 由 start.bat / .env 中的 ADMIN_PASSWORD 决定（仅首次创建生效）。
+echo 重置管理员密码: 进入 backend 目录后执行 ..\.venv\Scripts\python.exe -m scripts.reset_admin_password
+echo 关闭弹出的命令行窗口即可停止服务。
 echo.
 pause
 endlocal

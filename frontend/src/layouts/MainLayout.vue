@@ -59,21 +59,21 @@ const menuGroups: MenuGroup[] = [
     title: '网络自动化',
     icon: Monitor,
     items: [
-      { path: '/devices', title: '设备管理', icon: Monitor },
-      { path: '/templates', title: '配置生成', icon: Document },
-      { path: '/batch-deploy', title: '批量下发', icon: Download },
-      { path: '/transfers', title: '文件传输', icon: UploadFilled },
-      { path: '/collectors', title: '信息采集', icon: DataLine },
-      { path: '/automations', title: '自动任务', icon: Timer }
+      { path: '/automation/devices', title: '设备管理', icon: Monitor },
+      { path: '/automation/templates', title: '配置生成', icon: Document },
+      { path: '/automation/batch-deploy', title: '批量下发', icon: Download },
+      { path: '/automation/transfers', title: '文件传输', icon: UploadFilled },
+      { path: '/automation/collectors', title: '信息采集', icon: DataLine },
+      { path: '/automation/schedules', title: '自动任务', icon: Timer }
     ]
   },
   {
     title: '系统管理',
     icon: Setting,
     items: [
-      { path: '/users', title: '用户管理', icon: UserFilled, admin: true },
-      { path: '/settings', title: '系统设置', icon: Tools, admin: true },
-      { path: '/system-logs', title: '系统日志', icon: Tickets }
+      { path: '/system/users', title: '用户管理', icon: UserFilled, admin: true },
+      { path: '/system/settings', title: '系统设置', icon: Tools, admin: true },
+      { path: '/system/logs', title: '系统日志', icon: Tickets }
     ]
   }
 ]

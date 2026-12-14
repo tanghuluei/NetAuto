@@ -275,22 +275,22 @@ onUnmounted(clearRefreshTimer)
       </div>
     </div>
 
-    <el-dialog
+        <el-dialog
       v-model="formVisible"
       title="新建传输"
-      width="900px"
+      width="820px"
       top="6vh"
       destroy-on-close
       :close-on-click-modal="false"
     >
-      <el-form label-width="76px">
-        <el-row :gutter="12">
-          <el-col :span="7">
+      <el-form label-width="90px">
+        <el-row :gutter="16">
+          <el-col :span="12">
             <el-form-item label="名称">
               <el-input v-model="form.name" placeholder="留空则自动命名" maxlength="128" />
             </el-form-item>
           </el-col>
-          <el-col :span="4">
+          <el-col :span="12">
             <el-form-item label="协议">
               <el-select v-model="form.protocol" style="width: 100%" @change="handleProtocolChange">
                 <el-option
@@ -302,7 +302,10 @@ onUnmounted(clearRefreshTimer)
               </el-select>
             </el-form-item>
           </el-col>
-          <el-col :span="5">
+        </el-row>
+
+        <el-row :gutter="16">
+          <el-col :span="12">
             <el-form-item label="方向">
               <el-radio-group v-model="form.direction">
                 <el-radio-button value="upload">上传</el-radio-button>
@@ -310,7 +313,7 @@ onUnmounted(clearRefreshTimer)
               </el-radio-group>
             </el-form-item>
           </el-col>
-          <el-col :span="4">
+          <el-col :span="12">
             <el-form-item label="端口">
               <el-input-number
                 v-model="form.port"
@@ -322,7 +325,10 @@ onUnmounted(clearRefreshTimer)
               />
             </el-form-item>
           </el-col>
-          <el-col :span="4">
+        </el-row>
+
+        <el-row :gutter="16">
+          <el-col :span="12">
             <el-form-item label="并发数">
               <el-input-number
                 v-model="form.concurrency"
@@ -335,25 +341,20 @@ onUnmounted(clearRefreshTimer)
           </el-col>
         </el-row>
 
-        <el-row :gutter="12">
-          <el-col :span="12">
-            <el-form-item label="目标设备">
-              <DevicePicker v-model="form.device_ids" />
-            </el-form-item>
-          </el-col>
-          <el-col :span="12">
-            <el-form-item :label="form.direction === 'upload' ? '远程目录' : '远程文件'">
-              <el-input
-                v-model="form.remote_path"
-                :placeholder="
-                  form.direction === 'upload'
-                    ? '例如：/opt/firmware 或 flash:'
-                    : '例如：/opt/firmware/image.bin 或 flash:image.bin'
-                "
-              />
-            </el-form-item>
-          </el-col>
-        </el-row>
+        <el-form-item label="目标设备">
+          <DevicePicker v-model="form.device_ids" />
+        </el-form-item>
+
+        <el-form-item :label="form.direction === 'upload' ? '远程目录' : '远程文件'">
+          <el-input
+            v-model="form.remote_path"
+            :placeholder="
+              form.direction === 'upload'
+                ? '例如：/opt/firmware 或 flash:'
+                : '例如：/opt/firmware/image.bin 或 flash:image.bin'
+            "
+          />
+        </el-form-item>
 
         <el-form-item v-if="form.direction === 'upload'" label="本地文件">
           <el-upload
@@ -367,7 +368,6 @@ onUnmounted(clearRefreshTimer)
             <div class="el-upload__text">拖拽文件到此处，或<em>点击选择</em></div>
           </el-upload>
         </el-form-item>
-
       </el-form>
       <div class="form-tip">每个「设备 × 文件」独立记录进度、速率与结果，多账号之间互不影响。</div>
       <template #footer>

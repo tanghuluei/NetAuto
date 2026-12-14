@@ -20,7 +20,7 @@ from app.models.base import utcnow
 from app.schemas import ScheduleIn
 from app.services.scheduler_service import execute_schedule
 
-router = APIRouter(prefix="/schedules", tags=["自动任务"])
+router = APIRouter(prefix="/schedules", tags=["网络自动化-自动任务"])
 
 
 def _get_schedule(db: Session, schedule_id: int) -> Schedule:

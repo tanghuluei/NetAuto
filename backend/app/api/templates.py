@@ -12,7 +12,7 @@ from app.models.base import utcnow
 from app.schemas import RenderIn, TemplateIn, TemplateUpdate, TemplateVersionIn
 from app.services.template_service import TemplateRenderError, render_template
 
-router = APIRouter(prefix="/templates", tags=["配置生成"])
+router = APIRouter(prefix="/templates", tags=["网络自动化-配置生成"])
 
 
 def _get_template(db: Session, template_id: int) -> ConfigTemplate:

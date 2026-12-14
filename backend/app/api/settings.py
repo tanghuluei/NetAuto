@@ -16,7 +16,7 @@ from app.services.settings_service import (
     update_settings,
 )
 
-router = APIRouter(prefix="/settings", tags=["系统设置"])
+router = APIRouter(prefix="/settings", tags=["系统管理-系统设置"])
 
 
 @router.get("/public")

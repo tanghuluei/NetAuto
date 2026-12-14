@@ -32,7 +32,7 @@ from app.schemas import (
 from app.services.collector_service import create_runs
 from app.services.task_runner import dispatch_collector_runs
 
-router = APIRouter(prefix="/collectors", tags=["采集模板"])
+router = APIRouter(prefix="/collectors", tags=["网络自动化-信息采集"])
 
 
 def _get_collector(db: Session, collector_id: int) -> Collector:

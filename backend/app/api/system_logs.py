@@ -8,7 +8,7 @@ from app.core.config import get_settings
 from app.core.deps import get_current_user
 from app.models import User
 
-router = APIRouter(prefix="/system-logs", tags=["系统日志"])
+router = APIRouter(prefix="/logs", tags=["系统管理-系统日志"])
 
 
 def _system_log_files() -> list[Path]:

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
-import { Plus } from '@element-plus/icons-vue'
+import { Plus, Refresh } from '@element-plus/icons-vue'
 import {
   createCommandTemplate,
   deleteCommandTemplate,
@@ -183,28 +183,28 @@ onMounted(() => {
 
 <template>
   <div class="page">
-    <el-card shadow="never">
-      <template #header>
-        <div class="card-header">
-          <span>命令模板管理</span>
-          <div class="header-actions">
-            <el-select
-              v-model="filterBizType"
-              placeholder="申请类型"
-              clearable
-              style="width: 140px"
-              @change="loadTemplates"
-            >
-              <el-option label="MAC白名单" value="mac_whitelist" />
-              <el-option label="IP-MAC绑定" value="ip_binding" />
-              <el-option label="国际网权限" value="international" />
-            </el-select>
-            <el-button type="primary" :icon="Plus" @click="openDialog()">新增模板</el-button>
-          </div>
-        </div>
-      </template>
+    <div class="page-header">
+      <div class="header-filters">
+        <el-select
+          v-model="filterBizType"
+          placeholder="申请类型"
+          clearable
+          style="width: 140px"
+          @change="loadTemplates"
+        >
+          <el-option label="MAC白名单" value="mac_whitelist" />
+          <el-option label="IP-MAC绑定" value="ip_binding" />
+          <el-option label="国际网权限" value="international" />
+        </el-select>
+      </div>
+      <div class="header-actions">
+        <el-button :icon="Refresh" @click="loadTemplates">刷新</el-button>
+        <el-button type="primary" :icon="Plus" @click="openDialog()">新增模板</el-button>
+      </div>
+    </div>
 
-      <el-table :data="templates" v-loading="loading" size="small" border stripe>
+    <el-card shadow="never">
+      <el-table :data="templates" v-loading="loading" border stripe>
         <el-table-column prop="name" label="模板名称" min-width="130" show-overflow-tooltip />
         <el-table-column prop="device_type" label="命令类型" width="85" align="center">
           <template #default="{ row }">
@@ -324,20 +324,6 @@ onMounted(() => {
 </template>
 
 <style scoped>
-.card-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-
-.header-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
 .template-content {
   font-size: 12px;
   color: #606266;

@@ -272,7 +272,6 @@ onMounted(() => {
       <el-table
         :data="list"
         v-loading="loading"
-        size="small"
         border
         stripe
         @selection-change="(rows: NetworkRequest[]) => (selection = rows)"

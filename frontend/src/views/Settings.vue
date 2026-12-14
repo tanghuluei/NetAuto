@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
+import { useRoute, useRouter } from 'vue-router'
 import { Refresh } from '@element-plus/icons-vue'
 import {
   getErrorMessage,
@@ -18,12 +19,15 @@ import {
 } from '../types'
 
 const appSettings = useAppSettingsStore()
+const route = useRoute()
+const router = useRouter()
 const loading = ref(false)
 const saving = ref(false)
 const items = ref<SystemSettingItem[]>([])
 const systemInfo = ref<SystemInfo | null>(null)
 const logInfo = ref<LogInfo | null>(null)
-const activeTab = ref('device')
+// 标签页从空值开始，待分组加载完成后按 ?tab= 或默认分组赋值，避免覆盖 URL 中的标签
+const activeTab = ref('')
 const form = reactive<Record<string, any>>({})
 
 const rotationMode = computed(() => form['log.rotation'] || 'time')
@@ -79,8 +83,11 @@ async function load() {
     for (const item of settingResult.items) {
       form[item.key] = item.value
     }
-    if (groups.value.length && !groups.value.some((group) => group.key === activeTab.value)) {
-      activeTab.value = groups.value[0].key
+    const requested = typeof route.query.tab === 'string' ? route.query.tab : ''
+    if (groups.value.length) {
+      activeTab.value = groups.value.some((group) => group.key === requested)
+        ? requested
+        : groups.value[0].key
     }
   } catch (error) {
     ElMessage.error(getErrorMessage(error))
@@ -120,6 +127,12 @@ function formatBytes(value?: number): string {
   }
   return `${size.toFixed(index === 0 ? 0 : 1)} ${units[index]}`
 }
+
+// 切换设置分组时同步到 URL，刷新或分享后仍停留在同一分组
+watch(activeTab, (tab) => {
+  if (!tab || route.query.tab === tab) return
+  router.replace({ path: route.path, query: { ...route.query, tab } })
+})
 
 onMounted(load)
 </script>

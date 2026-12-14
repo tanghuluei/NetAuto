@@ -11,10 +11,14 @@ import {
 import { useAuthStore } from '../stores/auth'
 import { formatTime, type SystemLog } from '../types'
 import { readPageSize, savePageSize } from '../utils/pageSize'
+import { useTabQuery } from '../utils/tabQuery'
 
 const auth = useAuthStore()
 // 业务下发日志仅管理员可读，非管理员不展示该 Tab
-const activeTab = ref<'audit' | 'deploy'>('audit')
+const activeTab = useTabQuery<'audit' | 'deploy'>(['audit', 'deploy'], 'audit')
+
+// 业务下发日志仅管理员可见，非管理员带 ?tab=deploy 进入时回退到系统日志
+if (!auth.isAdmin && activeTab.value === 'deploy') activeTab.value = 'audit'
 
 const loading = ref(false)
 const logs = ref<SystemLog[]>([])
@@ -296,7 +300,8 @@ async function doClear() {
   }
 }
 
-onMounted(loadLogs)
+// 首次进入按 URL 中的 tab 加载对应日志，避免刷新后仍显示默认标签的数据
+onMounted(reloadActive)
 </script>
 
 <template>

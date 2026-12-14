@@ -10,7 +10,7 @@ from app.models import User
 from app.schemas import UserCreate, UserUpdate
 from app.services.settings_service import get_runtime_settings
 
-router = APIRouter(prefix="/users", tags=["用户管理"])
+router = APIRouter(prefix="/users", tags=["系统管理-用户管理"])
 
 
 @router.get("")

@@ -320,7 +320,7 @@ ENABLE_MOCK_DRIVER=false
 
 - `SECRET_KEY`、`CREDENTIAL_KEY`、`DATABASE_URL` 等启动级配置仍由 `.env` 管理，页面不提供修改。
 - 设置页面还提供“系统信息”面板：版本、运行环境、任务模式、数据库类型、时区、设备数、备份数、Mock 开关、日志目录。
-- `GET /api/settings/public` 返回前端需要的轮询间隔、密码策略和任务默认值；`GET/PUT /api/settings` 仅管理员可用。
+- `GET /api/system/settings/public` 返回前端需要的轮询间隔、密码策略和任务默认值；`GET/PUT /api/system/settings` 仅管理员可用。
 
 ### 日志文件与轮转
 
@@ -474,9 +474,19 @@ Celery 模式下由 beat 每分钟扫描一次；eager 开发模式不会启动 
 - 导入导出：设备 / DHCP / 三类工单均支持 Excel；整库备份还原为全库 JSON（仅 SQLite），还原前自动在 `logs/db_backups/` 留一份当前库备份。
 - 审计：台账、模板、工单提交 / 审批 / 驳回 / 下发 / 撤销 / 导入导出 / 整库还原统一写入系统日志（`network.*`），并可在系统日志页查看业务下发日志。
 
+### 9. 前端路由与标签页
+
+- 网络自动化：`/automation/devices`、`/automation/templates`、`/automation/batch-deploy`、`/automation/transfers`、`/automation/collectors`、`/automation/schedules`。
+- 系统管理：`/system/users`、`/system/settings`、`/system/logs`。
+- 业务工单：保持 `/network/apply`、`/network/approval`、`/network/devices`、`/network/templates`、`/network/import-export`。
+- 带标签页的页面使用 `?tab=` 记录当前标签，刷新、分享链接或浏览器前进 / 后退后仍停留在同一标签：`/automation/collectors?tab=tasks|templates`、`/system/settings?tab=<分组键>`、`/system/logs?tab=audit|deploy`、`/network/apply?tab=mac_whitelist|ip_binding|international`、`/network/approval?tab=<模块>`、`/network/devices?tab=device|dhcp`。
+- 早期的扁平地址（如 `/devices`、`/system-logs`）保留重定向，查询参数一并保留，历史书签不会失效。
+
 ---
 
 ## 八、主要 API
+
+API 按菜单分组为多层路径：网络自动化为 `/api/automation/*`，系统管理为 `/api/system/*`，业务工单为 `/api/network/*`；认证与仪表盘保持 `/api/auth/*`、`/api/dashboard/*`。
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
@@ -484,60 +494,60 @@ Celery 模式下由 beat 每分钟扫描一次；eager 开发模式不会启动 
 | GET | `/api/auth/me` | 当前用户 |
 | PUT | `/api/auth/profile` | 修改姓名 / 邮箱 |
 | POST | `/api/auth/change-password` | 修改密码并返回新 Token |
-| GET/POST | `/api/devices` | 设备列表 / 新建 |
-| GET | `/api/devices/ids` | 按筛选条件获取设备 ID 列表 |
-| GET | `/api/devices/export` | 导出设备（管理员包含明文设备密码） |
-| GET | `/api/devices/import-template` | 下载设备导入模板 |
-| POST | `/api/devices/import` | 导入设备（Excel / CSV） |
-| POST | `/api/devices/danger-check` | 检查命令中的高危操作 |
-| POST | `/api/devices/{id}/test` | 连通性测试 |
-| POST | `/api/devices/{id}/exec` | 手工执行命令 |
-| GET | `/api/devices/{id}/config` | 读取当前配置 |
-| POST | `/api/devices/{id}/backup` | 立即手动备份 |
-| GET/POST | `/api/templates` | 配置生成模板列表 / 新建 |
-| PUT | `/api/templates/{id}` | 更新模板信息与当前模板内容 |
-| POST | `/api/templates/{id}/render` | 渲染预览 |
-| POST | `/api/templates/{id}/generate` | 生成并保存该模板的最新配置 |
-| POST | `/api/batch-deploy` | 创建并立即执行批量下发 |
-| POST | `/api/batch-deploy/preview` | 下发前渲染预览 |
-| POST | `/api/batch-deploy/check` | 检查渲染结果中的高危命令 |
-| GET | `/api/batch-deploy` | 批量下发记录 |
-| GET | `/api/batch-deploy/{id}` | 记录详情 + 逐设备结果 |
-| PUT | `/api/batch-deploy/{id}` | 编辑并重新执行 |
-| GET | `/api/batch-deploy/{id}/targets/{target_id}/log` | 下载单设备下发日志 |
-| POST | `/api/batch-deploy/{id}/cancel` | 取消批量下发 |
-| POST | `/api/batch-deploy/{id}/retry` | 重试失败 / 跳过设备 |
-| GET/POST | `/api/transfers` | 文件传输列表 / 创建（multipart 上传） |
-| GET | `/api/transfers/{id}` | 传输详情 + 每台设备进度 |
-| POST | `/api/transfers/{id}/cancel` | 取消传输 |
-| GET | `/api/transfers/{id}/targets/{target_id}/download` | 下载已下载到服务端的文件 |
-| GET/POST | `/api/schedules` | 自动任务列表 / 新建 |
-| PUT/DELETE | `/api/schedules/{id}` | 更新 / 删除自动任务 |
-| POST | `/api/schedules/{id}/run` | 立即执行自动任务 |
-| GET | `/api/schedules/{id}/runs` | 自动任务运行记录 |
-| GET/POST | `/api/collectors` | 采集模板列表 / 新建（含多厂商变体） |
-| PUT/DELETE | `/api/collectors/{id}` | 更新 / 删除采集模板 |
-| GET | `/api/collectors/vendors` | 支持的厂商列表 |
-| POST | `/api/collectors/tasks` | 创建并立即执行信息采集 |
-| GET | `/api/collectors/tasks` | 采集记录列表 |
-| GET | `/api/collectors/tasks/{id}` | 采集详情 + 运行结果 |
-| PUT | `/api/collectors/tasks/{id}` | 编辑并重新执行 |
-| POST | `/api/collectors/tasks/{id}/retry` | 重试失败 / 跳过设备 |
-| POST | `/api/collectors/tasks/{id}/cancel` | 取消采集 |
-| GET | `/api/collectors/tasks/{id}/export?format=xlsx` | 导出采集结果 Excel / CSV |
-| GET | `/api/collectors/runs` | 全部采集运行记录 |
-| GET | `/api/collectors/{id}/runs` | 单个采集模板的运行记录 |
-| GET | `/api/collectors/{id}/runs/{run_id}/log` | 下载单次采集日志 |
-| GET | `/api/backups` | 备份列表 |
-| GET | `/api/backups/diff` | 任意两份备份的结构化 diff |
-| GET | `/api/backups/{id}/download` | 下载单份配置 |
-| GET | `/api/settings/public` | 前端公共设置 |
-| GET/PUT | `/api/settings` | 系统设置（管理员） |
-| GET | `/api/settings/system-info` | 系统信息（管理员） |
-| GET | `/api/logs/info` | 日志目录与轮转配置（管理员） |
-| GET/POST | `/api/users` | 用户列表 / 新建（管理员） |
+| GET/POST | `/api/automation/devices` | 设备列表 / 新建 |
+| GET | `/api/automation/devices/ids` | 按筛选条件获取设备 ID 列表 |
+| GET | `/api/automation/devices/export` | 导出设备（管理员包含明文设备密码） |
+| GET | `/api/automation/devices/import-template` | 下载设备导入模板 |
+| POST | `/api/automation/devices/import` | 导入设备（Excel / CSV） |
+| POST | `/api/automation/devices/danger-check` | 检查命令中的高危操作 |
+| POST | `/api/automation/devices/{id}/test` | 连通性测试 |
+| POST | `/api/automation/devices/{id}/exec` | 手工执行命令 |
+| GET | `/api/automation/devices/{id}/config` | 读取当前配置 |
+| POST | `/api/automation/devices/{id}/backup` | 立即手动备份 |
+| GET/POST | `/api/automation/templates` | 配置生成模板列表 / 新建 |
+| PUT | `/api/automation/templates/{id}` | 更新模板信息与当前模板内容 |
+| POST | `/api/automation/templates/{id}/render` | 渲染预览 |
+| POST | `/api/automation/templates/{id}/generate` | 生成并保存该模板的最新配置 |
+| POST | `/api/automation/batch-deploy` | 创建并立即执行批量下发 |
+| POST | `/api/automation/batch-deploy/preview` | 下发前渲染预览 |
+| POST | `/api/automation/batch-deploy/check` | 检查渲染结果中的高危命令 |
+| GET | `/api/automation/batch-deploy` | 批量下发记录 |
+| GET | `/api/automation/batch-deploy/{id}` | 记录详情 + 逐设备结果 |
+| PUT | `/api/automation/batch-deploy/{id}` | 编辑并重新执行 |
+| GET | `/api/automation/batch-deploy/{id}/targets/{target_id}/log` | 下载单设备下发日志 |
+| POST | `/api/automation/batch-deploy/{id}/cancel` | 取消批量下发 |
+| POST | `/api/automation/batch-deploy/{id}/retry` | 重试失败 / 跳过设备 |
+| GET/POST | `/api/automation/transfers` | 文件传输列表 / 创建（multipart 上传） |
+| GET | `/api/automation/transfers/{id}` | 传输详情 + 每台设备进度 |
+| POST | `/api/automation/transfers/{id}/cancel` | 取消传输 |
+| GET | `/api/automation/transfers/{id}/targets/{target_id}/download` | 下载已下载到服务端的文件 |
+| GET/POST | `/api/automation/schedules` | 自动任务列表 / 新建 |
+| PUT/DELETE | `/api/automation/schedules/{id}` | 更新 / 删除自动任务 |
+| POST | `/api/automation/schedules/{id}/run` | 立即执行自动任务 |
+| GET | `/api/automation/schedules/{id}/runs` | 自动任务运行记录 |
+| GET/POST | `/api/automation/collectors` | 采集模板列表 / 新建（含多厂商变体） |
+| PUT/DELETE | `/api/automation/collectors/{id}` | 更新 / 删除采集模板 |
+| GET | `/api/automation/collectors/vendors` | 支持的厂商列表 |
+| POST | `/api/automation/collectors/tasks` | 创建并立即执行信息采集 |
+| GET | `/api/automation/collectors/tasks` | 采集记录列表 |
+| GET | `/api/automation/collectors/tasks/{id}` | 采集详情 + 运行结果 |
+| PUT | `/api/automation/collectors/tasks/{id}` | 编辑并重新执行 |
+| POST | `/api/automation/collectors/tasks/{id}/retry` | 重试失败 / 跳过设备 |
+| POST | `/api/automation/collectors/tasks/{id}/cancel` | 取消采集 |
+| GET | `/api/automation/collectors/tasks/{id}/export?format=xlsx` | 导出采集结果 Excel / CSV |
+| GET | `/api/automation/collectors/runs` | 全部采集运行记录 |
+| GET | `/api/automation/collectors/{id}/runs` | 单个采集模板的运行记录 |
+| GET | `/api/automation/collectors/{id}/runs/{run_id}/log` | 下载单次采集日志 |
+| GET | `/api/automation/backups` | 备份列表 |
+| GET | `/api/automation/backups/diff` | 任意两份备份的结构化 diff |
+| GET | `/api/automation/backups/{id}/download` | 下载单份配置 |
+| GET | `/api/system/settings/public` | 前端公共设置 |
+| GET/PUT | `/api/system/settings` | 系统设置（管理员） |
+| GET | `/api/system/settings/system-info` | 系统信息（管理员） |
+| GET | `/api/system/log-files/info` | 日志目录与轮转配置（管理员） |
+| GET/POST | `/api/system/users` | 用户列表 / 新建（管理员） |
 | GET | `/api/dashboard/summary` | 仪表盘统计 |
-| GET | `/api/system-logs` | 系统日志 |
+| GET | `/api/system/logs` | 系统日志 |
 | GET/POST | `/api/network/devices` | 网络设备台账（管理员） |
 | PUT/DELETE | `/api/network/devices/{id}` | 更新 / 删除网络设备 |
 | GET | `/api/network/devices/locations` | 设备楼栋 / 位置标签 |
