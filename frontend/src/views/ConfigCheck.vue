@@ -139,6 +139,16 @@ function searchRuns() {
   loadRuns()
 }
 
+/** 规则列表在前端按关键词过滤，查询按钮用于重新拉取最新规则 */
+function searchRules() {
+  loadRules()
+}
+
+function resetRuleFilters() {
+  ruleKeyword.value = ''
+  loadRules()
+}
+
 function resetRunFilters() {
   runStatus.value = ''
   runKeyword.value = ''
@@ -418,6 +428,15 @@ onUnmounted(clearRefreshTimer)
   <div class="page">
     <div class="page-header">
       <div v-if="activeTab === 'runs'" class="header-filters">
+        <el-input
+          v-model="runKeyword"
+          placeholder="搜索规则名称 / 创建人"
+          clearable
+          :prefix-icon="Search"
+          style="width: 230px"
+          @keyup.enter="searchRuns"
+          @clear="searchRuns"
+        />
         <el-select
           v-model="runStatus"
           placeholder="检查状态"
@@ -431,15 +450,6 @@ onUnmounted(clearRefreshTimer)
           <el-option label="全部通过" value="success" />
           <el-option label="存在未通过" value="failed" />
         </el-select>
-        <el-input
-          v-model="runKeyword"
-          placeholder="搜索规则名称 / 创建人"
-          clearable
-          :prefix-icon="Search"
-          style="width: 230px"
-          @keyup.enter="searchRuns"
-          @clear="searchRuns"
-        />
         <el-button type="primary" :icon="Search" @click="searchRuns">查询</el-button>
         <el-button :icon="Refresh" @click="resetRunFilters">重置</el-button>
       </div>
@@ -450,11 +460,15 @@ onUnmounted(clearRefreshTimer)
           clearable
           :prefix-icon="Search"
           style="width: 260px"
+          @keyup.enter="searchRules"
+          @clear="searchRules"
         />
+        <el-button type="primary" :icon="Search" @click="searchRules">查询</el-button>
+        <el-button :icon="Refresh" @click="resetRuleFilters">重置</el-button>
       </div>
       <div class="header-actions">
         <el-button :icon="Refresh" @click="refreshCurrent">刷新</el-button>
-        <el-button v-if="activeTab === 'runs'" type="primary" :icon="VideoPlay" @click="openRunDialog()">
+        <el-button v-if="activeTab === 'runs'" type="primary" :icon="Plus" @click="openRunDialog()">
           新建检查
         </el-button>
         <el-button v-else type="primary" :icon="Plus" @click="openCreateRule">新建规则</el-button>
