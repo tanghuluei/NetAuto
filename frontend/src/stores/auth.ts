@@ -20,7 +20,13 @@ export const useAuthStore = defineStore('auth', {
   }),
   getters: {
     isLoggedIn: (state) => !!state.token,
-    isAdmin: (state) => state.user?.role === 'admin'
+    isAdmin: (state) => state.user?.role === 'admin',
+    /** 非管理员只能访问各自唯一的工单菜单，登录后与越权访问都跳到这里 */
+    homePath: (state) => {
+      if (state.user?.role === 'approver') return '/network/approval'
+      if (state.user?.role === 'viewer') return '/network/apply'
+      return '/'
+    }
   },
   actions: {
     async login(username: string, password: string) {

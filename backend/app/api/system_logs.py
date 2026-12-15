@@ -5,7 +5,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, Query
 
 from app.core.config import get_settings
-from app.core.deps import get_current_user
+from app.core.deps import require_admin
 from app.models import User
 
 router = APIRouter(prefix="/logs", tags=["系统管理-系统日志"])
@@ -67,7 +67,7 @@ def list_system_logs(
     page_size: int = Query(20, ge=1, le=200),
     action: str = "",
     username: str = "",
-    _: User = Depends(get_current_user),
+    _: User = Depends(require_admin),
 ):
     logs = _load_system_logs()
     if action:

@@ -263,7 +263,7 @@ SETTING_DEFINITIONS: list[dict[str, Any]] = [
         "label": "MAC白名单审批人",
         "type": "str",
         "default": "",
-        "description": "多个用户名用逗号分隔；留空表示 approver 角色可审批；admin 始终可审批。",
+        "description": "多个用户名用逗号分隔；仅对审批用户（approver）生效，留空表示全部审批用户可审批；admin 始终可审批。",
     },
     {
         "key": "network.ip_binding_approvers",
@@ -272,7 +272,7 @@ SETTING_DEFINITIONS: list[dict[str, Any]] = [
         "label": "IP-MAC绑定审批人",
         "type": "str",
         "default": "",
-        "description": "多个用户名用逗号分隔；留空表示 approver 角色可审批；admin 始终可审批。",
+        "description": "多个用户名用逗号分隔；仅对审批用户（approver）生效，留空表示全部审批用户可审批；admin 始终可审批。",
     },
     {
         "key": "network.international_approvers",
@@ -281,7 +281,7 @@ SETTING_DEFINITIONS: list[dict[str, Any]] = [
         "label": "国际网权限审批人",
         "type": "str",
         "default": "",
-        "description": "多个用户名用逗号分隔；留空表示 approver 角色可审批；admin 始终可审批。",
+        "description": "多个用户名用逗号分隔；仅对审批用户（approver）生效，留空表示全部审批用户可审批；admin 始终可审批。",
     },
     {
         "key": "network.dhcp_ps_timeout",

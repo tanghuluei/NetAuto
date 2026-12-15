@@ -3,7 +3,8 @@ services:
     image: postgres:16-alpine
     environment:
       POSTGRES_USER: netauto
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-netauto}
+      # 生产部署必须显式设置，避免使用弱默认密码
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?请在项目根目录 .env 中设置 POSTGRES_PASSWORD}
       POSTGRES_DB: netauto
     volumes:
       - pgdata:/var/lib/postgresql/data
@@ -31,9 +32,13 @@ services:
       context: .
       dockerfile: Dockerfile
       target: backend
+    # 让 .env 中未在下方 environment 显式覆盖的运行期配置（超时、日志轮转等）同样生效；
+    # environment 的优先级高于 env_file，因此数据库 / Redis 等生产配置仍以本文件为准。
+    env_file:
+      - .env
     environment:
       APP_ENV: production
-      DATABASE_URL: postgresql+psycopg://netauto:${POSTGRES_PASSWORD:-netauto}@db:5432/netauto
+      DATABASE_URL: postgresql+psycopg://netauto:${POSTGRES_PASSWORD:?请在项目根目录 .env 中设置 POSTGRES_PASSWORD}@db:5432/netauto
       REDIS_URL: redis://redis:6379/0
       TASK_MODE: celery
       SECRET_KEY: ${SECRET_KEY:?请在项目根目录 .env 中设置 SECRET_KEY}
@@ -54,12 +59,16 @@ services:
       interval: 5s
       timeout: 3s
       retries: 20
+      # 首次启动需要建表 / 初始化管理员与业务种子数据，预留更长的启动宽限时间
+      start_period: 20s
     depends_on:
       db:
         condition: service_healthy
       redis:
         condition: service_healthy
     restart: unless-stopped
+    # 交给正在运行的批量下发 / 采集任务足够的优雅退出时间，避免被直接 SIGKILL
+    stop_grace_period: 60s
 
   web:
     build:
@@ -67,10 +76,15 @@ services:
       dockerfile: Dockerfile
       target: web
     ports:
-      - "8080:80"
+      - "${WEB_PORT:-8080}:80"
     depends_on:
       api:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1/"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
     restart: unless-stopped
 
   worker:
@@ -79,9 +93,11 @@ services:
       dockerfile: Dockerfile
       target: backend
     command: ["celery", "-A", "app.workers.celery_app.celery_app", "worker", "-l", "info", "-c", "8"]
+    env_file:
+      - .env
     environment:
       APP_ENV: production
-      DATABASE_URL: postgresql+psycopg://netauto:${POSTGRES_PASSWORD:-netauto}@db:5432/netauto
+      DATABASE_URL: postgresql+psycopg://netauto:${POSTGRES_PASSWORD:?请在项目根目录 .env 中设置 POSTGRES_PASSWORD}@db:5432/netauto
       REDIS_URL: redis://redis:6379/0
       TASK_MODE: celery
       SECRET_KEY: ${SECRET_KEY:?请在项目根目录 .env 中设置 SECRET_KEY}
@@ -100,16 +116,20 @@ services:
       api:
         condition: service_healthy
     restart: unless-stopped
+    stop_grace_period: 60s
 
   beat:
     build:
       context: .
       dockerfile: Dockerfile
       target: backend
-    command: ["celery", "-A", "app.workers.celery_app.celery_app", "beat", "-l", "info"]
+    # 调度状态文件放到 appdata 数据卷，容器重建后不会丢失 beat 的调度进度
+    command: ["celery", "-A", "app.workers.celery_app.celery_app", "beat", "-l", "info", "--schedule", "/app/data/celerybeat-schedule"]
+    env_file:
+      - .env
     environment:
       APP_ENV: production
-      DATABASE_URL: postgresql+psycopg://netauto:${POSTGRES_PASSWORD:-netauto}@db:5432/netauto
+      DATABASE_URL: postgresql+psycopg://netauto:${POSTGRES_PASSWORD:?请在项目根目录 .env 中设置 POSTGRES_PASSWORD}@db:5432/netauto
       REDIS_URL: redis://redis:6379/0
       TASK_MODE: celery
       SECRET_KEY: ${SECRET_KEY:?请在项目根目录 .env 中设置 SECRET_KEY}
@@ -128,6 +148,7 @@ services:
       api:
         condition: service_healthy
     restart: unless-stopped
+    stop_grace_period: 30s
 
 volumes:
   pgdata:

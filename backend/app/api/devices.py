@@ -14,7 +14,7 @@ from app.api.serializers import backup_dict, device_dict
 from app.core.system_log import write_system_log
 from app.core.crypto import decrypt_value, encrypt_value
 from app.core.db import get_db
-from app.core.deps import get_current_user, require_operator
+from app.core.deps import get_current_user, require_admin
 from app.core.guard import scan_dangerous
 from app.drivers import DriverError, get_vendor_meta, mock_enabled, vendor_list
 from app.models import Device, User
@@ -214,7 +214,7 @@ def export_devices(
     vendor: str = "",
     status: str = "",
     ids: str = "",
-    user: User = Depends(require_operator),
+    user: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
     devices = (
@@ -249,7 +249,7 @@ def export_devices(
 
 @router.get("/import-template")
 def download_import_template(
-    user: User = Depends(require_operator),
+    user: User = Depends(require_admin),
 ):
     headers = _export_headers(user.role == "admin")
     return _xlsx_response(headers, [], "device_import_template.xlsx")
@@ -259,7 +259,7 @@ def download_import_template(
 async def import_devices(
     request: Request,
     file: UploadFile = File(...),
-    user: User = Depends(require_operator),
+    user: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
     content = await file.read()
@@ -427,7 +427,7 @@ def list_devices(
 def create_device(
     payload: DeviceIn,
     request: Request,
-    user: User = Depends(require_operator),
+    user: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
     if db.query(Device).filter(Device.name == payload.name).first():
@@ -465,7 +465,7 @@ def update_device(
     device_id: int,
     payload: DeviceUpdate,
     request: Request,
-    user: User = Depends(require_operator),
+    user: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
     device = _get_device(db, device_id)
@@ -500,7 +500,7 @@ def update_device(
 def delete_device(
     device_id: int,
     request: Request,
-    user: User = Depends(require_operator),
+    user: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
     device = _get_device(db, device_id)
@@ -514,7 +514,7 @@ def delete_device(
 def test_connection(
     device_id: int,
     request: Request,
-    user: User = Depends(require_operator),
+    user: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
     device = _get_device(db, device_id)
@@ -533,7 +533,7 @@ def test_connection(
 @router.post("/danger-check")
 def check_commands(
     payload: CommandCheckIn,
-    _: User = Depends(require_operator),
+    _: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
     runtime = get_runtime_settings(db)
@@ -548,7 +548,7 @@ def execute_commands(
     device_id: int,
     payload: ExecIn,
     request: Request,
-    user: User = Depends(require_operator),
+    user: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
     device = _get_device(db, device_id)
@@ -589,7 +589,7 @@ def get_running_config(
 def backup_now(
     device_id: int,
     request: Request,
-    user: User = Depends(require_operator),
+    user: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
     device = _get_device(db, device_id)

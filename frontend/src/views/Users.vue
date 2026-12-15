@@ -43,11 +43,11 @@ const rules: FormRules = {
   role: [{ required: true, message: '请选择角色', trigger: [] }]
 }
 
+// 三种角色与管理菜单一一对应：管理员全部菜单、审批用户仅工单审批、普通用户仅工单申请
 const roleOptions: Array<{ value: Role; label: string; type: TagType }> = [
   { value: 'admin', label: '管理员', type: 'danger' },
-  { value: 'operator', label: '操作员', type: 'primary' },
-  { value: 'approver', label: '审批员', type: 'warning' },
-  { value: 'viewer', label: '查看者', type: 'info' }
+  { value: 'approver', label: '审批用户', type: 'warning' },
+  { value: 'viewer', label: '普通用户', type: 'info' }
 ]
 
 function roleLabel(role: string) {

@@ -50,8 +50,10 @@ def require_roles(*roles: str):
 
 
 require_admin = require_roles("admin")
-require_operator = require_roles("admin", "operator")
-require_viewer = require_roles("admin", "operator", "approver", "viewer")
+# 三种角色下仅管理员拥有网络自动化与系统管理权限；
+# 审批用户只能访问工单审批，普通用户（viewer）只能访问工单申请。
+require_approver = require_roles("admin", "approver")
+require_applicant = require_roles("admin", "viewer")
 
 
 def get_or_404(db: Session, model: Any, obj_id: int, detail: str = "记录不存在") -> Any:

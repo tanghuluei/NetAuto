@@ -34,8 +34,9 @@ async function submit() {
   try {
     await auth.login(form.username.trim(), form.password)
     ElMessage.success('登录成功')
-    const redirect = typeof route.query.redirect === 'string' ? route.query.redirect : '/'
-    router.replace(redirect || '/')
+    // 审批用户 / 普通用户没有仪表盘，默认进入各自唯一的工单菜单
+    const redirect = typeof route.query.redirect === 'string' ? route.query.redirect : ''
+    router.replace(redirect && redirect !== '/' ? redirect : auth.homePath)
   } catch (error) {
     ElMessage.error(getErrorMessage(error))
   } finally {

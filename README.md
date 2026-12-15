@@ -28,7 +28,7 @@
 | 日志管理 | 应用日志、下发日志、采集日志、系统日志写入 `logs/` 文件目录，按时间或大小轮转，所有日志类型统一按「保留历史文件数」自动清理 |
 | 账号中心 | 个人资料、自助修改密码、管理员重置后强制改密、旧 JWT 自动失效 |
 | 业务工单 | 独立的网络设备 / DHCP 服务器台账、命令模板、MAC 白名单 / IP-MAC 绑定 / 国际网权限三类工单（工单申请页三个标签页）；支持按模块开关审批与下发确认、SSH / Telnet / PowerShell 下发、删除已生效工单自动撤销、台账 Excel 导入与工单导出、下发预览与下发日志 |
-| 平台能力 | 分组侧边菜单、JWT 登录、RBAC（管理员 / 操作员 / 审批人 / 只读）、仪表盘、系统日志、Docker Compose 部署 |
+| 平台能力 | 分组侧边菜单、JWT 登录、RBAC（管理员 / 审批用户 / 普通用户）、仪表盘、系统日志、Docker Compose 部署 |
 **内置厂商驱动**：华为 VRP、华三 Comware、思科 IOS / NX-OS、锐捷 RGOS、中兴 ZXROS、Juniper Junos、Fortinet FortiOS、Palo Alto PAN-OS。Mock 模拟驱动默认关闭。
 
 ---
@@ -89,8 +89,8 @@ NetAuto/
 ├── Dockerfile                   # 根目录多阶段镜像：backend / web
 ├── .env.example                 # 唯一的配置样例，复制为根目录 .env
 ├── docker-compose.yml
-├── start.bat                    # Windows 开发启动
-├── start.sh                     # Linux / macOS 开发启动
+├── start_windows.bat            # Windows 开发启动
+├── start_linux.sh               # Linux / macOS 开发启动
 └── README.md
 ```
 
@@ -104,8 +104,8 @@ NetAuto/
 
 项目根目录提供两个开发脚本：
 
-- `start.bat`：Windows
-- `start.sh`：Linux / macOS
+- `start_windows.bat`：Windows
+- `start_linux.sh`：Linux / macOS
 
 脚本会：
 
@@ -123,14 +123,14 @@ NetAuto/
 Windows：
 
 ```bat
-start.bat
+start_windows.bat
 ```
 
 Linux / macOS：
 
 ```bash
-chmod +x start.sh
-./start.sh
+chmod +x start_linux.sh
+./start_linux.sh
 ```
 
 默认地址：
@@ -143,7 +143,7 @@ chmod +x start.sh
 
 ```bash
 # Linux / macOS
-BACKEND_PORT=8001 FRONTEND_PORT=5174 ./start.sh
+BACKEND_PORT=8001 FRONTEND_PORT=5174 ./start_linux.sh
 ```
 
 Windows 可先设置环境变量：
@@ -151,10 +151,10 @@ Windows 可先设置环境变量：
 ```bat
 set BACKEND_PORT=8001
 set FRONTEND_PORT=5174
-start.bat
+start_windows.bat
 ```
 
-> `start.bat` 使用 UTF-8 编码，确保 Windows 命令行正常显示。
+> `start_windows.bat` 使用 UTF-8 编码，确保 Windows 命令行正常显示。
 >
 > 后端入口已调用 `colorama.init(autoreset=True)`，Windows `cmd` / PowerShell 下可正确转换 ANSI 颜色并自动复位。
 
@@ -188,16 +188,20 @@ docker compose up -d --build
 
 3. 访问：
 
-- 前端页面：<http://localhost:8080>
+- 前端页面：<http://localhost:8080>（可用 `WEB_PORT` 修改宿主机端口）
 - API 文档：<http://localhost:8080/api/docs>
 
 首次使用 `ADMIN_USERNAME / ADMIN_PASSWORD` 登录，系统会强制修改密码。
 
 > `APP_ENV=production` 时，后端会检查 `SECRET_KEY`、`CREDENTIAL_KEY`、`ADMIN_PASSWORD`、CORS 和 Mock 开关。检测到默认值或不安全配置会直接拒绝启动。
 >
-> `POSTGRES_PASSWORD` 只在数据库数据卷首次初始化时生效；已有数据卷时修改环境变量不会自动改数据库密码。
+> `POSTGRES_PASSWORD` 为必填项，Compose 检测不到会直接报错；它只在数据库数据卷首次初始化时生效，已有数据卷时修改环境变量不会自动改数据库密码。
 >
-> `api`、`worker`、`beat` 共享 `applogs` 数据卷（容器内 `/app/logs`），日志不会写入数据库；如需要保留日志，请备份该数据卷。
+> `api`、`worker`、`beat` 通过 `env_file` 读取根目录 `.env`，因此超时、日志轮转、访问令牌有效期等未在 Compose 中显式覆盖的配置同样生效；Compose 的 `environment` 优先级更高，数据库 / Redis / 生产环境等关键项仍由 `docker-compose.yml` 控制。
+>
+> `api`、`worker`、`beat` 共享 `applogs` 数据卷（容器内 `/app/logs`），日志不会写入数据库；如需要保留日志，请备份该数据卷。Celery Beat 的调度状态文件保存在 `appdata` 数据卷的 `celerybeat-schedule`，容器重建后不会丢失进度。
+>
+> 根目录 `Dockerfile` 是多阶段镜像：`backend` 目标用于 api / worker / beat，`web` 目标用于 Nginx 前端。本地构建请显式指定 `--target`；GitHub Actions 会分别推送 `-api` 与 `-web` 后缀的 GHCR 镜像（例如 `main-api`、`main-web`）。
 
 ### 方式 B：手动前后端分离开发
 
@@ -355,7 +359,7 @@ logs/
 - 初始管理员密码来自 `ADMIN_PASSWORD`；生产环境或使用默认密码时会强制首次登录修改。
 - 密码使用 PBKDF2-SHA256（260,000 次迭代）哈希存储。
 - 设备密码使用 Fernet 对称加密存储，接口不回传密码。
-- 配置下载需要操作员及以上权限，并写入系统日志。
+- 配置下载仅管理员可用，并写入系统日志。
 - 生产环境启动前会校验默认密钥、默认管理员密码、通配符 CORS 和 Mock 开关。
 
 ---
@@ -458,7 +462,7 @@ send_command / send_config / save_config / get_config / restore_config
 - 上传文件由浏览器选择，后端接收后保存到作业目录；下载文件保存到服务端作业目录，可从页面下载。
 - 没有“任务”概念：创建后直接展示协议、远程路径、文件、并发数与每台设备的实时进度。
 - 每个「设备 × 文件」独立记录已传输字节、文件大小和瞬时速率，而不是单一总进度条。
-- 传输记录展示创建人，所有账号可查看全部记录。
+- 传输记录展示创建人；文件传输属于网络自动化模块，仅管理员可访问。
 
 ### 8. 定时任务
 
@@ -487,9 +491,10 @@ Celery 模式下由 beat 每分钟扫描一次；eager 开发模式不会启动 
 
 **权限（NetAuto RBAC）**
 
-- `admin`：维护台账与模板、审批、下发、删除（含批量删除）、查看下发日志，以及导出台账 / 工单数据。
-- `approver`：按系统设置中配置的模块审批人名单审批；名单为空时默认 `approver` 角色可审批，`admin` 始终可审批。
-- `operator` / `viewer`：提交工单，只能看到自己的工单，不能下发或删除。
+- `admin`（管理员）：拥有全部权限，可访问仪表盘、业务工单全部菜单、网络自动化与系统管理。
+- `approver`（审批用户）：登录后只能进入「业务工单 → 工单审批」，看不到仪表盘、工单申请、设备清单、命令模板、网络自动化与系统管理；按系统设置中配置的模块审批人名单审批，名单为空时该角色可审批全部模块，`admin` 始终可审批。
+- `viewer`（普通用户）：登录后只能进入「业务工单 → 工单申请」，只能看到并编辑自己的工单，不能审批、下发或删除。
+- 前后端权限一致：上述菜单范围同时由前端路由守卫和后端接口角色校验保证，越权访问接口返回 403。
 
 **流程与下发**
 
@@ -510,6 +515,7 @@ Celery 模式下由 beat 每分钟扫描一次；eager 开发模式不会启动 
 - 业务工单：保持 `/network/apply`、`/network/approval`、`/network/devices`、`/network/templates`。
 - 带标签页的页面使用 `?tab=` 记录当前标签，刷新、分享链接或浏览器前进 / 后退后仍停留在同一标签：`/automation/collectors?tab=tasks|templates`、`/automation/config-check?tab=runs|rules`、`/system/settings?tab=<分组键>`、`/system/logs?tab=audit|deploy`、`/network/apply?tab=mac_whitelist|ip_binding|international`、`/network/approval?tab=<模块>`、`/network/devices?tab=device|dhcp`。
 - 早期的扁平地址（如 `/devices`、`/system-logs`）保留重定向，查询参数一并保留，历史书签不会失效。
+- 登录后的默认入口按角色区分：管理员进入仪表盘 `/`，审批用户进入 `/network/approval`，普通用户进入 `/network/apply`；路由守卫会把越权访问重定向回当前角色的入口。
 
 ---
 
@@ -623,7 +629,7 @@ API 按菜单分组为多层路径：网络自动化为 `/api/automation/*`，�
 - 下发前自动备份 + 失败尽力回滚 + 设备级互斥锁 + 并发上限。
 - **高危命令检查**：后端提供危险命令扫描接口，前端在下发和执行前二次确认；确认后允许继续。
 - 设备、模板、系统设置、配置下载等敏感操作写系统日志。
-- 执行记录（批量下发、信息采集、文件传输、备份、调度运行）所有账号共享查看，列表与详情统一展示创建人。
+- 执行记录（批量下发、信息采集、文件传输、备份、调度运行）仅管理员可查看，列表与详情统一展示创建人。
 - 生产环境启动前强制检查默认密钥、默认管理员密码、CORS 和 Mock 开关。
 - 部署到生产前请修改：`SECRET_KEY`、`CREDENTIAL_KEY`、`ADMIN_PASSWORD`、`POSTGRES_PASSWORD`，并限制 CORS。
 
@@ -661,7 +667,7 @@ API 按菜单分组为多层路径：网络自动化为 `/api/automation/*`，�
 - 批量下发通过「新建下发」按钮弹窗填写参数，页面直接展示下发记录，支持批量选择目标设备，设备模糊搜索与批量选择
 - 信息采集通过「新建采集」按钮弹窗填写参数，页面直接展示采集记录，支持多选设备与模板
 - 自动任务：自动备份 / 自动巡检 / 自动保存，自动巡检可多选采集模板，支持多设备目标、定时执行与运行记录
-- 执行记录统一展示并记录创建人：批量下发、信息采集、文件传输、备份与调度运行记录所有账号均可查看
+- 执行记录统一展示并记录创建人：批量下发、信息采集、文件传输、备份与调度运行记录仅管理员可查看
 - 高危命令检查开关、提交前二次确认
 - 业务工单：独立网络设备 / DHCP 台账、命令模板、MAC 白名单 / IP-MAC 绑定 / 国际网权限三类工单（合并为工单申请页的三个标签页），按模块配置审批与下发确认、SSH / Telnet / PowerShell 下发、删除已生效工单自动撤销、台账 / 工单导出、业务下发日志
 - 系统日志、RBAC、仪表盘

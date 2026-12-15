@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 from app.api.serializers import schedule_dict, schedule_run_dict
 from app.core.system_log import write_system_log
 from app.core.db import get_db
-from app.core.deps import get_current_user, require_operator
+from app.core.deps import get_current_user, require_admin
 from app.models import (
     Collector,
     Device,
@@ -82,7 +82,7 @@ def list_schedules(
 def create_schedule(
     payload: ScheduleIn,
     request: Request,
-    user: User = Depends(require_operator),
+    user: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
     devices = _validate_refs(db, payload)
@@ -115,7 +115,7 @@ def update_schedule(
     schedule_id: int,
     payload: ScheduleIn,
     request: Request,
-    user: User = Depends(require_operator),
+    user: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
     schedule = _get_schedule(db, schedule_id)
@@ -138,7 +138,7 @@ def update_schedule(
 def run_schedule_now(
     schedule_id: int,
     request: Request,
-    user: User = Depends(require_operator),
+    user: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
     schedule = _get_schedule(db, schedule_id)
@@ -173,7 +173,7 @@ def list_schedule_runs(
 def delete_schedule(
     schedule_id: int,
     request: Request,
-    user: User = Depends(require_operator),
+    user: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
     schedule = _get_schedule(db, schedule_id)

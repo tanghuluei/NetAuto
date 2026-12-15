@@ -5,7 +5,7 @@ from sqlalchemy.orm import Session
 from app.api.serializers import template_dict, version_dict
 from app.core.system_log import write_system_log
 from app.core.db import get_db
-from app.core.deps import get_current_user, require_operator
+from app.core.deps import get_current_user, require_admin
 from app.drivers import VENDORS
 from app.models import ConfigTemplate, TemplateVersion, User
 from app.models.base import utcnow
@@ -56,7 +56,7 @@ def list_templates(
 def create_template(
     payload: TemplateIn,
     request: Request,
-    user: User = Depends(require_operator),
+    user: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
     if db.query(ConfigTemplate).filter(ConfigTemplate.name == payload.name).first():
@@ -96,7 +96,7 @@ def update_template(
     template_id: int,
     payload: TemplateUpdate,
     request: Request,
-    user: User = Depends(require_operator),
+    user: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
     template = _get_template(db, template_id)
@@ -142,7 +142,7 @@ def add_version(
     template_id: int,
     payload: TemplateVersionIn,
     request: Request,
-    user: User = Depends(require_operator),
+    user: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
     template = _get_template(db, template_id)
@@ -203,7 +203,7 @@ def generate_config(
     template_id: int,
     payload: RenderIn,
     request: Request,
-    user: User = Depends(require_operator),
+    user: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
     """渲染模板并把结果保存为该模板最新的「已生成配置」。"""
@@ -244,7 +244,7 @@ def generate_config(
 def delete_template(
     template_id: int,
     request: Request,
-    user: User = Depends(require_operator),
+    user: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
     template = _get_template(db, template_id)

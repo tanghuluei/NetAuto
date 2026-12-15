@@ -4,8 +4,9 @@ from sqlalchemy.orm import Mapped, mapped_column
 from app.core.db import Base
 from app.models.base import TimestampMixin
 
-# 角色：admin 管理员 / operator 操作员 / approver 审批人 / viewer 只读
-ROLES = ("admin", "operator", "approver", "viewer")
+# 角色：admin 管理员（全部权限）/ approver 审批用户（仅工单审批）/ viewer 普通用户（仅工单申请）
+# operator 已移除，历史 operator 账号在 ensure_admin 中迁移为 viewer
+ROLES = ("admin", "approver", "viewer")
 
 
 class User(Base, TimestampMixin):
@@ -16,7 +17,7 @@ class User(Base, TimestampMixin):
     full_name: Mapped[str] = mapped_column(String(128), default="")
     email: Mapped[str] = mapped_column(String(128), default="")
     hashed_password: Mapped[str] = mapped_column(String(255))
-    role: Mapped[str] = mapped_column(String(32), default="operator", index=True)
+    role: Mapped[str] = mapped_column(String(32), default="viewer", index=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     # 管理员重置密码或使用初始密码创建时，强制用户登录后修改密码
     must_change_password: Mapped[bool] = mapped_column(Boolean, default=False)

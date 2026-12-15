@@ -1,4 +1,4 @@
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 
 from app.api import (
     auth,
@@ -20,22 +20,28 @@ from app.api import (
     transfers,
     users,
 )
+from app.core.deps import require_admin
 
 api_router = APIRouter()
 
-# 认证与仪表盘为全局能力，保持简短路径
+# 认证、账号中心与业务工单由各路由自行校验角色；仪表盘仅管理员可见
 api_router.include_router(auth.router)
-api_router.include_router(dashboard.router)
+api_router.include_router(
+    dashboard.router, dependencies=[Depends(require_admin)]
+)
 
 # 网络自动化：统一收拢到 /api/automation 下，与业务工单 /api/network 的多层路径保持一致
-api_router.include_router(devices.router, prefix="/automation")
-api_router.include_router(templates.router, prefix="/automation")
-api_router.include_router(batch_deploy.router, prefix="/automation")
-api_router.include_router(collectors.router, prefix="/automation")
-api_router.include_router(transfers.router, prefix="/automation")
-api_router.include_router(backups.router, prefix="/automation")
-api_router.include_router(schedules.router, prefix="/automation")
-api_router.include_router(config_check.router, prefix="/automation")
+# 三种角色中只有管理员拥有网络自动化权限，审批用户与普通用户不可访问（含只读查询）
+automation_router = APIRouter(prefix="/automation", dependencies=[Depends(require_admin)])
+automation_router.include_router(devices.router)
+automation_router.include_router(templates.router)
+automation_router.include_router(batch_deploy.router)
+automation_router.include_router(collectors.router)
+automation_router.include_router(transfers.router)
+automation_router.include_router(backups.router)
+automation_router.include_router(schedules.router)
+automation_router.include_router(config_check.router)
+api_router.include_router(automation_router)
 
 # 系统管理：统一收拢到 /api/system 下
 api_router.include_router(users.router, prefix="/system")

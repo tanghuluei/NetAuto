@@ -2,7 +2,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
-RoleLiteral = Literal["admin", "operator", "approver", "viewer"]
+RoleLiteral = Literal["admin", "approver", "viewer"]
 
 
 def _coerce_schema(value: Any) -> dict:
@@ -38,7 +38,7 @@ class UserCreate(BaseModel):
     password: str = Field(min_length=6, max_length=128)
     full_name: str = ""
     email: str = ""
-    role: RoleLiteral = "operator"
+    role: RoleLiteral = "viewer"
     is_active: bool = True
 
 

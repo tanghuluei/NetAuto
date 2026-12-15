@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch, type Component } from 'vue'
+import { computed, ref, watch, type Component } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   ArrowDown,
@@ -19,29 +19,36 @@ import {
   UserFilled
 } from '@element-plus/icons-vue'
 import AccountSettings from '../components/AccountSettings.vue'
-import { useAppSettingsStore } from '../stores/appSettings'
 import { useAuthStore } from '../stores/auth'
 import { usePageHeaderStore } from '../stores/pageHeader'
+import type { Role } from '../types'
 
 const route = useRoute()
 const router = useRouter()
 const auth = useAuthStore()
-const appSettings = useAppSettingsStore()
 const pageHeader = usePageHeaderStore()
 
+// 三种角色：管理员=全部菜单 / 审批用户=仅工单审批 / 普通用户=仅工单申请
 interface MenuItem {
   path: string
   title: string
   icon: Component
-  admin?: boolean
-  /** 仅管理员或有业务工单审批权限的账号可见 */
-  approver?: boolean
+  /** 可见角色；不设置表示所有角色都可见 */
+  roles?: Role[]
 }
 
 interface MenuGroup {
   title: string
   icon: Component
+  /** 整个分组限制给指定角色，分组内还可以继续细分 */
+  roles?: Role[]
   items: MenuItem[]
+}
+
+function canAccess(roles?: Role[]) {
+  if (!roles) return true
+  const role = auth.user?.role
+  return !!role && roles.includes(role)
 }
 
 const dashboardItem: MenuItem = { path: '/', title: '仪表盘', icon: Odometer }
@@ -59,15 +66,16 @@ const menuGroups: MenuGroup[] = [
     title: '业务工单',
     icon: Connection,
     items: [
-      { path: '/network/devices', title: '设备清单', icon: Monitor, admin: true },
-      { path: '/network/apply', title: '工单申请', icon: Tickets },
-      { path: '/network/approval', title: '工单审批', icon: UserFilled, approver: true },
-      { path: '/network/templates', title: '命令模板', icon: Document, admin: true }
+      { path: '/network/devices', title: '设备清单', icon: Monitor, roles: ['admin'] },
+      { path: '/network/apply', title: '工单申请', icon: Tickets, roles: ['admin', 'viewer'] },
+      { path: '/network/approval', title: '工单审批', icon: UserFilled, roles: ['admin', 'approver'] },
+      { path: '/network/templates', title: '命令模板', icon: Document, roles: ['admin'] }
     ]
   },
   {
     title: '网络自动化',
     icon: Monitor,
+    roles: ['admin'],
     items: [
       { path: '/automation/devices', title: '设备管理', icon: Monitor },
       { path: '/automation/templates', title: '配置生成', icon: Document },
@@ -81,9 +89,10 @@ const menuGroups: MenuGroup[] = [
   {
     title: '系统管理',
     icon: Setting,
+    roles: ['admin'],
     items: [
-      { path: '/system/users', title: '用户管理', icon: UserFilled, admin: true },
-      { path: '/system/settings', title: '系统设置', icon: Tools, admin: true },
+      { path: '/system/users', title: '用户管理', icon: UserFilled },
+      { path: '/system/settings', title: '系统设置', icon: Tools },
       { path: '/system/logs', title: '系统日志', icon: Tickets }
     ]
   }
@@ -91,14 +100,11 @@ const menuGroups: MenuGroup[] = [
 
 const visibleGroups = computed(() =>
   menuGroups
+    .filter((group) => canAccess(group.roles))
     .map((group) => ({
       title: group.title,
       icon: group.icon,
-      items: group.items.filter(
-        (item) =>
-          (!item.admin || auth.isAdmin) &&
-          (!item.approver || auth.isAdmin || appSettings.canApproveAny)
-      )
+      items: group.items.filter((item) => canAccess(item.roles))
     }))
     .filter((group) => group.items.length > 0)
 )
@@ -112,9 +118,6 @@ const openedGroups = computed(() =>
     )
     .map((group) => group.title)
 )
-
-// 菜单中的审批入口依赖公共设置中的 can_approve，进入布局后主动加载一次
-onMounted(() => appSettings.load())
 
 const accountVisible = ref(false)
 const forceChangePassword = computed(
@@ -136,9 +139,8 @@ const displayName = computed(
 const roleLabel = computed(() => {
   const map: Record<string, string> = {
     admin: '管理员',
-    operator: '操作员',
-    approver: '审批员',
-    viewer: '查看者'
+    approver: '审批用户',
+    viewer: '普通用户'
   }
   return auth.user?.role ? map[auth.user.role] || auth.user.role : ''
 })
@@ -172,7 +174,8 @@ function handleCommand(command: string) {
         active-text-color="#409eff"
         class="side-menu"
       >
-        <el-menu-item :index="dashboardItem.path">
+        <!-- 仪表盘仅管理员可见，审批用户/普通用户登录后进入各自唯一菜单 -->
+        <el-menu-item v-if="auth.isAdmin" :index="dashboardItem.path">
           <el-icon><component :is="dashboardItem.icon" /></el-icon>
           <span>{{ dashboardItem.title }}</span>
         </el-menu-item>

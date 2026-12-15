@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 
 from app.api.serializers import config_check_rule_dict, config_check_run_dict
 from app.core.db import get_db
-from app.core.deps import get_current_user, get_or_404, require_operator
+from app.core.deps import get_current_user, get_or_404, require_admin
 from app.core.system_log import write_system_log
 from app.models import (
     ConfigCheckItem,
@@ -73,7 +73,7 @@ def get_rule(
 def create_rule(
     payload: ConfigCheckRuleIn,
     request: Request,
-    user: User = Depends(require_operator),
+    user: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
     name = payload.name.strip()
@@ -109,7 +109,7 @@ def update_rule(
     rule_id: int,
     payload: ConfigCheckRuleUpdate,
     request: Request,
-    user: User = Depends(require_operator),
+    user: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
     rule = _get_rule(db, rule_id)
@@ -139,7 +139,7 @@ def update_rule(
 def delete_rule(
     rule_id: int,
     request: Request,
-    user: User = Depends(require_operator),
+    user: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
     rule = _get_rule(db, rule_id)
@@ -156,7 +156,7 @@ def delete_rule(
 def create_run(
     payload: ConfigCheckRunIn,
     request: Request,
-    user: User = Depends(require_operator),
+    user: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
     rule = _get_rule(db, payload.rule_id)
@@ -235,7 +235,7 @@ def get_run(
 def delete_run(
     run_id: int,
     request: Request,
-    user: User = Depends(require_operator),
+    user: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
     run = get_or_404(db, ConfigCheckRun, run_id, "检查记录不存在")

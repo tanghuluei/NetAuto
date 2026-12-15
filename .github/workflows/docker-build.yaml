@@ -1,0 +1,83 @@
+name: Build and Push Docker Image to GHCR
+
+on:
+  push:
+    branches: [ "main" ]   # 推送 main 分支时触发
+    tags: [ 'v*' ]         # 推送版本标签时也会触发
+  pull_request:
+    branches: [ "main" ]   # 对 PR 也运行，用于验证构建
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository }} # 自动使用 "用户名/仓库名"
+
+jobs:
+  build-and-push:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write      # 推送镜像到 GHCR 所需的权限
+
+    steps:
+      # 1. 检出代码
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # 2. 设置 Docker Buildx（支持缓存、多架构等高级特性）
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      # 3. 提取镜像的标签和元数据
+      # 根目录 Dockerfile 是多阶段镜像（backend / web），必须分别构建并推送，
+      # 否则默认只构建最后一个 web 阶段，仓库里没有可运行的 API 镜像。
+      - name: Extract Docker metadata (api)
+        id: meta-api
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          tags: |
+            type=sha,suffix=-api                    # sha-xxxx-api
+            type=ref,event=branch,suffix=-api       # main-api
+            type=semver,pattern={{version}},suffix=-api
+
+      - name: Extract Docker metadata (web)
+        id: meta-web
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          tags: |
+            type=sha,suffix=-web                    # sha-xxxx-web
+            type=ref,event=branch,suffix=-web       # main-web
+            type=semver,pattern={{version}},suffix=-web
+
+      # 4. 登录到 GHCR（使用内置的 GITHUB_TOKEN，无需额外配置）
+      - name: Log in to GitHub Container Registry
+        if: github.event_name != 'pull_request' # PR 时不登录
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # 5. 分别构建并推送 API / Web 两个镜像
+      - name: Build and push API image
+        uses: docker/build-push-action@v6
+        with:
+          context: .                    # 构建上下文为仓库根目录
+          target: backend               # FastAPI / Celery 使用的后端镜像
+          push: ${{ github.event_name != 'pull_request' }} # PR 时只构建不推送
+          tags: ${{ steps.meta-api.outputs.tags }}
+          labels: ${{ steps.meta-api.outputs.labels }}
+          cache-from: type=gha          # 从 GitHub Actions 缓存拉取
+          cache-to: type=gha,mode=max   # 将构建缓存保存到 Actions 缓存
+
+      - name: Build and push Web image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: web                   # Nginx 静态页面 + /api 反向代理
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ${{ steps.meta-web.outputs.tags }}
+          labels: ${{ steps.meta-web.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

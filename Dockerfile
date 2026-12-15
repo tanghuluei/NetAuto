@@ -20,7 +20,9 @@ RUN mkdir -p /app/data /app/logs
 
 EXPOSE 8000
 
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers"]
+# 信任 Nginx 容器转发的 X-Forwarded-* 头，保证系统日志记录真实客户端 IP。
+# 仅在 Compose 内网使用，不要将该端口直接暴露到公网。
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips=*"]
 
 
 FROM node:20-alpine AS web-build

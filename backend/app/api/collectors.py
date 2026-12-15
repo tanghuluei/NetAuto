@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.api.serializers import collection_task_dict, collector_dict, run_dict
 from app.core.db import get_db
-from app.core.deps import get_current_user, get_or_404, require_operator
+from app.core.deps import get_current_user, get_or_404, require_admin
 from app.core.log_setup import read_log
 from app.core.system_log import write_system_log
 from app.drivers import VENDORS
@@ -97,7 +97,7 @@ def list_vendors(_: User = Depends(get_current_user)):
 def create_collector(
     payload: CollectorIn,
     request: Request,
-    user: User = Depends(require_operator),
+    user: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
     if db.query(Collector).filter(Collector.name == payload.name).first():
@@ -121,7 +121,7 @@ def update_collector(
     collector_id: int,
     payload: CollectorUpdate,
     request: Request,
-    user: User = Depends(require_operator),
+    user: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
     collector = _get_collector(db, collector_id)
@@ -145,7 +145,7 @@ def update_collector(
 def delete_collector(
     collector_id: int,
     request: Request,
-    user: User = Depends(require_operator),
+    user: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
     collector = _get_collector(db, collector_id)
@@ -160,7 +160,7 @@ def delete_collector(
 def run_collectors_batch(
     payload: CollectorBatchRunIn,
     request: Request,
-    user: User = Depends(require_operator),
+    user: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
     """一次选择多个采集模板和目标设备，批量创建采集运行记录。"""
@@ -202,7 +202,7 @@ def run_collector(
     collector_id: int,
     payload: CollectorRunIn,
     request: Request,
-    user: User = Depends(require_operator),
+    user: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
     collector = _get_collector(db, collector_id)
@@ -344,7 +344,7 @@ def _launch_task(db: Session, task: CollectionTask, username: str) -> list[Colle
 def create_collection_task(
     payload: CollectionTaskIn,
     request: Request,
-    user: User = Depends(require_operator),
+    user: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
     """创建即执行：直接生成运行记录并开始采集。"""
@@ -521,7 +521,7 @@ def export_collection_task(
     task_id: int,
     request: Request,
     fmt: str = Query("xlsx", alias="format"),
-    user: User = Depends(require_operator),
+    user: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
     task = _get_collection_task(db, task_id)
@@ -579,7 +579,7 @@ def update_collection_task(
     task_id: int,
     payload: CollectionTaskIn,
     request: Request,
-    user: User = Depends(require_operator),
+    user: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
     task = _get_collection_task(db, task_id)
@@ -642,7 +642,7 @@ def update_collection_task(
 def retry_collection_task(
     task_id: int,
     request: Request,
-    user: User = Depends(require_operator),
+    user: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
     """重试：把失败记录重置后立即重新执行。"""
@@ -679,7 +679,7 @@ def retry_collection_task(
 def cancel_collection_task(
     task_id: int,
     request: Request,
-    user: User = Depends(require_operator),
+    user: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
     """取消：把未完成的运行记录标记为已取消。"""

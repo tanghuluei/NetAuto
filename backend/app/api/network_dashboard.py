@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 
 from app.core.db import get_db
-from app.core.deps import get_current_user, require_admin
+from app.core.deps import require_admin, require_applicant, require_approver
 from app.models import User
 from app.services.network import dashboard as network_dashboard
 from app.services.network.deploy_log import clear_deploy_log, read_deploy_log
@@ -14,7 +14,7 @@ router = APIRouter(prefix="/network", tags=["业务工单-工作台"])
 
 @router.get("/stats")
 def stats(
-    db: Session = Depends(get_db), user: User = Depends(get_current_user)
+    db: Session = Depends(get_db), user: User = Depends(require_applicant)
 ):
     return network_dashboard.stats(db, user)
 
@@ -23,7 +23,7 @@ def stats(
 def my_requests(
     limit: int = 20,
     db: Session = Depends(get_db),
-    user: User = Depends(get_current_user),
+    user: User = Depends(require_applicant),
 ):
     return network_dashboard.my_requests(db, user, limit=limit)
 
@@ -32,7 +32,7 @@ def my_requests(
 def pending_tasks(
     limit: int = 50,
     db: Session = Depends(get_db),
-    user: User = Depends(get_current_user),
+    user: User = Depends(require_approver),
 ):
     return network_dashboard.pending_tasks(db, user, limit=limit)
 

@@ -1,5 +1,7 @@
 import logging
 
+from sqlalchemy.orm import Session
+
 from app.core.config import get_settings
 from app.core.db import SessionLocal
 from app.core.security import hash_password
@@ -42,10 +44,19 @@ def _should_force_password_change(password: str) -> bool:
     return password in {"", "admin123", "change-me", "password"}
 
 
+def _migrate_legacy_roles(db: Session) -> None:
+    """operator 角色已移除：历史 operator 账号统一迁移为普通用户 viewer。"""
+    migrated = db.query(User).filter(User.role == "operator").update({"role": "viewer"})
+    if migrated:
+        db.commit()
+        logger.warning("已将 %s 个历史 operator 账号迁移为 viewer（普通用户）", migrated)
+
+
 def ensure_admin() -> None:
     settings = get_settings()
     db = SessionLocal()
     try:
+        _migrate_legacy_roles(db)
         exists = (
             db.query(User)
             .filter(User.username == settings.admin_username)

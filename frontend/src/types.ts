@@ -1,4 +1,5 @@
-export type Role = 'admin' | 'operator' | 'approver' | 'viewer'
+/** 三种角色：管理员 / 审批用户 / 普通用户（viewer，只提交工单） */
+export type Role = 'admin' | 'approver' | 'viewer'
 
 export interface User {
   id: number

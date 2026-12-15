@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from app.api.serializers import backup_dict
 from app.core.system_log import write_system_log
 from app.core.db import get_db
-from app.core.deps import get_current_user, get_or_404, require_operator
+from app.core.deps import get_current_user, get_or_404, require_admin
 from app.models import Backup, User
 
 router = APIRouter(prefix="/backups", tags=["网络自动化-配置备份"])
@@ -207,7 +207,7 @@ def diff_backups(
 def download_backup(
     backup_id: int,
     request: Request,
-    user: User = Depends(require_operator),
+    user: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
     backup = get_or_404(db, Backup, backup_id, "备份记录不存在")

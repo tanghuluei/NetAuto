@@ -4,7 +4,7 @@ from sqlalchemy.orm import Session
 
 from app.api.serializers import batch_deploy_dict
 from app.core.db import get_db
-from app.core.deps import get_current_user, get_or_404, require_operator
+from app.core.deps import get_current_user, get_or_404, require_admin
 from app.core.guard import scan_dangerous
 from app.core.log_setup import read_log
 from app.core.system_log import write_system_log
@@ -96,7 +96,7 @@ def check_batch_deploy(
 def create_batch_deploy_api(
     payload: BatchDeployIn,
     request: Request,
-    user: User = Depends(require_operator),
+    user: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
     try:
@@ -172,7 +172,7 @@ def update_batch_deploy(
     task_id: int,
     payload: BatchDeployIn,
     request: Request,
-    user: User = Depends(require_operator),
+    user: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
     task = _get_task(db, task_id)
@@ -255,7 +255,7 @@ def update_batch_deploy(
 def cancel_batch_deploy(
     task_id: int,
     request: Request,
-    user: User = Depends(require_operator),
+    user: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
     task = _get_task(db, task_id)
@@ -268,7 +268,7 @@ def cancel_batch_deploy(
 def retry_batch_deploy(
     task_id: int,
     request: Request,
-    user: User = Depends(require_operator),
+    user: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
     task = _get_task(db, task_id)

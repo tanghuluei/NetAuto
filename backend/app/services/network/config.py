@@ -77,17 +77,22 @@ def get_approvers(db: Session, module: str) -> list[str]:
 
 
 def can_approve(db: Session, module: str, user: User) -> bool:
-    """管理员恒可审批；配置了审批人列表时按用户名；列表为空时默认 approver 角色。"""
+    """管理员恒可审批；审批用户（approver）按配置的用户名列表再过滤。
+
+    普通用户（viewer）没有审批权限，即使出现在审批人名单中也不能审批。
+    """
     if getattr(user, "role", "") == "admin":
         return True
+    if getattr(user, "role", "") != "approver":
+        return False
     approvers = get_approvers(db, module)
     if approvers:
         return getattr(user, "username", "") in approvers
-    return getattr(user, "role", "") == "approver"
+    return True
 
 
 def can_view_all(user: User) -> bool:
-    """工单列表可见范围：管理员/审批人看全部，操作员/查看者只看自己的。"""
+    """工单列表可见范围：管理员 / 审批用户看全部，普通用户只看自己的。"""
     return getattr(user, "role", "") in ("admin", "approver")
 
 

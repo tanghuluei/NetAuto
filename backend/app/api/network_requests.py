@@ -8,7 +8,7 @@ from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from app.core.db import get_db
-from app.core.deps import get_current_user, require_admin
+from app.core.deps import require_admin, require_applicant, require_approver
 from app.models import User
 from app.schemas_network import (
     ApprovalAction,
@@ -85,7 +85,7 @@ def _build_router(module: str, prefix: str, label: str, create_model, update_mod
         page: int = 1,
         page_size: int = 20,
         db: Session = Depends(get_db),
-        user: User = Depends(get_current_user),
+        user: User = Depends(require_applicant),
     ):
         query = db.query(model)
         if not can_view_all(user):
@@ -111,7 +111,7 @@ def _build_router(module: str, prefix: str, label: str, create_model, update_mod
     router.add_api_route("", list_items, methods=["GET"], summary=f"{label}列表")
 
     def pending_approval(
-        db: Session = Depends(get_db), user: User = Depends(get_current_user)
+        db: Session = Depends(get_db), user: User = Depends(require_approver)
     ):
         if not can_approve(db, module, user):
             raise HTTPException(status_code=403, detail=f"您没有被授权审批{label}申请")
@@ -131,7 +131,7 @@ def _build_router(module: str, prefix: str, label: str, create_model, update_mod
     def create_item(
         payload: create_model,
         db: Session = Depends(get_db),
-        user: User = Depends(get_current_user),
+        user: User = Depends(require_applicant),
     ):
         item = workflow.create_request(db, module, payload, user)
         response = {
@@ -152,7 +152,7 @@ def _build_router(module: str, prefix: str, label: str, create_model, update_mod
         item_id: int,
         payload: update_model,
         db: Session = Depends(get_db),
-        user: User = Depends(get_current_user),
+        user: User = Depends(require_applicant),
     ):
         item = workflow.get_request_or_404(db, module, item_id)
         item = workflow.update_request(db, module, item, payload, user)
@@ -170,7 +170,7 @@ def _build_router(module: str, prefix: str, label: str, create_model, update_mod
         item_id: int,
         payload: ApprovalAction,
         db: Session = Depends(get_db),
-        user: User = Depends(get_current_user),
+        user: User = Depends(require_approver),
     ):
         if not can_approve(db, module, user):
             raise HTTPException(status_code=403, detail=f"您没有被授权审批{label}申请")
@@ -270,7 +270,7 @@ scope_router = APIRouter(prefix="/network/ip-binding", tags=["IP-MAC绑定"])
 def _resolve_scope_preview(
     payload: ScopeResolvePayload,
     db: Session = Depends(get_db),
-    _: User = Depends(get_current_user),
+    _: User = Depends(require_applicant),
 ):
     server, scope_id = workflow.resolve_scope(db, payload.ip_address, payload.campus, payload.biz_type)
     if not server:

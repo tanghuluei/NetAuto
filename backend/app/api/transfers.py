@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 
 from app.api.serializers import transfer_job_dict
 from app.core.db import get_db
-from app.core.deps import get_current_user, get_or_404, require_operator
+from app.core.deps import get_current_user, get_or_404, require_admin
 from app.core.system_log import write_system_log
 from app.models import TransferJob, TransferTarget, User
 from app.schemas import TransferIn
@@ -94,7 +94,7 @@ async def create_transfer(
     port: str = Form(""),
     concurrency: int = Form(5),
     files: list[UploadFile] | None = File(default=None),
-    user: User = Depends(require_operator),
+    user: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
     files = files or []
@@ -191,7 +191,7 @@ def get_transfer(
 def cancel_transfer(
     job_id: int,
     request: Request,
-    user: User = Depends(require_operator),
+    user: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
     job = get_or_404(db, TransferJob, job_id, "传输记录不存在")
@@ -205,7 +205,7 @@ def download_target_file(
     job_id: int,
     target_id: int,
     request: Request,
-    user: User = Depends(require_operator),
+    user: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
     job = get_or_404(db, TransferJob, job_id, "传输记录不存在")

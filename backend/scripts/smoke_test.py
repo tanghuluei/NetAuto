@@ -401,78 +401,99 @@ def main() -> None:
         assert empty_upload.status_code == 400, empty_upload.text
         print("[ok] 文件传输接口可用，未选择文件时被拒绝")
 
-        # ========== 多账号：执行记录统一可见，并记录创建人 ==========
-        op = check(
+        # ========== 三种角色：管理员 / 审批用户 / 普通用户 ==========
+        viewer = check(
             client.post(
                 "/api/system/users",
                 json={
-                    "username": "smoke-op",
+                    "username": "smoke-viewer",
                     "password": "Smoke@123",
-                    "full_name": "冒烟操作员",
-                    "role": "operator",
+                    "full_name": "冒烟普通用户",
+                    "role": "viewer",
                 },
                 headers=headers,
             ),
-            "创建操作员账号",
+            "创建普通用户账号",
         )
-        op_login = check(
+        approver = check(
+            client.post(
+                "/api/system/users",
+                json={
+                    "username": "smoke-approver",
+                    "password": "Smoke@123",
+                    "full_name": "冒烟审批用户",
+                    "role": "approver",
+                },
+                headers=headers,
+            ),
+            "创建审批用户账号",
+        )
+        viewer_login = check(
             client.post(
                 "/api/auth/login",
-                data={"username": "smoke-op", "password": "Smoke@123"},
+                data={"username": "smoke-viewer", "password": "Smoke@123"},
             ),
-            "操作员登录",
+            "普通用户登录",
         )
-        op_headers = {"Authorization": "Bearer " + op_login["access_token"]}
+        approver_login = check(
+            client.post(
+                "/api/auth/login",
+                data={"username": "smoke-approver", "password": "Smoke@123"},
+            ),
+            "审批用户登录",
+        )
+        viewer_headers = {"Authorization": "Bearer " + viewer_login["access_token"]}
+        approver_headers = {"Authorization": "Bearer " + approver_login["access_token"]}
         searched_users = check(
-            client.get("/api/system/users", params={"q": "smoke-op"}, headers=headers),
+            client.get("/api/system/users", params={"q": "smoke-"}, headers=headers),
             "用户列表查询过滤",
         )
-        assert searched_users["total"] == 1, searched_users
+        assert searched_users["total"] == 2, searched_users
 
-        def _total(client, path: str, hdrs) -> int:
-            data = check(client.get(path, headers=hdrs), f"查询 {path}")
-            return int(data.get("total", 0))
-
-        # 操作员可以看到管理员创建的执行记录
-        assert _total(client, "/api/automation/batch-deploy", op_headers) > 0
-        assert _total(client, "/api/automation/collectors/tasks", op_headers) > 0
-        assert _total(client, "/api/automation/backups", op_headers) > 0
-        op_summary = check(
-            client.get("/api/dashboard/summary", headers=op_headers), "操作员仪表盘"
+        # 普通用户：只能访问工单申请相关接口，其他模块（含只读）均返回 403
+        check(
+            client.get("/api/network/mac-whitelist", headers=viewer_headers),
+            "普通用户查询本人工单",
         )
-        assert op_summary["tasks"]["total"] > 0, op_summary
-        assert op_summary["recent_tasks"], op_summary
-        # 设备等资产同样共享
-        assert _total(client, "/api/automation/devices", op_headers) >= 1
-        # 管理员创建的记录带有创建人
+        assert (
+            client.get("/api/automation/devices", headers=viewer_headers).status_code == 403
+        )
+        assert (
+            client.get("/api/dashboard/summary", headers=viewer_headers).status_code == 403
+        )
+        assert client.get("/api/system/logs", headers=viewer_headers).status_code == 403
+
+        # 审批用户：只能访问工单审批相关接口，不能进入工单申请
+        check(
+            client.get(
+                "/api/network/mac-whitelist/pending-approval", headers=approver_headers
+            ),
+            "审批用户查询待审批工单",
+        )
+        assert (
+            client.get("/api/network/mac-whitelist", headers=approver_headers).status_code
+            == 403
+        )
+        assert (
+            client.get(
+                "/api/automation/batch-deploy", headers=approver_headers
+            ).status_code
+            == 403
+        )
+        assert (
+            client.get("/api/dashboard/summary", headers=approver_headers).status_code
+            == 403
+        )
+
+        # 管理员仍可查看执行记录，记录中保留创建人
         admin_tasks = check(
             client.get("/api/automation/batch-deploy?page_size=50", headers=headers), "下发记录"
         )
         assert all(t.get("created_by") for t in admin_tasks["items"]), admin_tasks
         assert admin_tasks["items"][0]["created_by"] == "admin", admin_tasks
-
-        # 操作员新建的记录写入创建人，管理员也能看到
-        op_task = check(
-            client.post(
-                "/api/automation/batch-deploy",
-                json={
-                    "name": "操作员下发记录",
-                    "raw_config": "vlan 301\n description smoke-op\n",
-                    "device_ids": [device_id],
-                },
-                headers=op_headers,
-            ),
-            "操作员创建批量下发",
-        )
-        op_task = wait_batch_deploy(client, op_headers, op_task["id"])
-        assert op_task["created_by"] == "smoke-op", op_task
-        newest = check(
-            client.get("/api/automation/batch-deploy?page_size=1", headers=headers),
-            "管理员查看操作员记录",
-        )
-        assert newest["items"][0]["id"] == op_task["id"], newest
         print(
-            "[ok] 执行记录统一可见并记录创建人（操作员 id=%s）" % op["id"]
+            "[ok] 三种角色权限隔离正常（普通用户 id=%s，审批用户 id=%s）"
+            % (viewer["id"], approver["id"])
         )
 
         # ========== 系统日志 ==========
