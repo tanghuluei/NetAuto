@@ -407,7 +407,9 @@ send_command / send_config / save_config / get_config / restore_config
 2. 如命令 / 配置模式特殊，在 `NetmikoDriver` 中补充处理；
 3. 如果 Netmiko 不支持，实现新的 `BaseDriver` 子类并在 `create_driver` 中分发。
 
-**旧设备 SSH 兼容**：paramiko 4 / 5 默认移除了 SHA-1 系列密钥交换和 `ssh-rsa` 主机密钥，连接老固件的华为、华三、锐捷、中兴设备时会报 `Incompatible ssh peer (no acceptable kex algorithm)`。`app/drivers/ssh_compat.py` 会把 `diffie-hellman-group14-sha1`、`diffie-hellman-group-exchange-sha1`、`diffie-hellman-group1-sha1` 以及 `ssh-rsa` 重新注册到 paramiko 并追加到偏好列表末尾（新算法仍然优先），由系统设置「设备连接 → 兼容旧设备 SSH 算法」控制，对应环境变量 `SSH_LEGACY_ALGORITHMS`（默认 `true`）。该开关只在建立连接时生效，关闭后需重启后端进程才会彻底失效。
+**旧设备 SSH 兼容**：paramiko 4 / 5 默认移除了 SHA-1 系列密钥交换和 `ssh-rsa` 主机密钥，连接老固件的华为、华三、锐捷、中兴设备时会报 `Incompatible ssh peer (no acceptable kex algorithm)`。`app/drivers/ssh_compat.py` 会把 `diffie-hellman-group14-sha1`、`diffie-hellman-group-exchange-sha1`、`diffie-hellman-group1-sha1` 以及 `ssh-rsa` 重新注册到 paramiko 并追加到偏好列表末尾（新算法仍然优先），由系统设置「设备连接 → 兼容旧设备 SSH 算法」控制，对应环境变量 `SSH_LEGACY_ALGORITHMS`（默认 `true`）。
+
+该兼容层不只是 Netmiko 驱动使用：业务工单下发（`app/services/network/executor.py`）和文件传输（`app/services/transfer_service.py`）是直接用 paramiko 建连的，也会在每次连接前调用 `ensure_legacy_ssh_algorithms()` 按当前系统设置补回旧算法；API 进程启动时也会按环境变量预置一次。开关只在建立连接时生效，关闭后需重启后端进程才会彻底失效。
 
 ### 2. 配置生成
 

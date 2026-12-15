@@ -9,6 +9,7 @@ from app.api.router import api_router
 from app.core.config import get_settings
 from app.core.db import init_db
 from app.core.log_setup import cleanup_old_logs, setup_logging
+from app.drivers.ssh_compat import enable_legacy_ssh_algorithms
 from app.services.bootstrap import ensure_admin, validate_production_settings
 from app.services.network.seed import ensure_network_seed
 from app.services.scheduler_service import start_local_scheduler, stop_local_scheduler
@@ -30,6 +31,9 @@ async def lifespan(_: FastAPI):
         ensure_network_seed()
     setup_logging(runtime=True)
     cleanup_old_logs(runtime=True)
+    # 老固件设备只支持 SHA-1 KEX / ssh-rsa，启动时按环境配置补回旧算法
+    if settings.ssh_legacy_algorithms:
+        enable_legacy_ssh_algorithms()
     if settings.task_mode != "celery":
         start_local_scheduler()
     try:

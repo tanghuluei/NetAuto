@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session
 from app.core.config import get_settings
 from app.core.crypto import decrypt_value
 from app.core.db import SessionLocal
+from app.drivers.ssh_compat import ensure_legacy_ssh_algorithms
 from app.models import Device, TransferJob, TransferTarget
 from app.models.base import utcnow
 
@@ -98,6 +99,7 @@ def _port_for(device: Device, protocol: str) -> int:
 def _sftp_client(device: Device, protocol: str, override_port: int | None = None):
     import paramiko
 
+    ensure_legacy_ssh_algorithms()
     username, password, _ = _device_credentials(device)
     port = override_port or _port_for(device, protocol)
     transport = paramiko.Transport((device.host, port))
@@ -139,6 +141,7 @@ def _sftp_stat(device, remote, override_port=None) -> int:
 def _scp_transport(device: Device, override_port: int | None = None):
     import paramiko
 
+    ensure_legacy_ssh_algorithms()
     username, password, _ = _device_credentials(device)
     port = override_port or _port_for(device, "scp")
     transport = paramiko.Transport((device.host, port))

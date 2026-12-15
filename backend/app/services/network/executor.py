@@ -22,6 +22,7 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from app.core.crypto import decrypt_value
+from app.drivers.ssh_compat import ensure_legacy_ssh_algorithms
 from app.services.network import config as network_config
 from app.services.network.deploy_log import write_deploy_log
 from app.services.network.mac_utils import format_mac
@@ -260,6 +261,8 @@ def execute_ssh_command(
     try:
         import paramiko
 
+        # 业务工单直接使用 paramiko，老固件设备需要先补回 SHA-1 KEX / ssh-rsa
+        ensure_legacy_ssh_algorithms()
         client = paramiko.SSHClient()
         client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
         client.connect(
@@ -315,10 +318,14 @@ def execute_ssh_command(
     except Exception as exc:
         status = "failed"
         exc_type = type(exc).__name__
+        hint = ""
+        if exc_type == "IncompatiblePeer":
+            # 老固件设备只支持 SHA-1 系列算法，算法未生效时给出明确指引
+            hint = "；设备只支持旧版 SSH 算法，请确认系统设置『设备连接 → 兼容旧设备 SSH 算法』已开启"
         message = (
             f"SSH连接失败({exc_type}): {exc}。"
             f"排查建议: 确认设备管理IP({getattr(device, 'management_ip', '?')})与SSH端口"
-            f"({getattr(device, 'ssh_port', 22)})可达、账号密码正确、设备已开启SSH服务。"
+            f"({getattr(device, 'ssh_port', 22)})可达、账号密码正确、设备已开启SSH服务{hint}。"
         )
 
     write_deploy_log(

@@ -137,3 +137,21 @@ def enable_legacy_ssh_algorithms() -> list[str]:
     else:
         logger.info("当前 paramiko 已包含旧设备 SSH 算法，无需额外补充")
     return added
+
+
+def ensure_legacy_ssh_algorithms() -> list[str]:
+    """按系统设置「兼容旧设备 SSH 算法」决定是否补回旧算法。
+
+    Netmiko 驱动之外，业务工单下发、文件传输等位置直接用 paramiko，
+    同样需要在建立连接前调用本函数，避免只修好一条连接通道。
+    系统设置读取失败时按默认开启处理，优先保证老设备可登录。
+    """
+    try:
+        from app.services.settings_service import get_runtime_settings
+
+        enabled = bool(get_runtime_settings().ssh_legacy_algorithms)
+    except Exception:  # pragma: no cover - 配置读取异常不应阻断设备连接
+        enabled = True
+    if not enabled:
+        return []
+    return enable_legacy_ssh_algorithms()
