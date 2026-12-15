@@ -489,9 +489,8 @@ onMounted(() => {
                 v-model="createForm.body"
                 type="textarea"
                 :rows="10"
-                placeholder="支持 Jinja2 语法，例如 hostname {{ hostname }}"
+                placeholder="支持 Jinja2 语法，例如 hostname {{ hostname }}；模板中的 Jinja2 变量会自动识别，渲染时只需填写变量值"
               />
-              <div class="form-tip">模板中的 Jinja2 变量会自动识别，渲染时只需填写变量值。</div>
             </el-form-item>
           </el-col>
         </el-row>
@@ -568,13 +567,10 @@ onMounted(() => {
               v-model="renderForm.values[name]"
               :placeholder="
                 renderListVariables.has(name)
-                  ? '多个值用英文逗号分隔，例如 10,20,30'
+                  ? '该变量按列表使用，多个值用英文逗号分隔，例如 10,20,30'
                   : '请输入变量值'
               "
             />
-            <div v-if="renderListVariables.has(name)" class="form-tip">
-              该变量在模板中按列表使用，多个值用英文逗号分隔。
-            </div>
           </div>
         </div>
         <el-empty
@@ -663,13 +659,5 @@ onMounted(() => {
 
 .output-title {
   font-weight: 600;
-}
-
-.form-tip {
-  width: 100%;
-  margin-top: 4px;
-  font-size: 12px;
-  color: #909399;
-  line-height: 1.5;
 }
 </style>

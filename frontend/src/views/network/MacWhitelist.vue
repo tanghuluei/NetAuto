@@ -444,11 +444,10 @@ onMounted(() => {
             allow-create
             default-first-option
             style="width: 100%"
-            placeholder="选择或输入业务类型（OA/MES等）"
+            placeholder="选择或输入业务类型（OA/MES等），按 楼栋/位置 + 业务类型 匹配设备台账中的目标设备"
           >
             <el-option v-for="item in bizTypes" :key="item" :label="item" :value="item" />
           </el-select>
-          <div class="form-hint">下发时按 楼栋/位置 + 业务类型 匹配设备台账中的目标设备。</div>
         </el-form-item>
         <el-form-item label="楼栋/位置" required>
           <el-select
@@ -456,11 +455,10 @@ onMounted(() => {
             multiple
             filterable
             style="width: 100%"
-            placeholder="可多选（选项来自设备台账楼栋标签）"
+            placeholder="可多选（选项来自设备台账楼栋标签），下发时解析所有选中楼栋匹配设备的并集"
           >
             <el-option v-for="item in locations" :key="item" :label="item" :value="item" />
           </el-select>
-          <div class="form-hint">下发时解析所有选中楼栋匹配设备的并集。</div>
         </el-form-item>
         <el-form-item label="WiFi名称" required>
           <el-input v-model="form.wifi_name" placeholder="必填，将作为命令模板变量 {WIFI} 渲染" />
@@ -481,12 +479,5 @@ onMounted(() => {
 .tag-gap {
   margin-right: 4px;
   margin-bottom: 2px;
-}
-
-.form-hint {
-  color: #909399;
-  font-size: 12px;
-  line-height: 1.4;
-  margin-top: 4px;
 }
 </style>

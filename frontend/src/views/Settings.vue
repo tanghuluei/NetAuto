@@ -205,11 +205,13 @@ onMounted(load)
                   :min="item.min"
                   :max="item.max"
                   controls-position="right"
+                  :placeholder="`${item.description}（默认 ${item.default}）`"
                   style="width: 120px"
                 />
                 <el-select
                   v-else-if="item.type === 'select'"
                   v-model="form[item.key]"
+                  :placeholder="`${item.description}（默认 ${item.default}）`"
                   style="width: 160px"
                 >
                   <el-option
@@ -222,12 +224,13 @@ onMounted(load)
                 <el-input
                   v-else
                   v-model="form[item.key]"
+                  :placeholder="`${item.description}（默认 ${item.default}）`"
                   style="width: 260px"
                 />
                 <el-button link type="primary" @click="resetItem(item)">
                   恢复默认
                 </el-button>
-                <span class="setting-tip">
+                <span v-if="item.type === 'bool'" class="setting-tip">
                   {{ item.description }}
                   <span class="muted">（默认 {{ item.default }}）</span>
                 </span>

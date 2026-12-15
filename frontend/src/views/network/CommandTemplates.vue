@@ -276,11 +276,14 @@ onMounted(() => {
           <el-input v-model="form.name" />
         </el-form-item>
         <el-form-item label="命令类型" required>
-          <el-select v-model="form.device_type" style="width: 100%">
+          <el-select
+            v-model="form.device_type"
+            placeholder="业务下发选择「下发」，删除已生效工单时自动下发「撤销」"
+            style="width: 100%"
+          >
             <el-option label="下发（关联申请单的申请下发）" value="deploy" />
             <el-option label="撤销（关联申请单的删除）" value="undo" />
           </el-select>
-          <div class="form-hint">业务下发使用“下发”类命令；删除已生效工单时自动下发“撤销”类命令。</div>
         </el-form-item>
         <el-form-item label="申请类型" required>
           <el-select v-model="form.business_type" style="width: 100%">
@@ -296,16 +299,17 @@ onMounted(() => {
             allow-create
             default-first-option
             style="width: 100%"
-            placeholder="选择或输入设备型号（需与设备清单一致）"
+            placeholder="选择或输入设备型号（需与设备清单一致），仅匹配申请类型对应型号的设备"
           >
             <el-option v-for="item in modelOptions" :key="item" :label="item" :value="item" />
           </el-select>
-          <div class="form-hint">
-            下发时仅执行到与该申请类型对应、且型号一致的设备（IP-MAC绑定匹配DHCP服务器型号；MAC白名单/国际网匹配网络设备品牌型号）。
-          </div>
         </el-form-item>
         <el-form-item label="MAC格式" required>
-          <el-select v-model="form.mac_format" style="width: 100%">
+          <el-select
+            v-model="form.mac_format"
+            placeholder="申请单中的 MAC 将按此格式自动转换后渲染到命令变量 {MAC}"
+            style="width: 100%"
+          >
             <el-option
               v-for="option in macFormatOptions"
               :key="option.value"
@@ -313,21 +317,15 @@ onMounted(() => {
               :value="option.value"
             />
           </el-select>
-          <div class="form-hint">申请单中的MAC将按此格式自动转换后渲染到命令变量 {MAC}。</div>
         </el-form-item>
         <el-form-item label="模板内容" required>
           <el-input
             v-model="form.template_content"
             type="textarea"
             :rows="6"
-            placeholder="用花括号引用变量，如: dot1x mac-auth whitelist add mac {MAC} ssid {WIFI}"
+            placeholder="用花括号引用变量，如: dot1x mac-auth whitelist add mac {MAC} ssid {WIFI}
+{MAC} 按 MAC格式自动转换；变量：MAC白名单 {MAC}/{IP}/{申请人}/{事由}/{WIFI}；国际网权限 {MAC}/{申请人}/{事由}/{WIFI}；IP-MAC绑定 {SERVER}/{SCOPE_ID}/{IP}/{MAC}/{申请人}/{事由}"
           />
-          <div class="form-hint">
-            {MAC} 按上方“MAC格式”自动转换；支持的全部变量（按申请类型）：<br />
-            MAC白名单：{MAC} MAC地址、{IP} 设备管理IP、{申请人} 使用人、{事由} 事由、{WIFI} WiFi名称<br />
-            国际网权限：{MAC} MAC地址、{申请人} 申请人、{事由} 事由、{WIFI} WiFi名称<br />
-            IP-MAC绑定(DHCP)：{SERVER} DHCP服务器、{SCOPE_ID} 作用域、{IP} IP地址、{MAC} MAC地址、{申请人} 使用人、{事由} 事由
-          </div>
         </el-form-item>
         <el-form-item label="备注">
           <el-input v-model="form.description" type="textarea" :rows="2" placeholder="模板用途、注意事项等" />
@@ -347,12 +345,5 @@ onMounted(() => {
   color: #606266;
   white-space: pre-wrap;
   word-break: break-all;
-}
-
-.form-hint {
-  color: #909399;
-  font-size: 12px;
-  line-height: 1.7;
-  margin-top: 4px;
 }
 </style>

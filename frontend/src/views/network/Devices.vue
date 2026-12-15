@@ -628,11 +628,10 @@ onMounted(() => {
                 allow-create
                 default-first-option
                 style="width: 100%"
-                placeholder="选择或输入业务类型（OA/MES等）"
+                placeholder="选择或输入业务类型（OA/MES等），按 楼栋/位置 + 业务类型 匹配目标设备"
               >
                 <el-option v-for="item in deviceBizTypes" :key="item" :label="item" :value="item" />
               </el-select>
-              <div class="form-hint">按 楼栋/位置 + 业务类型 匹配目标设备。</div>
             </el-form-item>
           </el-col>
           <el-col :span="12">
@@ -649,11 +648,10 @@ onMounted(() => {
                 allow-create
                 default-first-option
                 style="width: 100%"
-                placeholder="选择或输入位置标签（如 A栋）"
+                placeholder="选择或输入位置标签（如 A栋），位置标签请全平台统一命名"
               >
                 <el-option v-for="item in locationTags" :key="item" :label="item" :value="item" />
               </el-select>
-              <div class="form-hint">位置标签用于按楼栋解析设备，请全平台统一命名。</div>
             </el-form-item>
           </el-col>
           <el-col :span="24">
@@ -703,11 +701,10 @@ onMounted(() => {
             allow-create
             default-first-option
             style="width: 100%"
-            placeholder="选择或输入业务类型"
+            placeholder="选择或输入业务类型，按 所属园区 + 业务类型 匹配 DHCP 服务器"
           >
             <el-option v-for="item in dhcpBizTypes" :key="item" :label="item" :value="item" />
           </el-select>
-          <div class="form-hint">IP-MAC绑定下发时按 所属园区 + 业务类型 匹配DHCP服务器。</div>
         </el-form-item>
         <el-form-item label="所属园区" required>
           <el-input v-model="dhcpForm.campus" placeholder="如 总部园区" />
@@ -720,11 +717,10 @@ onMounted(() => {
             allow-create
             default-first-option
             style="width: 100%"
-            placeholder="输入网段如 192.168.1.0/24 后回车"
+            placeholder="输入网段如 192.168.1.0/24 后回车，可多个，提交时自动匹配 Scope ID"
           >
             <el-option v-for="item in dhcpForm.subnets" :key="item" :label="item" :value="item" />
           </el-select>
-          <div class="form-hint">可多个。IP绑定提交时按网段自动匹配 DHCP 服务器与 Scope ID。</div>
         </el-form-item>
         <el-form-item label="备注">
           <el-input v-model="dhcpForm.description" type="textarea" :rows="2" />
@@ -786,13 +782,6 @@ onMounted(() => {
 .tag-gap {
   margin-right: 4px;
   margin-bottom: 2px;
-}
-
-.form-hint {
-  color: #909399;
-  font-size: 12px;
-  line-height: 1.4;
-  margin-top: 4px;
 }
 
 .import-errors {

@@ -486,12 +486,11 @@ onMounted(() => {
             allow-create
             default-first-option
             style="width: 100%"
-            placeholder="选择或输入业务类型（OA/MES等）"
+            placeholder="选择或输入业务类型（OA/MES等），按 所属园区 + 业务类型 匹配 DHCP 服务器"
             @change="resolveScope"
           >
             <el-option v-for="item in bizTypes" :key="item" :label="item" :value="item" />
           </el-select>
-          <div class="form-hint">下发时按 所属园区 + 业务类型 匹配DHCP服务器清单中的目标服务器。</div>
         </el-form-item>
         <el-form-item label="所属园区" required>
           <el-select
@@ -499,12 +498,11 @@ onMounted(() => {
             filterable
             clearable
             style="width: 100%"
-            placeholder="选项来自DHCP服务器清单"
+            placeholder="选项来自 DHCP 服务器清单的所属园区"
             @change="resolveScope"
           >
             <el-option v-for="item in campuses" :key="item" :label="item" :value="item" />
           </el-select>
-          <div class="form-hint">选项来自设备清单-DHCP服务器列表的所属园区。</div>
         </el-form-item>
         <el-form-item v-if="scopeInfo" label="Scope信息">
           <el-tag type="success" size="small">Scope ID: {{ scopeInfo.scope_id }}</el-tag>
@@ -531,12 +529,5 @@ onMounted(() => {
 .tag-gap {
   margin-right: 4px;
   margin-bottom: 2px;
-}
-
-.form-hint {
-  color: #909399;
-  font-size: 12px;
-  line-height: 1.4;
-  margin-top: 4px;
 }
 </style>

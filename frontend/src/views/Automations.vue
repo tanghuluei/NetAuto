@@ -461,7 +461,7 @@ onMounted(() => {
             filterable
             collapse-tags
             collapse-tags-tooltip
-            placeholder="可选择一个或多个采集模板"
+            placeholder="可选择一个或多个采集模板，自动巡检会依次运行所选模板"
             style="width: 100%"
           >
             <el-option
@@ -471,7 +471,6 @@ onMounted(() => {
               :value="item.id"
             />
           </el-select>
-          <div class="form-tip">自动巡检会依次运行所选采集模板。</div>
         </el-form-item>
         <el-form-item label="目标设备">
           <DevicePicker v-model="form.device_ids" placeholder="请选择目标设备" />
@@ -562,12 +561,3 @@ onMounted(() => {
     </el-drawer>
   </div>
 </template>
-
-<style scoped>
-.form-tip {
-  width: 100%;
-  margin-top: 4px;
-  font-size: 12px;
-  color: #909399;
-}
-</style>

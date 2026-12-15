@@ -442,7 +442,7 @@ onUnmounted(clearRefreshTimer)
         <el-row :gutter="16">
           <el-col :span="12">
             <el-form-item label="名称" prop="name">
-              <el-input v-model="form.name" placeholder="例如：接入交换机 NTP 配置" />
+              <el-input v-model="form.name" placeholder="例如：接入交换机 NTP 配置，创建后立即执行并实时显示进度与日志" />
             </el-form-item>
           </el-col>
           <el-col :span="12">
@@ -518,7 +518,6 @@ onUnmounted(clearRefreshTimer)
           </el-col>
         </el-row>
       </el-form>
-      <div class="form-tip">创建后立即执行，可在下方列表实时查看每台设备的进度与日志。</div>
       <template #footer>
         <el-button @click="formVisible = false">取消</el-button>
         <el-button
@@ -706,12 +705,6 @@ onUnmounted(clearRefreshTimer)
 
 .card-header {
   font-weight: 600;
-}
-
-.form-tip {
-  margin-left: 12px;
-  font-size: 12px;
-  color: #909399;
 }
 
 .progress-text {

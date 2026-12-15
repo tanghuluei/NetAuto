@@ -136,6 +136,52 @@ body {
   border-radius: 8px;
 }
 
+/* 表单校验错误统一显示在输入框内部右侧，避免占用输入框下方空间 */
+.el-form-item__content {
+  position: relative;
+}
+
+.el-form-item__error {
+  top: 50%;
+  right: 10px;
+  left: auto;
+  transform: translateY(-50%);
+  max-width: 50%;
+  padding: 0 4px;
+  overflow: hidden;
+  font-size: 12px;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  pointer-events: none;
+  border-radius: 2px;
+  background: var(--el-bg-color);
+  z-index: 3;
+}
+
+/* 文本域错误放在输入框内部右下角，避免遮挡正文 */
+.el-form-item__content:has(.el-textarea__inner) .el-form-item__error {
+  top: auto;
+  right: 12px;
+  bottom: 6px;
+  transform: none;
+}
+
+/* 数字输入框错误避让右侧控制按钮 */
+.el-form-item__content:has(.el-input-number) .el-form-item__error {
+  right: 34px;
+}
+
+/* 校验失败时为右侧错误提示预留空间，避免与已输入内容重叠 */
+.el-form-item.is-error .el-input__wrapper,
+.el-form-item.is-error .el-select__wrapper {
+  padding-right: 50%;
+}
+
+.el-form-item.is-error .el-textarea__inner {
+  padding-bottom: 24px;
+}
+
 /* 全局紧凑布局：统一收紧卡片、表单、弹窗与抽屉的上下间距 */
 .el-card__header {
   padding: 8px 14px;

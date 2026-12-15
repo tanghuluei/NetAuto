@@ -331,7 +331,7 @@ onUnmounted(clearRefreshTimer)
         <el-row :gutter="16">
           <el-col :span="12">
             <el-form-item label="名称">
-              <el-input v-model="form.name" placeholder="留空则自动命名" maxlength="128" />
+              <el-input v-model="form.name" placeholder="留空则自动命名；每个「设备 × 文件」独立记录进度，多账号互不影响" maxlength="128" />
             </el-form-item>
           </el-col>
           <el-col :span="12">
@@ -413,7 +413,6 @@ onUnmounted(clearRefreshTimer)
           </el-upload>
         </el-form-item>
       </el-form>
-      <div class="form-tip">每个「设备 × 文件」独立记录进度、速率与结果，多账号之间互不影响。</div>
       <template #footer>
         <el-button @click="formVisible = false">取消</el-button>
         <el-button type="primary" :icon="VideoPlay" :loading="submitting" @click="submit">
@@ -588,12 +587,6 @@ onUnmounted(clearRefreshTimer)
 
 .card-header {
   font-weight: 600;
-}
-
-.form-tip {
-  margin-left: 12px;
-  font-size: 12px;
-  color: #909399;
 }
 
 .upload-box {
