@@ -272,15 +272,14 @@ onMounted(load)
 }
 
 .setting-row {
-  display: grid;
-  /* 控件、恢复默认按钮、提示信息分列固定，保证所有提示信息从按钮右侧同一位置开始 */
-  grid-template-columns: 260px auto minmax(0, 1fr);
+  display: flex;
   align-items: center;
   gap: 8px;
-  width: 100%;
+  flex-wrap: nowrap;
 }
 
 .setting-tip {
+  flex: 1;
   min-width: 0;
   color: #909399;
   font-size: 12px;
