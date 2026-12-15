@@ -173,7 +173,7 @@ body {
   color: transparent;
 }
 
-.el-form-item.is-error .el-select__placeholder {
+.el-form-item.is-error .el-select__placeholder.is-transparent {
   opacity: 0;
 }
 
@@ -188,7 +188,7 @@ body {
   color: transparent;
 }
 
-.el-select__wrapper.is-focused .el-select__placeholder {
+.el-select__wrapper.is-focused .el-select__placeholder.is-transparent {
   opacity: 0;
 }
 
