@@ -60,6 +60,8 @@ const activeTab = useTabQuery<'device' | 'dhcp'>(['device', 'dhcp'], 'device')
 
 // ---- 网络设备清单 ----
 const devices = ref<NetworkDevice[]>([])
+// 标签页数量：清单全部记录数，不受筛选条件影响
+const deviceTotal = ref(0)
 const devLoading = ref(false)
 const devQuery = reactive({ keyword: '', device_type: '', location: '' })
 const locationTags = ref<string[]>([])
@@ -70,6 +72,8 @@ const saving = ref(false)
 
 // ---- DHCP 服务器清单 ----
 const dhcpServers = ref<DhcpServer[]>([])
+// 标签页数量：清单全部记录数，不受筛选条件影响
+const dhcpTotal = ref(0)
 const dhcpLoading = ref(false)
 const dhcpQuery = reactive({ keyword: '', campus: '' })
 const campuses = ref<string[]>([])
@@ -156,6 +160,20 @@ async function loadDhcpServers() {
     ElMessage.error(getErrorMessage(error))
   } finally {
     dhcpLoading.value = false
+  }
+}
+
+// 单独统计两类清单的总数，保证筛选时标签页数字仍为清单总量
+async function loadCounts() {
+  try {
+    const [deviceList, dhcpList] = await Promise.all([
+      getNetworkDevices(),
+      getDhcpServers()
+    ])
+    deviceTotal.value = deviceList.length
+    dhcpTotal.value = dhcpList.length
+  } catch {
+    // 统计失败时保留上一次的数量，不影响清单加载
   }
 }
 
@@ -246,6 +264,7 @@ async function saveDevice() {
     ElMessage.success('保存成功')
     devFormVisible.value = false
     await Promise.all([loadDevices(), loadMeta()])
+    loadCounts()
   } catch (error) {
     ElMessage.error(getErrorMessage(error))
   } finally {
@@ -267,6 +286,7 @@ async function removeDevice(row: NetworkDevice) {
     await deleteNetworkDevice(row.id)
     ElMessage.success('删除成功')
     await Promise.all([loadDevices(), loadMeta()])
+    loadCounts()
   } catch (error) {
     ElMessage.error(getErrorMessage(error))
   }
@@ -319,6 +339,7 @@ async function saveDhcpServer() {
     ElMessage.success('保存成功')
     dhcpFormVisible.value = false
     await Promise.all([loadDhcpServers(), loadMeta()])
+    loadCounts()
   } catch (error) {
     ElMessage.error(getErrorMessage(error))
   } finally {
@@ -338,6 +359,7 @@ async function removeDhcpServer(row: DhcpServer) {
     await deleteDhcpServer(row.id)
     ElMessage.success('删除成功')
     await Promise.all([loadDhcpServers(), loadMeta()])
+    loadCounts()
   } catch (error) {
     ElMessage.error(getErrorMessage(error))
   }
@@ -371,6 +393,7 @@ async function submitImport() {
       ElMessage.success(`导入完成: 成功 ${result.success_count} 条`)
     }
     await Promise.all([loadDevices(), loadDhcpServers(), loadMeta()])
+    loadCounts()
   } catch (error) {
     ElMessage.error(getErrorMessage(error))
   } finally {
@@ -391,6 +414,7 @@ onMounted(() => {
   loadDevices()
   loadDhcpServers()
   loadMeta()
+  loadCounts()
 })
 </script>
 
@@ -468,7 +492,7 @@ onMounted(() => {
     </div>
 
     <el-tabs v-model="activeTab" class="page-tabs">
-      <el-tab-pane label="网络设备清单" name="device">
+      <el-tab-pane :label="`网络设备清单 (${deviceTotal})`" name="device">
         <el-card shadow="never">
           <el-table :data="devices" v-loading="devLoading" border stripe>
             <el-table-column prop="id" label="ID" width="60" />
@@ -518,7 +542,7 @@ onMounted(() => {
         </el-card>
       </el-tab-pane>
 
-      <el-tab-pane label="DHCP服务器清单" name="dhcp">
+      <el-tab-pane :label="`DHCP服务器清单 (${dhcpTotal})`" name="dhcp">
         <el-card shadow="never">
           <el-table :data="dhcpServers" v-loading="dhcpLoading" border stripe>
             <el-table-column prop="id" label="ID" width="60" />

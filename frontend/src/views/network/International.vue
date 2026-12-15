@@ -31,6 +31,8 @@ interface InternationalForm {
 
 // embedded 为 true 时把页头交给工单申请页，渲染在标签页上方
 const props = withDefaults(defineProps<{ embedded?: boolean }>(), { embedded: false })
+// 工单数量变化后通知工单申请页刷新标签页数字
+const emit = defineEmits<{ changed: [] }>()
 
 const auth = useAuthStore()
 const appSettings = useAppSettingsStore()
@@ -184,6 +186,7 @@ async function submit() {
     dialogVisible.value = false
     editingId.value = null
     await loadList()
+    emit('changed')
   } catch (error) {
     ElMessage.error(getErrorMessage(error))
   } finally {
@@ -215,6 +218,7 @@ async function removeRow(row: NetworkRequest) {
     const result = await deleteNetworkRequest('international', row.id)
     ElMessage.success(result.message || '已删除')
     await loadList()
+    emit('changed')
   } catch (error) {
     ElMessage.error(getErrorMessage(error))
   }
@@ -241,6 +245,7 @@ async function batchDelete() {
     )
     ElMessage.success(result.message || `已删除 ${result.deleted} 条`)
     await loadList()
+    emit('changed')
   } catch (error) {
     ElMessage.error(getErrorMessage(error))
   }

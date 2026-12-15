@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'element-plus'
 import {
   DocumentCopy,
@@ -40,6 +41,7 @@ import {
   type Vendor
 } from '../types'
 import { useAppSettingsStore } from '../stores/appSettings'
+import { usePageHeaderStore } from '../stores/pageHeader'
 
 type TagType = 'primary' | 'success' | 'info' | 'warning' | 'danger'
 
@@ -63,6 +65,11 @@ const devices = ref<Device[]>([])
 const total = ref(0)
 const page = ref(1)
 const pageSize = ref(readPageSize('devices', 20))
+const pageHeader = usePageHeaderStore()
+const route = useRoute()
+// 设备管理下的全部设备数量（不受列表筛选条件影响），用于页头副标题展示
+const allTotal = ref<number | null>(null)
+const allTotalLoading = ref(true)
 const filters = reactive({
   q: '',
   vendor: '',
@@ -203,6 +210,33 @@ async function loadDevices() {
   }
 }
 
+async function loadAllTotal() {
+  allTotalLoading.value = true
+  try {
+    const result = await getDevices({ page: 1, page_size: 1 })
+    allTotal.value = result.total
+  } catch {
+    // 统计失败时保留上一次的数量，不打断设备列表
+  } finally {
+    allTotalLoading.value = false
+  }
+}
+
+// 页头副标题展示全部设备数量，筛选条件变化不影响该统计
+watch(
+  [allTotal, allTotalLoading],
+  () => {
+    if (allTotalLoading.value) {
+      pageHeader.set(route.path, '正在统计设备数量…')
+    } else if (allTotal.value == null) {
+      pageHeader.set(route.path, '设备数量统计失败')
+    } else {
+      pageHeader.set(route.path, `当前设备数量 ${allTotal.value} 台`)
+    }
+  },
+  { immediate: true }
+)
+
 function search() {
   page.value = 1
   loadDevices()
@@ -283,6 +317,7 @@ async function submitImport() {
       ElMessage.success(`导入完成：成功 ${result.success}，跳过 ${result.skipped}`)
     }
     loadDevices()
+    loadAllTotal()
   } catch (error) {
     ElMessage.error(getErrorMessage(error))
   } finally {
@@ -377,6 +412,7 @@ async function submitForm() {
     }
     dialogVisible.value = false
     loadDevices()
+    loadAllTotal()
   } catch (error) {
     ElMessage.error(getErrorMessage(error))
   } finally {
@@ -637,6 +673,7 @@ async function handleDelete(row: Device) {
     ElMessage.success('删除成功')
     if (devices.value.length === 1 && page.value > 1) page.value -= 1
     loadDevices()
+    loadAllTotal()
   } catch (error: any) {
     if (error !== 'cancel' && error !== 'close') {
       ElMessage.error(getErrorMessage(error))
@@ -648,6 +685,7 @@ onMounted(async () => {
   loadMeta()
   await appSettings.load()
   loadDevices()
+  loadAllTotal()
 })
 </script>
 

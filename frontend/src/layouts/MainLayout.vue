@@ -21,11 +21,13 @@ import {
 import AccountSettings from '../components/AccountSettings.vue'
 import { useAppSettingsStore } from '../stores/appSettings'
 import { useAuthStore } from '../stores/auth'
+import { usePageHeaderStore } from '../stores/pageHeader'
 
 const route = useRoute()
 const router = useRouter()
 const auth = useAuthStore()
 const appSettings = useAppSettingsStore()
+const pageHeader = usePageHeaderStore()
 
 interface MenuItem {
   path: string
@@ -43,6 +45,14 @@ interface MenuGroup {
 }
 
 const dashboardItem: MenuItem = { path: '/', title: '仪表盘', icon: Odometer }
+
+// 页面可通过 pageHeader 覆盖路由 meta 中的说明，用于展示实时统计
+const pageDescription = computed(() => {
+  if (pageHeader.path === route.path && pageHeader.description) {
+    return pageHeader.description
+  }
+  return typeof route.meta.description === 'string' ? route.meta.description : ''
+})
 
 const menuGroups: MenuGroup[] = [
   {
@@ -187,8 +197,8 @@ function handleCommand(command: string) {
       <el-header height="60px" class="header">
         <div class="header-left">
           <span class="page-name">{{ route.meta.title || 'NetAuto' }}</span>
-          <span v-if="typeof route.meta.description === 'string'" class="page-desc">
-            {{ route.meta.description }}
+          <span v-if="pageDescription" class="page-desc">
+            {{ pageDescription }}
           </span>
         </div>
         <div class="header-right">
