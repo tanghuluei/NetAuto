@@ -171,7 +171,7 @@ cp .env.example .env
 - `SECRET_KEY`：至少 32 位随机字符串
 - `CREDENTIAL_KEY`：Fernet 密钥
 - `ADMIN_PASSWORD`：首次管理员密码
-- `POSTGRES_PASSWORD`：数据库密码
+- `POSTGRES_PASSWORD`：数据库密码（可留空，Compose 默认使用 `netauto`；生产环境建议填写强密码覆盖）
 
 生成示例：
 
@@ -195,7 +195,7 @@ docker compose up -d --build
 
 > `APP_ENV=production` 时，后端会检查 `SECRET_KEY`、`CREDENTIAL_KEY`、`ADMIN_PASSWORD`、CORS 和 Mock 开关。检测到默认值或不安全配置会直接拒绝启动。
 >
-> `POSTGRES_PASSWORD` 为必填项，Compose 检测不到会直接报错；它只在数据库数据卷首次初始化时生效，已有数据卷时修改环境变量不会自动改数据库密码。
+> `POSTGRES_PASSWORD` 不填时 `docker-compose.yml` 内置默认值 `netauto`，也可以在根目录 `.env` 中填写强密码覆盖；它只在数据库数据卷首次初始化时生效，已有数据卷时修改环境变量不会自动改数据库密码。
 >
 > `api`、`worker`、`beat` 通过 `env_file` 读取根目录 `.env`，因此超时、日志轮转、访问令牌有效期等未在 Compose 中显式覆盖的配置同样生效；Compose 的 `environment` 优先级更高，数据库 / Redis / 生产环境等关键项仍由 `docker-compose.yml` 控制。
 >
