@@ -75,6 +75,8 @@ NetAuto/
 │   │   ├── reset_database.py    # 清空并重建数据库
 │   │   └── smoke_test.py        # 冒烟测试（使用 Mock 驱动）
 │   ├── requirements.txt
+│   ├── Dockerfile               # 后端镜像（API / worker / beat）
+│   ├── .dockerignore
 │   └── data/                    # SQLite / 运行数据（不入库）
 ├── frontend/
 │   ├── src/
@@ -84,9 +86,10 @@ NetAuto/
 │   │   ├── api/index.ts
 │   │   └── types.ts
 │   ├── nginx.conf
+│   ├── Dockerfile               # 前端镜像（Node 构建 + Nginx）
+│   ├── .dockerignore
 │   └── vite.config.ts
 ├── logs/                        # 应用 / 下发 / 采集日志（自动创建，不入库）
-├── Dockerfile                   # 根目录多阶段镜像：backend / web
 ├── .env.example                 # 唯一的配置样例，复制为根目录 .env
 ├── docker-compose.yml
 ├── start_windows.bat            # Windows 开发启动
@@ -180,13 +183,19 @@ python -c "import secrets; print(secrets.token_urlsafe(48))"
 python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
 ```
 
-2. 启动：
+2. 首次部署创建外部网络（`docker-compose.yml` 默认使用 `netauto-net`；网络已存在可跳过）：
+
+```bash
+docker network create netauto-net
+```
+
+3. 启动：
 
 ```bash
 docker compose up -d --build
 ```
 
-3. 访问：
+4. 访问：
 
 - 前端页面：<http://localhost:8080>（可用 `WEB_PORT` 修改宿主机端口）
 - API 文档：<http://localhost:8080/api/docs>
@@ -195,13 +204,29 @@ docker compose up -d --build
 
 > `APP_ENV=production` 时，后端会检查 `SECRET_KEY`、`CREDENTIAL_KEY`、`ADMIN_PASSWORD`、CORS 和 Mock 开关。检测到默认值或不安全配置会直接拒绝启动。
 >
-> `POSTGRES_PASSWORD` 不填时 `docker-compose.yml` 内置默认值 `netauto`，也可以在根目录 `.env` 中填写强密码覆盖；它只在数据库数据卷首次初始化时生效，已有数据卷时修改环境变量不会自动改数据库密码。
+> `POSTGRES_PASSWORD` 不填时 `docker-compose.yml` 内置默认值 `netauto`，也可以在根目录 `.env` 中填写强密码覆盖；它只在数据库数据目录首次初始化时生效，`./data/postgres` 已有数据时修改环境变量不会自动改数据库密码。
 >
 > `api`、`worker`、`beat` 通过 `env_file` 读取根目录 `.env`，因此超时、日志轮转、访问令牌有效期等未在 Compose 中显式覆盖的配置同样生效；Compose 的 `environment` 优先级更高，数据库 / Redis / 生产环境等关键项仍由 `docker-compose.yml` 控制。
 >
-> `api`、`worker`、`beat` 共享 `applogs` 数据卷（容器内 `/app/logs`），日志不会写入数据库；如需要保留日志，请备份该数据卷。Celery Beat 的调度状态文件保存在 `appdata` 数据卷的 `celerybeat-schedule`，容器重建后不会丢失进度。
+> `api`、`worker`、`beat` 共用同一个后端镜像，并共享宿主机 `./data/app` 与 `./logs` 目录（容器内 `/app/data`、`/app/logs`）；日志不会写入数据库。备份时请同时备份 `./data`（PostgreSQL / Redis / 应用数据）和 `./logs`。Celery Beat 的调度状态文件保存在 `./data/app/celerybeat-schedule`，容器重建后不会丢失进度。
 >
-> 根目录 `Dockerfile` 是多阶段镜像：`backend` 目标用于 api / worker / beat，`web` 目标用于 Nginx 前端。本地构建请显式指定 `--target`；GitHub Actions 会分别推送 `-api` 与 `-web` 后缀的 GHCR 镜像（例如 `main-api`、`main-web`）。
+> `api` / `worker` / `beat` 的镜像名由 `NETAUTO_API_IMAGE` 控制（默认 `netauto-api:latest`），`web` 由 `NETAUTO_WEB_IMAGE` 控制（默认 `netauto-web:latest`）。服务器拉取 GitHub Actions 构建的镜像时，在 `.env` 中改成实际地址，例如：
+>
+> ```bash
+> NETAUTO_API_IMAGE=ghcr.io/<owner>/<repo>:main-api
+> NETAUTO_WEB_IMAGE=ghcr.io/<owner>/<repo>:main-web
+> ```
+>
+> 然后执行 `docker compose pull && docker compose up -d`（不要加 `--build`），即可直接使用仓库镜像。
+>
+> `backend/Dockerfile` 与 `frontend/Dockerfile` 分别构建后端和前端镜像，Compose 通过 `target: backend` / `target: web` 选择构建阶段。本地构建：
+>
+> ```bash
+> docker build -f backend/Dockerfile -t netauto-api:latest ./backend
+> docker build -f frontend/Dockerfile -t netauto-web:latest ./frontend
+> ```
+>
+> GitHub Actions 会分别推送 `-api` 与 `-web` 后缀的 GHCR 镜像（例如 `main-api`、`main-web`）。
 
 ### 方式 B：手动前后端分离开发
 
@@ -347,7 +372,7 @@ logs/
 - 下发、采集和系统日志按日期目录保存，数据库只存 `log_path`，前端详情页按需读取文件内容。
 - 单设备下发日志、单次采集日志均可直接下载。
 - 所有类型日志（应用日志、下发、采集、系统日志）统一按「保留历史日志文件数」清理：启动时清理一次，运行期间每小时检查一次，Celery Beat 也会投递 `logs.cleanup` 任务。
-- Docker Compose 为 `api`、`worker`、`beat` 共享 `applogs` 数据卷，保证日志写入与页面下载一致。
+- Docker Compose 为 `api`、`worker`、`beat` 共享宿主机 `./logs` 目录（容器内 `/app/logs`），保证日志写入与页面下载一致。
 
 ---
 

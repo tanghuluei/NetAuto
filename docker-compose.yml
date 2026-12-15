@@ -7,33 +7,39 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-netauto}
       POSTGRES_DB: netauto
     volumes:
-      - pgdata:/var/lib/postgresql/data
+      # 绑定映射：宿主机 ./data/postgres -> 容器 PostgreSQL 数据目录
+      - ./data/postgres:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U netauto -d netauto"]
       interval: 5s
       timeout: 3s
       retries: 20
     restart: unless-stopped
+    networks:
+      - netauto-net   # 使用已存在的外部网络
 
   redis:
     image: redis:7-alpine
     command: ["redis-server", "--appendonly", "yes"]
     volumes:
-      - redisdata:/data
+      # 绑定映射：宿主机 ./data/redis -> 容器 /data
+      - ./data/redis:/data
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
       timeout: 3s
       retries: 20
     restart: unless-stopped
+    networks:
+      - netauto-net
 
   api:
+    # 固定镜像名，避免随目录名变化；服务器可在 .env 中改成实际镜像（如 GHCR 地址）
+    image: ${NETAUTO_API_IMAGE:-netauto-api:latest}
     build:
-      context: .
+      context: ./backend
       dockerfile: Dockerfile
       target: backend
-    # 让 .env 中未在下方 environment 显式覆盖的运行期配置（超时、日志轮转等）同样生效；
-    # environment 的优先级高于 env_file，因此数据库 / Redis 等生产配置仍以本文件为准。
     env_file:
       - .env
     environment:
@@ -50,8 +56,9 @@ services:
       LOG_DIR: /app/logs
       ENABLE_MOCK_DRIVER: "false"
     volumes:
-      - appdata:/app/data
-      - applogs:/app/logs
+      # 绑定映射：应用数据、日志映射到宿主机
+      - ./data/app:/app/data
+      - ./logs:/app/logs
     expose:
       - "8000"
     healthcheck:
@@ -67,12 +74,14 @@ services:
       redis:
         condition: service_healthy
     restart: unless-stopped
-    # 交给正在运行的批量下发 / 采集任务足够的优雅退出时间，避免被直接 SIGKILL
     stop_grace_period: 60s
+    networks:
+      - netauto-net
 
   web:
+    image: ${NETAUTO_WEB_IMAGE:-netauto-web:latest}
     build:
-      context: .
+      context: ./frontend
       dockerfile: Dockerfile
       target: web
     ports:
@@ -86,10 +95,14 @@ services:
       timeout: 3s
       retries: 5
     restart: unless-stopped
+    networks:
+      - netauto-net
 
   worker:
+    # 与 api 使用同一个后端镜像，避免重复构建出三份内容相同的镜像
+    image: ${NETAUTO_API_IMAGE:-netauto-api:latest}
     build:
-      context: .
+      context: ./backend
       dockerfile: Dockerfile
       target: backend
     command: ["celery", "-A", "app.workers.celery_app.celery_app", "worker", "-l", "info", "-c", "8"]
@@ -106,8 +119,9 @@ services:
       LOG_DIR: /app/logs
       ENABLE_MOCK_DRIVER: "false"
     volumes:
-      - appdata:/app/data
-      - applogs:/app/logs
+      # 与 api 共用同一组宿主机目录，保证任务读写同一份数据和日志
+      - ./data/app:/app/data
+      - ./logs:/app/logs
     depends_on:
       db:
         condition: service_healthy
@@ -117,13 +131,15 @@ services:
         condition: service_healthy
     restart: unless-stopped
     stop_grace_period: 60s
+    networks:
+      - netauto-net
 
   beat:
+    image: ${NETAUTO_API_IMAGE:-netauto-api:latest}
     build:
-      context: .
+      context: ./backend
       dockerfile: Dockerfile
       target: backend
-    # 调度状态文件放到 appdata 数据卷，容器重建后不会丢失 beat 的调度进度
     command: ["celery", "-A", "app.workers.celery_app.celery_app", "beat", "-l", "info", "--schedule", "/app/data/celerybeat-schedule"]
     env_file:
       - .env
@@ -138,8 +154,9 @@ services:
       LOG_DIR: /app/logs
       ENABLE_MOCK_DRIVER: "false"
     volumes:
-      - appdata:/app/data
-      - applogs:/app/logs
+      # beat 调度文件也落在 /app/data，因此同样映射到 ./data/app
+      - ./data/app:/app/data
+      - ./logs:/app/logs
     depends_on:
       db:
         condition: service_healthy
@@ -149,9 +166,12 @@ services:
         condition: service_healthy
     restart: unless-stopped
     stop_grace_period: 30s
+    networks:
+      - netauto-net
 
-volumes:
-  pgdata:
-  redisdata:
-  appdata:
-  applogs:
+# 使用已经存在的外部网络；先执行：
+#   docker network create netauto-net
+# 如果实际网络名不同，把下面的 netauto-net 改成你的网络名
+networks:
+  netauto-net:
+    external: true

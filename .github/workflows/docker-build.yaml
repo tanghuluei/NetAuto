@@ -1,4 +1,4 @@
-name: Build and Push Docker Image
+name: Build and Push Docker Images
 
 on:
   push:
@@ -31,19 +31,32 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
-      # 【按需修改】需要同时构建 amd64/arm64 多架构镜像时，取消下面两行注释
+      # 【按需修改】构建 arm64 镜像需要 QEMU；只构建 amd64 时可删除该步骤和下面的 platforms
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
 
-      - name: Extract Docker metadata
-        id: meta
+      # API / Web 是两个独立镜像，分别生成 -api / -web 后缀的标签
+      - name: Extract API metadata
+        id: meta-api
         uses: docker/metadata-action@v5
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
           tags: |
-            type=sha                    # 【按需修改】生成 sha-xxxxxxx 标签，建议保留
-            type=ref,event=branch       # 【按需修改】用分支名做标签，如 main，建议保留
-            type=semver,pattern={{version}}  # 【按需修改】根据 v1.2.3 生成 1.2.3；不需要可删
+            type=sha,suffix=-api
+            type=ref,event=branch,suffix=-api
+            type=raw,value=latest,enable={{is_default_branch}},suffix=-api
+            type=semver,pattern={{version}},suffix=-api
+
+      - name: Extract Web metadata
+        id: meta-web
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          tags: |
+            type=sha,suffix=-web
+            type=ref,event=branch,suffix=-web
+            type=raw,value=latest,enable={{is_default_branch}},suffix=-web
+            type=semver,pattern={{version}},suffix=-web
 
       - name: Log in to Container Registry
         if: github.event_name != 'pull_request'
@@ -51,20 +64,32 @@ jobs:
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}            # 【按需修改】推 GHCR 保持不动；
-                                                   # 推 Docker Hub 改成 ${{ secrets.DOCKERHUB_USERNAME }}
+                                                   #   推 Docker Hub 改成 ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.GITHUB_TOKEN }}    # 【按需修改】推 GHCR 保持不动；
-                                                   # 推 Docker Hub 改成 ${{ secrets.DOCKERHUB_TOKEN }}
+                                                   #   推 Docker Hub 改成 ${{ secrets.DOCKERHUB_TOKEN }}
 
-      - name: Build and push Docker image
+      - name: Build and push API image
         uses: docker/build-push-action@v6
         with:
-          context: .                  # 【按需修改】构建上下文目录。Dockerfile 在子目录时改成对应目录，如 ./backend
-          file: ./Dockerfile          # 【按需修改】Dockerfile 路径。如 ./backend/Dockerfile 或 ./docker/Dockerfile
+          context: ./backend
+          file: ./backend/Dockerfile
+          target: backend
           push: ${{ github.event_name != 'pull_request' }}  # 【通常不改】PR 时只构建不推送
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          platforms: linux/amd64,linux/arm64   # 【按需修改】多架构构建时取消注释
-          # build-args: |                        # 【按需修改】Dockerfile 里有 ARG 需要传值时取消注释
-          #   NODE_ENV=production
+          tags: ${{ steps.meta-api.outputs.tags }}
+          labels: ${{ steps.meta-api.outputs.labels }}
+          platforms: linux/amd64,linux/arm64   # 【按需修改】只构建 amd64 时改成 linux/amd64
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Build and push Web image
+        uses: docker/build-push-action@v6
+        with:
+          context: ./frontend
+          file: ./frontend/Dockerfile
+          target: web
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ${{ steps.meta-web.outputs.tags }}
+          labels: ${{ steps.meta-web.outputs.labels }}
+          platforms: linux/amd64,linux/arm64
           cache-from: type=gha
           cache-to: type=gha,mode=max

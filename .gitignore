@@ -6,6 +6,7 @@ dist/
 *.db-wal
 *.sqlite
 backend/data/
+data/
 logs/
 .venv/
 __pycache__/
