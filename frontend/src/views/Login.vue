@@ -18,8 +18,8 @@ const form = reactive({
 })
 
 const rules: FormRules = {
-  username: [{ required: true, message: '请输入用户名', trigger: 'blur' }],
-  password: [{ required: true, message: '请输入密码', trigger: 'blur' }]
+  username: [{ required: true, message: '请输入用户名', trigger: [] }],
+  password: [{ required: true, message: '请输入密码', trigger: [] }]
 }
 
 async function submit() {
@@ -64,6 +64,7 @@ async function submit() {
         :rules="rules"
         size="large"
         @keyup.enter="submit"
+        @focusin="formRef?.clearValidate()"
       >
         <el-form-item prop="username">
           <el-input

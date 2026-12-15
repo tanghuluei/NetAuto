@@ -136,21 +136,22 @@ body {
   border-radius: 8px;
 }
 
-/* 表单校验错误统一显示在输入框内部右侧，避免占用输入框下方空间 */
+/* 表单校验错误统一显示在输入框内部最左侧，替代占位提示 */
 .el-form-item__content {
   position: relative;
 }
 
 .el-form-item__error {
   top: 50%;
-  right: 10px;
-  left: auto;
+  left: 8px;
+  right: auto;
   transform: translateY(-50%);
-  max-width: 50%;
+  max-width: calc(100% - 16px);
   padding: 0 4px;
   overflow: hidden;
   font-size: 12px;
   line-height: 1.4;
+  text-align: left;
   text-overflow: ellipsis;
   white-space: nowrap;
   pointer-events: none;
@@ -159,27 +160,36 @@ body {
   z-index: 3;
 }
 
-/* 文本域错误放在输入框内部右下角，避免遮挡正文 */
+/* 文本域错误放在输入框内部左上角，替代占位提示 */
 .el-form-item__content:has(.el-textarea__inner) .el-form-item__error {
-  top: auto;
-  right: 12px;
-  bottom: 6px;
+  top: 7px;
+  left: 8px;
   transform: none;
 }
 
-/* 数字输入框错误避让右侧控制按钮 */
-.el-form-item__content:has(.el-input-number) .el-form-item__error {
-  right: 34px;
+/* 校验失败时报错替代占位提示，避免同时显示 */
+.el-form-item.is-error .el-input__inner::placeholder,
+.el-form-item.is-error .el-textarea__inner::placeholder {
+  color: transparent;
 }
 
-/* 校验失败时为右侧错误提示预留空间，避免与已输入内容重叠 */
-.el-form-item.is-error .el-input__wrapper,
-.el-form-item.is-error .el-select__wrapper {
-  padding-right: 50%;
+.el-form-item.is-error .el-select__placeholder {
+  opacity: 0;
 }
 
-.el-form-item.is-error .el-textarea__inner {
-  padding-bottom: 24px;
+/* 点击输入框时先隐藏报错，随后由表单校验状态清空 */
+.el-form-item.is-error:focus-within .el-form-item__error {
+  display: none;
+}
+
+/* 聚焦输入框时隐藏占位提示，失焦后恢复显示 */
+.el-input__inner:focus::placeholder,
+.el-textarea__inner:focus::placeholder {
+  color: transparent;
+}
+
+.el-select__wrapper.is-focused .el-select__placeholder {
+  opacity: 0;
 }
 
 /* 全局紧凑布局：统一收紧卡片、表单、弹窗与抽屉的上下间距 */

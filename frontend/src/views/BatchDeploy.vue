@@ -61,8 +61,8 @@ const form = reactive({
 })
 
 const rules = computed<FormRules>(() => ({
-  name: [{ required: true, message: '请输入下发名称', trigger: 'blur' }],
-  device_ids: [{ type: 'array', required: true, message: '请选择目标设备', trigger: 'change' }]
+  name: [{ required: true, message: '请输入下发名称', trigger: [] }],
+  device_ids: [{ type: 'array', required: true, message: '请选择目标设备', trigger: [] }]
 }))
 
 const detailVisible = ref(false)
@@ -438,6 +438,7 @@ onUnmounted(clearRefreshTimer)
         :model="form"
         :rules="rules"
         label-width="96px"
+        @focusin="formRef?.clearValidate()"
       >
         <el-row :gutter="16">
           <el-col :span="12">

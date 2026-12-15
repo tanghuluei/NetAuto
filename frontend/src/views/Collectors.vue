@@ -102,7 +102,7 @@ const filledVendors = computed(() =>
 )
 
 const rules: FormRules = {
-  name: [{ required: true, message: '请输入采集模板名称', trigger: 'blur' }]
+  name: [{ required: true, message: '请输入采集模板名称', trigger: [] }]
 }
 
 function vendorLabel(code: string) {
@@ -731,7 +731,13 @@ onUnmounted(clearCollTimer)
       destroy-on-close
       :close-on-click-modal="false"
     >
-      <el-form ref="formRef" :model="form" :rules="rules" label-width="100px">
+      <el-form
+        ref="formRef"
+        :model="form"
+        :rules="rules"
+        label-width="100px"
+        @focusin="formRef?.clearValidate()"
+      >
         <el-row :gutter="16">
           <el-col :span="12">
             <el-form-item label="名称" prop="name">

@@ -100,10 +100,10 @@ const form = reactive<DeviceForm>({
 })
 
 const rules: FormRules = {
-  name: [{ required: true, message: '请输入设备名称', trigger: 'blur' }],
-  host: [{ required: true, message: '请输入管理地址', trigger: 'blur' }],
-  port: [{ required: true, message: '请输入端口', trigger: 'blur' }],
-  vendor: [{ required: true, message: '请选择厂商', trigger: 'change' }]
+  name: [{ required: true, message: '请输入设备名称', trigger: [] }],
+  host: [{ required: true, message: '请输入管理地址', trigger: [] }],
+  port: [{ required: true, message: '请输入端口', trigger: [] }],
+  vendor: [{ required: true, message: '请选择厂商', trigger: [] }]
 }
 
 const protocolOptions = computed(() => {
@@ -779,6 +779,7 @@ onMounted(async () => {
         :rules="rules"
         label-width="88px"
         v-loading="metaLoading"
+        @focusin="formRef?.clearValidate()"
       >
         <el-row :gutter="16">
           <el-col :span="12">

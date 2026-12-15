@@ -86,9 +86,9 @@ const kindOptions = [
 ]
 
 const rules: FormRules = {
-  name: [{ required: true, message: '请输入任务名称', trigger: 'blur' }],
-  kind: [{ required: true, message: '请选择任务类型', trigger: 'change' }],
-  cron: [{ required: true, message: '请输入 cron 表达式', trigger: 'blur' }]
+  name: [{ required: true, message: '请输入任务名称', trigger: [] }],
+  kind: [{ required: true, message: '请选择任务类型', trigger: [] }],
+  cron: [{ required: true, message: '请输入 cron 表达式', trigger: [] }]
 }
 
 const kindMap: Record<string, { label: string; type: TagType }> = {
@@ -434,7 +434,13 @@ onMounted(() => {
       destroy-on-close
       :close-on-click-modal="false"
     >
-      <el-form ref="formRef" :model="form" :rules="rules" label-width="100px">
+      <el-form
+        ref="formRef"
+        :model="form"
+        :rules="rules"
+        label-width="100px"
+        @focusin="formRef?.clearValidate()"
+      >
         <el-row :gutter="12">
           <el-col :span="12">
             <el-form-item label="任务名称" prop="name">

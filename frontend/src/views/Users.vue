@@ -39,8 +39,8 @@ const form = reactive({
 })
 
 const rules: FormRules = {
-  username: [{ required: true, message: '请输入用户名', trigger: 'blur' }],
-  role: [{ required: true, message: '请选择角色', trigger: 'change' }]
+  username: [{ required: true, message: '请输入用户名', trigger: [] }],
+  role: [{ required: true, message: '请选择角色', trigger: [] }]
 }
 
 const roleOptions: Array<{ value: Role; label: string; type: TagType }> = [
@@ -291,7 +291,13 @@ onMounted(loadUsers)
       destroy-on-close
       :close-on-click-modal="false"
     >
-      <el-form ref="formRef" :model="form" :rules="rules" label-width="84px">
+      <el-form
+        ref="formRef"
+        :model="form"
+        :rules="rules"
+        label-width="84px"
+        @focusin="formRef?.clearValidate()"
+      >
         <el-row :gutter="12">
           <el-col :span="12">
             <el-form-item label="用户名" prop="username">

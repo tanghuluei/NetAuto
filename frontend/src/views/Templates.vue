@@ -39,9 +39,9 @@ const createForm = reactive({
 })
 
 const createRules: FormRules = {
-  name: [{ required: true, message: '请输入模板名称', trigger: 'blur' }],
-  vendor: [{ required: true, message: '请选择厂商', trigger: 'change' }],
-  body: [{ required: true, message: '请输入模板内容', trigger: 'blur' }]
+  name: [{ required: true, message: '请输入模板名称', trigger: [] }],
+  vendor: [{ required: true, message: '请选择厂商', trigger: [] }],
+  body: [{ required: true, message: '请输入模板内容', trigger: [] }]
 }
 
 const editVisible = ref(false)
@@ -55,8 +55,8 @@ const editForm = reactive({
 })
 
 const editRules: FormRules = {
-  name: [{ required: true, message: '请输入模板名称', trigger: 'blur' }],
-  vendor: [{ required: true, message: '请选择厂商', trigger: 'change' }]
+  name: [{ required: true, message: '请输入模板名称', trigger: [] }],
+  vendor: [{ required: true, message: '请选择厂商', trigger: [] }]
 }
 
 const renderVisible = ref(false)
@@ -464,6 +464,7 @@ onMounted(() => {
         :model="createForm"
         :rules="createRules"
         label-width="96px"
+        @focusin="createFormRef?.clearValidate()"
       >
         <el-row :gutter="16">
           <el-col :span="12">
@@ -510,7 +511,13 @@ onMounted(() => {
       destroy-on-close
       :close-on-click-modal="false"
     >
-      <el-form ref="editFormRef" :model="editForm" :rules="editRules" label-width="96px">
+      <el-form
+        ref="editFormRef"
+        :model="editForm"
+        :rules="editRules"
+        label-width="96px"
+        @focusin="editFormRef?.clearValidate()"
+      >
         <el-row :gutter="12">
           <el-col :span="12">
             <el-form-item label="模板名称" prop="name">
