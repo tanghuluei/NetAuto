@@ -324,6 +324,7 @@ ENABLE_MOCK_DRIVER=false
 | 设备连接 | 命令超时 | 单条命令读取超时 |
 | 设备连接 | 配置超时 | 读取 / 下发 / 保存完整配置超时 |
 | 设备连接 | 最大设备并发 | 批量任务共享的连接并发上限 |
+| 设备连接 | 兼容旧设备 SSH 算法 | 为 paramiko 补回 SHA-1 系列 KEX 和 ssh-rsa，兼容只支持旧算法的老固件设备 |
 | 任务执行 | 默认并发数 | 批量下发时默认填入的并发数 |
 | 任务执行 | 默认失败即停 | 批量下发时默认值 |
 | 任务执行 | 下发前自动备份 | 实际下发前是否自动备份 |
@@ -405,6 +406,8 @@ send_command / send_config / save_config / get_config / restore_config
 1. 在 `VENDORS` 中加一条元数据；
 2. 如命令 / 配置模式特殊，在 `NetmikoDriver` 中补充处理；
 3. 如果 Netmiko 不支持，实现新的 `BaseDriver` 子类并在 `create_driver` 中分发。
+
+**旧设备 SSH 兼容**：paramiko 4 / 5 默认移除了 SHA-1 系列密钥交换和 `ssh-rsa` 主机密钥，连接老固件的华为、华三、锐捷、中兴设备时会报 `Incompatible ssh peer (no acceptable kex algorithm)`。`app/drivers/ssh_compat.py` 会把 `diffie-hellman-group14-sha1`、`diffie-hellman-group-exchange-sha1`、`diffie-hellman-group1-sha1` 以及 `ssh-rsa` 重新注册到 paramiko 并追加到偏好列表末尾（新算法仍然优先），由系统设置「设备连接 → 兼容旧设备 SSH 算法」控制，对应环境变量 `SSH_LEGACY_ALGORITHMS`（默认 `true`）。该开关只在建立连接时生效，关闭后需重启后端进程才会彻底失效。
 
 ### 2. 配置生成
 

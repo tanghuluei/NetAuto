@@ -1,6 +1,7 @@
 from app.core.crypto import decrypt_value
 from app.drivers.base import BaseDriver, DriverError
 from app.drivers.registry import get_vendor_meta
+from app.drivers.ssh_compat import enable_legacy_ssh_algorithms
 
 
 class NetmikoDriver(BaseDriver):
@@ -39,6 +40,9 @@ class NetmikoDriver(BaseDriver):
             raise DriverError("未安装 netmiko，请先执行 pip install netmiko") from exc
 
         params = self._connection_params()
+        # 老设备只支持 SHA-1 KEX / ssh-rsa，paramiko 新版本默认关闭，按配置补回
+        if self.settings.ssh_legacy_algorithms:
+            enable_legacy_ssh_algorithms()
         try:
             self.conn = ConnectHandler(**params)
             secret = params.get("secret")

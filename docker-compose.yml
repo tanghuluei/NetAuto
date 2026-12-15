@@ -39,7 +39,6 @@ services:
     build:
       context: ./backend
       dockerfile: Dockerfile
-      target: backend
     env_file:
       - .env
     environment:
@@ -83,7 +82,6 @@ services:
     build:
       context: ./frontend
       dockerfile: Dockerfile
-      target: web
     ports:
       - "${WEB_PORT:-8080}:80"
     depends_on:
@@ -104,7 +102,6 @@ services:
     build:
       context: ./backend
       dockerfile: Dockerfile
-      target: backend
     command: ["celery", "-A", "app.workers.celery_app.celery_app", "worker", "-l", "info", "-c", "8"]
     env_file:
       - .env
@@ -139,7 +136,6 @@ services:
     build:
       context: ./backend
       dockerfile: Dockerfile
-      target: backend
     command: ["celery", "-A", "app.workers.celery_app.celery_app", "beat", "-l", "info", "--schedule", "/app/data/celerybeat-schedule"]
     env_file:
       - .env

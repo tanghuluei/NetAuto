@@ -52,6 +52,8 @@ class Settings(BaseSettings):
     admin_password: str = "admin123"
 
     device_connect_timeout: int = 10
+    # 老固件设备只支持 SHA-1 系列 SSH 算法，paramiko 4+ 默认已移除，需显式补回
+    ssh_legacy_algorithms: bool = True
     command_timeout: int = 60
     config_timeout: int = 180
     config_backup_on_deploy: bool = True

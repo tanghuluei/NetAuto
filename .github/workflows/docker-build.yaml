@@ -12,9 +12,12 @@ env:
                                 #   GHCR 默认 ghcr.io
                                 #   Docker Hub 改成 docker.io
                                 #   阿里云 ACR 改成 registry.cn-hangzhou.aliyuncs.com 等
-  IMAGE_NAME: ${{ github.repository }}  # 【按需修改】镜像名：
-                                        #   推 GHCR 默认是 "用户名/仓库名"，不用改
-                                        #   推 Docker Hub 要改成 "你的DockerHub用户名/自定义镜像名"
+  # 原 IMAGE_NAME 注释文字保留（现在拆成两个独立镜像包；推 Docker Hub 时对应改成 用户名/netauto-api、用户名/netauto-web）
+  # IMAGE_NAME: ${{ github.repository }}  # 【按需修改】镜像名：
+  #                                     #   推 GHCR 默认是 "用户名/仓库名"，不用改
+  #                                     #   推 Docker Hub 要改成 "你的DockerHub用户名/自定义镜像名"
+  IMAGE_NAME_API: netauto-api
+  IMAGE_NAME_WEB: netauto-web
 
 jobs:
   build-and-push:
@@ -35,28 +38,26 @@ jobs:
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
 
-      # API / Web 是两个独立镜像，分别生成 -api / -web 后缀的标签
+      # API / Web 是两个独立镜像包，分别使用 netauto-api / netauto-web；不再生成 sha 标签，也不使用 -api / -web 后缀
       - name: Extract API metadata
         id: meta-api
         uses: docker/metadata-action@v5
         with:
-          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          images: ${{ env.REGISTRY }}/${{ github.repository_owner }}/${{ env.IMAGE_NAME_API }}
           tags: |
-            type=sha,suffix=-api
-            type=ref,event=branch,suffix=-api
-            type=raw,value=latest,enable={{is_default_branch}},suffix=-api
-            type=semver,pattern={{version}},suffix=-api
+            type=ref,event=branch
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=semver,pattern={{version}}
 
       - name: Extract Web metadata
         id: meta-web
         uses: docker/metadata-action@v5
         with:
-          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          images: ${{ env.REGISTRY }}/${{ github.repository_owner }}/${{ env.IMAGE_NAME_WEB }}
           tags: |
-            type=sha,suffix=-web
-            type=ref,event=branch,suffix=-web
-            type=raw,value=latest,enable={{is_default_branch}},suffix=-web
-            type=semver,pattern={{version}},suffix=-web
+            type=ref,event=branch
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=semver,pattern={{version}}
 
       - name: Log in to Container Registry
         if: github.event_name != 'pull_request'

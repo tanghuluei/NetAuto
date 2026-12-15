@@ -48,6 +48,15 @@ SETTING_DEFINITIONS: list[dict[str, Any]] = [
         "description": "读取完整配置、下发配置和保存配置的超时时间。",
     },
     {
+        "key": "device.ssh_legacy_algorithms",
+        "group": "device",
+        "group_label": "设备连接",
+        "label": "兼容旧设备 SSH 算法",
+        "type": "bool",
+        "default": True,
+        "description": "为 paramiko 补回 SHA-1 系列密钥交换和 ssh-rsa 主机密钥，兼容老固件设备；关闭后需重启后端进程才会彻底失效。",
+    },
+    {
         "key": "task.default_max_concurrency",
         "group": "task",
         "group_label": "任务执行",
@@ -300,6 +309,7 @@ DEFINITION_BY_KEY = {item["key"]: item for item in SETTING_DEFINITIONS}
 
 _ATTR_MAP = {
     "device.connect_timeout": "device_connect_timeout",
+    "device.ssh_legacy_algorithms": "ssh_legacy_algorithms",
     "device.command_timeout": "command_timeout",
     "device.config_timeout": "config_timeout",
     "task.backup_before_deploy": "config_backup_on_deploy",
