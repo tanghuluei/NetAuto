@@ -574,7 +574,7 @@ onUnmounted(clearCollTimer)
                 v-model="runCollectorIds"
                 multiple
                 filterable
-                placeholder="请选择采集模板（可多选），将按设备厂商自动匹配命令与 TextFSM"
+                placeholder="请选择采集模板（可多选）"
                 style="width: 100%"
               >
                 <el-option
@@ -590,6 +590,9 @@ onUnmounted(clearCollTimer)
               <DevicePicker v-model="runDeviceIds" />
             </el-form-item>
           </el-form>
+          <div class="form-tip">
+            采集模板会按设备厂商自动选择对应的命令与 TextFSM；同一个模板可为不同厂商分别配置。
+          </div>
           <template #footer>
             <el-button @click="runVisible = false">取消</el-button>
             <el-button
@@ -766,7 +769,7 @@ onUnmounted(clearCollTimer)
           <div class="variant-head">
             <el-select
               v-model="selectedVendor"
-              placeholder="选择厂商并填写内容即添加，未填写内容的厂商不会保存"
+              placeholder="选择厂商"
               filterable
               style="width: 220px"
               @change="handleVendorChange"
@@ -803,6 +806,9 @@ onUnmounted(clearCollTimer)
           />
         </div>
 
+        <div class="form-tip">
+          选择厂商并填写内容即添加该厂商；切换到其他厂商可继续添加，未填写内容的厂商不会保存。
+        </div>
       </el-form>
 
       <template #footer>
@@ -907,6 +913,14 @@ onUnmounted(clearCollTimer)
 
 .vendor-tag {
   margin: 0 4px 4px 0;
+}
+
+.form-tip {
+  width: 100%;
+  margin-top: 6px;
+  font-size: 12px;
+  color: #909399;
+  line-height: 1.5;
 }
 
 .variant-title {

@@ -601,12 +601,12 @@ onUnmounted(clearRefreshTimer)
           </el-radio-group>
         </el-form-item>
         <el-form-item label="目标设备">
-          <DevicePicker
-            v-model="runDeviceIds"
-            placeholder="请选择目标设备；实时抓取更准确但耗时，使用备份不占用设备"
-          />
+          <DevicePicker v-model="runDeviceIds" />
         </el-form-item>
       </el-form>
+      <div class="form-tip">
+        实时抓取会通过 SSH 读取设备当前运行配置，耗时较长但结果最准确；使用备份不占用设备，但配置可能不是最新。
+      </div>
       <template #footer>
         <el-button @click="runVisible = false">取消</el-button>
         <el-button type="primary" :icon="VideoPlay" :loading="runSaving" @click="submitRun">
@@ -632,11 +632,15 @@ onUnmounted(clearRefreshTimer)
           </el-col>
           <el-col :span="12">
             <el-form-item label="说明">
-              <el-input v-model="ruleForm.description" placeholder="可选，说明规则用途；步骤按顺序执行，检查项按 且/或 组合，支持包含或正则" maxlength="255" />
+              <el-input v-model="ruleForm.description" placeholder="可选，说明规则用途" maxlength="255" />
             </el-form-item>
           </el-col>
         </el-row>
       </el-form>
+
+      <div class="rule-tip">
+        步骤按顺序执行：前一步全部满足后才会继续检查下一步；每个步骤内的检查项按「且 / 或」组合，可为每项单独选择「包含」或「正则」。
+      </div>
 
       <div class="step-list">
         <el-card
@@ -818,6 +822,14 @@ onUnmounted(clearRefreshTimer)
 .progress-text {
   margin-top: 4px;
   font-size: 12px;
+}
+
+.rule-tip,
+.form-tip {
+  margin-bottom: 12px;
+  color: var(--el-text-color-secondary);
+  font-size: 13px;
+  line-height: 1.6;
 }
 
 .step-list {
