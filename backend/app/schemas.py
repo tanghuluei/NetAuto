@@ -217,6 +217,15 @@ class ScheduledTaskIn(BaseModel):
     discover_community: str = Field(default="", max_length=128)
     # 自动发现并发数，后端会规范化到 1~64（超过 64 自动按 64 执行）
     discover_concurrency: int = 32
+    # 自动发现设备自动加入设备管理：设备区域 / 设备类型（所有协议必填）
+    discover_region: str = Field(default="", max_length=31)
+    discover_device_type: str = Field(default="", max_length=31)
+    # 加入设备管理的登录配置：SSH / Telnet 沿用扫描字段，SNMP 单独填写
+    discover_login_protocol: Literal["ssh", "telnet"] = "ssh"
+    discover_login_port: int = Field(default=22, ge=1, le=65535)
+    discover_login_username: str = Field(default="", max_length=128)
+    discover_login_password: str = Field(default="", max_length=128)
+    discover_login_enable_password: str = Field(default="", max_length=128)
 
 
 class DeviceBatchIdsIn(BaseModel):
@@ -232,25 +241,6 @@ class DeviceBatchUpdateIn(BaseModel):
     username: str = ""
     password: str = ""
     enable_password: str = ""
-
-
-class DiscoveredDeviceAddItem(BaseModel):
-    """自动发现设备加入设备管理：厂商、名称与型号均取自发现结果，无需提交。"""
-
-    id: int
-    region: str = Field(min_length=1, max_length=31)
-    device_type: str = Field(min_length=1, max_length=31)
-    # SNMP 发现结果加入时可指定设备管理登录协议与端口，默认 SSH / 22
-    protocol: Literal["ssh", "telnet"] = "ssh"
-    port: int = Field(default=22, ge=1, le=65535)
-    # SNMP 发现结果需要补充设备管理登录凭据（用于 SSH / Telnet 连接）
-    username: str = Field(default="", max_length=128)
-    password: str = ""
-    enable_password: str = ""
-
-
-class DiscoveredDeviceBatchAddIn(BaseModel):
-    items: list[DiscoveredDeviceAddItem] = Field(default_factory=list)
 
 
 class ConfigCheckItemIn(BaseModel):

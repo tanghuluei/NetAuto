@@ -297,27 +297,20 @@ def scheduled_task_dict(scheduled_task) -> dict[str, Any]:
         "has_discover_enable_password": bool(scheduled_task.discover_enable_password_enc),
         "has_discover_community": bool(scheduled_task.discover_community_enc),
         "discover_concurrency": scheduled_task.discover_concurrency or 32,
+        # 自动发现设备加入设备管理的区域 / 类型与登录配置（密码仅返回是否已配置）
+        "discover_region": scheduled_task.discover_region or "",
+        "discover_device_type": scheduled_task.discover_device_type or "",
+        "discover_login_protocol": scheduled_task.discover_login_protocol or "ssh",
+        "discover_login_port": scheduled_task.discover_login_port or 22,
+        "discover_login_username": scheduled_task.discover_login_username or "",
+        "has_discover_login_password": bool(
+            scheduled_task.discover_login_password_enc
+        ),
+        "has_discover_login_enable_password": bool(
+            scheduled_task.discover_login_enable_password_enc
+        ),
         "last_run_at": iso(scheduled_task.last_run_at),
         "next_run_at": iso(scheduled_task.next_run_at),
-    }
-
-
-def discovered_device_dict(discovered, existing: bool = False) -> dict[str, Any]:
-    return {
-        "id": discovered.id,
-        "task_id": discovered.task_id,
-        "task_name": discovered.task_name or "",
-        "host": discovered.host,
-        "protocol": discovered.protocol or "ssh",
-        "port": discovered.port or 22,
-        "name": discovered.name or "",
-        "vendor": discovered.vendor or "",
-        "model": discovered.model or "",
-        "username": discovered.username or "",
-        "has_password": bool(discovered.password_enc),
-        "has_enable_password": bool(discovered.enable_password_enc),
-        "existing": existing,
-        "discovered_at": iso(discovered.discovered_at),
     }
 
 

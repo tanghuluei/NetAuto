@@ -15,7 +15,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.db import Base
-from app.models.base import TimestampMixin, utcnow
+from app.models.base import TimestampMixin
 
 
 class ConfigTemplate(Base, TimestampMixin):
@@ -317,6 +317,15 @@ class ScheduledTask(Base, TimestampMixin):
     discover_community_enc: Mapped[str] = mapped_column(Text, default="")
     # 自动发现并发数，默认 32，内置上限 64
     discover_concurrency: Mapped[int] = mapped_column(Integer, default=32)
+    # 自动发现设备加入设备管理：设备区域 / 设备类型（所有扫描协议均必填）
+    discover_region: Mapped[str] = mapped_column(String(32), default="")
+    discover_device_type: Mapped[str] = mapped_column(String(32), default="")
+    # 自动发现设备加入设备管理时的登录配置：SSH / Telnet 沿用扫描字段，SNMP 需单独配置
+    discover_login_protocol: Mapped[str] = mapped_column(String(16), default="ssh")
+    discover_login_port: Mapped[int] = mapped_column(Integer, default=22)
+    discover_login_username: Mapped[str] = mapped_column(String(128), default="")
+    discover_login_password_enc: Mapped[str] = mapped_column(Text, default="")
+    discover_login_enable_password_enc: Mapped[str] = mapped_column(Text, default="")
     last_run_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
@@ -329,30 +338,6 @@ class ScheduledTask(Base, TimestampMixin):
     )
     runs: Mapped[list["ScheduledTaskRun"]] = relationship(
         back_populates="scheduled_task", cascade="all, delete-orphan"
-    )
-
-
-class DiscoveredDevice(Base, TimestampMixin):
-    """定时任务自动发现到的设备，等待管理员手动批量加入设备管理。"""
-
-    __tablename__ = "discovered_devices"
-
-    id: Mapped[int] = mapped_column(primary_key=True)
-    task_id: Mapped[int | None] = mapped_column(
-        ForeignKey("scheduled_tasks.id", ondelete="SET NULL"), nullable=True, index=True
-    )
-    task_name: Mapped[str] = mapped_column(String(128), default="")
-    host: Mapped[str] = mapped_column(String(128), unique=True, index=True)
-    protocol: Mapped[str] = mapped_column(String(16), default="ssh")
-    port: Mapped[int] = mapped_column(Integer, default=22)
-    name: Mapped[str] = mapped_column(String(128), default="")
-    vendor: Mapped[str] = mapped_column(String(32), default="")
-    model: Mapped[str] = mapped_column(String(128), default="")
-    username: Mapped[str] = mapped_column(String(128), default="")
-    password_enc: Mapped[str] = mapped_column(Text, default="")
-    enable_password_enc: Mapped[str] = mapped_column(Text, default="")
-    discovered_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, nullable=False
     )
 
 

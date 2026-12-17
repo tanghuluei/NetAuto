@@ -42,7 +42,7 @@ export interface Device {
   region: string
   device_type: string
   protocol: string
-  /** 设备来源：manual=手动创建/导入，discovery=自动发现加入（名称与型号均可编辑） */
+  /** 设备来源：manual=手动创建/导入，discovery=定时任务自动发现自动加入（名称与型号均可编辑） */
   source?: string
   username: string
   has_password: boolean
@@ -56,42 +56,6 @@ export interface Device {
 export interface DeviceOptions {
   regions: string[]
   device_types: string[]
-}
-
-export interface DiscoveredDevice {
-  id: number
-  task_id?: number | null
-  task_name?: string
-  host: string
-  protocol: string
-  port: number
-  name: string
-  vendor: string
-  model?: string
-  username?: string
-  has_password?: boolean
-  has_enable_password?: boolean
-  existing?: boolean
-  discovered_at?: string | null
-}
-
-export interface DiscoveredDeviceAddItem {
-  id: number
-  region: string
-  device_type: string
-  /** SNMP 发现结果加入时可指定登录协议与端口，默认 ssh / 22 */
-  protocol?: 'ssh' | 'telnet'
-  port?: number
-  /** SNMP 发现设备加入设备管理时补充的登录凭据；厂商不提交，后端沿用发现结果 */
-  username?: string
-  password?: string
-  enable_password?: string
-}
-
-export interface DiscoveredDeviceBatchAddResult {
-  added: number
-  failed: number
-  errors: Array<{ id: number; host?: string; name?: string; message: string }>
 }
 
 export interface DeviceExecResult {
@@ -538,6 +502,15 @@ export interface ScheduledTask {
   has_discover_password?: boolean
   has_discover_enable_password?: boolean
   has_discover_community?: boolean
+  /** 自动发现设备自动加入设备管理：设备区域 / 设备类型 */
+  discover_region?: string
+  discover_device_type?: string
+  /** 自动发现设备自动加入设备管理：登录协议 / 端口 / 账号（SSH / Telnet 沿用扫描字段，SNMP 单独填写） */
+  discover_login_protocol?: string
+  discover_login_port?: number
+  discover_login_username?: string
+  has_discover_login_password?: boolean
+  has_discover_login_enable_password?: boolean
   last_run_at?: string | null
   next_run_at?: string | null
 }

@@ -11,10 +11,9 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 
 from app.core.crypto import decrypt_value, encrypt_value
-from app.drivers.registry import VENDORS, get_vendor_meta
+from app.drivers.registry import VENDORS, get_vendor_meta, mock_enabled
 from app.drivers.ssh_compat import enable_legacy_ssh_algorithms
-from app.models import Device, DiscoveredDevice, ScheduledTask
-from app.models.base import utcnow
+from app.models import Device, ScheduledTask
 from app.services.settings_service import get_runtime_settings
 
 logger = logging.getLogger(__name__)
@@ -144,13 +143,9 @@ def _parse_ip_key(host: str | None) -> str | None:
 
 
 def _existing_discovery_ips(db) -> set[str]:
-    """收集已在设备管理和自动发现结果中的 IP，扫描前用于跳过。"""
+    """收集设备管理中的 IP，扫描前用于跳过已存在的设备。"""
     ips: set[str] = set()
     for (host,) in db.query(Device.host).all():
-        key = _parse_ip_key(host)
-        if key:
-            ips.add(key)
-    for (host,) in db.query(DiscoveredDevice.host).all():
         key = _parse_ip_key(host)
         if key:
             ips.add(key)
@@ -535,8 +530,45 @@ def scan_device(
     raise RuntimeError(f"{host} 自动发现失败：{detail}")
 
 
+# 设备名称最大长度与 Device.name 字段一致
+DEVICE_NAME_MAX_LENGTH = 128
+
+
+def _unique_device_name(name: str, existing_names: set[str]) -> str:
+    """重名设备自动追加 -重名 后缀（-重名、-重名2、-重名3…），并保证不超过名称长度上限。"""
+    if name not in existing_names:
+        return name
+    suffix = "重名"
+    index = 1
+    while True:
+        if index > 1:
+            suffix = f"重名{index}"
+        candidate = f"{name}-{suffix}"
+        if len(candidate) > DEVICE_NAME_MAX_LENGTH:
+            candidate = f"{name[: DEVICE_NAME_MAX_LENGTH - len(suffix) - 1]}-{suffix}"
+        if candidate not in existing_names:
+            return candidate
+        index += 1
+
+
+def _resolve_discover_device_config(scheduled_task: ScheduledTask) -> dict:
+    """解析自动发现设备加入设备管理的配置，并校验区域 / 类型仍属于可选范围。"""
+    settings = get_runtime_settings()
+    region = (getattr(scheduled_task, "discover_region", "") or "").strip()
+    device_type = (getattr(scheduled_task, "discover_device_type", "") or "").strip()
+    if not region or region not in settings.device_region_list:
+        raise RuntimeError(
+            f"自动发现任务未配置有效的设备区域：{region or '空'}，请编辑任务重新选择"
+        )
+    if not device_type or device_type not in settings.device_type_list:
+        raise RuntimeError(
+            f"自动发现任务未配置有效的设备类型：{device_type or '空'}，请编辑任务重新选择"
+        )
+    return {"region": region, "device_type": device_type}
+
+
 def run_discover_task(db, scheduled_task: ScheduledTask) -> dict:
-    """执行一次设备自动发现任务，更新自动发现结果表并返回汇总信息。"""
+    """执行一次设备自动发现任务，扫描成功后直接把设备写入设备管理并返回汇总信息。"""
     targets_text = scheduled_task.discover_targets or ""
     validate_discover_targets(targets_text)
     protocol = (scheduled_task.discover_protocol or "ssh").lower()
@@ -562,11 +594,44 @@ def run_discover_task(db, scheduled_task: ScheduledTask) -> dict:
             raise RuntimeError("自动发现任务未配置 SNMP 团体名")
     elif not username or not password:
         raise RuntimeError("自动发现任务未配置登录账号或密码")
-    # SSH / Telnet 凭据密文整批复用，避免每台设备重复加密
-    password_enc = "" if protocol == "snmp" else encrypt_value(password)
-    enable_password_enc = (
-        "" if protocol == "snmp" else encrypt_value(enable_password)
-    )
+    classification = _resolve_discover_device_config(scheduled_task)
+    if protocol == "snmp":
+        # SNMP 扫描不携带登录凭据，设备管理登录配置取任务单独填写的字段
+        device_protocol = (
+            getattr(scheduled_task, "discover_login_protocol", "") or "ssh"
+        ).lower()
+        if device_protocol not in ("ssh", "telnet"):
+            device_protocol = "ssh"
+        device_port = int(
+            getattr(scheduled_task, "discover_login_port", 0)
+            or (22 if device_protocol == "ssh" else 23)
+        )
+        device_username = (
+            getattr(scheduled_task, "discover_login_username", "") or ""
+        ).strip()
+        device_password = decrypt_value(
+            getattr(scheduled_task, "discover_login_password_enc", "") or ""
+        )
+        device_enable_password = decrypt_value(
+            getattr(scheduled_task, "discover_login_enable_password_enc", "") or ""
+        )
+        if not device_username or not device_password:
+            raise RuntimeError("自动发现任务未配置设备管理登录账号或密码")
+        description_suffix = "（SNMP 发现）"
+    else:
+        # SSH / Telnet 扫描凭据可直接登录设备管理，沿用扫描协议、端口与凭据
+        device_protocol = protocol
+        device_port = port
+        device_username = username
+        device_password = password
+        device_enable_password = enable_password
+        description_suffix = ""
+    # 设备管理凭据密文整批复用，避免每台设备重复加密
+    password_enc = encrypt_value(device_password)
+    enable_password_enc = encrypt_value(device_enable_password)
+    description = (
+        f"自动发现任务：{scheduled_task.name}" if scheduled_task.name else "自动发现"
+    ) + description_suffix
 
     def scan(host: str):
         try:
@@ -588,9 +653,12 @@ def run_discover_task(db, scheduled_task: ScheduledTask) -> dict:
     succeeded = 0
     failed = 0
     skipped = 0
-    error_samples: list[str] = []
-    # 已在设备管理或自动发现列表中的 IP 不再重复探测；主机名不参与比对
+    # 所有失败原因（扫描失败 + 加入失败）都写入运行记录，不再截断
+    errors: list[str] = []
+    # 已在设备管理中的 IP 不再重复探测；主机名不参与比对
     existing_ips = _existing_discovery_ips(db)
+    # 设备名称唯一：运行内维护已有名称集合，重名自动追加 -重名 后缀
+    existing_names = {row[0] for row in db.query(Device.name).all()}
 
     def iter_pending_hosts() -> Iterator[str]:
         nonlocal skipped
@@ -629,30 +697,50 @@ def run_discover_task(db, scheduled_task: ScheduledTask) -> dict:
                 host, result, error = future.result()
                 if result is None:
                     failed += 1
-                    if len(error_samples) < 5:
-                        error_samples.append(error or f"{host} 自动发现失败")
+                    errors.append(error or f"{host} 自动发现失败")
+                    continue
+                # 扫描成功后直接写入设备管理：校验厂商、区域类型，并处理名称冲突
+                vendor = (result.vendor or "").strip()
+                name = (result.name or "").strip() or result.host
+                if not vendor:
+                    failed += 1
+                    errors.append(f"{result.host} 缺少设备厂商，未加入设备管理")
+                    continue
+                try:
+                    get_vendor_meta(vendor)
+                    if vendor == "mock" and not mock_enabled():
+                        raise RuntimeError("Mock 驱动未启用，请选择真实厂商")
+                except Exception as exc:
+                    failed += 1
+                    errors.append(f"{result.host} 无法加入设备管理：{exc}")
+                    continue
+                device_name = _unique_device_name(name, existing_names)
+                device = Device(
+                    name=device_name,
+                    host=result.host,
+                    port=device_port,
+                    vendor=vendor,
+                    region=classification["region"],
+                    device_type=classification["device_type"],
+                    protocol=device_protocol,
+                    source="discovery",
+                    username=device_username,
+                    password_enc=password_enc,
+                    enable_password_enc=enable_password_enc,
+                    model=result.model or "",
+                    description=description,
+                )
+                try:
+                    # 每台设备单独提交，单条写入失败时回滚该条，不影响已成功加入的设备
+                    db.add(device)
+                    db.commit()
+                except Exception as exc:
+                    db.rollback()
+                    failed += 1
+                    errors.append(f"{result.host} 设备保存失败：{exc}")
                     continue
                 succeeded += 1
-                existing = (
-                    db.query(DiscoveredDevice)
-                    .filter(DiscoveredDevice.host == result.host)
-                    .first()
-                )
-                if existing is None:
-                    existing = DiscoveredDevice(host=result.host)
-                    db.add(existing)
-                existing.task_id = scheduled_task.id
-                existing.task_name = scheduled_task.name
-                existing.protocol = result.protocol
-                existing.port = result.port
-                existing.name = result.name
-                existing.vendor = result.vendor
-                existing.model = result.model
-                # SNMP 发现不保存登录凭据，SSH / Telnet 保存凭据方便加入设备管理时复用
-                existing.username = "" if protocol == "snmp" else username
-                existing.password_enc = password_enc
-                existing.enable_password_enc = enable_password_enc
-                existing.discovered_at = utcnow()
+                existing_names.add(device_name)
             while len(pending) < max_workers * 2 and submit_next():
                 pass
     finally:
@@ -660,11 +748,11 @@ def run_discover_task(db, scheduled_task: ScheduledTask) -> dict:
     db.commit()
 
     status = "success" if failed == 0 else ("partial" if succeeded else "failed")
-    message = f"发现 {succeeded} 台，失败 {failed} 台"
+    message = f"发现并加入 {succeeded} 台，失败 {failed} 台"
     if skipped:
         message += f"，跳过已存在 {skipped} 台"
-    if error_samples:
-        message += "；" + "；".join(error_samples)
+    if errors:
+        message += "；" + "；".join(errors)
     return {
         "status": status,
         "total": total,

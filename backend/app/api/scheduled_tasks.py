@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.orm import Session
 
 from app.api.serializers import scheduled_task_dict, scheduled_task_run_dict
+from app.core.config import get_settings
 from app.core.crypto import encrypt_value
 from app.core.system_log import write_system_log
 from app.core.db import get_db
@@ -73,7 +74,11 @@ def _validate_refs(db: Session, payload: ScheduledTaskIn) -> list[Device]:
 def _prepare_discover(
     payload: ScheduledTaskIn, existing: ScheduledTask | None = None
 ) -> dict:
-    """校验自动发现配置并加密登录密码；编辑时密码留空表示保持原值。"""
+    """校验自动发现配置并加密登录密码；编辑时密码留空表示保持原值。
+
+    扫描成功的设备会直接写入设备管理，因此所有协议都必须配置设备区域 / 设备类型；
+    SSH / Telnet 的设备管理登录配置沿用扫描字段，SNMP 需单独填写设备管理登录配置。
+    """
     if payload.kind != "discover":
         return {
             "discover_targets": "",
@@ -84,11 +89,30 @@ def _prepare_discover(
             "discover_enable_password_enc": "",
             "discover_community_enc": "",
             "discover_concurrency": DEFAULT_DISCOVER_CONCURRENCY,
+            "discover_region": "",
+            "discover_device_type": "",
+            "discover_login_protocol": "ssh",
+            "discover_login_port": 22,
+            "discover_login_username": "",
+            "discover_login_password_enc": "",
+            "discover_login_enable_password_enc": "",
         }
     try:
         validate_discover_targets(payload.discover_targets)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    # 设备区域 / 设备类型必须是环境变量配置的可选项（与设备管理校验一致）
+    settings = get_settings()
+    region = (payload.discover_region or "").strip()
+    device_type = (payload.discover_device_type or "").strip()
+    if not region:
+        raise HTTPException(status_code=400, detail="请选择设备区域")
+    if region not in settings.device_region_list:
+        raise HTTPException(status_code=400, detail=f"设备区域不在可选范围内：{region}")
+    if not device_type:
+        raise HTTPException(status_code=400, detail="请选择设备类型")
+    if device_type not in settings.device_type_list:
+        raise HTTPException(status_code=400, detail=f"设备类型不在可选范围内：{device_type}")
     base = {
         "discover_targets": payload.discover_targets.strip(),
         "discover_protocol": payload.discover_protocol,
@@ -96,6 +120,8 @@ def _prepare_discover(
         "discover_concurrency": clamp_discover_concurrency(
             payload.discover_concurrency
         ),
+        "discover_region": region,
+        "discover_device_type": device_type,
     }
     if payload.discover_protocol == "snmp":
         # SNMP 仅使用团体名，不保存登录账号密码与特权密码
@@ -106,12 +132,33 @@ def _prepare_discover(
         )
         if not community_enc and not payload.discover_community:
             raise HTTPException(status_code=400, detail="请输入 SNMP 团体名")
+        # SNMP 扫描不携带登录凭据，设备管理登录配置需单独填写
+        login_username = (payload.discover_login_username or "").strip()
+        if not login_username:
+            raise HTTPException(status_code=400, detail="请输入设备管理登录账号")
+        login_password_enc = (
+            existing.discover_login_password_enc
+            if existing is not None and not payload.discover_login_password
+            else encrypt_value(payload.discover_login_password)
+        )
+        if not login_password_enc and not payload.discover_login_password:
+            raise HTTPException(status_code=400, detail="请输入设备管理登录密码")
+        login_enable_password_enc = (
+            existing.discover_login_enable_password_enc
+            if existing is not None and not payload.discover_login_enable_password
+            else encrypt_value(payload.discover_login_enable_password)
+        )
         return {
             **base,
             "discover_username": "",
             "discover_password_enc": "",
             "discover_enable_password_enc": "",
             "discover_community_enc": community_enc,
+            "discover_login_protocol": payload.discover_login_protocol,
+            "discover_login_port": payload.discover_login_port,
+            "discover_login_username": login_username,
+            "discover_login_password_enc": login_password_enc,
+            "discover_login_enable_password_enc": login_enable_password_enc,
         }
     username = (payload.discover_username or "").strip()
     if not username:
@@ -134,6 +181,12 @@ def _prepare_discover(
         "discover_password_enc": password_enc,
         "discover_enable_password_enc": enable_password_enc,
         "discover_community_enc": "",
+        # SSH / Telnet 扫描凭据可直接登录设备管理，登录配置与扫描字段保持一致
+        "discover_login_protocol": payload.discover_protocol,
+        "discover_login_port": payload.discover_port,
+        "discover_login_username": username,
+        "discover_login_password_enc": password_enc,
+        "discover_login_enable_password_enc": enable_password_enc,
     }
 
 

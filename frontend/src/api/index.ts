@@ -18,9 +18,6 @@ import type {
   DeviceExecResult,
   DeviceImportResult,
   DeviceOptions,
-  DiscoveredDevice,
-  DiscoveredDeviceAddItem,
-  DiscoveredDeviceBatchAddResult,
   LoginResponse,
   LogInfo,
   NetworkBusinessLogResult,
@@ -163,28 +160,6 @@ export async function getDeviceIds(params: {
 } = {}): Promise<number[]> {
   const { data } = await client.get('/automation/devices/ids', { params })
   return Array.isArray(data?.ids) ? data.ids : []
-}
-
-// ---------- 设备自动发现 ----------
-export async function getDiscoveredDevices(params: {
-  q?: string
-  vendor?: string
-  page?: number
-  page_size?: number
-} = {}): Promise<Paginated<DiscoveredDevice>> {
-  const { data } = await client.get('/automation/discovered-devices', { params })
-  return toPage<DiscoveredDevice>(data)
-}
-
-export async function deleteDiscoveredDevice(id: number): Promise<void> {
-  await client.delete(`/automation/discovered-devices/${id}`)
-}
-
-export async function batchAddDiscoveredDevices(
-  items: DiscoveredDeviceAddItem[]
-): Promise<DiscoveredDeviceBatchAddResult> {
-  const { data } = await client.post('/automation/discovered-devices/batch-add', { items })
-  return data
 }
 
 export async function getDeviceOptions(): Promise<DeviceOptions> {

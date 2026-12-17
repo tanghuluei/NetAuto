@@ -6,6 +6,7 @@ import {
   createScheduledTask,
   deleteScheduledTask,
   getCollectors,
+  getDeviceOptions,
   getErrorMessage,
   getScheduledTaskRuns,
   getScheduledTasks,
@@ -15,6 +16,7 @@ import {
 import {
   formatTime,
   type Collector,
+  type DeviceOptions,
   type ScheduledTask,
   type ScheduledTaskRun
 } from '../types'
@@ -26,6 +28,8 @@ type TagType = 'primary' | 'success' | 'info' | 'warning' | 'danger'
 const loading = ref(false)
 const scheduledTasks = ref<ScheduledTask[]>([])
 const collectors = ref<Collector[]>([])
+// 设备区域 / 设备类型可选范围（与设备管理保持一致，来自环境变量配置）
+const deviceOptions = reactive<DeviceOptions>({ regions: [], device_types: [] })
 
 // 定时任务接口未分页，查询条件在前端对已加载列表过滤
 const filterKeyword = ref('')
@@ -86,7 +90,18 @@ const form = reactive({
   discover_concurrency: DEFAULT_DISCOVER_CONCURRENCY,
   has_discover_password: false,
   has_discover_enable_password: false,
-  has_discover_community: false
+  has_discover_community: false,
+  // 自动发现设备自动加入设备管理：设备区域 / 设备类型（所有协议必填）
+  discover_region: '',
+  discover_device_type: '',
+  // 加入设备管理的登录配置：SSH / Telnet 沿用扫描字段，SNMP 单独填写
+  discover_login_protocol: 'ssh',
+  discover_login_port: 22,
+  discover_login_username: '',
+  discover_login_password: '',
+  discover_login_enable_password: '',
+  has_discover_login_password: false,
+  has_discover_login_enable_password: false
 })
 
 const kindOptions = [
@@ -181,6 +196,17 @@ async function loadAll() {
   }
 }
 
+// 加载设备区域 / 设备类型可选范围（用于自动发现设备自动加入设备管理的必填分类）
+async function loadDeviceOptions() {
+  try {
+    const options = await getDeviceOptions()
+    deviceOptions.regions = options.regions
+    deviceOptions.device_types = options.device_types
+  } catch (error) {
+    ElMessage.error(getErrorMessage(error))
+  }
+}
+
 // 定时任务主列表分页处理
 function handlePage(value: number) {
   page.value = value
@@ -199,6 +225,16 @@ function discoverDefaultPort(protocol: string) {
   if (protocol === 'snmp') return 161
   if (protocol === 'telnet') return 23
   return 22
+}
+
+// 设备管理登录协议默认端口：SSH 22 / Telnet 23
+function discoverLoginDefaultPort(protocol: string) {
+  return protocol === 'telnet' ? 23 : 22
+}
+
+// 切换设备管理登录协议时同步默认端口
+function handleDiscoverLoginProtocolChange(value: string) {
+  form.discover_login_port = discoverLoginDefaultPort(value)
 }
 
 function normalizeDiscoverConcurrency() {
@@ -224,7 +260,16 @@ function resetDiscoverFields() {
     discover_concurrency: DEFAULT_DISCOVER_CONCURRENCY,
     has_discover_password: false,
     has_discover_enable_password: false,
-    has_discover_community: false
+    has_discover_community: false,
+    discover_region: '',
+    discover_device_type: '',
+    discover_login_protocol: 'ssh',
+    discover_login_port: 22,
+    discover_login_username: '',
+    discover_login_password: '',
+    discover_login_enable_password: '',
+    has_discover_login_password: false,
+    has_discover_login_enable_password: false
   })
 }
 
@@ -269,7 +314,18 @@ function openEdit(row: ScheduledTask) {
     discover_concurrency: row.discover_concurrency || DEFAULT_DISCOVER_CONCURRENCY,
     has_discover_password: Boolean(row.has_discover_password),
     has_discover_enable_password: Boolean(row.has_discover_enable_password),
-    has_discover_community: Boolean(row.has_discover_community)
+    has_discover_community: Boolean(row.has_discover_community),
+    discover_region: row.discover_region || '',
+    discover_device_type: row.discover_device_type || '',
+    discover_login_protocol: row.discover_login_protocol || 'ssh',
+    discover_login_port:
+      row.discover_login_port ||
+      discoverLoginDefaultPort(row.discover_login_protocol || 'ssh'),
+    discover_login_username: row.discover_login_username || '',
+    discover_login_password: '',
+    discover_login_enable_password: '',
+    has_discover_login_password: Boolean(row.has_discover_login_password),
+    has_discover_login_enable_password: Boolean(row.has_discover_login_enable_password)
   })
   dialogMode.value = 'edit'
   dialogVisible.value = true
@@ -301,9 +357,35 @@ async function submitForm() {
       ElMessage.warning('请输入扫描目标（IP / 网段 / 范围）')
       return
     }
+    // 扫描成功后设备直接加入设备管理，所有协议都必须选择区域 / 类型
+    if (!form.discover_region) {
+      ElMessage.warning('请选择设备区域')
+      return
+    }
+    if (!form.discover_device_type) {
+      ElMessage.warning('请选择设备类型')
+      return
+    }
     if (form.discover_protocol === 'snmp') {
       if (!form.discover_community && !(form.id && form.has_discover_community)) {
         ElMessage.warning('请输入 SNMP 团体名')
+        return
+      }
+      // SNMP 扫描不携带登录凭据，设备管理登录配置需单独填写（特权密码选填）
+      const loginPort = Number(form.discover_login_port)
+      if (!Number.isInteger(loginPort) || loginPort < 1 || loginPort > 65535) {
+        ElMessage.warning('设备管理登录端口需为 1-65535 的整数')
+        return
+      }
+      if (!form.discover_login_username.trim()) {
+        ElMessage.warning('请输入设备管理登录账号')
+        return
+      }
+      if (
+        !form.discover_login_password &&
+        !(form.id && form.has_discover_login_password)
+      ) {
+        ElMessage.warning('请输入设备管理登录密码')
         return
       }
     } else {
@@ -350,7 +432,30 @@ async function submitForm() {
         ? form.discover_community
         : '',
     discover_concurrency:
-      form.kind === 'discover' ? form.discover_concurrency : DEFAULT_DISCOVER_CONCURRENCY
+      form.kind === 'discover' ? form.discover_concurrency : DEFAULT_DISCOVER_CONCURRENCY,
+    // 自动发现设备自动加入设备管理的区域 / 类型与登录配置
+    discover_region: form.kind === 'discover' ? form.discover_region : '',
+    discover_device_type: form.kind === 'discover' ? form.discover_device_type : '',
+    discover_login_protocol:
+      form.kind === 'discover' && form.discover_protocol === 'snmp'
+        ? form.discover_login_protocol
+        : 'ssh',
+    discover_login_port:
+      form.kind === 'discover' && form.discover_protocol === 'snmp'
+        ? Number(form.discover_login_port)
+        : 22,
+    discover_login_username:
+      form.kind === 'discover' && form.discover_protocol === 'snmp'
+        ? form.discover_login_username.trim()
+        : '',
+    discover_login_password:
+      form.kind === 'discover' && form.discover_protocol === 'snmp'
+        ? form.discover_login_password
+        : '',
+    discover_login_enable_password:
+      form.kind === 'discover' && form.discover_protocol === 'snmp'
+        ? form.discover_login_enable_password
+        : ''
   }
 
   saving.value = true
@@ -390,7 +495,17 @@ async function toggleEnabled(row: ScheduledTask) {
       // 启用状态切换不修改已保存的自动发现密码 / 团体名
       discover_password: '',
       discover_enable_password: '',
-      discover_community: ''
+      discover_community: '',
+      discover_region: row.discover_region || '',
+      discover_device_type: row.discover_device_type || '',
+      discover_login_protocol: row.discover_login_protocol || 'ssh',
+      discover_login_port:
+        row.discover_login_port ||
+        discoverLoginDefaultPort(row.discover_login_protocol || 'ssh'),
+      discover_login_username: row.discover_login_username || '',
+      // 启用状态切换不修改已保存的设备管理登录密码
+      discover_login_password: '',
+      discover_login_enable_password: ''
     })
     ElMessage.success(row.enabled ? '已启用' : '已停用')
   } catch (error) {
@@ -484,6 +599,7 @@ async function handleDelete(row: ScheduledTask) {
 
 onMounted(() => {
   loadAll()
+  loadDeviceOptions()
 })
 </script>
 
@@ -665,9 +781,43 @@ onMounted(() => {
               placeholder="支持单个 IP、CIDR 网段、IP 范围或主机名，多个目标用换行 / 逗号分隔，例如：10.0.0.1-10 或 192.168.1.0/24"
             />
             <div class="form-tip">
-              自动发现支持 SSH / Telnet 登录或 SNMP v2c 读取设备信息，识别厂商并读取设备名称、设备厂商、设备型号，结果展示在「设备管理 → 自动发现」标签页。
+              自动发现支持 SSH / Telnet 登录或 SNMP v2c 读取设备信息，识别厂商并读取设备名称、设备型号；扫描成功后直接自动加入设备管理（跳过设备管理中已存在的 IP，设备名称重名时自动追加「-重名」后缀），无法识别厂商的设备记为加入失败。
             </div>
           </el-form-item>
+          <el-row :gutter="12">
+            <el-col :span="12">
+              <el-form-item label="设备区域" required>
+                <el-select
+                  v-model="form.discover_region"
+                  placeholder="请选择设备区域"
+                  style="width: 100%"
+                >
+                  <el-option
+                    v-for="item in deviceOptions.regions"
+                    :key="item"
+                    :label="item"
+                    :value="item"
+                  />
+                </el-select>
+              </el-form-item>
+            </el-col>
+            <el-col :span="12">
+              <el-form-item label="设备类型" required>
+                <el-select
+                  v-model="form.discover_device_type"
+                  placeholder="请选择设备类型"
+                  style="width: 100%"
+                >
+                  <el-option
+                    v-for="item in deviceOptions.device_types"
+                    :key="item"
+                    :label="item"
+                    :value="item"
+                  />
+                </el-select>
+              </el-form-item>
+            </el-col>
+          </el-row>
           <el-row :gutter="12">
             <el-col :span="8">
               <el-form-item label="协议">
@@ -741,6 +891,77 @@ onMounted(() => {
               </el-form-item>
             </el-col>
           </el-row>
+          <template v-if="form.discover_protocol === 'snmp'">
+            <el-row :gutter="12">
+              <el-col :span="12">
+                <el-form-item label="设备管理登录协议" required>
+                  <el-select
+                    v-model="form.discover_login_protocol"
+                    style="width: 100%"
+                    @change="handleDiscoverLoginProtocolChange"
+                  >
+                    <el-option label="SSH" value="ssh" />
+                    <el-option label="Telnet" value="telnet" />
+                  </el-select>
+                </el-form-item>
+              </el-col>
+              <el-col :span="12">
+                <el-form-item label="设备管理登录端口" required>
+                  <el-input-number
+                    v-model="form.discover_login_port"
+                    :min="1"
+                    :max="65535"
+                    controls-position="right"
+                    style="width: 100%"
+                  />
+                </el-form-item>
+              </el-col>
+            </el-row>
+            <el-row :gutter="12">
+              <el-col :span="12">
+                <el-form-item label="设备管理登录账号" required>
+                  <el-input
+                    v-model="form.discover_login_username"
+                    placeholder="扫描到的设备加入设备管理后使用的登录账号"
+                    autocomplete="off"
+                  />
+                </el-form-item>
+              </el-col>
+              <el-col :span="12">
+                <el-form-item label="设备管理登录密码" required>
+                  <el-input
+                    v-model="form.discover_login_password"
+                    type="password"
+                    autocomplete="new-password"
+                    :placeholder="
+                      form.id && form.has_discover_login_password
+                        ? '********（留空保持原值）'
+                        : '扫描到的设备加入设备管理后使用的登录密码'
+                    "
+                  />
+                </el-form-item>
+              </el-col>
+            </el-row>
+            <el-row :gutter="12">
+              <el-col :span="12">
+                <el-form-item label="设备管理特权密码">
+                  <el-input
+                    v-model="form.discover_login_enable_password"
+                    type="password"
+                    autocomplete="new-password"
+                    :placeholder="
+                      form.id && form.has_discover_login_enable_password
+                        ? '********（留空保持原值）'
+                        : '可选，enable 密码'
+                    "
+                  />
+                </el-form-item>
+              </el-col>
+            </el-row>
+          </template>
+          <div v-else class="form-tip" style="margin: -8px 0 12px 100px">
+            扫描成功后自动加入设备管理，登录协议、端口、账号、密码与特权密码沿用上方扫描配置。
+          </div>
           <el-form-item label="并发数">
             <el-input-number
               v-model="form.discover_concurrency"

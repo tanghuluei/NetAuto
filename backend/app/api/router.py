@@ -8,7 +8,6 @@ from app.api import (
     config_check,
     dashboard,
     devices,
-    discovery,
     logs,
     network_dashboard,
     network_devices,
@@ -35,7 +34,6 @@ api_router.include_router(
 # 三种角色中只有管理员拥有网络自动化权限，审批用户与普通用户不可访问（含只读查询）
 automation_router = APIRouter(prefix="/automation", dependencies=[Depends(require_admin)])
 automation_router.include_router(devices.router)
-automation_router.include_router(discovery.router)
 automation_router.include_router(templates.router)
 automation_router.include_router(batch_deploy.router)
 automation_router.include_router(collectors.router)

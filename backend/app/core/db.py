@@ -275,6 +275,49 @@ def _ensure_columns() -> None:
                 "discover_concurrency",
                 "discover_concurrency INTEGER NOT NULL DEFAULT 32",
             )
+            # 自动发现设备自动加入设备管理的区域 / 类型与登录配置
+            _add_column(
+                connection,
+                "scheduled_tasks",
+                "discover_region",
+                "discover_region VARCHAR(32) NOT NULL DEFAULT ''",
+            )
+            _add_column(
+                connection,
+                "scheduled_tasks",
+                "discover_device_type",
+                "discover_device_type VARCHAR(32) NOT NULL DEFAULT ''",
+            )
+            _add_column(
+                connection,
+                "scheduled_tasks",
+                "discover_login_protocol",
+                "discover_login_protocol VARCHAR(16) NOT NULL DEFAULT 'ssh'",
+            )
+            _add_column(
+                connection,
+                "scheduled_tasks",
+                "discover_login_port",
+                "discover_login_port INTEGER NOT NULL DEFAULT 22",
+            )
+            _add_column(
+                connection,
+                "scheduled_tasks",
+                "discover_login_username",
+                "discover_login_username VARCHAR(128) NOT NULL DEFAULT ''",
+            )
+            _add_column(
+                connection,
+                "scheduled_tasks",
+                "discover_login_password_enc",
+                "discover_login_password_enc TEXT NOT NULL DEFAULT ''",
+            )
+            _add_column(
+                connection,
+                "scheduled_tasks",
+                "discover_login_enable_password_enc",
+                "discover_login_enable_password_enc TEXT NOT NULL DEFAULT ''",
+            )
         if "transfer_jobs" in tables:
             # 文件传输支持作业级账号密码，旧作业为空时回退设备凭据
             _add_column(
@@ -467,6 +510,49 @@ def _rebuild_sqlite_devices(connection) -> None:
     )
 
 
+def _cleanup_legacy_discovery(connection) -> None:
+    """一次性清理旧版设备自动发现数据（仅在旧库存在 discovered_devices 表时执行）。
+
+    旧版自动发现结果保存在 discovered_devices，待人工手动批量加入设备管理；
+    现改为扫描成功后直接写入设备管理，因此升级时删除旧结果表以及旧版
+    kind='discover' 定时任务及其运行记录。清理完成后旧表不再存在，后续启动
+    不会再次触发，避免误删升级后新建的自动发现任务。
+    """
+    if "discovered_devices" not in _table_names(connection):
+        return
+    task_ids = [
+        row[0]
+        for row in connection.execute(
+            text("SELECT id FROM scheduled_tasks WHERE kind = 'discover'")
+        ).fetchall()
+    ]
+    if task_ids:
+        placeholders = ", ".join(f":id{index}" for index in range(len(task_ids)))
+        params = {f"id{index}": task_id for index, task_id in enumerate(task_ids)}
+        connection.execute(
+            text(
+                f"DELETE FROM scheduled_task_runs "
+                f"WHERE kind = 'discover' OR scheduled_task_id IN ({placeholders})"
+            ),
+            params,
+        )
+        connection.execute(
+            text(
+                f"DELETE FROM scheduled_task_targets "
+                f"WHERE scheduled_task_id IN ({placeholders})"
+            ),
+            params,
+        )
+        connection.execute(
+            text(f"DELETE FROM scheduled_tasks WHERE id IN ({placeholders})"), params
+        )
+    else:
+        connection.execute(
+            text("DELETE FROM scheduled_task_runs WHERE kind = 'discover'")
+        )
+    connection.execute(text("DROP TABLE IF EXISTS discovered_devices"))
+
+
 def _migrate_legacy_schema() -> None:
     """把旧版凭据/分组/采集器/定时任务数据结构迁移到新模型。"""
     dialect = engine.dialect.name
@@ -502,7 +588,7 @@ def _migrate_legacy_schema() -> None:
             _drop_column(connection, "devices", "last_message")
             # 设备管理 / 自动发现不再维护序列号字段，清理旧库列
             _drop_column(connection, "devices", "serial")
-            _drop_column(connection, "discovered_devices", "serial")
+            _cleanup_legacy_discovery(connection)
             _drop_table(connection, "credentials", cascade=not is_sqlite)
             _drop_table(connection, "device_groups", cascade=not is_sqlite)
             connection.commit()

@@ -58,7 +58,8 @@ def _finish_run(
     run.total = total
     run.succeeded = succeeded
     run.failed = failed
-    run.message = (message or "")[:4000]
+    # 运行消息完整保存（如自动发现的失败明细不再截断条数与长度）
+    run.message = message or ""
     run.finished_at = utcnow()
     db.commit()
     db.refresh(run)
