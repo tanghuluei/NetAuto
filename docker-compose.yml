@@ -1,0 +1,171 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: netauto
+      # 未在 .env 中设置时使用默认密码，生产环境建议填写强密码覆盖
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-netauto}
+      POSTGRES_DB: netauto
+    volumes:
+      # 绑定映射：宿主机 ./data/postgres -> 容器 PostgreSQL 数据目录
+      - ./data/postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U netauto -d netauto"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+    networks:
+      - netauto-net   # 使用已存在的外部网络
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      # 绑定映射：宿主机 ./data/redis -> 容器 /data
+      - ./data/redis:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+    networks:
+      - netauto-net
+
+  api:
+    # 固定镜像名，避免随目录名变化；服务器可在 .env 中改成实际镜像（如 GHCR 地址）
+    image: ${NETAUTO_API_IMAGE:-netauto-api:latest}
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    env_file:
+      - .env
+    environment:
+      APP_ENV: production
+      DATABASE_URL: postgresql+psycopg://netauto:${POSTGRES_PASSWORD:-netauto}@db:5432/netauto
+      REDIS_URL: redis://redis:6379/0
+      TASK_MODE: celery
+      SECRET_KEY: ${SECRET_KEY:?请在项目根目录 .env 中设置 SECRET_KEY}
+      CREDENTIAL_KEY: ${CREDENTIAL_KEY:?请在项目根目录 .env 中设置 CREDENTIAL_KEY}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:8080}
+      DATA_DIR: /app/data
+      LOG_DIR: /app/logs
+      ENABLE_MOCK_DRIVER: "false"
+    volumes:
+      # 绑定映射：应用数据、日志映射到宿主机
+      - ./data/app:/app/data
+      - ./logs:/app/logs
+    expose:
+      - "8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      # 首次启动需要建表 / 初始化管理员与业务种子数据，预留更长的启动宽限时间
+      start_period: 20s
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+    stop_grace_period: 60s
+    networks:
+      - netauto-net
+
+  web:
+    image: ${NETAUTO_WEB_IMAGE:-netauto-web:latest}
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    ports:
+      - "${WEB_PORT:-8080}:80"
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1/"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+    networks:
+      - netauto-net
+
+  worker:
+    # 与 api 使用同一个后端镜像，避免重复构建出三份内容相同的镜像
+    image: ${NETAUTO_API_IMAGE:-netauto-api:latest}
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    command: ["celery", "-A", "app.workers.celery_app.celery_app", "worker", "-l", "info", "-c", "8"]
+    env_file:
+      - .env
+    environment:
+      APP_ENV: production
+      DATABASE_URL: postgresql+psycopg://netauto:${POSTGRES_PASSWORD:-netauto}@db:5432/netauto
+      REDIS_URL: redis://redis:6379/0
+      TASK_MODE: celery
+      SECRET_KEY: ${SECRET_KEY:?请在项目根目录 .env 中设置 SECRET_KEY}
+      CREDENTIAL_KEY: ${CREDENTIAL_KEY:?请在项目根目录 .env 中设置 CREDENTIAL_KEY}
+      DATA_DIR: /app/data
+      LOG_DIR: /app/logs
+      ENABLE_MOCK_DRIVER: "false"
+    volumes:
+      # 与 api 共用同一组宿主机目录，保证任务读写同一份数据和日志
+      - ./data/app:/app/data
+      - ./logs:/app/logs
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+    stop_grace_period: 60s
+    networks:
+      - netauto-net
+
+  beat:
+    image: ${NETAUTO_API_IMAGE:-netauto-api:latest}
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    command: ["celery", "-A", "app.workers.celery_app.celery_app", "beat", "-l", "info", "--schedule", "/app/data/celerybeat-schedule"]
+    env_file:
+      - .env
+    environment:
+      APP_ENV: production
+      DATABASE_URL: postgresql+psycopg://netauto:${POSTGRES_PASSWORD:-netauto}@db:5432/netauto
+      REDIS_URL: redis://redis:6379/0
+      TASK_MODE: celery
+      SECRET_KEY: ${SECRET_KEY:?请在项目根目录 .env 中设置 SECRET_KEY}
+      CREDENTIAL_KEY: ${CREDENTIAL_KEY:?请在项目根目录 .env 中设置 CREDENTIAL_KEY}
+      DATA_DIR: /app/data
+      LOG_DIR: /app/logs
+      ENABLE_MOCK_DRIVER: "false"
+    volumes:
+      # beat 调度文件也落在 /app/data，因此同样映射到 ./data/app
+      - ./data/app:/app/data
+      - ./logs:/app/logs
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+    stop_grace_period: 30s
+    networks:
+      - netauto-net
+
+# 使用已经存在的外部网络；先执行：
+#   docker network create netauto-net
+# 如果实际网络名不同，把下面的 netauto-net 改成你的网络名
+networks:
+  netauto-net:
+    external: true

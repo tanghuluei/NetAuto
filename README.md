@@ -1,0 +1,816 @@
+# NetAuto 网络自动化平台
+
+面向网络设备的 Web 自动化平台：**设备资产管理（含设备自动发现）+ 配置生成 + 批量下发 + 文件传输 + 信息采集 + 配置检查 + 配置对比 + 定时任务 + 业务工单（MAC 白名单 / IP-MAC 绑定 / 国际网权限）+ 系统日志 / RBAC**。
+
+当前采用 **前后端分离** 架构：
+
+- 后端 FastAPI 只提供 `/api` 接口，不再托管前端静态文件。
+- 开发环境由 Vite 提供页面和热更新。
+- 生产环境由独立 Nginx 容器托管构建产物，并反向代理 `/api` 到后端。
+
+平台不再自动生成演示数据，也不再内置“一键演示”流程。首次启动只创建初始管理员（账号 `admin`，初始密码 `admin123`），首次登录强制修改密码。Mock 驱动默认关闭，仅用于测试。
+
+---
+
+## 一、功能概览
+
+| 模块 | 能力 |
+| --- | --- |
+| 设备资产 | 单台设备独立账号 / 密码 / 特权密码（Fernet 加密），设备区域 / 设备类型下拉选项由环境变量配置；SSH / Telnet 协议切换自动填入默认端口 22 / 23，按厂商、区域、类型筛选；设备管理支持勾选多台设备批量修改设备区域 / 设备类型 / 账号 / 密码 / 特权密码（留空项不修改）与批量删除；支持 Excel / CSV 导入（区域、类型必填并校验），导出支持合并导出与分区域打包导出（不再导出 CSV）；设备管理页提供「设备管理 / 自动发现」两个标签页，可在自动发现标签页查看定时任务扫描到的设备并手动批量加入设备管理；自动发现加入的设备名称与型号可在编辑时修正；SNMP 发现设备加入时按统一表单填写登录账号、密码与可选特权密码，并可设置登录协议与端口（默认 SSH / 22） |
+| 配置生成 | Jinja2 模板内容，自动识别变量（按首次出现顺序），渲染预览，复制渲染结果，保存时直接更新当前内容 |
+| 批量下发 | 填写配置内容后下发，单台 / 批量目标设备，设备模糊搜索与批量选择，创建即执行，下发前自动备份，差异预览，并发控制，设备命令报错即停，逐设备日志，取消 / 重试，高危命令提交前二次确认 |
+| 文件传输 | 支持 FTP / SCP / SFTP / TFTP 上传与下载；浏览器选择本地文件，按「设备 × 文件」展示实时进度、文件大小与速率；切换协议自动填入默认端口（FTP 21 / SCP、SFTP 22 / TFTP 69），端口可自定义，可配置并发数；SFTP / SCP / FTP 可在新建传输时填写登录账号密码，留空则沿用设备管理中保存的账号密码；失败 / 取消 / 文件不完整的作业支持重试并仅重试失败、不完整或跳过目标，SFTP / FTP 支持断点续传，传输完成后校验文件大小，大小不一致标记为「文件不完整」；可在定时任务中通过 cron 表达式配置「传输文件清理」与保留天数（默认 3 天），定时清理服务端上传 / 下载中转文件 |
+| 信息采集 | 选择采集模板与目标设备后直接执行；一个模板可按厂商维护不同命令 + TextFSM，采集时自动匹配设备厂商；结果支持导出 Excel / CSV |
+| 配置检查 | 自定义检查规则，支持「整份配置」与「配置块」两种检查类型；配置块按起始 / 结尾条件（包含或正则，逐行匹配）提取多个配置块（如每个接口块）并逐块执行步骤，可定位具体哪个接口缺少哪些配置；步骤内检查项支持用序号表达式自定义「且 / 或 / 非」组合（如 1 and (2 or 3)，留空默认全部且），每项可选「包含」或「正则」；配置可实时抓取或取最近备份，读取失败自动回退到另一来源并标注回退原因，保存执行历史与逐块 / 逐项命中明细 |
+| 配置对比 | 手动 / 下发前 / 定时备份，SHA256 变更标记，任意两份备份对比，Beyond Compare 风格并排差异，单份下载 |
+| 定时任务 | 自动备份、自动巡检（可多选采集模板）、自动保存（厂商保存命令）、传输文件清理（可配置保留天数）、设备自动发现（按 IP / 网段 / 范围，通过 SSH / Telnet 登录或 SNMP v2c 团体名扫描，可配置并发数，默认 32、最大 64），统一使用 cron 表达式配置周期，支持多设备目标，定时执行、手动执行和运行记录（运行记录支持展开查看消息详情） |
+| 系统设置 | 设备超时、任务并发、备份保留、密码策略、日志轮转等运行期配置，保存后无需重启 |
+| 日志管理 | 应用日志、业务日志、采集日志、系统日志写入 `logs/` 文件目录，按时间或大小轮转，所有日志类型统一按「保留历史文件数」自动清理 |
+| 账号中心 | 个人资料、自助修改密码、管理员重置后强制改密、旧 JWT 自动失效 |
+| 业务工单 | 独立的网络设备 / DHCP 服务器台账、命令模板、MAC 白名单 / IP-MAC 绑定 / 国际网权限三类工单（工单申请页三个标签页）；支持按模块开关审批与下发确认、SSH / Telnet / PowerShell 下发、删除已生效工单自动撤销、台账 Excel 导入与工单导出、下发预览与业务日志 |
+| 平台能力 | 分组侧边菜单、JWT 登录、RBAC（管理员 / 审批用户 / 普通用户）、仪表盘、系统日志、Docker Compose 部署 |
+**内置厂商驱动**：华为 VRP、华三 Comware、思科 IOS / NX-OS、锐捷 RGOS、中兴 ZXROS、Juniper Junos。Mock 模拟驱动默认关闭。
+
+---
+
+## 二、技术栈
+
+- 后端：Python 3.11+（Docker 使用 3.12）+ FastAPI + SQLAlchemy 2.0 + Pydantic v2
+- 设备交互：Netmiko（SSH / Telnet），驱动层可扩展 NETCONF / SNMP / RESTCONF
+- 模板与解析：Jinja2（沙箱）+ TextFSM
+- 任务：Celery + Redis（开发模式可退回单进程线程，无需 Redis）
+- 数据库：PostgreSQL（开发可用 SQLite）
+- 前端：Vue 3 + TypeScript + Vite + Element Plus + Pinia
+- 部署：前后端分离；开发用 Vite，生产用 Nginx + FastAPI
+
+### 部署形态
+
+| 形态 | 组成 | 适用场景 |
+| --- | --- | --- |
+| 本地开发 | Uvicorn（API）+ Vite（页面） | 日常开发、调试 |
+| 标准 Compose | web（Nginx）+ api + worker + beat + db + redis | 生产、批量下发、定时任务 |
+| 小规模单机 | api + db，`TASK_MODE=eager` | 内网小规模、希望减少依赖 |
+
+- 开发模式不需要 Redis、worker、beat，任务在 API 进程内用线程执行。
+- Compose 中 `web` 只负责静态页面与反向代理，`api` 只提供接口，`worker` 执行下发 / 采集 / 备份，`beat` 投递定时任务。
+- API 不再提供 `/` 页面，只返回服务信息；页面入口是 Vite（开发）或 Nginx（生产）。
+
+---
+
+## 三、目录结构
+
+```text
+NetAuto/
+├── backend/
+│   ├── app/
+│   │   ├── api/                 # REST 接口（认证、设备、模板、批量下发、文件传输、采集、备份、设置、系统日志、业务工单）
+│   │   ├── core/                # 配置、数据库、JWT、密码哈希、凭据加密、日志轮转、系统日志、依赖
+│   │   ├── drivers/             # 设备驱动抽象层 + Netmiko 驱动 + 厂商注册表
+│   │   ├── models/              # SQLAlchemy 数据模型（含 system_settings、network_mgmt）
+│   │   ├── services/            # 批量下发、文件传输、采集、备份、调度、任务分发、设置、初始化、network/
+│   │   ├── workers/             # Celery 应用与任务
+│   │   ├── schemas.py
+│   │   └── main.py              # FastAPI 入口（仅 API，含 colorama 初始化）
+│   ├── scripts/
+│   │   ├── reset_database.py    # 清空并重建数据库
+│   │   └── smoke_test.py        # 冒烟测试（使用 Mock 驱动）
+│   ├── requirements.txt
+│   ├── Dockerfile               # 后端镜像（API / worker / beat）
+│   ├── .dockerignore
+│   └── data/                    # SQLite / 运行数据（不入库）
+├── frontend/
+│   ├── src/
+│   │   ├── components/          # AccountSettings.vue、ConfigDiff.vue、network/ 下发弹窗等
+│   │   ├── stores/              # auth、appSettings（含业务工单开关与审批权限）
+│   │   ├── views/               # Settings.vue、BatchDeploy.vue、Transfers.vue、network/ 等
+│   │   ├── api/index.ts
+│   │   └── types.ts
+│   ├── nginx.conf
+│   ├── Dockerfile               # 前端镜像（Node 构建 + Nginx）
+│   ├── .dockerignore
+│   └── vite.config.ts
+├── logs/                        # 应用 / 业务 / 下发 / 采集日志（自动创建，不入库）
+├── .env                         # 环境变量 .env
+├── docker-compose.yml
+├── start_windows.bat            # Windows 开发启动
+├── start_linux.sh               # Linux / macOS 开发启动
+└── README.md
+```
+
+---
+
+## 四、快速开始
+
+### 方式 0：一键开发启动（推荐）
+
+项目根目录提供两个开发脚本：
+
+- `start_windows.bat`：Windows
+- `start_linux.sh`：Linux / macOS
+
+脚本会：
+
+1. 检查 Python 3.11+ 和 Node.js / npm。
+2. 创建 `.venv` 并安装后端依赖。
+3. 安装前端依赖。
+4. 预置关键环境变量 `SECRET_KEY`、`CREDENTIAL_KEY`（仅当外部未设置时生效，值可在脚本顶部修改）。
+5. 同时启动后端 `uvicorn --reload` 和前端 `vite`。
+
+不会生成任何演示数据。
+
+> 启动脚本中的 `SECRET_KEY` / `CREDENTIAL_KEY` 优先于 `.env`，修改或轮换后已登录令牌会失效，已加密保存的设备密码将无法解密，请同步修改并妥善保管。初始管理员固定为 `admin / admin123`，已有账号重置密码请使用下方的密码重置脚本。
+
+Windows：
+
+```bat
+start_windows.bat
+```
+
+Linux / macOS：
+
+```bash
+chmod +x start_linux.sh
+./start_linux.sh
+```
+
+默认地址：
+
+- 前端页面：<http://localhost:5173>
+- 后端 API：<http://localhost:8000>
+- API 文档：<http://localhost:8000/api/docs>
+
+修改端口：
+
+```bash
+# Linux / macOS
+BACKEND_PORT=8001 FRONTEND_PORT=5174 ./start_linux.sh
+```
+
+Windows 可先设置环境变量：
+
+```bat
+set BACKEND_PORT=8001
+set FRONTEND_PORT=5174
+start_windows.bat
+```
+
+> `start_windows.bat` 使用 UTF-8 编码，确保 Windows 命令行正常显示。
+>
+> 后端入口已调用 `colorama.init(autoreset=True)`，Windows `cmd` / PowerShell 下可正确转换 ANSI 颜色并自动复位。
+
+### 方式 A：Docker Compose（生产推荐）
+
+1. 至少填写：
+
+- `SECRET_KEY`：至少 32 位随机字符串
+- `CREDENTIAL_KEY`：Fernet 密钥
+- `POSTGRES_PASSWORD`：数据库密码（可留空，Compose 默认使用 `netauto`；生产环境建议填写强密码覆盖）
+- `DEVICE_REGIONS` / `DEVICE_TYPES`（可选）：设备区域 / 设备类型下拉选项，英文逗号分隔，默认 `华东,华南,华北` / `核心交换机,接入交换机,路由器`；选项名称不能超过 31 个字符、不能包含 Excel 文件名 / sheet 名非法字符或 Windows 保留文件名，否则后端拒绝启动
+
+生成示例：
+
+```bash
+python -c "import secrets; print(secrets.token_urlsafe(48))"
+python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+```
+
+2. 首次部署创建外部网络（`docker-compose.yml` 默认使用 `netauto-net`；网络已存在可跳过）：
+
+```bash
+docker network create netauto-net
+```
+
+3. 启动：
+
+```bash
+docker compose up -d --build
+```
+
+4. 访问：
+
+- 前端页面：<http://localhost:8080>（可用 `WEB_PORT` 修改宿主机端口）
+- API 文档：<http://localhost:8080/api/docs>
+
+首次使用 `admin / admin123` 登录，系统会强制修改密码。
+
+> `APP_ENV=production` 时，后端会检查 `SECRET_KEY`、`CREDENTIAL_KEY`、CORS 和 Mock 开关。检测到默认值或不安全配置会直接拒绝启动。
+>
+> `POSTGRES_PASSWORD` 不填时 `docker-compose.yml` 内置默认值 `netauto`，也可以在根目录 `.env` 中填写强密码覆盖；它只在数据库数据目录首次初始化时生效，`./data/postgres` 已有数据时修改环境变量不会自动改数据库密码。
+>
+> `api`、`worker`、`beat` 通过 `env_file` 读取根目录 `.env`，因此访问令牌有效期等未在 Compose 中显式覆盖的配置同样生效；Compose 的 `environment` 优先级更高，数据库 / Redis / 生产环境等关键项仍由 `docker-compose.yml` 控制。设备连接超时、任务备份设置和日志轮转不再通过环境变量配置，统一在登录后的「系统设置」页面维护。
+>
+> `api`、`worker`、`beat` 共用同一个后端镜像，并共享宿主机 `./data/app` 与 `./logs` 目录（容器内 `/app/data`、`/app/logs`）；日志不会写入数据库。备份时请同时备份 `./data`（PostgreSQL / Redis / 应用数据）和 `./logs`。Celery Beat 的调度状态文件保存在 `./data/app/celerybeat-schedule`，容器重建后不会丢失进度。
+>
+> `api` / `worker` / `beat` 的镜像名由 `NETAUTO_API_IMAGE` 控制（默认 `netauto-api:latest`），`web` 由 `NETAUTO_WEB_IMAGE` 控制（默认 `netauto-web:latest`）。服务器拉取 GitHub Actions 构建的镜像时，在 `.env` 中改成实际地址，例如：
+>
+> ```bash
+> NETAUTO_API_IMAGE=ghcr.io/<owner>/<repo>:main-api
+> NETAUTO_WEB_IMAGE=ghcr.io/<owner>/<repo>:main-web
+> ```
+>
+> 然后执行 `docker compose pull && docker compose up -d`（不要加 `--build`），即可直接使用仓库镜像。
+>
+> `backend/Dockerfile` 与 `frontend/Dockerfile` 分别构建后端和前端镜像，Compose 通过 `target: backend` / `target: web` 选择构建阶段。本地构建：
+>
+> ```bash
+> docker build -f backend/Dockerfile -t netauto-api:latest ./backend
+> docker build -f frontend/Dockerfile -t netauto-web:latest ./frontend
+> ```
+>
+> GitHub Actions 会分别推送 `-api` 与 `-web` 后缀的 GHCR 镜像（例如 `main-api`、`main-web`）。
+
+### 方式 B：手动前后端分离开发
+
+后端：
+
+```bash
+python -m venv .venv
+# Windows
+.venv\Scripts\activate
+# Linux / macOS
+source .venv/bin/activate
+
+pip install -r backend/requirements.txt
+cd backend
+# 配置统一放在项目根目录 .env；确保已从根目录 .env.example 复制
+uvicorn app.main:app --reload --port 8000
+```
+
+前端另开终端：
+
+```bash
+cd frontend
+npm install
+npm run dev
+```
+
+访问 <http://localhost:5173>。Vite 会把 `/api` 代理到 `http://localhost:8000`。
+
+可用环境变量：
+
+```bash
+VITE_PORT=5174 VITE_API_PROXY=http://localhost:8001 npm run dev
+```
+
+### 方式 C：清空数据库 / 清理演示数据
+
+如果从旧版本升级，数据库中可能残留演示设备、模板、采集模板、备份和任务。可以执行：
+
+```bash
+cd backend
+python -m scripts.reset_database --yes
+```
+
+该脚本会：
+
+- 删除全部表和数据。
+- 重新建表。
+- 重新创建初始管理员 `admin`（初始密码 `admin123`，首次登录需修改）。
+- 不会生成任何演示业务数据。
+
+如需同时清理 `logs/` 日志目录：
+
+```bash
+python -m scripts.reset_database --yes --clear-logs
+```
+
+执行前请确认不需要保留现有数据。
+
+### 重置管理员密码（保留数据）
+
+忘记管理员密码或需要强制重置时（管理员账号固定为 `admin`，新密码必须通过 `--password` 显式传入，且满足密码最小长度与至少 2 种字符类型要求）：
+
+```bash
+cd backend
+# Windows
+..\.venv\Scripts\python.exe -m scripts.reset_admin_password --password Huawei@123
+# Linux / macOS
+../.venv/bin/python -m scripts.reset_admin_password --password Huawei@123
+```
+
+该脚本只重置管理员密码并取消“首次登录强制改密”，不会删除任何业务数据；重置后该账号已签发的旧 Token 立即失效。
+
+### 关于 Mock 驱动
+
+Mock 驱动仅用于本地测试和冒烟测试，默认关闭：
+
+```env
+ENABLE_MOCK_DRIVER=false
+```
+
+需要测试时在根目录 `.env` 中临时改为 `true`，重启后端即可在设备厂商列表中看到 Mock。生产环境开启会被启动校验拒绝。
+
+### 环境变量说明
+
+环境变量统一配置在根目录 `.env`，后端启动时读取；修改后需重启后端或重建容器生效。本地开发与 Docker Compose 共用根目录 `.env`，Compose 会覆盖其中部分数据库 / Redis / 生产环境配置。
+
+#### 当前 `.env` 变量
+
+| 变量 | 作用 | 什么时候用 | 代码默认值 | 是否必填 |
+| --- | --- | --- | --- | --- |
+| `APP_NAME` | 平台名称，显示在 API 文档标题、健康检查、系统信息里 | 启动时读取 | `NetAuto 网络自动化平台` | 可选 |
+| `APP_ENV` | 运行环境，取值 `development` / `production` / `test` | 启动时判断；设为 `production` 会开启严格安全检查，并强制首次登录改密 | `development` | 可选；生产环境由 Compose 设为 `production` |
+| `TIMEZONE` | 后端时区，用于导出文件时间、日志时间、定时任务 cron 等；数据库仍统一存 UTC | 启动及导出/调度时使用 | `Asia/Shanghai` | 可选 |
+| `DEBUG` | 是否输出调试级别后端日志 | 启动日志初始化时使用 | `false` | 可选 |
+| `SECRET_KEY` | 登录 Token（JWT）签名密钥 | 每次登录、校验 Token 时使用 | 一个不安全的开发默认值 | **生产必填**，至少 32 位随机字符串 |
+| `ACCESS_TOKEN_EXPIRE_MINUTES` | 登录 Token 有效期（分钟） | 登录签发 Token 时使用 | `720`（12 小时） | 可选 |
+| `DATABASE_URL` | 数据库连接地址 | 启动时连接数据库 | 本地 SQLite：`backend/data/netauto.db` | 本地可选；Compose 会自动覆盖为 PostgreSQL |
+| `REDIS_URL` | Redis 地址，用于 Celery 任务队列和跨进程锁 | 仅 `TASK_MODE=celery` 时使用 | `redis://localhost:6379/0` | `eager` 开发模式可不配；`celery` 模式需要 |
+| `TASK_MODE` | 任务执行模式：`eager` 单进程线程；`celery` 独立 Worker/Beat | 启动时决定任务执行方式 | `eager` | 可选；生产 Compose 用 `celery` |
+| `DATA_DIR` | 运行数据目录，存放上传/下载中转文件等 | 启动时初始化目录 | `./backend/data`（相对项目根目录） | 可选；Compose 设为 `/app/data` |
+| `CREDENTIAL_KEY` | 设备密码、网络设备密码、传输作业密码的 Fernet 加密密钥 | 保存/读取加密凭据时使用 | 空字符串；为空时开发环境会从 `SECRET_KEY` 派生 | **生产必填**，且必须显式配置 |
+| `AUTO_CREATE_TABLES` | 启动时自动建表、初始化管理员和业务种子数据 | 启动时使用 | `true` | 可选 |
+| `ENABLE_MOCK_DRIVER` | 是否启用 Mock 厂商驱动，仅用于测试 | 启动时读取，生产环境禁止开启 | `false` | 可选；生产必须 `false` |
+| `DEVICE_REGIONS` | 设备管理「设备区域」下拉选项，英文逗号分隔；分区域导出时作为 Excel 文件名 | 启动时读取并校验，接口返回给前端 | `华东,华南,华北` | 可选，但必须至少一个合法选项 |
+| `DEVICE_TYPES` | 设备管理「设备类型」下拉选项，英文逗号分隔；分区域导出时作为 sheet 名 | 同上 | `核心交换机,接入交换机,路由器` | 可选，但必须至少一个合法选项 |
+| `CORS_ORIGINS` | 允许跨域访问后端的前端地址，逗号分隔 | 浏览器跨域请求时使用 | `http://localhost:5173,http://127.0.0.1:5173` | 可选；生产要填实际访问地址且不能含 `*` |
+| `POSTGRES_PASSWORD` | Docker Compose 里 PostgreSQL 的密码 | 仅使用 `docker-compose.yml` 时生效 | Compose 默认 `netauto` | 可选但生产强烈建议设置强密码 |
+
+设备选项说明：
+
+- `DEVICE_REGIONS` / `DEVICE_TYPES` 格式是英文逗号分隔，也兼容中文逗号；至少配置一个选项，不能重复。
+- 每个选项不超过 31 个字符，不能包含 `\ / * ? : [ ] < > " |` 或控制字符，不能以单引号开头/结尾。
+- 设备区域还会作为文件名，不能以 `.` 结尾，不能使用 `CON`、`NUL`、`COM1` 等 Windows 保留文件名。
+- 配置不合法时后端会直接拒绝启动，并提示对应环境变量和问题选项。
+
+#### Compose / 启动脚本额外用到的环境变量
+
+| 变量 | 作用 | 默认值 | 什么时候用 |
+| --- | --- | --- | --- |
+| `NETAUTO_API_IMAGE` | 后端镜像地址 | `netauto-api:latest` | Docker Compose 拉取/构建镜像 |
+| `NETAUTO_WEB_IMAGE` | 前端镜像地址 | `netauto-web:latest` | 同上 |
+| `WEB_PORT` | Compose 前端映射到宿主机的端口 | `8080` | Docker Compose |
+| `BACKEND_PORT` | 本地开发后端端口 | `8000` | `start_windows.bat` / `start_linux.sh` |
+| `FRONTEND_PORT` | 本地开发前端端口 | `5173` | 同上 |
+| `VITE_PORT` | Vite 开发服务器端口 | `5173` | 直接跑前端 `npm run dev` 或启动脚本派生 |
+| `VITE_API_PROXY` | Vite 开发代理的后端地址 | `http://localhost:8000` | 同上 |
+| `LOG_DIR` | 日志目录 | `./logs` | 代码支持；Compose 覆盖为 `/app/logs` |
+| `API_PREFIX` | API 路径前缀 | `/api` | 代码支持的高级项，一般不用改 |
+
+生产环境启动时会强制检查 `SECRET_KEY`、`CREDENTIAL_KEY`、`CORS_ORIGINS` 和 `ENABLE_MOCK_DRIVER`；`SECRET_KEY`、`CREDENTIAL_KEY` 上线后不要随意修改，否则会导致已登录 Token 失效或已加密密码无法解密。
+
+---
+
+## 五、系统设置
+
+系统设置保存在数据库 `system_settings` 表，设备连接、任务执行和日志轮转等配置登录后在「系统设置」页面修改，不需要环境变量。修改后约 3 秒内生效，无需重启服务。
+
+| 分组 | 配置项 | 说明 |
+| --- | --- | --- |
+| 设备连接 | 连接超时 | SSH / Telnet 建立连接超时 |
+| 设备连接 | 命令超时 | 单条命令读取超时 |
+| 设备连接 | 配置超时 | 读取 / 下发 / 保存完整配置超时 |
+| 设备连接 | 最大设备并发 | 批量任务共享的连接并发上限 |
+| 任务执行 | 默认并发数 | 批量下发时默认填入的并发数 |
+| 任务执行 | 默认失败即停 | 批量下发时默认值；设备命令报错时停止该设备后续命令，连接异常不影响其他设备 |
+| 任务执行 | 下发前自动备份 | 实际下发前是否自动备份 |
+| 页面刷新 | 批量下发轮询间隔 | 前端自动刷新间隔 |
+| 页面刷新 | 信息采集轮询间隔 | 采集运行记录刷新间隔 |
+| 页面刷新 | 仪表盘刷新间隔 | 仪表盘统计刷新间隔 |
+| 日志轮转 | 轮转方式 | `time` 按时间 / `size` 按大小 |
+| 日志轮转 | 时间轮转周期 | `midnight`、`H`、`D` 等 |
+| 日志轮转 | 单文件大小上限 | 按大小轮转时使用，默认 10 MB |
+| 日志轮转 | 保留历史文件数 | 所有类型日志统一保留的最近文件数量 |
+| 备份保留 | 备份保留天数 | 0 表示不按天数清理 |
+| 备份保留 | 每台设备保留份数 | 0 表示不按份数清理 |
+| 安全 | 密码最小长度 | 修改 / 重置密码和创建用户时使用；密码还需至少包含大写字母、小写字母、数字、特殊符号中的 2 种类型 |
+| 安全 | 新用户首次登录强制改密 | 新建用户后是否要求改密 |
+| 业务工单 | MAC白名单需要审批 | 开启后提交进入待审批；关闭后直接进入待下发 |
+| 业务工单 | IP-MAC绑定需要审批 | 开启后提交进入待审批；关闭后直接进入待下发 |
+| 业务工单 | 国际网权限需要审批 | 默认开启；开启后提交进入待审批 |
+| 业务工单 | 各模块下发前确认 | 开启时管理员下发前先预览命令；关闭时审批通过后自动下发 |
+| 业务工单 | 各模块审批人 | 下拉多选，仅显示 `approver` 角色账号（不含 `admin`）；留空表示 `approver` 角色可审批；`admin` 始终可审批 |
+| 业务工单 | DHCP PowerShell 超时 | DHCP 保留命令通过 PowerShell 执行的最长等待时间 |
+
+说明：
+
+- `SECRET_KEY`、`CREDENTIAL_KEY`、`DATABASE_URL` 等启动级配置仍由 `.env` 管理，页面不提供修改；设备区域 / 设备类型下拉选项由 `.env` 中 `DEVICE_REGIONS` / `DEVICE_TYPES` 维护；设备交互和日志轮转配置无需写入 `.env`。
+- 设置页面还提供“系统信息”面板：版本、运行环境、任务模式、数据库类型、时区、设备数、备份数、Mock 开关、日志目录。
+- 时间存储与展示：数据库统一按 UTC 保存时间，前端展示自动转换为浏览器本地时间；后端生成的文件名、导出文件时间、日志时间戳及定时任务 cron 调度统一按 `.env` 中 `TIMEZONE`（默认 `Asia/Shanghai`）转换。
+- `GET /api/system/settings/public` 返回前端需要的轮询间隔、密码策略和任务默认值；`GET/PUT /api/system/settings` 仅管理员可用。
+- `GET /api/system/settings/layout-defaults` 返回全局默认表格列宽与分页大小（登录用户）；`PUT /api/system/settings/layout-defaults` 仅管理员可保存，配置保存在数据目录下的 `ui_layout_defaults.json` 文件（默认 `backend/data/ui_layout_defaults.json`，Docker 中为 `DATA_DIR`），项目启动时读取加载，不再写入数据库；保存后版本号递增，所有浏览器下次刷新或切换页面时会强制覆盖本地记录。
+
+### 日志文件与轮转
+
+日志不再写入数据库，统一放在项目根目录 `logs/` 目录（Docker 中为 `/app/logs`）：
+
+```text
+logs/
+├── app.log                                  # 应用运行日志，按时间或大小轮转
+├── tasks/
+│   └── 2026-12-11/
+│       └── task_12/
+│           └── target_34.log                # 单设备下发执行日志
+├── collectors/
+│   └── 2026-12-11/
+│       └── collector_5/
+│           └── run_88.log                   # 单次采集原始输出
+└── network/
+    └── deploy.log                           # 业务日志（业务工单下发记录）
+```
+
+- 应用日志由 `TimedRotatingFileHandler` / `RotatingFileHandler` 负责轮转，参数可在系统设置“日志轮转”中修改，保存后立即重建 Handler。
+- 业务日志写入 `network/deploy.log`，按文件大小轮转；系统日志页「业务日志」标签页支持关键词搜索、告警级别筛选和分页浏览。
+- 下发、采集和系统日志按日期目录保存，数据库只存 `log_path`，前端详情页按需读取文件内容。
+- 单设备下发日志、单次采集日志均可直接下载。
+- 所有类型日志（应用日志、下发、采集、系统日志）统一按「保留历史日志文件数」清理：启动时清理一次，运行期间每小时检查一次，Celery Beat 也会投递 `logs.cleanup` 任务。
+- Docker Compose 为 `api`、`worker`、`beat` 共享宿主机 `./logs` 目录（容器内 `/app/logs`），保证日志写入与页面下载一致。
+
+---
+
+## 六、账号与安全
+
+- 右上角头像菜单提供“账号设置”，可修改姓名、邮箱和密码。
+- 修改密码后 `token_version` 递增，其他设备上的旧 JWT 立即失效。
+- 管理员新建用户或重置密码后，用户下次登录会被要求修改密码（可在系统设置中关闭新用户强制改密）。
+- 初始管理员固定为账号 `admin`、初始密码 `admin123`，首次登录必须修改密码；管理员新增 / 重置密码、用户自行修改密码及重置脚本均要求密码至少包含大写字母、小写字母、数字、特殊符号中的 2 种类型。
+- 密码使用 PBKDF2-SHA256（260,000 次迭代）哈希存储。
+- 设备密码使用 Fernet 对称加密存储，接口不回传密码；设备清单与设备管理编辑时密码框仅以 `********` 掩码提示已配置，不提供查看明文入口。
+- 配置下载仅管理员可用，并写入系统日志。
+- 生产环境启动前会校验默认密钥、通配符 CORS 和 Mock 开关。
+
+---
+
+## 七、核心设计
+
+### 1. 设备驱动层
+
+`app/drivers/registry.py` 维护厂商元数据（Netmiko 类型、默认端口、show 命令、保存命令、是否进入配置模式、提交命令），上层业务只依赖统一的 `BaseDriver`：
+
+```text
+connect / disconnect
+send_command / send_config / save_config / get_config / restore_config
+```
+
+新增厂商通常只需要：
+
+1. 在 `VENDORS` 中加一条元数据；
+2. 如命令 / 配置模式特殊，在 `NetmikoDriver` 中补充处理；
+3. 如果 Netmiko 不支持，实现新的 `BaseDriver` 子类并在 `create_driver` 中分发。
+
+**旧设备 SSH 兼容**：paramiko 4 / 5 默认移除了 SHA-1 系列密钥交换和 `ssh-rsa` 主机密钥，连接老固件的华为、华三、锐捷、中兴设备时会报 `Incompatible ssh peer (no acceptable kex algorithm)`。`app/drivers/ssh_compat.py` 会内置把 `diffie-hellman-group14-sha1`、`diffie-hellman-group-exchange-sha1`、`diffie-hellman-group1-sha1` 以及 `ssh-rsa` 重新注册到 paramiko 并追加到偏好列表末尾（新算法仍然优先），无需任何开关或环境变量配置。
+
+该兼容层不只是 Netmiko 驱动使用：API 进程启动时会调用一次预置，Netmiko 驱动（`app/drivers/netmiko_driver.py`）每次连接前也会调用；业务工单下发（`app/services/network/executor.py`）和文件传输（`app/services/transfer_service.py`）直接使用 paramiko 建连，同样在连接前自动启用旧算法兼容。
+
+### 2. 配置生成
+
+模板 = Jinja2 文本。保存后使用 Jinja2 AST 自动识别模板变量，渲染时按变量名直接填写；列表变量用英文逗号分隔。模板使用 `SandboxedEnvironment` + `StrictUndefined`，避免未定义变量静默产出错误配置。
+
+渲染预览中的变量默认每行 4 个，变量名较长时自动减少列数。点击「渲染」生成配置，结果可直接复制后粘贴到批量下发使用；模板保存时直接覆盖当前内容。
+
+批量下发只接收直接填写的配置内容（`raw_config`），不再读取或保存「已生成配置」。
+
+### 3. 批量下发引擎
+
+每台设备是一个独立的 `BatchDeployTarget`，创建记录后立即执行：
+
+```text
+创建 → 连接 → 读取现网配置 → 使用填写的配置内容 → 差异预览
+     → 下发前备份（可按设置关闭） → 逐条下发并检查命令输出 → 保存配置 → 记录日志
+     → 命令报错时停止该设备后续命令，失败时尽力回滚到备份
+```
+
+- **创建即执行**：页面通过「新建下发」按钮打开弹窗填写参数，不再把表单平铺在列表上方；创建后立即开始下发，不保留“保存任务 + 手动开始”的中间态。
+- **并发**：按记录设置的并发数执行，并受全局最大设备并发限制。
+- **失败即停**：`stop_on_error=true` 时，设备返回常见命令报错（如 `% Invalid input`、`Error: Unrecognized command`、`Wrong parameter`、`syntax error`）后，停止下发该设备的后续命令并标记失败；连接失败 / 超时只影响当前设备，不会跳过其他设备。
+- **设备锁**：Celery 模式使用 Redis，eager 模式使用进程内锁。
+- **系统日志**：创建 / 编辑 / 取消 / 重试、手工执行命令、备份、模板变更等都会写系统日志。
+
+### 4. 信息采集
+
+信息采集页面通过「新建采集」按钮打开弹窗填写参数，页面直接展示采集记录，不再有独立的任务创建 / 开始步骤：
+
+- 选择采集模板与目标设备后立即执行，系统按「模板 × 设备」生成 `CollectorRun`。
+- 一个采集模板可以按厂商维护多套“命令 + TextFSM”，采集时按设备厂商自动匹配；不匹配的设备会被跳过。
+- 每个厂商变体的采集命令和 TextFSM 模板均为必填项，留空不允许保存；保存前还会通过后端校验 TextFSM 语法（需包含合法的 Value 定义、Start 状态及至少一条解析规则）。采集命令或 TextFSM 为空、TextFSM 语法错误均在对应输入框内联提示；厂商下拉框不显示校验错误，未选择任何厂商时保存会给出提示。
+- 采集结果支持导出为 Excel（`.xlsx`）或 CSV。
+- 采集模板可按厂商分别配置命令与 TextFSM：选择厂商并填写内容即添加该厂商，切换到其他厂商可继续添加；未填写内容的厂商不会保存，清空内容即移除该厂商。
+
+自动巡检任务支持同时选择多个采集模板。
+
+### 5. 配置检查
+
+配置检查按自定义规则对一批设备做配置基线核对，菜单位于 `网络自动化 → 配置检查`，页面分为「检查记录」和「检查规则」两个标签页。
+
+**规则类型**
+
+- `整份配置`（默认，兼容旧规则）：在完整设备配置文本中执行步骤与检查项。
+- `配置块`：先按起始 / 结尾条件从配置中提取所有匹配的配置块，再在每个配置块内分别执行步骤，用于检查“哪些接口缺少哪些配置”。
+  - 起始 / 结尾条件均支持 `包含` / `正则`（默认 `正则`），按行匹配：`包含`=该行包含文本，`正则`=该行正则搜索（区分大小写，条件仅支持单行）。
+  - 起始条件必填；结尾条件可选，留空时块持续到下一个起始块或配置末尾。例如华为配置块结尾用正则 `^#$`，思科用正则 `^!$`。
+  - 无论是否填写结尾条件，遇到下一个起始行都会优先作为当前块边界，避免缺失结尾符时吞掉后续块。
+  - 块内容为起始行之后、结尾行之前的内容（不含起止行）；块名优先取起始正则的第一个捕获组，否则取起始行原文（如 `interface GigabitEthernet0/0/3`）。
+  - 每台设备需至少匹配到 1 个配置块且所有块通过才算通过；未匹配到任何配置块视为未通过。
+  - 结果按配置块展示：概要显示匹配块数、未通过块数及前几个缺失项预览；详情列出每个配置块名称与通过状态，未通过的块展开显示具体缺失的配置项。
+
+**步骤与检查项**
+
+- 规则由多个步骤组成，步骤按顺序执行：前一步全部满足后才会继续检查下一步，某一步不通过即停止（即“先检查 A/B/C，存在后再检查 a/b/c”的链式逻辑）；配置块检查时，该逻辑在每个配置块内独立执行。
+- 每个步骤内可添加多条检查项，并用自定义组合表达式指定各项之间的 `and`（且）/ `or`（或）/ `not`（非）关系：表达式用 `1` 开始的检查项序号引用本步骤的检查项，支持括号与大小写不敏感的 `and` / `or` / `not`（也可写 `且` / `或` / `非`、`&&` / `||`、`!` / `&` / `|`），优先级 `not` > `and` > `or`，例如 `1 and (2 or 3)` 表示第 1 项必须存在且第 2、3 项至少存在一项；留空时默认全部检查项按「且」组合，兼容旧规则按原 `relation` 组合。
+- 每条检查项可单独选择匹配方式：`包含`（按配置原文包含匹配，区分大小写）/ `正则`（多行正则匹配），默认 `正则`。
+- 保存时校验：至少一个步骤、每步至少一条检查项、表达式语法合法且引用的检查项序号在步骤范围内（并要求覆盖本步全部检查项，避免漏用检查项）、配置块起始条件必填、正则表达式必须合法。
+
+**配置来源**
+
+- 实时抓取：通过 SSH 读取设备当前运行配置（准确，但受设备可达性与耗时影响）。
+- 最近备份：使用设备最近一次备份内容（速度快，但可能不是最新配置）。
+- 自动回退：实时抓取失败且存在备份时回退到最近备份；无备份时回退到实时抓取；两种方式都不可用才标记为异常。发生回退时结果会标注实际来源、回退原因与提示（列表消息与详情展开均可看到）。
+
+**执行与结果**
+
+- 选择规则、配置来源与目标设备后立即执行，后台逐台检查并实时更新进度。
+- 记录每台设备的通过 / 未通过 / 异常状态，以及每个步骤、每条检查项的命中或缺失明细（配置块检查同时记录每个配置块的明细）；未通过的步骤会直接给出缺失内容预览，配置块检查会给出具体未通过块及缺失配置预览。
+- 检查记录长期保存，列表先关键词后状态，支持查询 / 重置、查看详情、删除已完成记录；规则删除后历史记录保留（记录中的 `rule_id` 置空）。
+- 规则支持新建、编辑（整体替换步骤）和删除，规则列表支持按名称 / 描述关键词过滤并提供查询 / 重置；执行、规则变更与删除均写入系统日志（`config_check.*`）。
+
+### 6. 配置对比
+
+- 备份来源：手动、下发前、定时。
+- 勾选任意两份备份对比；设备管理页提供“配置比对”入口，可跨设备选择。
+- 对比结果由后端返回结构化行数据，前端渲染为并排视图：
+  - 左右行号、同步滚动；
+  - 新增绿色、删除红色、修改黄色；
+  - 行内字符级差异高亮；
+  - 默认展开全部差异内容，自动换行；
+  - 顶部展示两份备份的设备、时间、来源与大小。
+- 单份备份可直接下载为 `.cfg`，下载动作写系统日志。
+- 支持跨设备对比，但会提示结构可能不可比。
+
+### 7. 文件传输
+
+- 页面通过「新建传输」按钮打开弹窗填写参数，不再把表单平铺在列表上方。
+- 支持 FTP / SCP / SFTP / TFTP 上传与下载。
+- 切换协议时自动填入默认端口（FTP 21 / SCP、SFTP 22 / TFTP 69），端口可再手动调整；留空时后端按协议默认端口执行。
+- 登录账号 / 登录密码为可选表单项，SFTP / SCP / FTP 可填写，密码使用 `CREDENTIAL_KEY` 加密保存且接口不回显；留空时沿用设备管理中为该设备配置的账号密码；TFTP 不需要账号密码。
+- 上传文件由浏览器选择，后端接收后保存到作业目录；下载文件保存到服务端作业目录，可从页面下载。
+- 断点续传：失败、不完整、部分成功或取消的作业可在列表点击「重试」，仅重试失败 / 不完整 / 跳过的目标并保留已成功目标。SFTP 根据远端已写入大小（上传）或本地已下载大小（下载）从断点继续，FTP 通过 REST 偏移续传；SCP、TFTP 协议不支持偏移续传，重试时从头重新传输并覆盖旧的中转文件。
+- 大小校验：传输完成后校验实际文件大小，SFTP 额外校验远端与本地大小一致，FTP 在服务端支持 `SIZE` 时校验远端与本地大小一致，SCP 校验发送 / 接收字节数与声明大小一致，TFTP 校验块接收与本地写入大小一致；实际大小与预期不一致时目标标记为 `incomplete`（前端显示「文件不完整」）并记录实际与预期字节数，作业按成功 / 不完整汇总为相应状态。
+- 中转文件清理：由「定时任务」中的「传输文件清理」任务执行，用户可自行配置 cron 表达式与保留天数（默认 3 天）。清理时删除已完成（含成功、部分成功、文件不完整、失败、取消）且超过保留天数的服务端作业目录中的中转文件，并清空记录中的本地路径，清理后详情页显示“文件已清理”，不再提供下载按钮。系统不会自动创建该任务；没有对应任务或任务未启用时，后端不会执行任何清理。
+- 没有“任务”概念：创建后直接展示协议、远程路径、文件、并发数与每台设备的实时进度。
+- 每个「设备 × 文件」独立记录已传输字节、文件大小和瞬时速率，而不是单一总进度条。
+- 传输记录展示创建人；文件传输属于网络自动化模块，仅管理员可访问。
+
+### 8. 定时任务
+
+定时任务（模型 `ScheduledTask`，数据表 `scheduled_tasks` / `scheduled_task_targets` / `scheduled_task_runs`）支持 cron 表达式，类型为：
+
+- `backup`：定时备份（按已选目标设备）
+- `inspect`：定时巡检，可选择多个采集模板
+- `save`：定时保存设备配置
+- `transfer_cleanup`：传输文件清理，按 cron 周期删除超过保留天数（默认 3 天，可配置）的已完成上传 / 下载中转文件；不面向设备，无需选择目标设备
+- `discover`：设备自动发现，配置扫描目标（单个 IP、CIDR 网段、IP 范围或主机名，支持换行 / 逗号分隔，不限制目标数量，网段按窗口惰性展开）、协议与端口（SSH 默认 22 / Telnet 默认 23 使用登录账号、密码与可选特权密码；SNMP 默认 161 使用团体名，字段 `discover_community`，加密保存且接口不回显）、以及并发数（字段 `discover_concurrency`，默认 32，内置上限 64；填写超过 64 时前后端都会自动按 64 保存和执行）。执行前仅按 IP 比对设备管理（`devices`）与自动发现结果（`discovered_devices`），已存在的 IP 直接跳过、不再探测，主机名不参与比对；其余目标按并发数同时探测，SSH 优先使用 Netmiko SSHDetect，Telnet 按候选厂商依次尝试，SNMP 读取 MIB-II / ENTITY-MIB 基础信息，识别厂商并获取设备名称、设备厂商、设备型号；不面向已登记设备，无需选择目标设备。发现结果写入自动发现列表供管理员手动批量加入设备管理
+
+定时任务统一使用 cron 表达式配置执行周期，不再提供「执行周期」预设下拉及其相关逻辑；数据库中仅保存 cron 表达式字段，无独立周期字段。
+
+Celery 模式下由 beat 每分钟扫描一次；eager 开发模式不会启动 beat，需要手动调用接口或在 Celery 模式下使用。定时任务页面支持创建、编辑、启停、立即执行和查看运行记录。传输文件清理不会默认创建，只有用户新建并启用对应定时任务后才会执行；没有该任务时后端不做任何中转文件清理。
+
+### 9. 业务工单
+
+业务工单是 NetAuto 内的独立业务模块，复用 NetAuto 的登录、用户、角色、系统设置、系统日志与数据库，但使用独立的业务台账，不复用自动化 `devices` 表。
+
+**数据与页面**
+
+- 台账：`network_devices`（业务设备）与 `dhcp_servers`（DHCP 服务器），密码沿用 NetAuto 的 Fernet 加密，接口只返回 `has_password` / `has_enable_password`。
+- 网络设备支持 SSH / Telnet 协议（字段 `protocol`，端口字段沿用 `ssh_port`），切换协议时前端自动填入默认端口 22 / 23；登录账号、登录密码、特权密码均为可选项，配置特权密码后下发前会先执行 `enable`。
+- 模板：`command_templates`，`device_type` 表示命令类型（`deploy` 下发 / `undo` 撤销），`business_type` 表示申请类型。
+- 工单：MAC 白名单、IP-MAC 绑定、国际网权限三张表，共用同一套审批 / 下发 / 撤销流程。
+- 页面：仪表盘展示业务工单统计与待办；`业务工单` 菜单位于 `网络自动化` 之上，包含设备清单、工单申请、工单审批与命令模板（设备清单位于工单申请之上）。
+- 工单申请：MAC 白名单 / IP-MAC 绑定 / 国际网权限合并为一个页面的三个标签页，标签页与 URL 查询参数 `tab` 同步，刷新或从仪表盘跳转后仍停留在对应工单类型；查询 / 重置 / 刷新 / 新增所在的操作区固定在标签页上方，切换标签时随当前类型同步。
+- 页面交互：各菜单列表页统一使用页头筛选区（查询 / 重置）与右上角操作区（刷新，新建按钮位于最右侧），标签页使用 `page-tabs`，样式与网络自动化页面保持一致。
+- 显示样式：设备清单、工单申请、工单审批及仪表盘待办中的「业务类型」统一使用与「楼栋/位置」一致的灰色小标签样式展示，命令模板的「申请类型」也采用相同标签样式。
+- 标签页数量：设备清单的「网络设备清单 / DHCP服务器清单」标签后显示清单总数；工单申请的「MAC白名单 / IP-MAC绑定 / 国际网权限」标签后显示当前账号可见的工单总数；两者均不受筛选条件影响。设备管理页副标题显示「当前设备数量 N 台」，统计设备管理下的全部设备。
+
+**权限（NetAuto RBAC）**
+
+- `admin`（管理员）：拥有全部权限，可访问仪表盘、业务工单全部菜单、网络自动化与系统管理。
+- `approver`（审批用户）：登录后只能进入「业务工单 → 工单审批」，看不到仪表盘、工单申请、设备清单、命令模板、网络自动化与系统管理；按系统设置中配置的模块审批人名单审批，名单为空时该角色可审批全部模块，`admin` 始终可审批。
+- `viewer`（普通用户）：登录后只能进入「业务工单 → 工单申请」，只能看到并编辑自己的工单，不能审批、下发或删除。
+- 前后端权限一致：上述菜单范围同时由前端路由守卫和后端接口角色校验保证，越权访问接口返回 403。
+
+**流程与下发**
+
+- 开启审批：提交 → `pending` → 审批通过 `approved` / 驳回 `rejected`；驳回后申请人或管理员可编辑并重新提交。
+- 关闭审批：提交直接进入 `approved`。
+- 下发前确认开启：管理员在 `approved` / `failed` 状态点击下发，先弹窗预览命令再确认；关闭时审批通过后自动下发（提交即自动下发的场景同样返回执行结果，失败会明确提示）。
+- 目标匹配：MAC 白名单 / 国际网按「楼栋位置 + 业务类型」匹配网络设备；IP-MAC 绑定按「园区 + 业务类型」匹配 DHCP 服务器，并按 IP 与网段解析 Scope ID。
+- 命令匹配：模板的 `business_type` + `device_type` + `model`（设备品牌型号 / DHCP 服务器型号）三者同时匹配；MAC 按模板 `mac_format` 转换后渲染 `{MAC}`。
+- 网络设备按 `protocol` 选择 SSH（paramiko）或 Telnet（原生 socket）执行；配置了特权密码时，登录成功后先进入 enable 模式再执行命令。
+- 删除 `deployed` 工单时尽力下发对应的 `undo` 命令；空下发结果强制标记为 `failed`，避免假成功。
+- 导入导出：设备 / DHCP 台账支持 Excel 导入导出；设备导入导出列包含「协议 / 端口 / 登录账号 / 登录密码 / 特权密码」，账号与密码可为空，端口留空时按协议默认 22 / 23；三类工单在工单申请页对应标签下由管理员按当前状态 / 关键词导出 Excel（不受系统设置开关限制，始终可用）。
+- 审计：台账、模板、工单提交 / 审批 / 驳回 / 下发 / 撤销 / 导入导出统一写入系统日志（`network.*`），可在系统日志页查看系统日志，并在「业务日志」标签页查看业务下发记录。
+
+### 10. 设备区域 / 设备类型与导入导出
+
+- 设备新增必填的「设备区域」「设备类型」下拉字段，选项分别来自环境变量 `DEVICE_REGIONS` / `DEVICE_TYPES`（英文逗号分隔），接口 `GET /api/automation/devices/options` 提供给前端；旧设备升级后这两个字段默认空串，编辑保存时必须重新选择。
+- 设备列表展示设备区域 / 设备类型，并支持按区域、类型筛选；筛选条件同时作用于列表、设备 ID 查询与导出。
+- 导入模板和导入文件包含「设备区域」「设备类型」必填列，导入时逐行校验非空且必须属于环境变量配置的可选范围；原有 Excel / CSV 导入仍支持。
+- 导出去掉 CSV，提供两种模式（`GET /api/automation/devices/export?mode=merge|region`）：
+  - 合并导出：生成 `设备清单.xlsx`（单个 sheet），包含设备区域 / 设备类型列。
+  - 分区域导出：按设备区域生成多个 `{区域}.xlsx`，每个 Excel 内按设备类型拆分 sheet，统一打包为 `设备清单_分区域.zip`。
+- 旧设备如果尚未补选区域或类型，分区域导出时归入「未分类」；新建设备与导入设备均强制校验，正常不会出现该情况。
+- 设备管理列表支持勾选多台设备执行批量操作：
+  - 批量编辑：弹窗中可设置设备区域、设备类型、账号、密码、特权密码，其中区域 / 类型 / 账号 / 密码 / 特权密码均留空项保持不变，至少填写一项；后端校验区域与类型必须属于环境变量配置范围，账号非空时统一覆盖，密码与特权密码非空时重新加密写入；系统日志仅记录账号与密码是否变更，不写入明文或密文。
+  - 批量删除：二次确认后批量删除所选设备。
+- 自动发现加入的设备通过 `source=discovery` 标记来源（旧数据按描述前缀自动识别），编辑时设备名称与型号均可修改，后端不再限制型号修改，其他字段同样可正常修改。
+
+### 11. 设备自动发现
+
+- 自动发现仅通过「定时任务」中的「设备自动发现」类型配置和执行，不在自动发现标签页单独提供手动扫描配置。
+- 扫描目标不限数量，CIDR 网段与 IP 范围按配置的并发数 N（默认 32，最大 64）并探测，最多保留 2N 个待处理任务的滑动窗口惰性展开，不会预先生成完整 IP 列表，填写超大网段时扫描耗时相应增加。
+- 扫描前仅按 IP 比对设备管理（`devices`）与自动发现结果（`discovered_devices`）中的管理地址；目标 IP 已存在时直接跳过不探测，主机名不参与比对，任务结果消息中会显示跳过的数量。
+- 扫描支持 SSH（优先使用 Netmiko SSHDetect 自动识别厂商，失败时按已支持厂商依次尝试）、Telnet（按已支持厂商依次尝试）与 SNMP v2c（标准库实现 GET，不新增依赖；通过通用设备名称 OID（SNMPv2-MIB::sysName.0，`1.3.6.1.2.1.1.5.0`）获取设备名称，同时读取 sysDescr / sysObjectID 及 ENTITY-MIB 型号，按 sysDescr 关键字或 sysObjectID 企业编号识别厂商；自动发现仅获取设备名称、设备厂商、设备型号，不再采集序列号；批量 GET 遇到设备返回错误状态（如 genErr）时自动降级为逐个 OID 查询并忽略不支持的可选 OID，避免 ENTITY-MIB 缺失导致整批失败）；支持厂商与设备管理内置驱动一致（华为 VRP、华三 Comware、思科 IOS / NX-OS、锐捷 RGOS、中兴 ZXROS、Juniper Junos）。
+- 设备管理页新增「自动发现」标签页，展示扫描到的设备名称、管理地址、厂商、型号、协议、账号、来源任务、发现时间与状态（已存在于设备管理时标记「已存在」且不可勾选）。
+- 支持搜索 / 厂商筛选 / 分页 / 刷新 / 单条删除；勾选待加入设备后可「批量加入设备」，弹窗为 640px 两列布局的统一设置表单：设备区域、设备类型一次性应用到全部选中设备，不再逐台确认；厂商沿用自动发现结果、弹窗中不提供厂商选择，发现结果缺少或不受支持厂商时该设备会逐条报错并保留在自动发现列表；SSH / Telnet 发现到的账号、密码、特权密码、型号、协议与端口随设备一并写入设备管理，无需在弹窗中填写；SNMP 发现结果加入设备管理时可设置登录协议（SSH / Telnet）与端口（默认 SSH / 22，切换协议自动回填默认端口），仅当选中项包含 SNMP 发现结果时显示协议、端口与登录凭据字段，并需统一下发登录账号、登录密码与可选特权密码（账号、密码必填，加密写入设备管理）；名称或管理地址重复的设备会逐条提示失败并保留在自动发现列表。自动发现加入的设备在设备管理中编辑时名称与型号均可修正。
+
+### 12. 前端路由与标签页
+
+- 网络自动化：`/automation/devices`、`/automation/templates`、`/automation/batch-deploy`、`/automation/transfers`、`/automation/collectors`、`/automation/config-check`、`/automation/scheduled-tasks`。
+- 系统管理：`/system/users`、`/system/settings`、`/system/logs`。
+- 业务工单：保持 `/network/apply`、`/network/approval`、`/network/devices`、`/network/templates`。
+- 带标签页的页面使用 `?tab=` 记录当前标签，刷新、分享链接或浏览器前进 / 后退后仍停留在同一标签：`/automation/devices?tab=devices|discovery`、`/automation/collectors?tab=tasks|templates`、`/automation/config-check?tab=runs|rules`、`/system/settings?tab=<分组键>`、`/system/logs?tab=audit|business`（旧 `?tab=deploy` 自动兼容）、`/network/apply?tab=mac_whitelist|ip_binding|international`、`/network/approval?tab=<模块>`、`/network/devices?tab=device|dhcp`。
+- 列表页统一为页头 / 筛选 / 分页固定，仅表格或日志内容区域滚动；各菜单页头搜索框 / 筛选框统一收敛为 150px（系统日志 240px），筛选与操作按钮间距统一为 4px 并消除 Element Plus 相邻按钮默认左边距叠加，页头操作按钮支持自动换行，避免设备管理等多筛选 / 多按钮页面挤压溢出；所有表格左右外边框固定贴齐容器，仅中间列分隔线可拖动调整（最后一列右侧外边框不可拖动），拖拽时同步调整相邻列使表格总宽度始终等于容器宽度，避免出现水平滚动或右侧留白；过宽时按最小列宽收缩；列宽按精确像素保存在浏览器 `localStorage`（键前缀 `netauto.table_column_widths.`），刷新或重新进入页面后按精确宽度恢复，业务日志等标签页中的隐藏表格在切换到该标签后自动恢复并重新铺满容器；分页大小同样保存在 `netauto.page_size.`；管理员调整好当前浏览器布局后访问隐藏地址 `/ui-save`（不在菜单显示，仅管理员可访问，旧的布局保存路由跳转已移除），页面会自动把当前浏览器全部列宽与分页大小写入数据目录下的 `ui_layout_defaults.json` 文件（默认 `backend/data`，项目启动时加载）作为全局默认值，版本号更新后所有用户刷新或切换页面都会强制覆盖本地记录并应用新默认值；系统日志页顶部搜索框、业务日志的告警级别筛选（全部级别 / 仅错误 / 仅信息，位于搜索框后、「查询」按钮前）与查询 / 重置放在刷新同行，由「系统日志」和「业务日志」两个标签页共用，关键词分别匹配系统日志的操作 / 用户 / 对象类型 / 详情 / IP 与业务日志的时间 / 级别 / 模块 / 操作人 / 设备 / 状态 / 命令 / 信息。业务日志表格参考系统日志风格，共 8 列：时间、级别、模块、操作人、设备、状态、命令、信息；操作人显示用户名，设备显示管理 IP 与端口（DHCP 服务器显示 IP），按页分页浏览，不再按行数截取。
+- 命令模板列表的模板内容单行省略显示（悬停查看完整内容），新增 / 编辑弹窗短字段两列布局、模板内容整行显示 12 行。
+- 早期的扁平地址（如 `/devices`、`/system-logs`）保留重定向，查询参数一并保留，历史书签不会失效。
+- 登录后的默认入口按角色区分：管理员进入仪表盘 `/`，审批用户进入 `/network/approval`，普通用户进入 `/network/apply`；路由守卫会把越权访问重定向回当前角色的入口。
+
+---
+
+## 八、主要 API
+
+API 按菜单分组为多层路径：网络自动化为 `/api/automation/*`，系统管理为 `/api/system/*`，业务工单为 `/api/network/*`；认证与仪表盘保持 `/api/auth/*`、`/api/dashboard/*`。
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| POST | `/api/auth/login` | OAuth2 密码模式登录 |
+| GET | `/api/auth/me` | 当前用户 |
+| PUT | `/api/auth/profile` | 修改姓名 / 邮箱 |
+| POST | `/api/auth/change-password` | 修改密码并返回新 Token |
+| GET/POST | `/api/automation/devices` | 设备列表（支持 `q` / `vendor` / `region` / `device_type` 筛选）/ 新建 |
+| POST | `/api/automation/devices/batch-update` | 批量修改设备区域 / 设备类型（只修改提交的非空字段） |
+| POST | `/api/automation/devices/batch-delete` | 批量删除设备 |
+| GET | `/api/automation/devices/options` | 获取环境变量配置的设备区域 / 设备类型选项 |
+| GET | `/api/automation/discovered-devices` | 设备自动发现结果列表（支持 `q` / `vendor` / 分页，返回是否已存在于设备管理） |
+| DELETE | `/api/automation/discovered-devices/{id}` | 删除单条设备自动发现结果 |
+| POST | `/api/automation/discovered-devices/batch-add` | 将勾选的自动发现设备批量手动加入设备管理（逐条校验名称 / 地址 / 厂商 / 区域 / 类型；厂商、名称与型号均沿用发现结果，厂商不再由请求提交，发现结果缺少或不受支持厂商时逐条报错；加入后名称与型号可在设备管理中编辑；SNMP 发现设备需统一提交登录账号、密码与可选特权密码，并可通过 `protocol` / `port` 指定登录协议与端口，默认 `ssh` / `22`，仅对 SNMP 发现设备生效） |
+| GET | `/api/automation/devices/ids` | 按筛选条件获取设备 ID 列表 |
+| GET | `/api/automation/devices/export` | 导出设备（`mode=merge` 合并导出 `设备清单.xlsx` / `mode=region` 分区域打包导出 zip；管理员包含明文设备密码） |
+| GET | `/api/automation/devices/import-template` | 下载设备导入模板（含设备区域 / 设备类型必填列） |
+| POST | `/api/automation/devices/import` | 导入设备（Excel / CSV，校验设备区域 / 设备类型必填且属于可选范围） |
+| POST | `/api/automation/devices/danger-check` | 检查命令中的高危操作 |
+| POST | `/api/automation/devices/{id}/exec` | 手工执行命令（不保存配置） |
+| GET | `/api/automation/devices/{id}/config` | 读取当前配置 |
+| POST | `/api/automation/devices/{id}/backup` | 立即手动备份 |
+| GET/POST | `/api/automation/templates` | 配置生成模板列表 / 新建 |
+| PUT | `/api/automation/templates/{id}` | 更新模板信息与当前模板内容 |
+| POST | `/api/automation/templates/{id}/render` | 渲染预览 |
+| POST | `/api/automation/batch-deploy` | 创建并立即执行批量下发 |
+| POST | `/api/automation/batch-deploy/check` | 检查配置内容中的高危命令 |
+| GET | `/api/automation/batch-deploy` | 批量下发记录 |
+| GET | `/api/automation/batch-deploy/{id}` | 记录详情 + 逐设备结果 |
+| PUT | `/api/automation/batch-deploy/{id}` | 编辑并重新执行 |
+| GET | `/api/automation/batch-deploy/{id}/targets/{target_id}/log` | 下载单设备下发日志 |
+| POST | `/api/automation/batch-deploy/{id}/cancel` | 取消批量下发 |
+| POST | `/api/automation/batch-deploy/{id}/retry` | 重试失败 / 跳过设备 |
+| GET/POST | `/api/automation/transfers` | 文件传输列表（支持 `q` / `status` 查询）/ 创建（multipart 上传） |
+| GET | `/api/automation/transfers/{id}` | 传输详情 + 每台设备进度 |
+| POST | `/api/automation/transfers/{id}/cancel` | 取消传输 |
+| POST | `/api/automation/transfers/{id}/retry` | 重试失败 / 不完整 / 跳过的文件（SFTP / FTP 从断点续传） |
+| GET | `/api/automation/transfers/{id}/targets/{target_id}/download` | 下载已下载到服务端的文件 |
+| GET/POST | `/api/automation/scheduled-tasks` | 定时任务列表 / 新建 |
+| PUT/DELETE | `/api/automation/scheduled-tasks/{id}` | 更新 / 删除定时任务 |
+| POST | `/api/automation/scheduled-tasks/{id}/run` | 立即执行定时任务 |
+| GET | `/api/automation/scheduled-tasks/{id}/runs` | 定时任务运行记录 |
+| GET/POST | `/api/automation/collectors` | 采集模板列表 / 新建（含多厂商变体） |
+| PUT/DELETE | `/api/automation/collectors/{id}` | 更新 / 删除采集模板 |
+| POST | `/api/automation/collectors/validate-textfsm` | 校验 TextFSM 模板语法（采集模板保存前调用） |
+| GET | `/api/automation/collectors/vendors` | 支持的厂商列表 |
+| POST | `/api/automation/collectors/tasks` | 创建并立即执行信息采集 |
+| GET | `/api/automation/collectors/tasks` | 采集记录列表 |
+| GET | `/api/automation/collectors/tasks/{id}` | 采集详情 + 运行结果 |
+| PUT | `/api/automation/collectors/tasks/{id}` | 编辑并重新执行 |
+| POST | `/api/automation/collectors/tasks/{id}/retry` | 重试失败 / 跳过设备 |
+| POST | `/api/automation/collectors/tasks/{id}/cancel` | 取消采集 |
+| GET | `/api/automation/collectors/tasks/{id}/export?format=xlsx` | 导出采集结果 Excel / CSV |
+| GET | `/api/automation/collectors/runs` | 全部采集运行记录 |
+| GET | `/api/automation/collectors/{id}/runs` | 单个采集模板的运行记录 |
+| GET | `/api/automation/collectors/{id}/runs/{run_id}/log` | 下载单次采集日志 |
+| GET/POST | `/api/automation/config-check/rules` | 配置检查规则列表 / 新建 |
+| GET/PUT/DELETE | `/api/automation/config-check/rules/{id}` | 查看 / 更新（整体替换步骤）/ 删除规则 |
+| POST | `/api/automation/config-check/runs` | 创建并立即执行配置检查 |
+| GET | `/api/automation/config-check/runs` | 检查记录列表（支持状态 / 关键词） |
+| GET/DELETE | `/api/automation/config-check/runs/{id}` | 检查详情（含逐设备明细）/ 删除记录 |
+| GET | `/api/automation/backups` | 备份列表 |
+| GET | `/api/automation/backups/diff` | 任意两份备份的结构化 diff |
+| GET | `/api/automation/backups/{id}/download` | 下载单份配置 |
+| GET | `/api/system/settings/public` | 前端公共设置 |
+| GET/PUT | `/api/system/settings` | 系统设置（管理员） |
+| GET/PUT | `/api/system/settings/layout-defaults` | 读取全局默认布局（登录用户）/ 保存全局默认布局（管理员，文件存储于 `backend/data/ui_layout_defaults.json`） |
+| GET | `/api/system/settings/system-info` | 系统信息（管理员） |
+| GET | `/api/system/log-files/info` | 日志目录与轮转配置（管理员） |
+| GET/POST | `/api/system/users` | 用户列表（支持 `q` 查询）/ 新建（管理员） |
+| GET | `/api/dashboard/summary` | 仪表盘统计 |
+| GET | `/api/system/logs` | 系统日志（支持 `q` 统一搜索操作 / 用户 / 对象类型 / 详情 / 客户端 IP，空格分隔多个关键词时需全部命中，保留 `action` / `username` 兼容参数） |
+| GET/POST | `/api/network/devices` | 网络设备台账（管理员） |
+| PUT/DELETE | `/api/network/devices/{id}` | 更新 / 删除网络设备 |
+| GET | `/api/network/devices/locations` | 设备楼栋 / 位置标签 |
+| GET | `/api/network/devices/business-types` | 设备业务类型去重 |
+| GET/POST | `/api/network/dhcp-servers` | DHCP 服务器台账（管理员） |
+| PUT/DELETE | `/api/network/dhcp-servers/{id}` | 更新 / 删除 DHCP 服务器 |
+| GET | `/api/network/dhcp-servers/campuses` | DHCP 服务器所属园区 |
+| GET | `/api/network/dhcp-servers/business-types` | DHCP 业务类型去重 |
+| GET/POST | `/api/network/command-templates` | 命令模板（支持 `q` 查询，管理员） |
+| PUT/DELETE | `/api/network/command-templates/{id}` | 更新 / 删除命令模板 |
+| GET/POST | `/api/network/mac-whitelist` | MAC 白名单工单列表 / 提交 |
+| GET/POST | `/api/network/ip-binding` | IP-MAC 绑定工单列表 / 提交（提交时自动解析 Scope） |
+| POST | `/api/network/ip-binding/resolve-scope` | 试解析 IP 对应的 DHCP 服务器与 Scope ID |
+| GET/POST | `/api/network/international` | 国际网权限工单列表 / 提交 |
+| GET | `/api/network/{module}/pending-approval` | 待审批工单 |
+| POST | `/api/network/{module}/{id}/approve` | 审批通过 / 驳回 |
+| GET | `/api/network/{module}/deploy-preview/{id}` | 下发预览（管理员） |
+| POST | `/api/network/{module}/deploy/{id}` | 确认下发（管理员） |
+| POST | `/api/network/{module}/retry/{id}` | 重试下发失败工单 |
+| PUT/DELETE | `/api/network/{module}/{id}` | 编辑被驳回工单 / 删除工单 |
+| POST | `/api/network/{module}/batch-delete` | 批量删除工单 |
+| GET | `/api/network/stats` | 业务工单统计 |
+| GET | `/api/network/my-requests` | 我的工单申请 |
+| GET | `/api/network/pending-tasks` | 待办（审批 / 下发） |
+| GET | `/api/network/business-logs` | 读取（支持 `q` 搜索、`level` 级别筛选、`page` / `page_size` 分页，管理员） |
+| POST | `/api/network/import/{kind}` | 导入台账（设备 / DHCP，Excel / CSV） |
+| GET | `/api/network/export/{kind}` | 导出台账或工单（Excel，支持状态 / 关键词筛选） |
+
+完整 OpenAPI 见 `/api/docs`。
+
+---
+
+## 九、安全与可靠性
+
+- 设备密码使用 **Fernet 对称加密** 存储，每台设备独立保存账号、密码和特权密码；生产必须固定独立的 `CREDENTIAL_KEY`，否则更换 `SECRET_KEY` 后旧密码无法解密。
+- 密码使用 PBKDF2-SHA256 哈希存储，JWT 默认有效期 12 小时。
+- 修改密码 / 管理员重置密码后递增 `token_version`，旧 JWT 立即失效。
+- 模板渲染运行在 Jinja2 沙箱中，禁止任意代码执行。
+- 下发前自动备份 + 失败尽力回滚 + 设备级互斥锁 + 并发上限。
+- **高危命令检查**：后端提供危险命令扫描接口，前端在下发和执行前二次确认；确认后允许继续。
+- 设备、模板、系统设置、配置下载等敏感操作写系统日志。
+- 执行记录（批量下发、信息采集、文件传输、备份、调度运行）仅管理员可查看，列表与详情统一展示创建人。
+- 生产环境启动前强制检查默认密钥、CORS 和 Mock 开关。
+- 部署到生产前请修改：`SECRET_KEY`、`CREDENTIAL_KEY`、`POSTGRES_PASSWORD`，并限制 CORS。
+
+---
+
+## 十、面向 500~5000 台设备的部署建议
+
+1. **PostgreSQL + 多 Celery worker**：按机房 / 厂商拆队列，worker 并发按设备性能调优。
+2. **Redis 设备锁**保证跨 worker 互斥。
+3. **连接与超时**：通过系统设置控制总并发和超时，批量任务使用滚动批次。
+4. **大对象存储**：备份记录（用于配置对比）可改存 MinIO / 对象存储；采集原始输出已落文件，数据库只存索引与结构化结果。
+5. **可观测性**：任务 / 设备指标接入 Prometheus，日志集中采集。
+6. **高可用**：API 与 worker 无状态化，数据库主从，Redis Sentinel / Cluster。
+7. **权限细化**：设备级数据权限、审批流。
+8. **数据库迁移**：当前使用 `create_all` 自动建表，生产建议引入 Alembic。
+
+---
+
+## 十一、已知限制与路线图
+
+已完成：
+
+- 设备资产、设备级账号密码加密、多厂商 SSH / Telnet 驱动
+- 设备自动发现：定时任务按 IP / 网段 / 范围通过 SSH / Telnet / SNMP v2c 扫描，自动发现标签页展示结果并手动批量加入设备管理
+- 设备 Excel / CSV 导入、合并导出 / 分区域导出（管理员导出明文密码，账号密码直接写入设备记录）
+- 模板内容自动识别变量、渲染预览、复制渲染结果、直接更新当前内容
+- 批量下发填写配置内容后执行（创建即执行、并发 / 设备命令报错即停 / 备份 / 日志 / 取消 / 重试）
+- 文件传输：FTP / SCP / SFTP / TFTP 上传下载，通过「新建传输」按钮弹窗填写参数，浏览器选择文件，按设备与文件展示实时进度和速率；失败 / 取消 / 文件不完整的作业支持重试，SFTP / FTP 支持断点续传，传输完成后校验文件大小；可在「定时任务」中创建「传输文件清理」任务，配置 cron 表达式与保留天数（默认 3 天）定时清理服务端上传 / 下载中转文件
+- 信息采集：选择模板与设备后直接执行；一个模板可按厂商维护多套“命令 + TextFSM”；结果可导出 Excel / CSV
+- 配置检查：规则支持整份配置与配置块两种类型，配置块按起止条件（包含 / 正则）提取并逐块检查可定位具体接口缺失配置；步骤内支持用序号表达式自定义「且 / 或 / 非」组合（如 1 and (2 or 3)，留空默认全部且），每项可选「包含 / 正则」，配置可实时抓取或取最近备份，保存执行历史与逐块 / 逐项命中明细
+- 配置对比任意两份备份的差异，并排差异视图，设备管理提供“配置比对”入口
+- 系统设置中心（运行期配置 + 公共设置）
+- 日志文件化：应用日志按时间 / 大小轮转，下发 / 采集 / 系统日志按日期目录保存，所有类型统一按保留文件数自动清理
+- 账号中心（修改资料 / 修改密码 / 强制改密 / 旧 Token 失效）
+- 分组侧边菜单（同一时间只展开一个一级菜单）、仪表盘与业务工单 / 网络自动化 / 系统管理二级菜单
+- 批量下发通过「新建下发」按钮弹窗填写参数，页面直接展示下发记录，支持批量选择目标设备，设备模糊搜索与批量选择
+- 信息采集通过「新建采集」按钮弹窗填写参数，页面直接展示采集记录，支持多选设备与模板
+- 定时任务：自动备份 / 自动巡检 / 自动保存 / 传输文件清理 / 设备自动发现，自动巡检可多选采集模板，支持多设备目标、定时执行与运行记录
+- 执行记录统一展示并记录创建人：批量下发、信息采集、文件传输、备份与调度运行记录仅管理员可查看
+- 高危命令检查开关、提交前二次确认
+- 业务工单：独立网络设备 / DHCP 台账、命令模板、MAC 白名单 / IP-MAC 绑定 / 国际网权限三类工单（合并为工单申请页的三个标签页），按模块配置审批与下发确认、SSH / Telnet / PowerShell 下发、删除已生效工单自动撤销、台账 / 工单导出、业务日志
+- 系统日志、RBAC、仪表盘
+- 前后端分离开发与 Docker Compose（Nginx + API + Worker + Beat）
+
+待完善：
+
+- 批量下发补充标签目标选择与 SSE 实时日志
+- 文件传输目录级上传
+- 基于厂商 `configure replace` / candidate config 的精确 diff 与原子回滚
+- NETCONF / RESTCONF / SNMP 驱动
+- CSV / Excel 批量变量与按设备差异化变量
+- 合规检查、配置漂移告警
+- Alembic 迁移、对象存储、Prometheus 指标
+- 配置内容脱敏查看 / 下载权限细分
+
+---
+
+## 十二、开发约定
+
+- 所有接口以 `/api` 为前缀，错误统一返回 `{ "detail": "..." }`。
+- 新增业务逻辑优先放 `app/services`，路由层只做参数校验与权限控制。
+- 新增厂商驱动后，把元数据补进 `VENDORS` 与 README 的厂商表。

@@ -1,0 +1,304 @@
+from datetime import datetime
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from sqlalchemy.orm import Session
+
+from app.api.serializers import scheduled_task_dict, scheduled_task_run_dict
+from app.core.crypto import encrypt_value
+from app.core.system_log import write_system_log
+from app.core.db import get_db
+from app.core.deps import get_current_user, require_admin
+from app.models import (
+    Collector,
+    Device,
+    ScheduledTask,
+    ScheduledTaskRun,
+    ScheduledTaskTarget,
+    User,
+)
+from app.core.timeutil import next_cron_run
+from app.models.base import utcnow
+from app.schemas import ScheduledTaskIn
+from app.services.discovery_service import (
+    DEFAULT_DISCOVER_CONCURRENCY,
+    clamp_discover_concurrency,
+    validate_discover_targets,
+)
+from app.services.scheduler_service import execute_scheduled_task
+
+router = APIRouter(prefix="/scheduled-tasks", tags=["网络自动化-定时任务"])
+
+
+def _get_scheduled_task(db: Session, scheduled_task_id: int) -> ScheduledTask:
+    scheduled_task = db.get(ScheduledTask, scheduled_task_id)
+    if scheduled_task is None:
+        raise HTTPException(status_code=404, detail="定时任务不存在")
+    return scheduled_task
+
+
+def _next_run(cron: str) -> datetime:
+    try:
+        return next_cron_run(cron)
+    except (ValueError, KeyError) as exc:
+        raise HTTPException(status_code=400, detail=f"cron 表达式不合法: {exc}") from exc
+
+
+def _validate_refs(db: Session, payload: ScheduledTaskIn) -> list[Device]:
+    # 传输文件清理 / 设备自动发现不面向已登记设备，无需目标设备与采集模板
+    if payload.kind in ("transfer_cleanup", "discover"):
+        return []
+    if payload.kind in ("collector", "inspect"):
+        if not payload.collector_ids:
+            raise HTTPException(status_code=400, detail="自动巡检必须至少选择一个采集模板")
+        collectors = (
+            db.query(Collector)
+            .filter(Collector.id.in_(payload.collector_ids))
+            .all()
+        )
+        if len(collectors) != len(set(payload.collector_ids)):
+            raise HTTPException(status_code=400, detail="部分采集模板不存在")
+    if not payload.device_ids:
+        raise HTTPException(status_code=400, detail="请至少选择一台目标设备")
+    devices = (
+        db.query(Device)
+        .filter(Device.id.in_(payload.device_ids))
+        .order_by(Device.id)
+        .all()
+    )
+    if len(devices) != len(set(payload.device_ids)):
+        raise HTTPException(status_code=400, detail="部分目标设备不存在")
+    return devices
+
+
+def _prepare_discover(
+    payload: ScheduledTaskIn, existing: ScheduledTask | None = None
+) -> dict:
+    """校验自动发现配置并加密登录密码；编辑时密码留空表示保持原值。"""
+    if payload.kind != "discover":
+        return {
+            "discover_targets": "",
+            "discover_protocol": "ssh",
+            "discover_port": 22,
+            "discover_username": "",
+            "discover_password_enc": "",
+            "discover_enable_password_enc": "",
+            "discover_community_enc": "",
+            "discover_concurrency": DEFAULT_DISCOVER_CONCURRENCY,
+        }
+    try:
+        validate_discover_targets(payload.discover_targets)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    base = {
+        "discover_targets": payload.discover_targets.strip(),
+        "discover_protocol": payload.discover_protocol,
+        "discover_port": payload.discover_port,
+        "discover_concurrency": clamp_discover_concurrency(
+            payload.discover_concurrency
+        ),
+    }
+    if payload.discover_protocol == "snmp":
+        # SNMP 仅使用团体名，不保存登录账号密码与特权密码
+        community_enc = (
+            existing.discover_community_enc
+            if existing is not None and not payload.discover_community
+            else encrypt_value(payload.discover_community)
+        )
+        if not community_enc and not payload.discover_community:
+            raise HTTPException(status_code=400, detail="请输入 SNMP 团体名")
+        return {
+            **base,
+            "discover_username": "",
+            "discover_password_enc": "",
+            "discover_enable_password_enc": "",
+            "discover_community_enc": community_enc,
+        }
+    username = (payload.discover_username or "").strip()
+    if not username:
+        raise HTTPException(status_code=400, detail="请输入自动发现登录账号")
+    password_enc = (
+        existing.discover_password_enc
+        if existing is not None and not payload.discover_password
+        else encrypt_value(payload.discover_password)
+    )
+    if not password_enc and not payload.discover_password:
+        raise HTTPException(status_code=400, detail="请输入自动发现登录密码")
+    enable_password_enc = (
+        existing.discover_enable_password_enc
+        if existing is not None and not payload.discover_enable_password
+        else encrypt_value(payload.discover_enable_password)
+    )
+    return {
+        **base,
+        "discover_username": username,
+        "discover_password_enc": password_enc,
+        "discover_enable_password_enc": enable_password_enc,
+        "discover_community_enc": "",
+    }
+
+
+def _save_targets(
+    db: Session, scheduled_task: ScheduledTask, devices: list[Device]
+) -> None:
+    scheduled_task.targets.clear()
+    db.flush()
+    for device in devices:
+        scheduled_task.targets.append(
+            ScheduledTaskTarget(device_id=device.id, device_name=device.name)
+        )
+
+
+@router.get("")
+def list_scheduled_tasks(
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=500),
+    _: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    query = db.query(ScheduledTask).order_by(ScheduledTask.id.desc())
+    total = query.count()
+    items = (
+        query.offset((page - 1) * page_size)
+        .limit(page_size)
+        .all()
+    )
+    return {
+        "items": [scheduled_task_dict(item) for item in items],
+        "total": total,
+    }
+
+
+@router.post("")
+def create_scheduled_task(
+    payload: ScheduledTaskIn,
+    request: Request,
+    user: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    devices = _validate_refs(db, payload)
+    discover_data = _prepare_discover(payload)
+    scheduled_task = ScheduledTask(
+        name=payload.name,
+        kind=payload.kind,
+        collector_ids=payload.collector_ids,
+        cron=payload.cron,
+        enabled=payload.enabled,
+        retention_days=payload.retention_days,
+        next_run_at=_next_run(payload.cron),
+        **discover_data,
+    )
+    db.add(scheduled_task)
+    db.flush()
+    _save_targets(db, scheduled_task, devices)
+    db.commit()
+    db.refresh(scheduled_task)
+    write_system_log(
+        user,
+        "scheduled_task.create",
+        "scheduled_task",
+        {
+            "name": scheduled_task.name,
+            "kind": scheduled_task.kind,
+            "devices": len(devices),
+        },
+        request,
+    )
+    return scheduled_task_dict(scheduled_task)
+
+
+@router.put("/{scheduled_task_id}")
+def update_scheduled_task(
+    scheduled_task_id: int,
+    payload: ScheduledTaskIn,
+    request: Request,
+    user: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    scheduled_task = _get_scheduled_task(db, scheduled_task_id)
+    devices = _validate_refs(db, payload)
+    discover_data = _prepare_discover(payload, scheduled_task)
+    scheduled_task.name = payload.name
+    scheduled_task.kind = payload.kind
+    scheduled_task.collector_ids = payload.collector_ids
+    if scheduled_task.cron != payload.cron:
+        scheduled_task.next_run_at = _next_run(payload.cron)
+    scheduled_task.cron = payload.cron
+    scheduled_task.enabled = payload.enabled
+    scheduled_task.retention_days = payload.retention_days
+    for field, value in discover_data.items():
+        setattr(scheduled_task, field, value)
+    _save_targets(db, scheduled_task, devices)
+    db.commit()
+    db.refresh(scheduled_task)
+    write_system_log(
+        user,
+        "scheduled_task.update",
+        "scheduled_task",
+        {},
+        request,
+    )
+    return scheduled_task_dict(scheduled_task)
+
+
+@router.post("/{scheduled_task_id}/run")
+def run_scheduled_task_now(
+    scheduled_task_id: int,
+    request: Request,
+    user: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    scheduled_task = _get_scheduled_task(db, scheduled_task_id)
+    run = execute_scheduled_task(
+        db, scheduled_task, trigger="manual", username=user.username
+    )
+    scheduled_task.last_run_at = utcnow()
+    db.commit()
+    write_system_log(
+        user,
+        "scheduled_task.run",
+        "scheduled_task",
+        {"run_id": run.id},
+        request,
+    )
+    return {
+        "scheduled_task": scheduled_task_dict(scheduled_task),
+        "run": scheduled_task_run_dict(run),
+    }
+
+
+@router.get("/{scheduled_task_id}/runs")
+def list_scheduled_task_runs(
+    scheduled_task_id: int,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=500),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    _get_scheduled_task(db, scheduled_task_id)
+    query = db.query(ScheduledTaskRun).filter(
+        ScheduledTaskRun.scheduled_task_id == scheduled_task_id
+    )
+    total = query.count()
+    runs = (
+        query.order_by(ScheduledTaskRun.id.desc())
+        .offset((page - 1) * page_size)
+        .limit(page_size)
+        .all()
+    )
+    return {"items": [scheduled_task_run_dict(run) for run in runs], "total": total}
+
+
+@router.delete("/{scheduled_task_id}")
+def delete_scheduled_task(
+    scheduled_task_id: int,
+    request: Request,
+    user: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    scheduled_task = _get_scheduled_task(db, scheduled_task_id)
+    db.delete(scheduled_task)
+    db.commit()
+    write_system_log(
+        user, "scheduled_task.delete", "scheduled_task", {}, request
+    )
+    return {"ok": True}

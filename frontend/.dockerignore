@@ -1,0 +1,7 @@
+# 构建上下文：frontend/
+node_modules/
+dist/
+.vite/
+npm-debug.log*
+.env
+.env.*

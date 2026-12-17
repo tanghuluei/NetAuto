@@ -1,0 +1,816 @@
+/** 三种角色：管理员 / 审批用户 / 普通用户（viewer，只提交工单） */
+export type Role = 'admin' | 'approver' | 'viewer'
+
+export interface User {
+  id: number
+  username: string
+  full_name?: string
+  email?: string
+  role: Role
+  is_active: boolean
+  must_change_password?: boolean
+  created_at?: string
+  updated_at?: string
+}
+
+export interface LoginResponse {
+  access_token: string
+  token_type: string
+  user: User
+}
+
+export interface Paginated<T> {
+  items: T[]
+  total: number
+}
+
+export interface Vendor {
+  code: string
+  label: string
+  default_port: number
+  protocols: string[]
+  show_config: string
+  save_command: string
+}
+
+export interface Device {
+  id: number
+  name: string
+  host: string
+  port: number
+  vendor: string
+  region: string
+  device_type: string
+  protocol: string
+  /** 设备来源：manual=手动创建/导入，discovery=自动发现加入（名称与型号均可编辑） */
+  source?: string
+  username: string
+  has_password: boolean
+  has_enable_password: boolean
+  model?: string
+  description?: string
+  created_at?: string
+  updated_at?: string
+}
+
+export interface DeviceOptions {
+  regions: string[]
+  device_types: string[]
+}
+
+export interface DiscoveredDevice {
+  id: number
+  task_id?: number | null
+  task_name?: string
+  host: string
+  protocol: string
+  port: number
+  name: string
+  vendor: string
+  model?: string
+  username?: string
+  has_password?: boolean
+  has_enable_password?: boolean
+  existing?: boolean
+  discovered_at?: string | null
+}
+
+export interface DiscoveredDeviceAddItem {
+  id: number
+  region: string
+  device_type: string
+  /** SNMP 发现结果加入时可指定登录协议与端口，默认 ssh / 22 */
+  protocol?: 'ssh' | 'telnet'
+  port?: number
+  /** SNMP 发现设备加入设备管理时补充的登录凭据；厂商不提交，后端沿用发现结果 */
+  username?: string
+  password?: string
+  enable_password?: string
+}
+
+export interface DiscoveredDeviceBatchAddResult {
+  added: number
+  failed: number
+  errors: Array<{ id: number; host?: string; name?: string; message: string }>
+}
+
+export interface DeviceExecResult {
+  ok: boolean
+  outputs: Array<{ command: string; output: string }>
+}
+
+export interface TemplateLatestVersion {
+  id: number
+  version: string
+  changelog?: string
+  created_by?: string
+  created_at?: string
+}
+
+export interface TemplateItem {
+  id: number
+  name: string
+  body?: string
+  variables?: string[]
+  list_variables?: string[]
+  created_at?: string
+  updated_at?: string
+  latest_version: TemplateLatestVersion | null
+  version_count: number
+}
+
+export interface TemplateVersion {
+  id: number
+  version: string
+  body?: string
+  /** 后端返回对象，编辑时会被转换成 JSON 文本 */
+  variables_schema?: string | Record<string, any>
+  changelog?: string
+  created_by?: string
+  created_at?: string
+}
+
+export interface TemplateDetail {
+  id: number
+  name: string
+  body?: string
+  variables?: string[]
+  list_variables?: string[]
+  created_at?: string
+  updated_at?: string
+  versions: TemplateVersion[]
+  latest_version_id: number | null
+}
+
+export interface BatchDeployTask {
+  id: number
+  name: string
+  status: string
+  raw_config?: string
+  total: number
+  succeeded: number
+  failed: number
+  skipped: number
+  max_concurrency: number
+  stop_on_error: boolean
+  created_by?: string
+  created_at?: string
+  started_at?: string | null
+  finished_at?: string | null
+  message?: string
+}
+
+export interface BatchDeployTarget {
+  id: number
+  device_id: number
+  device_name: string
+  status: string
+  message?: string
+  rendered_config?: string
+  diff?: string
+  log?: string
+  log_path?: string
+  backup_id?: number | null
+  started_at?: string | null
+  finished_at?: string | null
+}
+
+export interface BatchDeployDetail extends BatchDeployTask {
+  targets: BatchDeployTarget[]
+}
+
+export interface CollectorVariant {
+  id?: number
+  vendor: string
+  command: string
+  textfsm_template: string
+}
+
+export interface Collector {
+  id: number
+  name: string
+  description?: string
+  variants: CollectorVariant[]
+  vendors: string[]
+  created_at?: string
+}
+
+export interface TransferTarget {
+  id: number
+  device_id: number
+  device_name: string
+  device_host?: string
+  file_name: string
+  local_path?: string
+  remote_path?: string
+  file_size?: number
+  transferred?: number
+  speed?: number
+  status: string
+  message?: string
+  started_at?: string | null
+  finished_at?: string | null
+}
+
+export interface TransferJob {
+  id: number
+  name: string
+  protocol: string
+  direction: string
+  remote_path: string
+  local_dir?: string
+  port?: number | null
+  concurrency: number
+  username?: string
+  has_password?: boolean
+  status: string
+  total_files: number
+  total_bytes: number
+  transferred_bytes: number
+  created_by?: string
+  created_at?: string
+  started_at?: string | null
+  finished_at?: string | null
+  message?: string
+}
+
+export interface TransferDetail extends TransferJob {
+  targets: TransferTarget[]
+}
+
+export interface CollectorRunOutput {
+  name: string
+  command: string
+  parser: string
+  parsed?: any
+  error?: string
+}
+
+export interface CollectorRun {
+  id: number
+  collector_id: number
+  collector_name?: string
+  device_id: number
+  device_name?: string
+  status: string
+  result: { outputs: CollectorRunOutput[] } | null
+  log?: string
+  log_path?: string
+  error?: string
+  created_by?: string
+  created_at?: string
+  started_at?: string | null
+  finished_at?: string | null
+}
+
+export interface CollectionTask {
+  id: number
+  name: string
+  status: string
+  collector_ids: number[]
+  device_ids: number[]
+  max_concurrency?: number
+  total?: number
+  succeeded?: number
+  failed?: number
+  skipped?: number
+  running?: number
+  created_by?: string
+  created_at?: string
+  started_at?: string | null
+  finished_at?: string | null
+}
+
+export interface CollectionTaskDetail extends CollectionTask {
+  runs: CollectorRun[]
+}
+
+
+export interface ConfigCheckItem {
+  id?: number
+  content: string
+  mode: 'contains' | 'regex'
+}
+
+export interface ConfigCheckStep {
+  id?: number
+  step_no?: number
+  relation: 'and' | 'or'
+  /** 自定义检查项组合表达式，序号从 1 开始，如 1 and (2 or 3) */
+  expression?: string
+  remark?: string
+  items: ConfigCheckItem[]
+}
+
+export interface ConfigCheckRule {
+  id: number
+  name: string
+  description?: string
+  created_by?: string
+  created_at?: string
+  updated_at?: string
+  /** text=整份配置检查 / block=配置块检查 */
+  check_type?: 'text' | 'block'
+  block_start_content?: string
+  block_start_mode?: 'contains' | 'regex'
+  block_end_content?: string
+  block_end_mode?: 'contains' | 'regex'
+  steps: ConfigCheckStep[]
+  step_count: number
+  item_count: number
+}
+
+export interface ConfigCheckItemResult {
+  content: string
+  mode: string
+  matched: boolean
+  error?: string
+}
+
+export interface ConfigCheckStepResult {
+  step_no: number
+  relation: string
+  expression?: string
+  expression_error?: string
+  remark?: string
+  passed: boolean
+  items: ConfigCheckItemResult[]
+}
+
+export interface ConfigCheckBlockResult {
+  index: number
+  name: string
+  header: string
+  passed: boolean
+  failed_step: number | null
+  steps: ConfigCheckStepResult[]
+}
+
+export interface ConfigCheckDetail {
+  check_type?: 'text' | 'block'
+  passed: boolean
+  failed_step?: number | null
+  steps?: ConfigCheckStepResult[]
+  /** 配置块检查：匹配到的配置块数量 / 未通过数量 / 逐块明细 */
+  matched_count?: number
+  failed_count?: number
+  blocks?: ConfigCheckBlockResult[]
+  block?: {
+    start_content: string
+    start_mode: string
+    end_content: string
+    end_mode: string
+  }
+  /** 实际读取配置的来源：live=实时抓取 / backup=最近备份 */
+  source?: 'live' | 'backup' | string
+  /** 发生回退时的说明，例如“实时抓取失败，已回退到最近一次备份” */
+  fallback?: string
+}
+
+export interface ConfigCheckResult {
+  id: number
+  run_id: number
+  device_id?: number | null
+  device_name: string
+  status: string
+  message?: string
+  detail?: ConfigCheckDetail | null
+  started_at?: string | null
+  finished_at?: string | null
+}
+
+export interface ConfigCheckRun {
+  id: number
+  rule_id?: number | null
+  rule_name: string
+  source: 'live' | 'backup' | string
+  status: string
+  total: number
+  passed: number
+  failed: number
+  message?: string
+  created_by?: string
+  created_at?: string
+  started_at?: string | null
+  finished_at?: string | null
+}
+
+export interface ConfigCheckRunDetail extends ConfigCheckRun {
+  results: ConfigCheckResult[]
+}
+
+export interface Backup {
+  id: number
+  device_id: number
+  device_name?: string
+  address?: string
+  source?: string
+  sha256?: string
+  size?: number
+  created_by?: string
+  created_at?: string
+  is_changed?: boolean
+  content?: string
+}
+
+export interface DiffSegment {
+  text: string
+  changed: boolean
+}
+
+export type DiffRowType = 'equal' | 'insert' | 'delete' | 'replace'
+
+export interface DiffRow {
+  type: DiffRowType
+  left_no: number | null
+  right_no: number | null
+  left_text: string
+  right_text: string
+  left_segments?: DiffSegment[]
+  right_segments?: DiffSegment[]
+}
+
+export interface DiffStats {
+  added: number
+  removed: number
+  changed: number
+  unchanged: number
+}
+
+export interface BackupDiff {
+  left: Backup
+  right: Backup
+  left_id: number
+  right_id: number
+  same_device: boolean
+  stats: DiffStats
+  rows: DiffRow[]
+  truncated: boolean
+  diff?: string
+  left_created_at?: string
+  right_created_at?: string
+}
+
+export interface SystemSettingItem {
+  key: string
+  group: string
+  group_label: string
+  label: string
+  type: 'int' | 'bool' | 'str' | 'select' | 'multi_select'
+  value: any
+  default: any
+  min?: number
+  max?: number
+  options?: string[]
+  description?: string
+}
+
+/** 管理员保存的全局默认布局（表格列宽 + 分页大小） */
+export interface UiLayoutDefaults {
+  version: number
+  page_sizes: Record<string, number>
+  table_widths: Record<string, Record<string, number>>
+  updated_by?: string
+  updated_at?: string
+}
+
+export interface UiLayoutDefaultsPayload {
+  page_sizes: Record<string, number>
+  table_widths: Record<string, Record<string, number>>
+}
+
+export interface PublicSettings {
+  batch_deploy_poll_interval: number
+  collection_poll_interval: number
+  dashboard_poll_interval: number
+  password_min_length: number
+  force_change_on_first_login: boolean
+  task_default_max_concurrency: number
+  task_default_stop_on_error: boolean
+  danger_check_enabled: boolean
+  /** 业务工单开关与当前用户审批权限 */
+  network: NetworkPublicSettings
+}
+
+export interface DangerFinding {
+  line: number
+  content: string
+  reason: string
+}
+
+export interface DangerCheckResult {
+  enabled: boolean
+  rendered?: string
+  findings: DangerFinding[]
+}
+
+export interface DeviceImportResult {
+  total: number
+  success: number
+  skipped: number
+  failed: number
+  errors: Array<{ row: number; name?: string; host?: string; message: string }>
+}
+
+export type ScheduledTaskKind =
+  | 'backup'
+  | 'inspect'
+  | 'save'
+  | 'collector'
+  | 'transfer_cleanup'
+  | 'discover'
+
+export interface ScheduledTask {
+  id: number
+  name: string
+  kind: ScheduledTaskKind | string
+  collector_ids: number[]
+  device_ids: number[]
+  device_names: string[]
+  cron: string
+  enabled: boolean
+  retention_days?: number
+  discover_targets?: string
+  discover_protocol?: string
+  discover_port?: number
+  discover_username?: string
+  discover_concurrency?: number
+  has_discover_password?: boolean
+  has_discover_enable_password?: boolean
+  has_discover_community?: boolean
+  last_run_at?: string | null
+  next_run_at?: string | null
+}
+
+export interface ScheduledTaskRun {
+  id: number
+  scheduled_task_id: number | null
+  scheduled_task_name: string
+  kind: string
+  trigger: string
+  status: string
+  total: number
+  succeeded: number
+  failed: number
+  message?: string
+  created_by?: string
+  created_at?: string
+  started_at?: string | null
+  finished_at?: string | null
+}
+
+export interface SystemInfo {
+  app_name: string
+  version: string
+  app_env: string
+  task_mode: string
+  database: string
+  timezone: string
+  server_time: string
+  device_count: number
+  backup_count: number
+  mock_driver_enabled: boolean
+}
+
+export interface LogInfo {
+  log_dir: string
+  app_log: string
+  app_log_exists: boolean
+  app_log_size: number
+  rotation: string
+  when: string
+  max_bytes: number
+  backup_count: number
+}
+
+export interface DashboardSummary {
+  devices: { total: number }
+  tasks: { total: number; running: number; success: number; failed: number }
+  success_rate?: number
+  vendors: Array<{ vendor: string; count: number }>
+  recent_tasks: BatchDeployTask[]
+  recent_backups: Backup[]
+  today: { tasks: number; backups: number }
+  /** 业务工单概览（按角色统计） */
+  network?: NetworkDashboardSummary
+}
+
+export interface SystemLog {
+  id: number
+  username: string
+  action: string
+  target_type?: string
+  detail?: any
+  ip?: string
+  timestamp?: string
+}
+
+// ---------- 业务工单 ----------
+
+export type NetworkModule = 'mac_whitelist' | 'ip_binding' | 'international'
+
+export interface NetworkPublicSettings {
+  mac_whitelist_require_approval: boolean
+  ip_binding_require_approval: boolean
+  international_require_approval: boolean
+  mac_whitelist_deploy_confirm: boolean
+  ip_binding_deploy_confirm: boolean
+  international_deploy_confirm: boolean
+  can_approve: Record<NetworkModule, boolean>
+}
+
+export interface NetworkDevice {
+  id: number
+  name: string
+  management_ip: string
+  protocol: string
+  ssh_port: number
+  login_user: string
+  has_password: boolean
+  has_enable_password: boolean
+  device_type: string
+  brand_model: string
+  location_tags: string[]
+  description?: string
+  created_at?: string
+  updated_at?: string
+}
+
+export interface DhcpServer {
+  id: number
+  name: string
+  ip: string
+  login_user: string
+  has_password: boolean
+  model: string
+  biz_type: string
+  campus: string
+  subnets: string[]
+  description?: string
+  created_at?: string
+  updated_at?: string
+}
+
+export interface CommandTemplateItem {
+  id: number
+  name: string
+  /** 命令类型：deploy=下发 / undo=撤销 */
+  device_type: string
+  /** 申请类型：mac_whitelist / ip_binding / international */
+  business_type: NetworkModule
+  template_content: string
+  model: string
+  mac_format: string
+  description?: string
+  is_builtin: boolean
+  created_at?: string
+  updated_at?: string
+}
+
+export interface NetworkDeployResult {
+  device_id?: number | null
+  device_name?: string
+  template_name?: string
+  status: string
+  message?: string
+  command?: string
+  timestamp?: string
+}
+
+export interface NetworkRequest {
+  id: number
+  module: NetworkModule
+  status: string
+  reason: string
+  applicant_id: number
+  applicant_name: string
+  approver_id?: number | null
+  approver_name?: string
+  approval_comment?: string
+  approved_at?: string | null
+  deploy_log?: NetworkDeployResult[]
+  created_at?: string
+  updated_at?: string
+  // 各模块字段，按 module 存在其中一部分
+  mac_address?: string
+  ip_address?: string
+  user_name?: string
+  biz_type?: string
+  locations?: string[]
+  wifi_name?: string
+  campus?: string
+  scope_id?: string
+  dhcp_server_id?: number | null
+  dhcp_server_name?: string
+}
+
+export interface NetworkPreviewCommand {
+  template_name: string
+  command: string
+}
+
+export interface NetworkPreviewTarget {
+  device_id: number
+  device_name: string
+  management_ip: string
+  commands: NetworkPreviewCommand[]
+}
+
+export interface NetworkDeployPreview {
+  module: NetworkModule
+  item: NetworkRequest
+  dhcp_config?: {
+    server_name: string
+    server_address: string
+    server_user: string
+    campus: string
+    scope_id: string
+    server_count: number
+  }
+  target_devices?: Array<{
+    id: number
+    name: string
+    management_ip: string
+    device_type: string
+    brand_model: string
+  }>
+  commands: NetworkPreviewTarget[]
+}
+
+export interface NetworkModuleStats {
+  pending: number
+  approved: number
+  deployed: number
+  failed: number
+  rejected: number
+  total: number
+}
+
+export interface NetworkTaskItem {
+  module: NetworkModule
+  type_label: string
+  id: number
+  title: string
+  biz_type?: string
+  location?: string
+  status?: string
+  action?: 'approve' | 'deploy'
+  created_at?: string
+}
+
+export interface NetworkStats {
+  scope: 'all' | 'mine'
+  modules: Record<NetworkModule, NetworkModuleStats>
+  totals: NetworkModuleStats
+}
+
+export interface NetworkDashboardSummary extends NetworkStats {
+  my_requests: NetworkTaskItem[]
+  pending_tasks: NetworkTaskItem[]
+}
+
+export interface NetworkImportError {
+  row: number
+  errors: string[]
+  data?: Record<string, any>
+}
+
+export interface NetworkImportResult {
+  success_count: number
+  error_count: number
+  errors: NetworkImportError[]
+}
+
+export interface NetworkBusinessLogItem {
+  timestamp: string
+  level: string
+  module: string
+  operator: string
+  device: string
+  status: string
+  command: string
+  message: string
+}
+
+export interface NetworkBusinessLogResult {
+  items: NetworkBusinessLogItem[]
+  total: number
+}
+
+/** 统一时间展示，空值显示为 '-' */
+export function formatTime(value?: string | null): string {
+  if (!value) return '-'
+  const date = new Date(value)
+  return Number.isNaN(date.getTime()) ? '-' : date.toLocaleString()
+}
+
+/** 将对象/数组格式化为 JSON 文本，已是字符串时原样展示 */
+export function formatJson(value: any): string {
+  if (value === null || value === undefined || value === '') return '-'
+  if (typeof value === 'string') return value
+  try {
+    return JSON.stringify(value, null, 2)
+  } catch {
+    return String(value)
+  }
+}

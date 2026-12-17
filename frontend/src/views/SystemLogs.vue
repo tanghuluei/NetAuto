@@ -1,0 +1,529 @@
+<script setup lang="ts">
+import { computed, onMounted, ref } from 'vue'
+import { ElMessage } from 'element-plus'
+import { Refresh, Search } from '@element-plus/icons-vue'
+import {
+  getNetworkBusinessLogs,
+  getSystemLogs,
+  getErrorMessage
+} from '../api'
+import { useAuthStore } from '../stores/auth'
+import { formatTime, type NetworkBusinessLogItem, type SystemLog } from '../types'
+import { readPageSize, savePageSize } from '../utils/pageSize'
+import { useTabQuery } from '../utils/tabQuery'
+
+const auth = useAuthStore()
+// 业务日志仅管理员可读，非管理员不展示该 Tab；兼容旧链接中的 ?tab=deploy
+const activeTab = useTabQuery<'audit' | 'business'>(['audit', 'business'], 'audit', {
+  deploy: 'business'
+})
+
+// 业务日志仅管理员可见，非管理员带 ?tab=business 进入时回退到系统日志
+if (!auth.isAdmin && activeTab.value === 'business') activeTab.value = 'audit'
+
+const loading = ref(false)
+const logs = ref<SystemLog[]>([])
+const total = ref(0)
+const page = ref(1)
+const pageSize = ref(readPageSize('system-logs', 20))
+// 两个标签页共用顶部一个搜索框，按当前标签页匹配不同字段
+const keyword = ref('')
+const searchPlaceholder = computed(() =>
+  activeTab.value === 'business'
+    ? '搜索时间 / 模块 / 操作人 / 设备 / 命令 / 信息'
+    : '搜索操作 / 用户 / 对象类型 / 详情 / IP'
+)
+
+// 白名单内的操作才会展示；template.generate、collector.run 等内部步骤不显示
+const SYSTEM_LOG_WHITELIST = [
+  'login',
+  'logout',
+  'device.create',
+  'device.update',
+  'device.delete',
+  'template.create',
+  'template.update',
+  'template.delete',
+  'collector.create',
+  'collector.update',
+  'collector.delete',
+  'collection.create',
+  'batch_deploy.create',
+  'batch_deploy.edit',
+  'batch_deploy.cancel',
+  'batch_deploy.retry',
+  'transfer.create',
+  'transfer.cancel',
+  'transfer.download',
+  'scheduled_task.create',
+  'scheduled_task.update',
+  'scheduled_task.delete',
+  'backup.create',
+  'backup.download',
+  'device.backup',
+  'user.create',
+  'user.update',
+  'user.delete',
+  'settings.update',
+  // 业务工单审计（写入 network.<action>）
+  'network.create',
+  'network.update',
+  'network.delete',
+  'network.import',
+  'network.export',
+  'network.submit',
+  'network.approve',
+  'network.reject',
+  'network.deploy',
+  'network.undo'
+]
+
+const visibleLogs = computed(() =>
+  logs.value.filter((log) => SYSTEM_LOG_WHITELIST.includes(log.action))
+)
+
+// 业务日志：读取接口按时间倒序返回，最新在最上
+const businessLoading = ref(false)
+const businessLogs = ref<NetworkBusinessLogItem[]>([])
+const businessTotal = ref(0)
+const businessPage = ref(1)
+const businessPageSize = ref(readPageSize('business-logs', 20))
+const businessLevel = ref('')
+
+async function loadLogs() {
+  loading.value = true
+  try {
+    const params: Record<string, any> = {
+      page: page.value,
+      page_size: pageSize.value
+    }
+    if (keyword.value.trim()) params.q = keyword.value.trim()
+    const result = await getSystemLogs(params)
+    logs.value = result.items
+    total.value = result.total
+  } catch (error) {
+    logs.value = []
+    total.value = 0
+    ElMessage.error(getErrorMessage(error))
+  } finally {
+    loading.value = false
+  }
+}
+
+function search() {
+  if (activeTab.value === 'business') {
+    businessPage.value = 1
+    loadBusinessLogs()
+  } else {
+    page.value = 1
+    loadLogs()
+  }
+}
+
+function resetFilters() {
+  keyword.value = ''
+  if (activeTab.value === 'business') {
+    businessLevel.value = ''
+    businessPage.value = 1
+    loadBusinessLogs()
+  } else {
+    page.value = 1
+    loadLogs()
+  }
+}
+
+function handlePageChange(value: number) {
+  page.value = value
+  loadLogs()
+}
+
+function handleSizeChange(value: number) {
+  pageSize.value = value
+  savePageSize('system-logs', value)
+  page.value = 1
+  loadLogs()
+}
+
+function handleBusinessPageChange(value: number) {
+  businessPage.value = value
+  loadBusinessLogs()
+}
+
+function handleBusinessSizeChange(value: number) {
+  businessPageSize.value = value
+  savePageSize('business-logs', value)
+  businessPage.value = 1
+  loadBusinessLogs()
+}
+
+function formatSystemLogValue(value: any): string {
+  if (value === null || value === undefined || value === '') return '-'
+  if (typeof value === 'object') {
+    try {
+      return JSON.stringify(value)
+    } catch {
+      return String(value)
+    }
+  }
+  return String(value)
+}
+
+const TARGET_TYPE_LABELS: Record<string, string> = {
+  network_device: '网络设备',
+  dhcp_server: 'DHCP服务器',
+  command_template: '命令模板',
+  mac_whitelist: 'MAC白名单',
+  ip_binding: 'IP-MAC绑定',
+  international: '国际网权限'
+}
+
+function formatTargetType(value?: string): string {
+  if (!value) return '-'
+  return TARGET_TYPE_LABELS[value] || value
+}
+
+const BUSINESS_MODULE_LABELS: Record<string, string> = {
+  mac_whitelist: 'MAC白名单',
+  ip_binding: 'IP-MAC绑定',
+  international: '国际网权限'
+}
+
+function formatBusinessModule(value?: string): string {
+  if (!value) return '-'
+  return BUSINESS_MODULE_LABELS[value] || value
+}
+
+function businessLevelTagType(level?: string): 'danger' | 'warning' | 'info' | 'success' {
+  const value = (level || '').toUpperCase()
+  if (value === 'ERROR') return 'danger'
+  if (value === 'WARN' || value === 'WARNING') return 'warning'
+  return 'info'
+}
+
+function businessStatusTagType(status?: string): 'danger' | 'warning' | 'info' | 'success' {
+  const value = (status || '').toLowerCase()
+  if (value === 'success') return 'success'
+  if (value === 'failed' || value === 'fail' || value === 'error') return 'danger'
+  if (value === 'partial' || value === 'skipped') return 'warning'
+  return 'info'
+}
+
+function formatSystemLogDetail(action: string, detail: any): string {
+  if (detail === null || detail === undefined || detail === '') return '无'
+  if (typeof detail !== 'object') return formatSystemLogValue(detail)
+  // 业务工单审计统一写入 { message }，直接展示后端生成的中文描述
+  if (action.startsWith('network.')) {
+    return detail.message ? String(detail.message) : formatSystemLogValue(detail)
+  }
+  switch (action) {
+    case 'login':
+      return '登录'
+    case 'logout':
+      return '退出登录'
+    case 'device.create':
+      return detail.name ? `创建设备 ${detail.name}` : '创建设备'
+    case 'device.update':
+      return detail.name ? `更新设备 ${detail.name}` : '更新设备'
+    case 'device.delete':
+      return detail.name ? `删除设备 ${detail.name}` : '删除设备'
+    case 'template.create':
+      return detail.name ? `创建模板 ${detail.name}` : '创建模板'
+    case 'template.update':
+      return detail.name ? `更新模板 ${detail.name}` : '更新模板'
+    case 'template.delete':
+      return detail.name ? `删除模板 ${detail.name}` : '删除模板'
+    case 'collector.create':
+      return detail.name ? `创建采集模板 ${detail.name}` : '创建采集模板'
+    case 'collector.update':
+      return detail.name ? `更新采集模板 ${detail.name}` : '更新采集模板'
+    case 'collector.delete':
+      return detail.name ? `删除采集模板 ${detail.name}` : '删除采集模板'
+    case 'collection.create':
+      return detail.name ? `创建信息采集 ${detail.name}` : '创建信息采集'
+    case 'batch_deploy.create':
+      return detail.name ? `创建批量下发 ${detail.name}` : '创建批量下发'
+    case 'batch_deploy.edit':
+      return detail.name ? `编辑批量下发 ${detail.name}` : '编辑批量下发'
+    case 'batch_deploy.cancel':
+      return '取消批量下发'
+    case 'batch_deploy.retry':
+      return '重试批量下发'
+    case 'transfer.create':
+      return detail.remote_path
+        ? `创建文件传输 ${detail.protocol?.toUpperCase?.() || ''} → ${detail.remote_path}`
+        : '创建文件传输'
+    case 'transfer.cancel':
+      return '取消文件传输'
+    case 'transfer.download':
+      return detail.file ? `下载文件 ${detail.file}` : '下载传输文件'
+    case 'scheduled_task.create':
+      return detail.name ? `创建定时任务 ${detail.name}` : '创建定时任务'
+    case 'scheduled_task.update':
+      return detail.name ? `更新定时任务 ${detail.name}` : '更新定时任务'
+    case 'scheduled_task.delete':
+      return detail.name ? `删除定时任务 ${detail.name}` : '删除定时任务'
+    case 'backup.create':
+      return '创建备份'
+    case 'backup.download':
+      return '下载备份'
+    case 'device.backup':
+      return '手动备份'
+    case 'user.create':
+      return detail.username ? `创建用户 ${detail.username}` : '创建用户'
+    case 'user.update':
+      return detail.username ? `更新用户 ${detail.username}` : '更新用户'
+    case 'user.delete':
+      return detail.username ? `删除用户 ${detail.username}` : '删除用户'
+    case 'settings.update':
+      return '更新设置'
+    default:
+      break
+  }
+  const entries = Object.entries(detail).map(([key, value]) => `${key}: ${formatSystemLogValue(value)}`)
+  return '操作详情: ' + (entries.length ? entries.join(', ') : '无')
+}
+
+async function loadBusinessLogs() {
+  businessLoading.value = true
+  try {
+    const result = await getNetworkBusinessLogs({
+      page: businessPage.value,
+      page_size: businessPageSize.value,
+      q: keyword.value.trim() || undefined,
+      level: businessLevel.value || undefined
+    })
+    businessLogs.value = result.items
+    businessTotal.value = result.total
+  } catch (error) {
+    businessLogs.value = []
+    businessTotal.value = 0
+    ElMessage.error(getErrorMessage(error))
+  } finally {
+    businessLoading.value = false
+  }
+}
+
+function onTabChange(tab: string | number) {
+  // 搜索框共用，切换标签页时清空关键词并刷新当前标签页数据
+  keyword.value = ''
+  if (tab === 'business') {
+    businessPage.value = 1
+    loadBusinessLogs()
+  } else {
+    page.value = 1
+    loadLogs()
+  }
+}
+
+function reloadActive() {
+  if (activeTab.value === 'business') {
+    loadBusinessLogs()
+  } else {
+    loadLogs()
+  }
+}
+
+// 首次进入按 URL 中的 tab 加载对应日志，避免刷新后仍显示默认标签的数据
+onMounted(reloadActive)
+</script>
+
+<template>
+  <div class="page page-fill">
+    <el-card shadow="never">
+      <template #header>
+        <div class="card-header">
+          <div class="header-search">
+            <el-input
+              v-model="keyword"
+              :placeholder="searchPlaceholder"
+              clearable
+              :prefix-icon="Search"
+              @keyup.enter="search"
+              @clear="search"
+            />
+            <el-select
+              v-if="activeTab === 'business' && auth.isAdmin"
+              v-model="businessLevel"
+              class="level-select"
+              placeholder="告警级别"
+              @change="search"
+            >
+              <el-option label="全部级别" value="" />
+              <el-option label="仅错误" value="error" />
+              <el-option label="仅信息" value="info" />
+            </el-select>
+            <el-button type="primary" :icon="Search" @click="search">查询</el-button>
+            <el-button :icon="Refresh" @click="resetFilters">重置</el-button>
+          </div>
+          <div class="header-actions">
+            <el-button :icon="Refresh" @click="reloadActive">刷新</el-button>
+          </div>
+        </div>
+      </template>
+
+      <el-tabs v-model="activeTab" @tab-change="onTabChange">
+        <el-tab-pane label="系统日志" name="audit">
+          <div class="table-wrap">
+            <el-table
+              v-loading="loading"
+              :data="visibleLogs"
+              height="100%"
+              border
+              stripe
+              empty-text="暂无系统日志"
+            >
+              <el-table-column prop="id" label="ID" width="80" />
+              <el-table-column prop="username" label="用户" width="130">
+                <template #default="{ row }">{{ row.username || '-' }}</template>
+              </el-table-column>
+              <el-table-column prop="action" label="操作" min-width="150">
+                <template #default="{ row }">
+                  <el-tag size="small" effect="plain">{{ row.action || '-' }}</el-tag>
+                </template>
+              </el-table-column>
+              <el-table-column label="对象类型" width="120">
+                <template #default="{ row }">{{ formatTargetType(row.target_type) }}</template>
+              </el-table-column>
+              <el-table-column label="详情" min-width="320">
+                <template #default="{ row }">
+                  <div class="detail-cell">{{ formatSystemLogDetail(row.action, row.detail) }}</div>
+                </template>
+              </el-table-column>
+              <el-table-column label="客户端 IP" width="130">
+                <template #default="{ row }">{{ row.ip || '-' }}</template>
+              </el-table-column>
+              <el-table-column label="时间" min-width="165">
+                <template #default="{ row }">{{ formatTime(row.timestamp) }}</template>
+              </el-table-column>
+            </el-table>
+          </div>
+
+          <div class="pagination">
+            <el-pagination
+              v-model:current-page="page"
+              v-model:page-size="pageSize"
+              :page-sizes="[30, 100, 200, 500]"
+              :total="total"
+              layout="total, sizes, prev, pager, next, jumper"
+              @current-change="handlePageChange"
+              @size-change="handleSizeChange"
+            />
+          </div>
+        </el-tab-pane>
+
+        <el-tab-pane v-if="auth.isAdmin" label="业务日志" name="business">
+          <div class="business-pane">
+            <div class="table-wrap">
+              <el-table
+                v-loading="businessLoading"
+                :data="businessLogs"
+                height="100%"
+                border
+                stripe
+                empty-text="暂无业务日志"
+              >
+                <el-table-column prop="timestamp" label="时间" width="165" />
+                <el-table-column prop="level" label="级别" width="85" align="center">
+                  <template #default="{ row }">
+                    <el-tag :type="businessLevelTagType(row.level)" size="small">
+                      {{ row.level || '-' }}
+                    </el-tag>
+                  </template>
+                </el-table-column>
+                <el-table-column label="模块" width="120">
+                  <template #default="{ row }">{{ formatBusinessModule(row.module) }}</template>
+                </el-table-column>
+                <el-table-column label="操作人" width="100">
+                  <template #default="{ row }">{{ row.operator || '-' }}</template>
+                </el-table-column>
+                <el-table-column label="设备" min-width="140" show-overflow-tooltip>
+                  <template #default="{ row }">{{ row.device || '-' }}</template>
+                </el-table-column>
+                <el-table-column label="状态" width="90">
+                  <template #default="{ row }">
+                    <el-tag v-if="row.status" :type="businessStatusTagType(row.status)" size="small">
+                      {{ row.status }}
+                    </el-tag>
+                    <span v-else>-</span>
+                  </template>
+                </el-table-column>
+                <el-table-column label="命令" min-width="190">
+                  <template #default="{ row }">
+                    <div class="detail-cell">{{ row.command || '-' }}</div>
+                  </template>
+                </el-table-column>
+                <el-table-column label="信息" min-width="240">
+                  <template #default="{ row }">
+                    <div class="detail-cell">{{ row.message || '-' }}</div>
+                  </template>
+                </el-table-column>
+              </el-table>
+            </div>
+
+            <div class="pagination">
+              <el-pagination
+                v-model:current-page="businessPage"
+                v-model:page-size="businessPageSize"
+                :page-sizes="[30, 100, 200, 500]"
+                :total="businessTotal"
+                layout="total, sizes, prev, pager, next, jumper"
+                @current-change="handleBusinessPageChange"
+                @size-change="handleBusinessSizeChange"
+              />
+            </div>
+          </div>
+        </el-tab-pane>
+      </el-tabs>
+    </el-card>
+
+  </div>
+</template>
+
+<style scoped>
+.card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.header-search {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
+  gap: 4px;
+}
+
+.header-search .el-input {
+  width: 240px;
+  flex: 0 1 240px;
+  min-width: 140px;
+}
+
+.header-search .level-select {
+  width: 110px;
+  flex-shrink: 0;
+}
+
+.header-actions {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: 4px;
+}
+
+.business-pane {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.detail-cell {
+  max-height: 120px;
+  overflow: auto;
+  padding-right: 4px;
+  line-height: 1.5;
+}
+</style>

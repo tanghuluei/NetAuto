@@ -1,0 +1,160 @@
+import json
+from pathlib import Path
+from typing import Any
+
+from fastapi import APIRouter, Depends, Query
+
+from app.core.config import get_settings
+from app.core.deps import require_admin
+from app.models import User
+
+router = APIRouter(prefix="/logs", tags=["系统管理-系统日志"])
+
+
+def _system_log_files() -> list[Path]:
+    base = get_settings().log_path / "system_logs"
+    if not base.is_dir():
+        return []
+    files: list[Path] = []
+    for day_dir in base.iterdir():
+        if not day_dir.is_dir():
+            continue
+        files.extend(sorted(day_dir.glob("*.log")))
+    return sorted(files)
+
+
+def _read_system_log_file(path: Path) -> list[dict[str, Any]]:
+    records: list[dict[str, Any]] = []
+    with path.open("r", encoding="utf-8") as handle:
+        for line in handle:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(record, dict):
+                records.append(record)
+    return records
+
+
+def _load_system_logs() -> list[dict[str, Any]]:
+    logs: list[dict[str, Any]] = []
+    for path in _system_log_files():
+        logs.extend(_read_system_log_file(path))
+    # 新记录在前
+    logs.sort(key=lambda item: str(item.get("timestamp") or ""), reverse=True)
+    return logs
+
+
+def _system_log_item(record: dict[str, Any], seq: int) -> dict[str, Any]:
+    return {
+        "id": seq,
+        "username": record.get("username") or "",
+        "action": record.get("action") or "",
+        "target_type": record.get("target_type") or "",
+        "detail": record.get("detail") or {},
+        "ip": record.get("ip") or "",
+        "timestamp": record.get("timestamp") or "",
+    }
+
+
+# 对象类型中文名，与前端展示保持一致，搜索时同时匹配原始值与中文名
+_SYSTEM_LOG_TARGET_LABELS = {
+    "network_device": "网络设备",
+    "dhcp_server": "DHCP服务器",
+    "command_template": "命令模板",
+    "mac_whitelist": "MAC白名单",
+    "ip_binding": "IP-MAC绑定",
+    "international": "国际网权限",
+}
+
+# 常用操作的中文描述，便于直接搜索页面详情列展示的中文文案
+_SYSTEM_LOG_ACTION_LABELS = {
+    "login": "登录",
+    "logout": "退出登录",
+    "device.create": "创建设备",
+    "device.update": "更新设备",
+    "device.delete": "删除设备",
+    "template.create": "创建模板",
+    "template.update": "更新模板",
+    "template.delete": "删除模板",
+    "collector.create": "创建采集模板",
+    "collector.update": "更新采集模板",
+    "collector.delete": "删除采集模板",
+    "collection.create": "创建信息采集",
+    "batch_deploy.create": "创建批量下发",
+    "batch_deploy.edit": "编辑批量下发",
+    "batch_deploy.cancel": "取消批量下发",
+    "batch_deploy.retry": "重试批量下发",
+    "transfer.create": "创建文件传输",
+    "transfer.cancel": "取消文件传输",
+    "transfer.retry": "重试文件传输",
+    "transfer.download": "下载传输文件",
+    "scheduled_task.create": "创建定时任务",
+    "scheduled_task.update": "更新定时任务",
+    "scheduled_task.delete": "删除定时任务",
+    "backup.create": "创建备份",
+    "backup.download": "下载备份",
+    "device.backup": "手动备份",
+    "user.create": "创建用户",
+    "user.update": "更新用户",
+    "user.delete": "删除用户",
+    "settings.update": "更新设置",
+}
+
+
+def _system_log_search_text(log: dict[str, Any]) -> str:
+    detail = log.get("detail")
+    if isinstance(detail, (dict, list)):
+        try:
+            detail_text = json.dumps(detail, ensure_ascii=False)
+        except (TypeError, ValueError):
+            detail_text = str(detail)
+    else:
+        detail_text = str(detail or "")
+    target_type = str(log.get("target_type") or "")
+    action = str(log.get("action") or "")
+    return " ".join(
+        [
+            action,
+            _SYSTEM_LOG_ACTION_LABELS.get(action, ""),
+            str(log.get("username") or ""),
+            target_type,
+            _SYSTEM_LOG_TARGET_LABELS.get(target_type, ""),
+            detail_text,
+            str(log.get("ip") or ""),
+        ]
+    ).lower()
+
+
+@router.get("")
+def list_system_logs(
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=500),
+    q: str = "",
+    action: str = "",
+    username: str = "",
+    _: User = Depends(require_admin),
+):
+    logs = _load_system_logs()
+    if q.strip():
+        # 空格分隔多个关键词，所有关键词都命中才算匹配（可同时搜索操作、用户、详情等）
+        keywords = [item for item in q.strip().lower().split() if item]
+        logs = [
+            log
+            for log in logs
+            if all(item in _system_log_search_text(log) for item in keywords)
+        ]
+    if action:
+        keyword = action.lower()
+        logs = [log for log in logs if keyword in str(log.get("action") or "").lower()]
+    if username:
+        keyword = username.lower()
+        logs = [log for log in logs if keyword in str(log.get("username") or "").lower()]
+    total = len(logs)
+    start = (page - 1) * page_size
+    paged = logs[start : start + page_size]
+    items = [_system_log_item(log, index + 1) for index, log in enumerate(paged)]
+    return {"items": items, "total": total}

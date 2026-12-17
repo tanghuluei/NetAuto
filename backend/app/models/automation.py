@@ -1,0 +1,533 @@
+from datetime import datetime
+
+from sqlalchemy import (
+    JSON,
+    BigInteger,
+    Boolean,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+)
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from app.core.db import Base
+from app.models.base import TimestampMixin, utcnow
+
+
+class ConfigTemplate(Base, TimestampMixin):
+    __tablename__ = "config_templates"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(128), unique=True, index=True)
+
+    versions: Mapped[list["TemplateVersion"]] = relationship(
+        back_populates="template",
+        cascade="all, delete-orphan",
+        order_by="desc(TemplateVersion.version)",
+    )
+
+
+class TemplateVersion(Base, TimestampMixin):
+    __tablename__ = "template_versions"
+    __table_args__ = (UniqueConstraint("template_id", "version", name="uq_template_version"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    template_id: Mapped[int] = mapped_column(
+        ForeignKey("config_templates.id", ondelete="CASCADE"), index=True
+    )
+    version: Mapped[int] = mapped_column(Integer)
+    body: Mapped[str] = mapped_column(Text, default="")
+    variables_schema: Mapped[dict] = mapped_column(JSON, default=dict)
+    changelog: Mapped[str] = mapped_column(String(255), default="")
+    created_by: Mapped[str] = mapped_column(String(64), default="")
+
+    template: Mapped[ConfigTemplate] = relationship(back_populates="versions")
+
+
+class BatchDeployTask(Base, TimestampMixin):
+    """批量下发：创建即执行，不再保留「等待开始」中间态。"""
+
+    __tablename__ = "batch_deploy_tasks"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(128))
+    mode: Mapped[str] = mapped_column(String(16), default="template")  # template | raw
+    template_version_id: Mapped[int | None] = mapped_column(
+        ForeignKey("template_versions.id", ondelete="SET NULL"), nullable=True
+    )
+    variables: Mapped[dict] = mapped_column(JSON, default=dict)
+    raw_config: Mapped[str] = mapped_column(Text, default="")
+
+    max_concurrency: Mapped[int] = mapped_column(Integer, default=20)
+    stop_on_error: Mapped[bool] = mapped_column(Boolean, default=True)
+
+    status: Mapped[str] = mapped_column(String(16), default="pending", index=True)
+    total: Mapped[int] = mapped_column(Integer, default=0)
+    succeeded: Mapped[int] = mapped_column(Integer, default=0)
+    failed: Mapped[int] = mapped_column(Integer, default=0)
+    skipped: Mapped[int] = mapped_column(Integer, default=0)
+    created_by: Mapped[str] = mapped_column(String(64), default="")
+    started_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    finished_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    message: Mapped[str] = mapped_column(Text, default="")
+
+    targets: Mapped[list["BatchDeployTarget"]] = relationship(
+        back_populates="task", cascade="all, delete-orphan"
+    )
+
+
+class BatchDeployTarget(Base, TimestampMixin):
+    __tablename__ = "batch_deploy_targets"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    task_id: Mapped[int] = mapped_column(
+        ForeignKey("batch_deploy_tasks.id", ondelete="CASCADE"), index=True
+    )
+    device_id: Mapped[int | None] = mapped_column(
+        ForeignKey("devices.id", ondelete="SET NULL"), nullable=True
+    )
+    device_name: Mapped[str] = mapped_column(String(128), default="")
+    status: Mapped[str] = mapped_column(String(16), default="pending", index=True)
+    message: Mapped[str] = mapped_column(Text, default="")
+    rendered_config: Mapped[str] = mapped_column(Text, default="")
+    diff: Mapped[str] = mapped_column(Text, default="")
+    log: Mapped[str] = mapped_column(Text, default="")
+    log_path: Mapped[str] = mapped_column(String(512), default="")
+    backup_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    started_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    finished_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+    task: Mapped[BatchDeployTask] = relationship(back_populates="targets")
+
+
+class Backup(Base, TimestampMixin):
+    __tablename__ = "backups"
+    __table_args__ = (Index("ix_backups_device_created", "device_id", "created_at"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    device_id: Mapped[int | None] = mapped_column(
+        ForeignKey("devices.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    device_name: Mapped[str] = mapped_column(String(128), default="")
+    source: Mapped[str] = mapped_column(String(32), default="manual")
+    content: Mapped[str] = mapped_column(Text, default="")
+    sha256: Mapped[str] = mapped_column(String(64), default="")
+    size: Mapped[int] = mapped_column(Integer, default=0)
+    is_changed: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_by: Mapped[str] = mapped_column(String(64), default="")
+
+
+class Collector(Base, TimestampMixin):
+    """采集模板：一个模板下按厂商维护多套「命令 + TextFSM」。"""
+
+    __tablename__ = "collectors"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(128), unique=True, index=True)
+    description: Mapped[str] = mapped_column(Text, default="")
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+
+    variants: Mapped[list["CollectorVariant"]] = relationship(
+        back_populates="collector",
+        cascade="all, delete-orphan",
+        order_by="CollectorVariant.id",
+    )
+
+
+class CollectorVariant(Base, TimestampMixin):
+    """采集模板的厂商变体：采集时按设备厂商匹配对应命令与 TextFSM。"""
+
+    __tablename__ = "collector_variants"
+    __table_args__ = (
+        UniqueConstraint("collector_id", "vendor", name="uq_collector_variant_vendor"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    collector_id: Mapped[int] = mapped_column(
+        ForeignKey("collectors.id", ondelete="CASCADE"), index=True
+    )
+    vendor: Mapped[str] = mapped_column(String(32), default="")
+    command: Mapped[str] = mapped_column(Text, default="")
+    textfsm_template: Mapped[str] = mapped_column(Text, default="")
+
+    collector: Mapped[Collector] = relationship(back_populates="variants")
+
+
+class CollectorRun(Base, TimestampMixin):
+    __tablename__ = "collector_runs"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    collection_task_id: Mapped[int | None] = mapped_column(
+        ForeignKey("collection_tasks.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    collector_id: Mapped[int | None] = mapped_column(
+        ForeignKey("collectors.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    collector_name: Mapped[str] = mapped_column(String(128), default="")
+    device_id: Mapped[int | None] = mapped_column(
+        ForeignKey("devices.id", ondelete="SET NULL"), nullable=True
+    )
+    device_name: Mapped[str] = mapped_column(String(128), default="")
+    status: Mapped[str] = mapped_column(String(16), default="pending", index=True)
+    raw: Mapped[str] = mapped_column(Text, default="")
+    result: Mapped[dict] = mapped_column(JSON, default=dict)
+    log_path: Mapped[str] = mapped_column(String(512), default="")
+    error: Mapped[str] = mapped_column(Text, default="")
+    started_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    finished_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_by: Mapped[str] = mapped_column(String(64), default="")
+
+    collection_task: Mapped["CollectionTask | None"] = relationship(
+        back_populates="runs"
+    )
+
+
+class CollectionTask(Base, TimestampMixin):
+    """信息采集：一次「采集模板集合 × 目标设备集合」的批量执行记录。
+
+    创建时立即生成 CollectorRun 并开始执行。
+    """
+
+    __tablename__ = "collection_tasks"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(128), default="")
+    status: Mapped[str] = mapped_column(String(16), default="pending", index=True)
+    collector_ids: Mapped[list] = mapped_column(JSON, default=list)
+    device_ids: Mapped[list] = mapped_column(JSON, default=list)
+    max_concurrency: Mapped[int] = mapped_column(Integer, default=20)
+    created_by: Mapped[str] = mapped_column(String(64), default="")
+    started_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    finished_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+    runs: Mapped[list[CollectorRun]] = relationship(
+        back_populates="collection_task",
+        cascade="all, delete-orphan",
+    )
+
+
+class TransferJob(Base, TimestampMixin):
+    """文件传输：一次「协议 + 文件 + 设备集合」的传输作业。"""
+
+    __tablename__ = "transfer_jobs"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(128), default="")
+    protocol: Mapped[str] = mapped_column(String(16), default="sftp")  # ftp|scp|sftp|tftp
+    direction: Mapped[str] = mapped_column(String(16), default="upload")  # upload|download
+    remote_path: Mapped[str] = mapped_column(String(512), default="")
+    local_dir: Mapped[str] = mapped_column(String(512), default="")
+    port: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    concurrency: Mapped[int] = mapped_column(Integer, default=5)
+    # 作业级登录凭据；为空时回退使用设备管理中配置的账号密码
+    username: Mapped[str] = mapped_column(String(128), default="")
+    password_enc: Mapped[str] = mapped_column(Text, default="")
+    status: Mapped[str] = mapped_column(String(16), default="pending", index=True)
+    total_files: Mapped[int] = mapped_column(Integer, default=0)
+    total_bytes: Mapped[int] = mapped_column(BigInteger, default=0)
+    transferred_bytes: Mapped[int] = mapped_column(BigInteger, default=0)
+    created_by: Mapped[str] = mapped_column(String(64), default="")
+    started_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    finished_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    message: Mapped[str] = mapped_column(Text, default="")
+
+    targets: Mapped[list["TransferTarget"]] = relationship(
+        back_populates="job", cascade="all, delete-orphan"
+    )
+
+
+class TransferTarget(Base, TimestampMixin):
+    """单个设备上的单个文件传输进度。"""
+
+    __tablename__ = "transfer_targets"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    job_id: Mapped[int] = mapped_column(
+        ForeignKey("transfer_jobs.id", ondelete="CASCADE"), index=True
+    )
+    device_id: Mapped[int | None] = mapped_column(
+        ForeignKey("devices.id", ondelete="SET NULL"), nullable=True
+    )
+    device_name: Mapped[str] = mapped_column(String(128), default="")
+    device_host: Mapped[str] = mapped_column(String(128), default="")
+    file_name: Mapped[str] = mapped_column(String(255), default="")
+    local_path: Mapped[str] = mapped_column(String(512), default="")
+    remote_path: Mapped[str] = mapped_column(String(512), default="")
+    file_size: Mapped[int] = mapped_column(BigInteger, default=0)
+    transferred: Mapped[int] = mapped_column(BigInteger, default=0)
+    speed: Mapped[float] = mapped_column(default=0.0)
+    status: Mapped[str] = mapped_column(String(16), default="pending", index=True)
+    message: Mapped[str] = mapped_column(Text, default="")
+    started_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    finished_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+    job: Mapped[TransferJob] = relationship(back_populates="targets")
+
+
+class ScheduledTask(Base, TimestampMixin):
+    __tablename__ = "scheduled_tasks"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(128))
+    kind: Mapped[str] = mapped_column(
+        String(32), default="backup"
+    )  # backup | collector | inspect | save | transfer_cleanup | discover
+    # 自动巡检可选择多个采集模板
+    collector_ids: Mapped[list] = mapped_column(JSON, default=list)
+    cron: Mapped[str] = mapped_column(String(64), default="0 2 * * *")
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    # 传输文件清理的保留天数，仅 transfer_cleanup 使用；默认 3 天
+    retention_days: Mapped[int] = mapped_column(Integer, default=3)
+    # 设备自动发现配置（仅 discover 使用），凭据加密保存
+    discover_targets: Mapped[str] = mapped_column(Text, default="")
+    discover_protocol: Mapped[str] = mapped_column(String(16), default="ssh")
+    discover_port: Mapped[int] = mapped_column(Integer, default=22)
+    discover_username: Mapped[str] = mapped_column(String(128), default="")
+    discover_password_enc: Mapped[str] = mapped_column(Text, default="")
+    discover_enable_password_enc: Mapped[str] = mapped_column(Text, default="")
+    # SNMP 自动发现团体名，加密保存
+    discover_community_enc: Mapped[str] = mapped_column(Text, default="")
+    # 自动发现并发数，默认 32，内置上限 64
+    discover_concurrency: Mapped[int] = mapped_column(Integer, default=32)
+    last_run_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    next_run_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+    targets: Mapped[list["ScheduledTaskTarget"]] = relationship(
+        back_populates="scheduled_task", cascade="all, delete-orphan"
+    )
+    runs: Mapped[list["ScheduledTaskRun"]] = relationship(
+        back_populates="scheduled_task", cascade="all, delete-orphan"
+    )
+
+
+class DiscoveredDevice(Base, TimestampMixin):
+    """定时任务自动发现到的设备，等待管理员手动批量加入设备管理。"""
+
+    __tablename__ = "discovered_devices"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    task_id: Mapped[int | None] = mapped_column(
+        ForeignKey("scheduled_tasks.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    task_name: Mapped[str] = mapped_column(String(128), default="")
+    host: Mapped[str] = mapped_column(String(128), unique=True, index=True)
+    protocol: Mapped[str] = mapped_column(String(16), default="ssh")
+    port: Mapped[int] = mapped_column(Integer, default=22)
+    name: Mapped[str] = mapped_column(String(128), default="")
+    vendor: Mapped[str] = mapped_column(String(32), default="")
+    model: Mapped[str] = mapped_column(String(128), default="")
+    username: Mapped[str] = mapped_column(String(128), default="")
+    password_enc: Mapped[str] = mapped_column(Text, default="")
+    enable_password_enc: Mapped[str] = mapped_column(Text, default="")
+    discovered_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+
+
+class ScheduledTaskTarget(Base):
+    __tablename__ = "scheduled_task_targets"
+    __table_args__ = (
+        UniqueConstraint("scheduled_task_id", "device_id", name="uq_scheduled_task_device"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    scheduled_task_id: Mapped[int] = mapped_column(
+        ForeignKey("scheduled_tasks.id", ondelete="CASCADE"), index=True
+    )
+    device_id: Mapped[int | None] = mapped_column(
+        ForeignKey("devices.id", ondelete="SET NULL"), nullable=True
+    )
+    device_name: Mapped[str] = mapped_column(String(128), default="")
+
+    scheduled_task: Mapped[ScheduledTask] = relationship(back_populates="targets")
+
+
+class ScheduledTaskRun(Base, TimestampMixin):
+    __tablename__ = "scheduled_task_runs"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    scheduled_task_id: Mapped[int | None] = mapped_column(
+        ForeignKey("scheduled_tasks.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    scheduled_task_name: Mapped[str] = mapped_column(String(128), default="")
+    kind: Mapped[str] = mapped_column(String(32), default="backup")
+    trigger: Mapped[str] = mapped_column(String(16), default="cron")  # cron | manual
+    status: Mapped[str] = mapped_column(String(16), default="running", index=True)
+    total: Mapped[int] = mapped_column(Integer, default=0)
+    succeeded: Mapped[int] = mapped_column(Integer, default=0)
+    failed: Mapped[int] = mapped_column(Integer, default=0)
+    message: Mapped[str] = mapped_column(Text, default="")
+    created_by: Mapped[str] = mapped_column(String(64), default="")
+    started_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    finished_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+    scheduled_task: Mapped[ScheduledTask | None] = relationship(back_populates="runs")
+
+
+class ConfigCheckRule(Base, TimestampMixin):
+    """配置检查规则：由若干步骤组成，步骤内多个检查项按「且 / 或」组合。
+
+    check_type 区分检查范围：
+    - text：整份配置检查（默认，兼容旧规则）；
+    - block：配置块检查，按起始/结尾条件匹配所有配置块，再在块内逐块执行步骤。
+    """
+
+    __tablename__ = "config_check_rules"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(128), unique=True, index=True)
+    description: Mapped[str] = mapped_column(Text, default="")
+    created_by: Mapped[str] = mapped_column(String(64), default="")
+    check_type: Mapped[str] = mapped_column(String(16), default="text")  # text | block
+    # 配置块起始/结尾条件，均按行匹配；结尾留空表示到下一个起始块或配置末尾
+    block_start_content: Mapped[str] = mapped_column(Text, default="")
+    block_start_mode: Mapped[str] = mapped_column(String(12), default="regex")
+    block_end_content: Mapped[str] = mapped_column(Text, default="")
+    block_end_mode: Mapped[str] = mapped_column(String(12), default="regex")
+
+    steps: Mapped[list["ConfigCheckStep"]] = relationship(
+        back_populates="rule",
+        cascade="all, delete-orphan",
+        order_by="ConfigCheckStep.step_no",
+    )
+
+
+class ConfigCheckStep(Base, TimestampMixin):
+    """检查步骤：步骤内检查项按 relation 组合（and=全部存在 / or=任一存在）。
+
+    执行时按 step_no 顺序串联，前一步通过后才会继续检查下一步。
+    """
+
+    __tablename__ = "config_check_steps"
+    __table_args__ = (
+        UniqueConstraint("rule_id", "step_no", name="uq_config_check_step_rule_no"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    rule_id: Mapped[int] = mapped_column(
+        ForeignKey("config_check_rules.id", ondelete="CASCADE"), index=True
+    )
+    step_no: Mapped[int] = mapped_column(Integer, default=1)
+    # 兼容旧数据：无 expression 时按 relation 将步骤内全部检查项组合（and=且 / or=或）
+    relation: Mapped[str] = mapped_column(String(8), default="and")  # and | or
+    # 自定义组合表达式，使用 1 开始的检查项序号，如 1 and (2 or 3)
+    expression: Mapped[str] = mapped_column(Text, default="")
+    remark: Mapped[str] = mapped_column(String(255), default="")
+
+    rule: Mapped[ConfigCheckRule] = relationship(back_populates="steps")
+    items: Mapped[list["ConfigCheckItem"]] = relationship(
+        back_populates="step",
+        cascade="all, delete-orphan",
+        order_by="ConfigCheckItem.sort_order",
+    )
+
+
+class ConfigCheckItem(Base, TimestampMixin):
+    """检查项：一段配置文本，按 contains（包含）/ regex（正则）判断是否存在。"""
+
+    __tablename__ = "config_check_items"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    step_id: Mapped[int] = mapped_column(
+        ForeignKey("config_check_steps.id", ondelete="CASCADE"), index=True
+    )
+    content: Mapped[str] = mapped_column(Text, default="")
+    mode: Mapped[str] = mapped_column(String(12), default="regex")  # contains | regex
+    sort_order: Mapped[int] = mapped_column(Integer, default=0)
+
+    step: Mapped[ConfigCheckStep] = relationship(back_populates="items")
+
+
+class ConfigCheckRun(Base, TimestampMixin):
+    """配置检查执行记录：一条规则 × 一批设备。"""
+
+    __tablename__ = "config_check_runs"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    rule_id: Mapped[int | None] = mapped_column(
+        ForeignKey("config_check_rules.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    rule_name: Mapped[str] = mapped_column(String(128), default="")
+    # live=实时抓取运行配置 / backup=使用最近一次备份
+    source: Mapped[str] = mapped_column(String(16), default="live")
+    status: Mapped[str] = mapped_column(String(16), default="pending", index=True)
+    total: Mapped[int] = mapped_column(Integer, default=0)
+    passed: Mapped[int] = mapped_column(Integer, default=0)
+    failed: Mapped[int] = mapped_column(Integer, default=0)
+    message: Mapped[str] = mapped_column(Text, default="")
+    created_by: Mapped[str] = mapped_column(String(64), default="")
+    started_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    finished_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+    results: Mapped[list["ConfigCheckResult"]] = relationship(
+        back_populates="run",
+        cascade="all, delete-orphan",
+        order_by="ConfigCheckResult.id",
+    )
+
+
+class ConfigCheckResult(Base, TimestampMixin):
+    """单台设备的配置检查结果：detail 保存每步命中/缺失明细。"""
+
+    __tablename__ = "config_check_results"
+    __table_args__ = (Index("ix_config_check_results_run", "run_id"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    run_id: Mapped[int] = mapped_column(
+        ForeignKey("config_check_runs.id", ondelete="CASCADE"), index=True
+    )
+    device_id: Mapped[int | None] = mapped_column(
+        ForeignKey("devices.id", ondelete="SET NULL"), nullable=True
+    )
+    device_name: Mapped[str] = mapped_column(String(128), default="")
+    status: Mapped[str] = mapped_column(String(16), default="pending", index=True)
+    message: Mapped[str] = mapped_column(Text, default="")
+    detail: Mapped[dict] = mapped_column(JSON, default=dict)
+    started_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    finished_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+    run: Mapped[ConfigCheckRun] = relationship(back_populates="results")

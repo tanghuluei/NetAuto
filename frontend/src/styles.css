@@ -1,0 +1,330 @@
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  font-family: 'Helvetica Neue', Helvetica, 'PingFang SC', 'Hiragino Sans GB',
+    'Microsoft YaHei', Arial, sans-serif;
+  background: #f5f7fa;
+  color: #303133;
+  -webkit-font-smoothing: antialiased;
+}
+
+.page {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+/* 列表页固定页头与分页，仅表格/日志内容区域滚动 */
+.page.page-fill {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.page-tabs {
+  margin-top: -4px;
+}
+
+.page-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+
+.page-header h2 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.page-header .subtitle {
+  color: #909399;
+  font-size: 13px;
+  margin-top: 4px;
+}
+
+.page-header .header-filters {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+/* 各菜单页头筛选 / 搜索框统一收敛宽度，避免挤占右侧操作按钮空间 */
+.page-header .header-filters .el-input,
+.page-header .header-filters .el-select {
+  width: 150px;
+}
+
+.page-header .header-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-left: auto;
+}
+
+/* 清除 Element Plus 相邻按钮自带 margin-left，避免与 flex gap 叠加拉大按钮间隙 */
+.page-header .header-filters .el-button,
+.page-header .header-actions .el-button,
+.header-filters .el-button,
+.header-actions .el-button,
+.header-search .el-button,
+.toolbar .el-button {
+  margin-left: 0 !important;
+}
+
+.page-header .header-actions .el-dropdown,
+.page-header .header-actions .el-button + .el-dropdown,
+.page-header .header-actions .el-dropdown + .el-button {
+  margin-left: 0;
+}
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 10px;
+}
+
+.toolbar .el-input,
+.toolbar .el-select {
+  width: 160px;
+}
+
+.toolbar .grow {
+  flex: 1;
+}
+
+.pagination {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 10px;
+}
+
+.page.page-fill .el-tabs {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.page.page-fill .el-tabs__header {
+  flex-shrink: 0;
+}
+
+.page.page-fill .el-tabs__content {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.page.page-fill .el-tab-pane {
+  flex: 1;
+  min-height: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.page.page-fill > .page-header,
+.page.page-fill > #apply-page-header {
+  flex-shrink: 0;
+}
+
+.page.page-fill > .el-card,
+.page.page-fill .el-tab-pane > .el-card {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.page.page-fill > .el-card > .el-card__header,
+.page.page-fill .el-tab-pane > .el-card > .el-card__header {
+  flex-shrink: 0;
+}
+
+/* 列表页卡片体去掉内边距，让表格贴合卡片边缘，避免四周留白挤占空间 */
+.page.page-fill > .el-card > .el-card__body,
+.page.page-fill .el-tab-pane > .el-card > .el-card__body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 0;
+}
+
+.page.page-fill .pagination {
+  flex-shrink: 0;
+}
+
+.table-wrap {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.table-wrap > .el-table {
+  height: 100%;
+}
+
+.pre-block {
+  margin: 8px 0 0;
+  padding: 12px;
+  max-height: 420px;
+  overflow: auto;
+  border-radius: 6px;
+  background: #0f172a;
+  color: #e2e8f0;
+  font-family: Consolas, Monaco, 'Courier New', monospace;
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.mono {
+  font-family: Consolas, Monaco, 'Courier New', monospace;
+  font-size: 12px;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.muted {
+  color: #909399;
+}
+
+.mt-8 {
+  margin-top: 6px;
+}
+
+.mt-16 {
+  margin-top: 10px;
+}
+
+.json-text {
+  display: inline-block;
+  max-width: 100%;
+  white-space: pre-wrap;
+  word-break: break-all;
+  font-family: Consolas, Monaco, 'Courier New', monospace;
+  font-size: 12px;
+  color: #606266;
+}
+
+.el-card {
+  border-radius: 8px;
+}
+
+/* 表单校验错误统一显示在输入框内部最左侧，替代占位提示 */
+.el-form-item__content {
+  position: relative;
+}
+
+.el-form-item__error {
+  top: 50%;
+  left: 8px;
+  right: auto;
+  transform: translateY(-50%);
+  max-width: calc(100% - 16px);
+  padding: 0 4px;
+  overflow: hidden;
+  font-size: 12px;
+  line-height: 1.4;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  pointer-events: none;
+  border-radius: 2px;
+  background: var(--el-bg-color);
+  z-index: 3;
+}
+
+/* 文本域错误放在输入框内部左上角，替代占位提示 */
+.el-form-item__content:has(.el-textarea__inner) .el-form-item__error {
+  top: 7px;
+  left: 8px;
+  transform: none;
+}
+
+/* 校验失败时报错替代占位提示，避免同时显示 */
+.el-form-item.is-error .el-input__inner::placeholder,
+.el-form-item.is-error .el-textarea__inner::placeholder {
+  color: transparent;
+}
+
+.el-form-item.is-error .el-select__placeholder.is-transparent {
+  opacity: 0;
+}
+
+/* 点击输入框时先隐藏报错，随后由表单校验状态清空 */
+.el-form-item.is-error:focus-within .el-form-item__error {
+  display: none;
+}
+
+/* 聚焦输入框时隐藏占位提示，失焦后恢复显示 */
+.el-input__inner:focus::placeholder,
+.el-textarea__inner:focus::placeholder {
+  color: transparent;
+}
+
+.el-select__wrapper.is-focused .el-select__placeholder.is-transparent {
+  opacity: 0;
+}
+
+/* 全局紧凑布局：统一收紧卡片、表单、弹窗与抽屉的上下间距 */
+.el-card__header {
+  padding: 8px 14px;
+}
+
+.el-card__body {
+  padding: 10px 14px;
+}
+
+.el-form-item {
+  margin-bottom: 10px;
+}
+
+.el-dialog__header {
+  padding: 14px 20px 8px;
+}
+
+.el-dialog__body {
+  padding: 10px 20px;
+}
+
+.el-drawer__header {
+  padding: 14px 16px 0;
+  margin-bottom: 10px;
+}
+
+.el-drawer__body {
+  padding: 10px 16px;
+}
+
+.el-tabs__header {
+  margin: 0 0 8px;
+}
+
+.el-table .cell {
+  word-break: break-word;
+}

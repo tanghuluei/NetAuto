@@ -1,0 +1,1029 @@
+"""文件传输：支持 FTP / SCP / SFTP / TFTP，上传与下载双向。
+
+设计要点：
+- 一个作业（TransferJob）对应一次「协议 + 方向 + 文件 + 设备集合」的传输；
+- 每个「设备 × 文件」是一条 TransferTarget，独立记录进度、速率与结果；
+- 传输线程直接写库，前端轮询读取，因此不需要 SSE。
+"""
+
+import logging
+import os
+import posixpath
+import shlex
+import shutil
+import socket
+import struct
+import time
+import traceback
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from sqlalchemy.orm import Session
+
+from app.core.config import get_settings
+from app.core.crypto import decrypt_value, encrypt_value
+from app.core.db import SessionLocal
+from app.drivers.ssh_compat import enable_legacy_ssh_algorithms
+from app.models import Device, TransferJob, TransferTarget
+from app.models.base import utcnow
+
+CHUNK = 64 * 1024
+DEFAULT_PORTS = {"sftp": 22, "scp": 22, "ftp": 21, "tftp": 69}
+# 上传 / 下载任务完成后，服务端作业目录中的中转文件保留天数
+TRANSFER_FILE_RETENTION_DAYS = 3
+TRANSFER_FINISHED_STATUSES = ("success", "partial", "incomplete", "failed", "cancelled")
+
+logger = logging.getLogger(__name__)
+
+
+def transfer_root() -> Path:
+    root = get_settings().data_path / "transfers"
+    root.mkdir(parents=True, exist_ok=True)
+    return root
+
+
+def _as_utc(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
+def cleanup_expired_transfer_files(
+    now: datetime | None = None,
+    retention_days: int = TRANSFER_FILE_RETENTION_DAYS,
+) -> int:
+    """定期清理任务完成超过保留期的上传 / 下载中转文件。
+
+    返回本次清理的作业目录数量；同时清空作业 local_dir 与目标 local_path，
+    前端据此隐藏已过期下载按钮，避免点击后 404。
+    """
+    db = SessionLocal()
+    cleaned = 0
+    try:
+        current = _as_utc(now or utcnow())
+        cutoff = current - timedelta(days=retention_days)
+        jobs = (
+            db.query(TransferJob)
+            .filter(
+                TransferJob.finished_at.isnot(None),
+                TransferJob.status.in_(TRANSFER_FINISHED_STATUSES),
+            )
+            .all()
+        )
+        for job in jobs:
+            if _as_utc(job.finished_at) > cutoff:
+                continue
+            root = transfer_root() / str(job.id)
+            if root.exists():
+                try:
+                    shutil.rmtree(root)
+                    cleaned += 1
+                except OSError:
+                    logger.exception("清理传输中转目录失败: job=%s path=%s", job.id, root)
+                    continue
+            # 无论目录是否已不存在，都清空数据库中的本地路径，保持历史记录与磁盘一致
+            has_local_path = bool(job.local_dir) or any(
+                bool(target.local_path) for target in job.targets or []
+            )
+            if has_local_path:
+                job.local_dir = ""
+                for target in job.targets or []:
+                    target.local_path = ""
+                db.commit()
+        return cleaned
+    finally:
+        db.close()
+
+
+def _fmt_size(size: int) -> str:
+    value = float(size or 0)
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if value < 1024 or unit == "TB":
+            return f"{value:.0f}{unit}" if unit == "B" else f"{value:.1f}{unit}"
+        value /= 1024
+    return f"{value:.1f}TB"
+
+
+def _local_size(path: str) -> int:
+    try:
+        return os.path.getsize(path)
+    except OSError:
+        return 0
+
+
+class FileIncompleteError(RuntimeError):
+    """传输完成但实际文件大小与预期不一致，目标标记为文件不完整。"""
+
+
+def _verify_size(actual: int, expected: int, label: str) -> None:
+    if actual != expected:
+        raise FileIncompleteError(
+            f"文件不完整：{label}实际 {actual} 字节，预期 {expected} 字节"
+        )
+
+
+class _Progress:
+    """把传输字节数限频写回数据库，同时计算瞬时速率。"""
+
+    def __init__(self, target_id: int, total: int) -> None:
+        self.target_id = target_id
+        self.total = max(int(total or 0), 0)
+        self.current = 0
+        self._last_at = 0.0
+        self._last_bytes = 0
+        self._last_write = 0.0
+
+    def __call__(self, transferred: int) -> None:
+        self.current = transferred
+        now = time.time()
+        if now - self._last_write < 0.4 and transferred < self.total:
+            return
+        if self._last_at:
+            speed = (transferred - self._last_bytes) / max(now - self._last_at, 1e-6)
+        else:
+            speed = 0.0
+        if speed < 0:
+            speed = 0.0
+        self._last_at = now
+        self._last_bytes = transferred
+        self._last_write = now
+        db = SessionLocal()
+        try:
+            target = db.get(TransferTarget, self.target_id)
+            if target is not None:
+                target.transferred = transferred
+                target.speed = round(speed, 1)
+                db.commit()
+        except Exception:
+            db.rollback()
+        finally:
+            db.close()
+
+
+def _device_credentials(
+    device: Device, credential: tuple[str, str] | None = None
+) -> tuple[str, str, str]:
+    """优先使用传输作业填写的账号密码，未填写时回退设备管理中的凭据。"""
+    if credential is not None:
+        username, password = credential
+        if not username or not password:
+            raise RuntimeError("传输作业未填写完整的登录账号和密码")
+        return username, password, ""
+    if not device.username or not device.password_enc:
+        raise RuntimeError("设备未配置登录账号或密码，请在传输作业中填写或到设备管理补充")
+    return device.username, decrypt_value(device.password_enc), ""
+
+
+def _job_credential(job: TransferJob) -> tuple[str, str] | None:
+    """解析作业级凭据；用户名留空表示沿用各设备自身凭据。"""
+    username = (getattr(job, "username", "") or "").strip()
+    if not username:
+        return None
+    password = decrypt_value(getattr(job, "password_enc", "") or "")
+    if not password:
+        raise RuntimeError("传输作业未填写登录密码")
+    return username, password
+
+
+def _port_for(device: Device, protocol: str) -> int:
+    if protocol in ("sftp", "scp"):
+        return device.port or 22
+    return DEFAULT_PORTS.get(protocol, 22)
+
+
+# ---------------------------------------------------------------- SFTP
+
+
+def _sftp_client(
+    device: Device,
+    protocol: str,
+    override_port: int | None = None,
+    credential: tuple[str, str] | None = None,
+):
+    import paramiko
+
+    enable_legacy_ssh_algorithms()
+    username, password, _ = _device_credentials(device, credential)
+    port = override_port or _port_for(device, protocol)
+    transport = paramiko.Transport((device.host, port))
+    transport.banner_timeout = 20
+    transport.connect(username=username, password=password)
+    return transport, paramiko.SFTPClient.from_transport(transport)
+
+
+def _sftp_put(
+    device, local, remote, progress, resume=False, override_port=None, credential=None
+) -> None:
+    transport, sftp = _sftp_client(device, "sftp", override_port, credential)
+    try:
+        local_size = os.path.getsize(local)
+        offset = 0
+        if resume:
+            try:
+                remote_size = int(sftp.stat(remote).st_size or 0)
+            except (IOError, OSError):
+                remote_size = 0
+            if 0 < remote_size < local_size:
+                offset = remote_size
+            elif remote_size == local_size and local_size > 0:
+                # 上次已完成写入但状态未落库时，直接校验并返回
+                progress(local_size)
+                _verify_size(int(sftp.stat(remote).st_size or 0), local_size, "远端文件")
+                return
+        with open(local, "rb") as source:
+            if offset:
+                source.seek(offset)
+            with sftp.open(remote, "r+" if offset else "wb") as target_file:
+                if offset:
+                    target_file.seek(offset)
+                sent = offset
+                while True:
+                    chunk = source.read(CHUNK)
+                    if not chunk:
+                        break
+                    target_file.write(chunk)
+                    sent += len(chunk)
+                    progress(sent)
+        _verify_size(int(sftp.stat(remote).st_size or 0), local_size, "远端文件")
+    finally:
+        sftp.close()
+        transport.close()
+
+
+def _sftp_get(
+    device, remote, local, progress, resume=False, override_port=None, credential=None
+) -> None:
+    transport, sftp = _sftp_client(device, "sftp", override_port, credential)
+    try:
+        remote_size = int(sftp.stat(remote).st_size or 0)
+        local_size = _local_size(local)
+        offset = 0
+        if resume:
+            if 0 < local_size < remote_size:
+                offset = local_size
+            elif local_size == remote_size and local_size > 0:
+                progress(remote_size)
+                _verify_size(_local_size(local), remote_size, "本地文件")
+                return
+        with sftp.open(remote, "rb") as source:
+            if offset:
+                source.seek(offset)
+            with open(local, "ab" if offset else "wb") as target_file:
+                received = offset
+                while True:
+                    chunk = source.read(CHUNK)
+                    if not chunk:
+                        break
+                    target_file.write(chunk)
+                    received += len(chunk)
+                    progress(received)
+        _verify_size(_local_size(local), remote_size, "本地文件")
+    finally:
+        sftp.close()
+        transport.close()
+
+
+def _sftp_stat(device, remote, override_port=None, credential=None) -> int:
+    transport, sftp = _sftp_client(device, "sftp", override_port, credential)
+    try:
+        return int(sftp.stat(remote).st_size or 0)
+    finally:
+        sftp.close()
+        transport.close()
+
+
+# ---------------------------------------------------------------- SCP
+
+
+def _scp_transport(
+    device: Device,
+    override_port: int | None = None,
+    credential: tuple[str, str] | None = None,
+):
+    import paramiko
+
+    enable_legacy_ssh_algorithms()
+    username, password, _ = _device_credentials(device, credential)
+    port = override_port or _port_for(device, "scp")
+    transport = paramiko.Transport((device.host, port))
+    transport.banner_timeout = 20
+    transport.connect(username=username, password=password)
+    return transport
+
+
+def _scp_expect_ok(chan) -> None:
+    code = chan.recv(1)
+    if not code:
+        raise RuntimeError("SCP 会话意外关闭")
+    if code == b"\x00":
+        return
+    message = b""
+    while True:
+        chunk = chan.recv(1)
+        if not chunk or chunk == b"\n":
+            break
+        message += chunk
+    raise RuntimeError("SCP 返回错误: " + message.decode("utf-8", "replace"))
+
+
+def _scp_put(
+    device, local, remote, progress, resume=False, override_port=None, credential=None
+) -> None:
+    size = os.path.getsize(local)
+    name = os.path.basename(local)
+    remote_dir = posixpath.dirname(remote.rstrip("/")) or "."
+    transport = _scp_transport(device, override_port, credential)
+    try:
+        chan = transport.open_session()
+        chan.exec_command("scp -t " + shlex.quote(remote_dir))
+        _scp_expect_ok(chan)
+        chan.sendall(f"C0644 {size} {name}\n".encode())
+        _scp_expect_ok(chan)
+        sent = 0
+        with open(local, "rb") as handle:
+            while True:
+                chunk = handle.read(CHUNK)
+                if not chunk:
+                    break
+                chan.sendall(chunk)
+                sent += len(chunk)
+                progress(sent)
+        if sent != size:
+            raise FileIncompleteError(f"文件不完整：已发送 {sent} 字节，预期 {size} 字节")
+        chan.sendall(b"\x00")
+        _scp_expect_ok(chan)
+        chan.close()
+    finally:
+        transport.close()
+
+
+def _scp_get(
+    device, remote, local, progress, resume=False, override_port=None, credential=None
+) -> None:
+    transport = _scp_transport(device, override_port, credential)
+    try:
+        chan = transport.open_session()
+        chan.exec_command("scp -f " + shlex.quote(remote))
+        chan.sendall(b"\x00")
+        line = b""
+        while True:
+            ch = chan.recv(1)
+            if not ch:
+                raise RuntimeError("SCP 会话意外关闭")
+            if ch == b"\n":
+                break
+            line += ch
+        parts = line.decode("utf-8", "replace").split(" ", 2)
+        if not parts or not parts[0].startswith("C") or len(parts) < 3:
+            raise RuntimeError("SCP 返回内容无法解析: " + line.decode("utf-8", "replace"))
+        size = int(parts[1])
+        chan.sendall(b"\x00")
+        received = 0
+        with open(local, "wb") as handle:
+            while received < size:
+                chunk = chan.recv(min(CHUNK, size - received))
+                if not chunk:
+                    raise RuntimeError("SCP 传输中断")
+                handle.write(chunk)
+                received += len(chunk)
+                progress(received)
+        _verify_size(received, size, "已接收文件")
+        _verify_size(_local_size(local), size, "本地文件")
+        _scp_expect_ok(chan)
+        chan.sendall(b"\x00")
+        chan.close()
+    finally:
+        transport.close()
+
+
+# ---------------------------------------------------------------- FTP
+
+
+def _ftp_connect(
+    device: Device,
+    override_port: int | None = None,
+    credential: tuple[str, str] | None = None,
+):
+    from ftplib import FTP
+
+    username, password, _ = _device_credentials(device, credential)
+    ftp = FTP()
+    ftp.connect(device.host, override_port or _port_for(device, "ftp"), timeout=30)
+    ftp.login(username, password)
+    return ftp
+
+
+def _ftp_remote_size(ftp, remote: str) -> int | None:
+    """读取远端文件大小；服务端不支持 SIZE 或文件不存在时返回 None。"""
+    try:
+        ftp.voidcmd("TYPE I")
+        size = ftp.size(remote)
+        return int(size) if size is not None else None
+    except Exception:
+        return None
+
+
+def _ftp_put(
+    device, local, remote, progress, resume=False, override_port=None, credential=None
+) -> None:
+    ftp = _ftp_connect(device, override_port, credential)
+    local_size = os.path.getsize(local)
+    sent = 0
+    try:
+        ftp.voidcmd("TYPE I")
+        offset = 0
+        if resume:
+            remote_size = _ftp_remote_size(ftp, remote)
+            if remote_size is not None and 0 < remote_size < local_size:
+                offset = remote_size
+            elif remote_size == local_size and local_size > 0:
+                progress(local_size)
+                _verify_size(remote_size, local_size, "远端文件")
+                return
+        sent = offset
+        with open(local, "rb") as handle:
+            if offset:
+                handle.seek(offset)
+
+            def _cb(block):
+                nonlocal sent
+                sent += len(block)
+                progress(sent)
+
+            kwargs = {"rest": offset} if offset else {}
+            ftp.storbinary(
+                "STOR " + remote, handle, blocksize=CHUNK, callback=_cb, **kwargs
+            )
+        _verify_size(sent, local_size, "已发送文件")
+        remote_final = _ftp_remote_size(ftp, remote)
+        if remote_final is not None:
+            _verify_size(remote_final, local_size, "远端文件")
+    finally:
+        try:
+            ftp.quit()
+        except Exception:
+            ftp.close()
+
+
+def _ftp_get(
+    device, remote, local, progress, resume=False, override_port=None, credential=None
+) -> None:
+    ftp = _ftp_connect(device, override_port, credential)
+    received = 0
+    remote_size: int | None = None
+    try:
+        ftp.voidcmd("TYPE I")
+        remote_size = _ftp_remote_size(ftp, remote)
+        local_size = _local_size(local)
+        offset = 0
+        if resume and remote_size is not None:
+            if 0 < local_size < remote_size:
+                offset = local_size
+            elif local_size == remote_size and local_size > 0:
+                progress(remote_size)
+                _verify_size(_local_size(local), remote_size, "本地文件")
+                return
+        received = offset
+        with open(local, "ab" if offset else "wb") as handle:
+            def _cb(block):
+                nonlocal received
+                handle.write(block)
+                received += len(block)
+                progress(received)
+
+            kwargs = {"rest": offset} if offset else {}
+            ftp.retrbinary("RETR " + remote, _cb, blocksize=CHUNK, **kwargs)
+        local_final = _local_size(local)
+        _verify_size(received, local_final, "本地文件")
+        if remote_size is not None:
+            _verify_size(local_final, remote_size, "本地文件")
+    finally:
+        try:
+            ftp.quit()
+        except Exception:
+            ftp.close()
+
+
+def _ftp_size(device, remote, override_port=None, credential=None) -> int:
+    ftp = _ftp_connect(device, override_port, credential)
+    try:
+        try:
+            ftp.voidcmd("TYPE I")
+            return int(ftp.size(remote) or 0)
+        except Exception:
+            return 0
+    finally:
+        try:
+            ftp.quit()
+        except Exception:
+            ftp.close()
+
+
+# ---------------------------------------------------------------- TFTP
+
+
+def _tftp_error(packet: bytes) -> str:
+    try:
+        return packet[4:-1].decode("utf-8", "replace")
+    except Exception:
+        return "未知错误"
+
+
+def _tftp_put(device, local, remote, progress, resume=False, override_port=None) -> None:
+    data = Path(local).read_bytes()
+    filename = posixpath.basename(remote.rstrip("/")) or os.path.basename(local)
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.settimeout(6)
+    sent = 0
+    try:
+        request = struct.pack("!H", 2) + filename.encode() + b"\x00octet\x00"
+        sock.sendto(request, (device.host, override_port or _port_for(device, "tftp")))
+        block = 0
+        while True:
+            response, addr = sock.recvfrom(1024)
+            opcode = struct.unpack("!H", response[:2])[0]
+            if opcode == 5:
+                raise RuntimeError("TFTP 错误: " + _tftp_error(response))
+            if opcode != 4:
+                raise RuntimeError("TFTP 响应异常")
+            ack = struct.unpack("!H", response[2:4])[0]
+            if ack != block:
+                continue
+            block = (block + 1) % 65536
+            chunk = data[sent : sent + 512]
+            sent += len(chunk)
+            sock.sendto(struct.pack("!HH", 3, block) + chunk, addr)
+            progress(sent)
+            if len(chunk) < 512:
+                # 等待最后一个 DATA 块的 ACK，确认服务端已完整接收文件
+                while True:
+                    final, _ = sock.recvfrom(1024)
+                    final_opcode = struct.unpack("!H", final[:2])[0]
+                    if final_opcode == 5:
+                        raise RuntimeError("TFTP 错误: " + _tftp_error(final))
+                    if final_opcode != 4:
+                        raise RuntimeError("TFTP 响应异常")
+                    final_ack = struct.unpack("!H", final[2:4])[0]
+                    if final_ack == block:
+                        break
+                break
+        _verify_size(sent, len(data), "已发送文件")
+    finally:
+        sock.close()
+
+
+def _tftp_get(device, remote, local, progress, resume=False, override_port=None) -> None:
+    filename = posixpath.basename(remote.rstrip("/"))
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.settimeout(6)
+    total = 0
+    try:
+        request = struct.pack("!H", 1) + filename.encode() + b"\x00octet\x00"
+        sock.sendto(request, (device.host, override_port or _port_for(device, "tftp")))
+        with open(local, "wb") as handle:
+            while True:
+                response, addr = sock.recvfrom(1024 + 4)
+                opcode = struct.unpack("!H", response[:2])[0]
+                if opcode == 5:
+                    raise RuntimeError("TFTP 错误: " + _tftp_error(response))
+                if opcode != 3:
+                    raise RuntimeError("TFTP 响应异常")
+                block = struct.unpack("!H", response[2:4])[0]
+                payload = response[4:]
+                sock.sendto(struct.pack("!HH", 4, block), addr)
+                handle.write(payload)
+                total += len(payload)
+                progress(total)
+                if len(payload) < 512:
+                    break
+        _verify_size(_local_size(local), total, "本地文件")
+    finally:
+        sock.close()
+
+
+# ---------------------------------------------------------------- 调度
+
+
+def _stat_remote(
+    device, protocol: str, remote: str, override_port, credential=None
+) -> int:
+    try:
+        if protocol == "sftp":
+            return _sftp_stat(device, remote, override_port, credential)
+        if protocol == "ftp":
+            return _ftp_size(device, remote, override_port, credential)
+    except Exception:
+        return 0
+    return 0
+
+
+def _run_target(target_id: int) -> None:
+    db = SessionLocal()
+    target: TransferTarget | None = None
+    progress: _Progress | None = None
+    try:
+        target = db.get(TransferTarget, target_id)
+        if target is None or target.status != "pending":
+            return
+        job = db.get(TransferJob, target.job_id)
+        if job is None:
+            return
+        if job.status == "cancelled":
+            target.status = "skipped"
+            target.message = "作业已取消"
+            db.commit()
+            return
+
+        device = db.get(Device, target.device_id) if target.device_id else None
+        if device is None:
+            raise RuntimeError("目标设备不存在或已被删除")
+
+        # 重试时 started_at 已有值：保留该标记用于判断本次是否允许断点续传
+        resume = target.started_at is not None
+        target.status = "running"
+        target.started_at = utcnow()
+        target.transferred = 0
+        target.speed = 0.0
+        db.commit()
+
+        protocol = job.protocol
+        override_port = getattr(job, "port", None) or None
+        # TFTP 不使用账号密码，其余协议可使用作业凭据或各设备自身凭据
+        credential = None if protocol == "tftp" else _job_credential(job)
+        if job.direction == "download":
+            size = _stat_remote(
+                device, protocol, target.remote_path, override_port, credential
+            )
+            if size:
+                target.file_size = size
+                db.commit()
+
+        progress = _Progress(target.id, target.file_size or 0)
+        os.makedirs(os.path.dirname(target.local_path) or ".", exist_ok=True)
+
+        if job.direction == "upload":
+            if protocol == "sftp":
+                _sftp_put(
+                    device, target.local_path, target.remote_path, progress,
+                    resume, override_port, credential,
+                )
+            elif protocol == "scp":
+                _scp_put(
+                    device, target.local_path, target.remote_path, progress,
+                    resume, override_port, credential,
+                )
+            elif protocol == "ftp":
+                _ftp_put(
+                    device, target.local_path, target.remote_path, progress,
+                    resume, override_port, credential,
+                )
+            elif protocol == "tftp":
+                _tftp_put(
+                    device, target.local_path, target.remote_path, progress,
+                    resume, override_port,
+                )
+            else:
+                raise RuntimeError(f"不支持的协议: {protocol}")
+            # 完成后校验源文件未被改动，并同步实际大小
+            expected_size = os.path.getsize(target.local_path)
+            if target.file_size:
+                _verify_size(expected_size, target.file_size, "本地源文件")
+            target.file_size = expected_size
+            target.transferred = expected_size
+        else:
+            if protocol == "sftp":
+                _sftp_get(
+                    device, target.remote_path, target.local_path, progress,
+                    resume, override_port, credential,
+                )
+            elif protocol == "scp":
+                _scp_get(
+                    device, target.remote_path, target.local_path, progress,
+                    resume, override_port, credential,
+                )
+            elif protocol == "ftp":
+                _ftp_get(
+                    device, target.remote_path, target.local_path, progress,
+                    resume, override_port, credential,
+                )
+            elif protocol == "tftp":
+                _tftp_get(
+                    device, target.remote_path, target.local_path, progress,
+                    resume, override_port,
+                )
+            else:
+                raise RuntimeError(f"不支持的协议: {protocol}")
+            if not os.path.exists(target.local_path):
+                raise RuntimeError("传输完成但未找到本地文件")
+            actual_size = os.path.getsize(target.local_path)
+            if target.file_size:
+                _verify_size(actual_size, target.file_size, "本地文件")
+            target.file_size = actual_size
+            target.transferred = actual_size
+
+        target.status = "success"
+        target.finished_at = utcnow()
+        target.message = f"传输完成（{_fmt_size(target.transferred)}，文件大小校验通过）"
+        db.commit()
+    except Exception as exc:
+        if target is not None:
+            try:
+                # 大小校验不一致单独标记文件不完整，其他传输异常保持失败
+                target.status = (
+                    "incomplete" if isinstance(exc, FileIncompleteError) else "failed"
+                )
+                target.message = str(exc)
+                if progress is not None:
+                    target.transferred = progress.current
+                target.finished_at = utcnow()
+                target.speed = 0.0
+                db.commit()
+            except Exception:
+                db.rollback()
+    finally:
+        if target is not None:
+            try:
+                _refresh_job(db, target.job_id)
+            except Exception:
+                db.rollback()
+        db.close()
+
+
+def _refresh_job(db: Session, job_id: int) -> None:
+    job = db.get(TransferJob, job_id)
+    if job is None:
+        return
+    targets = db.query(TransferTarget).filter(TransferTarget.job_id == job_id).all()
+    if not targets:
+        return
+    job.total_files = len(targets)
+    job.total_bytes = sum(t.file_size or 0 for t in targets)
+    job.transferred_bytes = sum(
+        (t.file_size if t.status == "success" and t.file_size else t.transferred) or 0
+        for t in targets
+    )
+    statuses = {t.status for t in targets}
+    if statuses & {"pending", "running"}:
+        job.status = "running"
+    elif job.status == "cancelled":
+        pass
+    elif statuses == {"success"}:
+        job.status = "success"
+        job.finished_at = job.finished_at or utcnow()
+    elif statuses <= {"incomplete", "skipped"} and "incomplete" in statuses:
+        job.status = "incomplete"
+        job.finished_at = job.finished_at or utcnow()
+    elif "success" in statuses:
+        job.status = "partial"
+        job.finished_at = job.finished_at or utcnow()
+    elif "incomplete" in statuses:
+        job.status = "incomplete"
+        job.finished_at = job.finished_at or utcnow()
+    else:
+        job.status = "failed"
+        job.finished_at = job.finished_at or utcnow()
+    failed = [t for t in targets if t.status == "failed"]
+    incomplete = [t for t in targets if t.status == "incomplete"]
+    if (failed or incomplete) and not (statuses & {"pending", "running"}):
+        parts: list[str] = []
+        if failed:
+            parts.append(
+                f"{len(failed)} 个文件传输失败：" + "；".join(
+                    f"{t.device_name or t.device_host} {t.file_name}: {t.message}"
+                    for t in failed[:5]
+                )
+            )
+        if incomplete:
+            parts.append(
+                f"{len(incomplete)} 个文件不完整：" + "；".join(
+                    f"{t.device_name or t.device_host} {t.file_name}: {t.message}"
+                    for t in incomplete[:5]
+                )
+            )
+        job.message = "；".join(parts)
+    db.commit()
+
+
+def run_transfer_job(job_id: int) -> None:
+    db = SessionLocal()
+    try:
+        job = db.get(TransferJob, job_id)
+        if job is None or job.status == "cancelled":
+            return
+        if job.status != "running":
+            job.status = "running"
+            job.started_at = job.started_at or utcnow()
+            db.commit()
+        target_ids = [
+            row[0]
+            for row in db.query(TransferTarget.id)
+            .filter(
+                TransferTarget.job_id == job_id,
+                TransferTarget.status == "pending",
+            )
+            .all()
+        ]
+        concurrency = max(1, min(int(job.concurrency or 5), 32))
+        if not target_ids:
+            _refresh_job(db, job_id)
+            return
+        with ThreadPoolExecutor(
+            max_workers=min(concurrency, len(target_ids)),
+            thread_name_prefix=f"transfer-{job_id}",
+        ) as pool:
+            futures = [pool.submit(_run_target, tid) for tid in target_ids]
+            for future in as_completed(futures):
+                try:
+                    future.result()
+                except Exception:
+                    pass
+        _refresh_job(db, job_id)
+    except Exception:
+        try:
+            job = db.get(TransferJob, job_id)
+            if job is not None:
+                job.status = "failed"
+                job.message = traceback.format_exc()[-2000:]
+                job.finished_at = utcnow()
+                db.commit()
+        except Exception:
+            db.rollback()
+    finally:
+        db.close()
+
+
+def create_transfer_job(
+    db: Session, payload, username: str, upload_paths: list[str] | None = None
+) -> TransferJob:
+    devices = (
+        db.query(Device).filter(Device.id.in_(payload.device_ids or [])).order_by(Device.id).all()
+    )
+    if not devices:
+        raise ValueError("请至少选择一台目标设备")
+
+    direction = payload.direction
+    protocol = payload.protocol
+    remote_path = (payload.remote_path or "").strip()
+    if not remote_path:
+        raise ValueError("请填写远程路径")
+
+    if direction == "upload":
+        local_paths = [p for p in (upload_paths or []) if p and os.path.isfile(p)]
+        if not local_paths:
+            raise ValueError("请选择要上传的文件")
+    else:
+        local_paths = []
+
+    # 作业级登录凭据：SFTP/SCP/FTP 可填写，留空时执行阶段回退设备管理中的凭据
+    login_username = (getattr(payload, "username", "") or "").strip()
+    login_password = getattr(payload, "password", "") or ""
+    if protocol == "tftp":
+        login_username, login_password = "", ""
+    else:
+        if login_username and not login_password:
+            raise ValueError("请填写登录密码")
+        if login_password and not login_username:
+            raise ValueError("请填写登录账号")
+
+    job = TransferJob(
+        name=(payload.name or "").strip()
+        or f"{'上传' if direction == 'upload' else '下载'} {protocol.upper()}",
+        protocol=protocol,
+        direction=direction,
+        remote_path=remote_path,
+        local_dir="",
+        port=getattr(payload, "port", None),
+        concurrency=payload.concurrency,
+        username=login_username,
+        password_enc=encrypt_value(login_password),
+        status="pending",
+        created_by=username,
+    )
+    db.add(job)
+    db.flush()
+
+    root = transfer_root() / str(job.id)
+    root.mkdir(parents=True, exist_ok=True)
+    job.local_dir = str(root)
+    if direction == "upload":
+        # 浏览器上传的临时文件移动到作业目录，避免临时目录被清理后传输失败
+        stored_paths: list[str] = []
+        used_names: set[str] = set()
+        for source in local_paths:
+            name = os.path.basename(source)
+            stem, ext = os.path.splitext(name)
+            candidate = name
+            index = 2
+            while candidate in used_names:
+                candidate = f"{stem} ({index}){ext}"
+                index += 1
+            used_names.add(candidate)
+            destination = root / candidate
+            if os.path.abspath(source) != os.path.abspath(destination):
+                shutil.move(source, destination)
+            stored_paths.append(str(destination))
+
+        for device in devices:
+            for path in stored_paths:
+                remote = posixpath.join(remote_path, os.path.basename(path))
+                db.add(
+                    TransferTarget(
+                        job_id=job.id,
+                        device_id=device.id,
+                        device_name=device.name,
+                        device_host=device.host,
+                        file_name=os.path.basename(path),
+                        local_path=path,
+                        remote_path=remote,
+                        file_size=os.path.getsize(path),
+                        status="pending",
+                    )
+                )
+    else:
+        for device in devices:
+            local_dir = root / f"device-{device.id}"
+            db.add(
+                TransferTarget(
+                    job_id=job.id,
+                    device_id=device.id,
+                    device_name=device.name,
+                    device_host=device.host,
+                    file_name=posixpath.basename(remote_path.rstrip("/")),
+                    local_path=str(local_dir / posixpath.basename(remote_path.rstrip("/"))),
+                    remote_path=remote_path,
+                    file_size=0,
+                    status="pending",
+                )
+            )
+    db.commit()
+    db.refresh(job)
+    _refresh_job(db, job.id)
+    db.refresh(job)
+    return job
+
+
+def cancel_job(db: Session, job: TransferJob) -> TransferJob:
+    if job.status in ("success", "failed", "partial", "incomplete", "cancelled"):
+        return job
+    job.status = "cancelled"
+    job.message = "作业已被手动取消"
+    job.finished_at = utcnow()
+    db.query(TransferTarget).filter(
+        TransferTarget.job_id == job.id, TransferTarget.status == "pending"
+    ).update(
+        {"status": "skipped", "message": "作业已取消", "finished_at": utcnow()},
+        synchronize_session=False,
+    )
+    db.commit()
+    db.refresh(job)
+    return job
+
+
+def retry_failed(db: Session, job: TransferJob) -> TransferJob:
+    """重试失败、不完整或取消时未执行的传输目标。
+
+    保留成功目标与失败 / 不完整目标的中转文件 / 已写入偏移；SFTP、FTP 会从断点续传，
+    SCP、TFTP 无偏移续传能力，执行阶段会从头重新传输并校验大小。
+    """
+    if job.status in ("pending", "running"):
+        raise ValueError("传输作业尚在执行中，无法重试")
+    active = (
+        db.query(TransferTarget.id)
+        .filter(
+            TransferTarget.job_id == job.id,
+            TransferTarget.status.in_(["pending", "running"]),
+        )
+        .first()
+    )
+    if active is not None:
+        raise ValueError("传输作业尚在执行中，无法重试")
+    targets = (
+        db.query(TransferTarget)
+        .filter(
+            TransferTarget.job_id == job.id,
+            TransferTarget.status.in_(["failed", "incomplete", "skipped"]),
+        )
+        .all()
+    )
+    if not targets:
+        raise ValueError("没有失败、不完整或跳过的文件需要重试")
+    for target in targets:
+        target.status = "pending"
+        target.message = ""
+        target.speed = 0.0
+        target.transferred = 0
+        target.finished_at = None
+        # 保留 target.started_at 作为允许断点续传的标记，首次执行会刷新为本次开始时间
+    job.status = "pending"
+    job.message = ""
+    job.started_at = None
+    job.finished_at = None
+    all_targets = db.query(TransferTarget).filter(TransferTarget.job_id == job.id).all()
+    job.transferred_bytes = sum(
+        (t.file_size if t.status == "success" and t.file_size else t.transferred) or 0
+        for t in all_targets
+    )
+    db.commit()
+    db.refresh(job)
+    return job

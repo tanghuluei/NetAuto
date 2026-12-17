@@ -1,0 +1,22 @@
+name: Cleanup Old Docker Images
+
+on:
+  schedule:
+    - cron: '0 0 * * 0' # 每周日午夜运行
+  workflow_dispatch: # 也允许手动触发
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    permissions:
+      packages: write # 需要此权限来删除包
+    steps:
+      - name: Delete old container versions
+        uses: actions/delete-package-versions@v5
+        with:
+          package-name: 'netauto' # 例如: my-app
+          package-type: 'container'
+          owner: 'tanghuluei'
+          token: ${{ secrets.GITHUB_TOKEN }}
+          min-versions-to-keep: 0 # 至少保留最近10个版本
+          delete-only-untagged-versions: 'true' # 可选：删除所有未标记的版本

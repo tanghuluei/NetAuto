@@ -1,0 +1,488 @@
+<script setup lang="ts">
+import { onMounted, reactive, ref } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { Plus, Refresh, Search } from '@element-plus/icons-vue'
+import {
+  batchDeleteNetworkRequests,
+  createNetworkRequest,
+  deleteNetworkRequest,
+  getErrorMessage,
+  getNetworkDeviceBusinessTypes,
+  getNetworkLocations,
+  getNetworkRequests,
+  exportNetworkData,
+  updateNetworkRequest
+} from '../../api'
+import DeployDialog from '../../components/network/DeployDialog.vue'
+import DeployLogDialog from '../../components/network/DeployLogDialog.vue'
+import { useAppSettingsStore } from '../../stores/appSettings'
+import { useAuthStore } from '../../stores/auth'
+import { formatTime, type NetworkRequest } from '../../types'
+import { networkStatusLabel, networkStatusType } from '../../utils/network'
+import { readPageSize, savePageSize } from '../../utils/pageSize'
+
+interface InternationalForm {
+  mac_address: string
+  biz_type: string
+  locations: string[]
+  wifi_name: string
+  reason: string
+}
+
+// embedded 为 true 时把页头交给工单申请页，渲染在标签页上方
+const props = withDefaults(defineProps<{ embedded?: boolean }>(), { embedded: false })
+// 工单数量变化后通知工单申请页刷新标签页数字
+const emit = defineEmits<{ changed: [] }>()
+
+const auth = useAuthStore()
+const appSettings = useAppSettingsStore()
+
+const loading = ref(false)
+const saving = ref(false)
+const list = ref<NetworkRequest[]>([])
+const total = ref(0)
+const page = ref(1)
+const pageSize = ref(readPageSize('network-international', 20))
+const filters = reactive({ status: '', keyword: '' })
+const locations = ref<string[]>([])
+const bizTypes = ref<string[]>([])
+const selection = ref<NetworkRequest[]>([])
+const exporting = ref(false)
+
+const dialogVisible = ref(false)
+const editingId = ref<number | null>(null)
+const form = reactive<InternationalForm>(emptyForm())
+const deployVisible = ref(false)
+const deployRef = ref<InstanceType<typeof DeployDialog>>()
+const logVisible = ref(false)
+const logRef = ref<InstanceType<typeof DeployLogDialog>>()
+
+function emptyForm(): InternationalForm {
+  return { mac_address: '', biz_type: '', locations: [], wifi_name: '', reason: '' }
+}
+
+async function loadList() {
+  loading.value = true
+  try {
+    const result = await getNetworkRequests('international', {
+      page: page.value,
+      page_size: pageSize.value,
+      status: filters.status || undefined,
+      keyword: filters.keyword.trim() || undefined
+    })
+    list.value = result.items
+    total.value = result.total
+  } catch (error) {
+    list.value = []
+    total.value = 0
+    ElMessage.error(getErrorMessage(error))
+  } finally {
+    loading.value = false
+  }
+}
+
+async function loadMeta() {
+  try {
+    const [locationTags, types] = await Promise.all([
+      getNetworkLocations(),
+      getNetworkDeviceBusinessTypes()
+    ])
+    locations.value = locationTags
+    bizTypes.value = types
+  } catch {
+    // 下拉选项来源于设备台账，加载失败时允许手动输入业务类型
+  }
+}
+
+function search() {
+  page.value = 1
+  loadList()
+}
+
+async function exportList() {
+  if (exporting.value) return
+  exporting.value = true
+  try {
+    await exportNetworkData('international', {
+      status: filters.status || undefined,
+      keyword: filters.keyword.trim() || undefined
+    })
+    ElMessage.success('导出已开始')
+  } catch (error) {
+    ElMessage.error(getErrorMessage(error))
+  } finally {
+    exporting.value = false
+  }
+}
+
+function resetFilters() {
+  filters.status = ''
+  filters.keyword = ''
+  search()
+}
+
+function handlePageChange(value: number) {
+  page.value = value
+  loadList()
+}
+
+function handleSizeChange(value: number) {
+  pageSize.value = value
+  savePageSize('network-international', value)
+  page.value = 1
+  loadList()
+}
+
+function openDialog() {
+  editingId.value = null
+  Object.assign(form, emptyForm())
+  dialogVisible.value = true
+  appSettings.load()
+}
+
+function openEdit(row: NetworkRequest) {
+  editingId.value = row.id
+  Object.assign(form, {
+    mac_address: row.mac_address || '',
+    biz_type: row.biz_type || '',
+    locations: [...(row.locations || [])],
+    wifi_name: row.wifi_name || '',
+    reason: row.reason || ''
+  })
+  dialogVisible.value = true
+}
+
+async function submit() {
+  if (
+    !form.mac_address.trim() ||
+    !form.biz_type.trim() ||
+    !form.locations.length ||
+    !form.wifi_name.trim()
+  ) {
+    ElMessage.warning('请填写必填项（MAC地址、业务类型、楼栋/位置、WiFi名称）')
+    return
+  }
+  saving.value = true
+  try {
+    const payload = { ...form }
+    if (editingId.value) {
+      const result = await updateNetworkRequest('international', editingId.value, payload)
+      ElMessage.success(result?.message || '修改成功, 已重新提交审批')
+    } else {
+      const result = await createNetworkRequest('international', payload)
+      if (result?.auto_deployed) {
+        ElMessage.success(result.message || '已自动下发')
+      } else if (result?.auto_deployed === false) {
+        ElMessage.warning(result.message || '已提交, 但自动下发失败')
+      } else {
+        ElMessage.success(
+          result?.message ||
+            (appSettings.networkApproval('international')
+              ? '已提交, 等待审批'
+              : '已提交, 进入待下发')
+        )
+      }
+    }
+    dialogVisible.value = false
+    editingId.value = null
+    await loadList()
+    emit('changed')
+  } catch (error) {
+    ElMessage.error(getErrorMessage(error))
+  } finally {
+    saving.value = false
+  }
+}
+
+function openDeploy(id: number) {
+  deployRef.value?.open(id)
+}
+
+function openLog(row: NetworkRequest) {
+  logRef.value?.open(row.deploy_log || [])
+}
+
+async function removeRow(row: NetworkRequest) {
+  try {
+    await ElMessageBox.confirm(
+      row.status === 'deployed'
+        ? '该工单已生效, 删除时将自动下发撤销命令, 确认删除?'
+        : '确认删除该工单? 删除操作将记录系统日志。',
+      '删除确认',
+      { type: 'warning' }
+    )
+  } catch {
+    return
+  }
+  try {
+    const result = await deleteNetworkRequest('international', row.id)
+    ElMessage.success(result.message || '已删除')
+    await loadList()
+    emit('changed')
+  } catch (error) {
+    ElMessage.error(getErrorMessage(error))
+  }
+}
+
+async function batchDelete() {
+  if (!selection.value.length) return
+  const hasDeployed = selection.value.some((row) => row.status === 'deployed')
+  try {
+    await ElMessageBox.confirm(
+      `确认删除选中的 ${selection.value.length} 条工单?${
+        hasDeployed ? '其中含已生效工单, 删除时将自动下发撤销命令。' : ''
+      }删除操作将记录日志。`,
+      '批量删除',
+      { type: 'warning' }
+    )
+  } catch {
+    return
+  }
+  try {
+    const result = await batchDeleteNetworkRequests(
+      'international',
+      selection.value.map((row) => row.id)
+    )
+    ElMessage.success(result.message || `已删除 ${result.deleted} 条`)
+    await loadList()
+    emit('changed')
+  } catch (error) {
+    ElMessage.error(getErrorMessage(error))
+  }
+}
+
+onMounted(() => {
+  loadList()
+  loadMeta()
+  appSettings.load()
+})
+</script>
+
+<template>
+  <div class="page page-fill">
+    <!-- defer：目标节点由工单申请页在同一次渲染中创建，需等本轮渲染完成（节点已插入文档）后再挂载，
+         否则首次打开页面时 querySelector 找不到 #apply-page-header，页头会整块丢失 -->
+    <Teleport to="#apply-page-header" :disabled="!props.embedded" defer>
+      <div class="page-header">
+        <div class="header-filters">
+          <el-select v-model="filters.status" placeholder="状态" clearable @change="search">
+            <el-option label="待审批" value="pending" />
+            <el-option label="待下发" value="approved" />
+            <el-option label="已生效" value="deployed" />
+            <el-option label="下发失败" value="failed" />
+            <el-option label="已驳回" value="rejected" />
+          </el-select>
+          <el-input
+            v-model="filters.keyword"
+            placeholder="搜索MAC/事由"
+            clearable
+            :prefix-icon="Search"
+            @keyup.enter="search"
+            @clear="search"
+          />
+          <el-button type="primary" :icon="Search" @click="search">查询</el-button>
+          <el-button :icon="Refresh" @click="resetFilters">重置</el-button>
+        </div>
+        <div class="header-actions">
+          <el-button
+            v-if="auth.isAdmin"
+            type="danger"
+            :disabled="!selection.length"
+            @click="batchDelete"
+          >
+            批量删除({{ selection.length }})
+          </el-button>
+          <el-button :icon="Refresh" @click="loadList">刷新</el-button>
+          <el-button
+            v-if="auth.isAdmin"
+            type="success"
+            :loading="exporting"
+            @click="exportList"
+          >
+            导出
+          </el-button>
+          <el-button type="primary" :icon="Plus" @click="openDialog">新增申请</el-button>
+        </div>
+      </div>
+    </Teleport>
+
+    <el-card shadow="never">
+      <div class="table-wrap">
+        <el-table
+          :data="list"
+          v-loading="loading"
+          height="100%"
+          border
+          stripe
+          @selection-change="(rows: NetworkRequest[]) => (selection = rows)"
+        >
+          <el-table-column v-if="auth.isAdmin" type="selection" width="40" />
+          <el-table-column prop="id" label="ID" width="60" />
+          <el-table-column prop="mac_address" label="MAC地址" min-width="145" show-overflow-tooltip />
+          <el-table-column prop="applicant_name" label="申请人" width="95" />
+          <el-table-column prop="biz_type" label="业务类型" width="95">
+            <template #default="{ row }">
+              <el-tag v-if="row.biz_type" size="small" type="info" class="tag-gap">
+                {{ row.biz_type }}
+              </el-tag>
+              <span v-else>-</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="楼栋/位置" min-width="140">
+            <template #default="{ row }">
+              <el-tag
+                v-for="loc in row.locations || []"
+                :key="loc"
+                size="small"
+                type="info"
+                class="tag-gap"
+              >
+                {{ loc }}
+              </el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column prop="wifi_name" label="WiFi名称" width="120" show-overflow-tooltip />
+          <el-table-column prop="reason" label="事由" min-width="110" show-overflow-tooltip />
+          <el-table-column prop="status" label="状态" width="92">
+            <template #default="{ row }">
+              <el-tag :type="networkStatusType(row.status)" size="small">
+                {{ networkStatusLabel(row.status) }}
+              </el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="审批人" width="95">
+            <template #default="{ row }">{{ row.approver_name || '-' }}</template>
+          </el-table-column>
+          <el-table-column label="审批意见" width="120" show-overflow-tooltip>
+            <template #default="{ row }">{{ row.approval_comment || '-' }}</template>
+          </el-table-column>
+          <el-table-column label="提交时间" width="160">
+            <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
+          </el-table-column>
+          <el-table-column label="操作" width="185">
+            <template #default="{ row }">
+              <el-button
+                v-if="row.status === 'rejected' && (auth.isAdmin || row.applicant_id === auth.user?.id)"
+                type="warning"
+                link
+                size="small"
+                @click="openEdit(row)"
+              >
+                编辑
+              </el-button>
+              <el-button
+                v-if="auth.isAdmin && (row.status === 'failed' || (appSettings.networkDeployConfirm('international') && row.status === 'approved'))"
+                type="primary"
+                link
+                size="small"
+                @click="openDeploy(row.id)"
+              >
+                下发
+              </el-button>
+              <el-button
+                v-if="row.deploy_log?.length"
+                type="info"
+                link
+                size="small"
+                @click="openLog(row)"
+              >
+                日志
+              </el-button>
+              <el-button
+                v-if="auth.isAdmin"
+                type="danger"
+                link
+                size="small"
+                @click="removeRow(row)"
+              >
+                删除
+              </el-button>
+            </template>
+          </el-table-column>
+        </el-table>
+      </div>
+      <div class="pagination">
+        <el-pagination
+          v-model:current-page="page"
+          v-model:page-size="pageSize"
+          :page-sizes="[30, 100, 200]"
+          :total="total"
+          layout="total, sizes, prev, pager, next, jumper"
+          @current-change="handlePageChange"
+          @size-change="handleSizeChange"
+        />
+      </div>
+    </el-card>
+
+    <DeployDialog
+      ref="deployRef"
+      v-model="deployVisible"
+      module="international"
+      @success="loadList"
+    />
+    <DeployLogDialog ref="logRef" v-model="logVisible" />
+
+    <el-dialog
+      v-model="dialogVisible"
+      :title="editingId ? '编辑被驳回的申请' : '国际网权限申请'"
+      width="560px"
+      destroy-on-close
+    >
+      <el-alert
+        v-if="appSettings.networkApproval('international')"
+        title="本模块已开启审批流程: 提交后需审批通过才可下发"
+        type="info"
+        :closable="false"
+        style="margin-bottom: 12px"
+      />
+      <el-form :model="form" label-width="90px">
+        <el-form-item label="MAC地址" required>
+          <el-input
+            v-model="form.mac_address"
+            placeholder="支持 AA:BB:CC:DD:EE:FF / AA-BB-CC-DD-EE-FF / AABB-CCDD-EEFF 等格式"
+          />
+        </el-form-item>
+        <el-form-item label="业务类型" required>
+          <el-select
+            v-model="form.biz_type"
+            filterable
+            allow-create
+            default-first-option
+            style="width: 100%"
+            placeholder="选择或输入业务类型（OA/MES等），按 楼栋/位置 + 业务类型 匹配设备台账中的目标设备"
+          >
+            <el-option v-for="item in bizTypes" :key="item" :label="item" :value="item" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="楼栋/位置" required>
+          <el-select
+            v-model="form.locations"
+            multiple
+            filterable
+            style="width: 100%"
+            placeholder="可多选（选项来自设备台账楼栋标签），下发时解析所有选中楼栋匹配设备的并集"
+          >
+            <el-option v-for="item in locations" :key="item" :label="item" :value="item" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="WiFi名称" required>
+          <el-input v-model="form.wifi_name" placeholder="必填，将作为命令模板变量 {WIFI} 渲染" />
+        </el-form-item>
+        <el-form-item label="事由">
+          <el-input v-model="form.reason" type="textarea" :rows="2" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="dialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="saving" @click="submit">提交</el-button>
+      </template>
+    </el-dialog>
+  </div>
+</template>
+
+<style scoped>
+.tag-gap {
+  margin-right: 4px;
+  margin-bottom: 2px;
+}
+</style>

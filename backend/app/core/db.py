@@ -1,0 +1,519 @@
+import json
+from collections.abc import Generator
+from datetime import datetime, timezone
+
+from sqlalchemy import create_engine, event, inspect, text
+from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
+
+from app.core.config import get_settings
+
+settings = get_settings()
+
+# SQLite 的文件目录必须提前存在
+settings.data_path
+
+_is_sqlite = settings.database_url.startswith("sqlite")
+_connect_args = {"check_same_thread": False, "timeout": 30} if _is_sqlite else {}
+
+engine = create_engine(
+    settings.database_url,
+    pool_pre_ping=True,
+    connect_args=_connect_args,
+    future=True,
+)
+
+
+if _is_sqlite:
+
+    @event.listens_for(engine, "connect")
+    def _sqlite_pragma(dbapi_connection, _connection_record):  # pragma: no cover
+        cursor = dbapi_connection.cursor()
+        cursor.execute("PRAGMA journal_mode=WAL")
+        cursor.execute("PRAGMA busy_timeout=30000")
+        cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.close()
+
+
+SessionLocal = sessionmaker(
+    bind=engine, autoflush=False, expire_on_commit=False, class_=Session
+)
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+def get_db() -> Generator[Session, None, None]:
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
+
+
+def _table_columns(connection, table: str) -> set[str]:
+    return {column["name"] for column in inspect(connection).get_columns(table)}
+
+
+def _table_names(connection) -> set[str]:
+    return set(inspect(connection).get_table_names())
+
+
+def _add_column(connection, table: str, column: str, definition: str) -> None:
+    if column not in _table_columns(connection, table):
+        connection.execute(text(f"ALTER TABLE {table} ADD COLUMN {definition}"))
+
+
+def _drop_column(connection, table: str, column: str) -> None:
+    if column not in _table_columns(connection, table):
+        return
+    try:
+        connection.execute(text(f"ALTER TABLE {table} DROP COLUMN {column}"))
+    except Exception:
+        # SQLite 对参与外键的列可能拒绝 DROP；后续重建表时会处理
+        pass
+
+
+def _drop_table(connection, table: str, cascade: bool = False) -> None:
+    if table not in _table_names(connection):
+        return
+    suffix = " CASCADE" if cascade else ""
+    connection.execute(text(f"DROP TABLE IF EXISTS {table}{suffix}"))
+
+
+def _unique_name(connection, base: str) -> str:
+    name = base
+    index = 2
+    while connection.execute(
+        text("SELECT 1 FROM collectors WHERE name = :name"), {"name": name}
+    ).first():
+        name = f"{base} ({index})"
+        index += 1
+    return name
+
+
+def _ensure_columns() -> None:
+    """轻量兼容旧库：create_all 不会给已有表补列。"""
+    with engine.begin() as connection:
+        tables = _table_names(connection)
+        if "users" in tables:
+            _add_column(
+                connection,
+                "users",
+                "must_change_password",
+                "must_change_password BOOLEAN NOT NULL DEFAULT FALSE",
+            )
+            _add_column(
+                connection,
+                "users",
+                "token_version",
+                "token_version INTEGER NOT NULL DEFAULT 0",
+            )
+        for target_table in ("task_targets", "batch_deploy_targets"):
+            if target_table in tables:
+                _add_column(
+                    connection,
+                    target_table,
+                    "log_path",
+                    "log_path VARCHAR(512) NOT NULL DEFAULT ''",
+                )
+        if "collector_runs" in tables:
+            _add_column(
+                connection,
+                "collector_runs",
+                "log_path",
+                "log_path VARCHAR(512) NOT NULL DEFAULT ''",
+            )
+            _add_column(
+                connection,
+                "collector_runs",
+                "collection_task_id",
+                "collection_task_id INTEGER",
+            )
+        if "collection_tasks" in tables:
+            _add_column(
+                connection,
+                "collection_tasks",
+                "max_concurrency",
+                "max_concurrency INTEGER NOT NULL DEFAULT 20",
+            )
+        if "devices" in tables:
+            # 设备管理新增设备区域 / 设备类型，旧设备默认空串，后续编辑时补选
+            _add_column(
+                connection,
+                "devices",
+                "region",
+                "region VARCHAR(32) NOT NULL DEFAULT ''",
+            )
+            _add_column(
+                connection,
+                "devices",
+                "device_type",
+                "device_type VARCHAR(32) NOT NULL DEFAULT ''",
+            )
+            # 设备来源标记：旧设备按描述识别自动发现加入的记录
+            _add_column(
+                connection,
+                "devices",
+                "source",
+                "source VARCHAR(16) NOT NULL DEFAULT 'manual'",
+            )
+            connection.execute(
+                text(
+                    "UPDATE devices SET source = 'discovery' "
+                    "WHERE source = 'manual' AND description LIKE '自动发现%'"
+                )
+            )
+        if "network_devices" in tables:
+            # 业务网络设备支持 SSH / Telnet 与特权密码
+            _add_column(
+                connection,
+                "network_devices",
+                "protocol",
+                "protocol VARCHAR(16) NOT NULL DEFAULT 'ssh'",
+            )
+            _add_column(
+                connection,
+                "network_devices",
+                "enable_password_enc",
+                "enable_password_enc TEXT NOT NULL DEFAULT ''",
+            )
+        if "config_check_rules" in tables:
+            # 配置检查支持「整份配置 / 配置块」两种类型，旧规则默认整份配置
+            _add_column(
+                connection,
+                "config_check_rules",
+                "check_type",
+                "check_type VARCHAR(16) NOT NULL DEFAULT 'text'",
+            )
+            _add_column(
+                connection,
+                "config_check_rules",
+                "block_start_content",
+                "block_start_content TEXT NOT NULL DEFAULT ''",
+            )
+            _add_column(
+                connection,
+                "config_check_rules",
+                "block_start_mode",
+                "block_start_mode VARCHAR(12) NOT NULL DEFAULT 'regex'",
+            )
+            _add_column(
+                connection,
+                "config_check_rules",
+                "block_end_content",
+                "block_end_content TEXT NOT NULL DEFAULT ''",
+            )
+            _add_column(
+                connection,
+                "config_check_rules",
+                "block_end_mode",
+                "block_end_mode VARCHAR(12) NOT NULL DEFAULT 'regex'",
+            )
+        if "config_check_steps" in tables:
+            # 步骤内检查项支持自定义 and/or 表达式，旧数据默认空串（回退按 relation 组合）
+            _add_column(
+                connection,
+                "config_check_steps",
+                "expression",
+                "expression TEXT NOT NULL DEFAULT ''",
+            )
+        if "scheduled_tasks" in tables:
+            # 传输文件清理任务可配置保留天数，默认 3 天
+            _add_column(
+                connection,
+                "scheduled_tasks",
+                "retention_days",
+                "retention_days INTEGER NOT NULL DEFAULT 3",
+            )
+            # 设备自动发现任务配置
+            _add_column(
+                connection,
+                "scheduled_tasks",
+                "discover_targets",
+                "discover_targets TEXT NOT NULL DEFAULT ''",
+            )
+            _add_column(
+                connection,
+                "scheduled_tasks",
+                "discover_protocol",
+                "discover_protocol VARCHAR(16) NOT NULL DEFAULT 'ssh'",
+            )
+            _add_column(
+                connection,
+                "scheduled_tasks",
+                "discover_port",
+                "discover_port INTEGER NOT NULL DEFAULT 22",
+            )
+            _add_column(
+                connection,
+                "scheduled_tasks",
+                "discover_username",
+                "discover_username VARCHAR(128) NOT NULL DEFAULT ''",
+            )
+            _add_column(
+                connection,
+                "scheduled_tasks",
+                "discover_password_enc",
+                "discover_password_enc TEXT NOT NULL DEFAULT ''",
+            )
+            _add_column(
+                connection,
+                "scheduled_tasks",
+                "discover_enable_password_enc",
+                "discover_enable_password_enc TEXT NOT NULL DEFAULT ''",
+            )
+            _add_column(
+                connection,
+                "scheduled_tasks",
+                "discover_community_enc",
+                "discover_community_enc TEXT NOT NULL DEFAULT ''",
+            )
+            _add_column(
+                connection,
+                "scheduled_tasks",
+                "discover_concurrency",
+                "discover_concurrency INTEGER NOT NULL DEFAULT 32",
+            )
+        if "transfer_jobs" in tables:
+            # 文件传输支持作业级账号密码，旧作业为空时回退设备凭据
+            _add_column(
+                connection,
+                "transfer_jobs",
+                "username",
+                "username VARCHAR(128) NOT NULL DEFAULT ''",
+            )
+            _add_column(
+                connection,
+                "transfer_jobs",
+                "password_enc",
+                "password_enc TEXT NOT NULL DEFAULT ''",
+            )
+
+
+def _migrate_device_credentials(connection) -> None:
+    tables = _table_names(connection)
+    if "devices" not in tables:
+        return
+    _add_column(
+        connection,
+        "devices",
+        "username",
+        "username VARCHAR(128) NOT NULL DEFAULT ''",
+    )
+    _add_column(
+        connection,
+        "devices",
+        "password_enc",
+        "password_enc TEXT NOT NULL DEFAULT ''",
+    )
+    _add_column(
+        connection,
+        "devices",
+        "enable_password_enc",
+        "enable_password_enc TEXT NOT NULL DEFAULT ''",
+    )
+    columns = _table_columns(connection, "devices")
+    if "credentials" in tables and "credential_id" in columns:
+        connection.execute(
+            text(
+                "UPDATE devices SET username = COALESCE(NULLIF(username, ''), "
+                "(SELECT username FROM credentials WHERE credentials.id = devices.credential_id), '') "
+                "WHERE credential_id IS NOT NULL"
+            )
+        )
+        connection.execute(
+            text(
+                "UPDATE devices SET password_enc = COALESCE(NULLIF(password_enc, ''), "
+                "(SELECT password_enc FROM credentials WHERE credentials.id = devices.credential_id), '') "
+                "WHERE credential_id IS NOT NULL"
+            )
+        )
+        connection.execute(
+            text(
+                "UPDATE devices SET enable_password_enc = COALESCE(NULLIF(enable_password_enc, ''), "
+                "(SELECT enable_password_enc FROM credentials WHERE credentials.id = devices.credential_id), '') "
+                "WHERE credential_id IS NOT NULL"
+            )
+        )
+
+
+def _migrate_templates(connection) -> None:
+    if "config_templates" not in _table_names(connection):
+        return
+    # 配置生成不再保存「已生成配置」，也不再维护厂商信息，旧列下线
+    for column in ("description", "tags", "vendor", "generated_config", "generated_at"):
+        _drop_column(connection, "config_templates", column)
+
+
+def _migrate_collectors(connection) -> None:
+    """采集模板改为「一个模板按厂商维护多套命令」，旧单厂商字段下线。"""
+    if "collectors" not in _table_names(connection):
+        return
+    for column in ("commands", "vendor", "command", "textfsm_template"):
+        _drop_column(connection, "collectors", column)
+
+
+def _migrate_batch_deploy(connection, is_sqlite: bool) -> None:
+    """配置下发 -> 批量下发：迁移旧表数据、下线演练模式字段。"""
+    tables = _table_names(connection)
+
+    def _copy(old_table: str, new_table: str) -> None:
+        if old_table not in tables or new_table not in tables:
+            return
+        old_cols = _table_columns(connection, old_table)
+        new_cols = _table_columns(connection, new_table)
+        shared = sorted((old_cols & new_cols) - {"id"})
+        if not shared:
+            return
+        cols = ", ".join(["id", *shared])
+        if is_sqlite:
+            sql = (
+                f"INSERT OR IGNORE INTO {new_table} ({cols}) "
+                f"SELECT {cols} FROM {old_table}"
+            )
+        else:
+            sql = (
+                f"INSERT INTO {new_table} ({cols}) "
+                f"SELECT {cols} FROM {old_table} ON CONFLICT DO NOTHING"
+            )
+        try:
+            connection.execute(text(sql))
+        except Exception:
+            pass
+
+    _copy("task_targets", "batch_deploy_targets")
+    _copy("deployment_tasks", "batch_deploy_tasks")
+    _drop_table(connection, "task_targets")
+    _drop_table(connection, "deployment_tasks")
+    _drop_column(connection, "batch_deploy_tasks", "dry_run")
+
+
+def _migrate_system_settings(connection) -> None:
+    """设置项随模块重命名：下发任务 -> 批量下发；旧 SSH 兼容开关已内置，清理旧配置。"""
+    if "system_settings" not in _table_names(connection):
+        return
+    try:
+        connection.execute(
+            text(
+                "UPDATE system_settings SET key = 'poll.batch_deploy_interval' "
+                "WHERE key = 'poll.deployment_interval'"
+            )
+        )
+        connection.execute(
+            text(
+                "DELETE FROM system_settings "
+                "WHERE key = 'device.ssh_legacy_algorithms'"
+            )
+        )
+    except Exception:
+        pass
+
+
+def _drop_legacy_scheduled_tasks(connection, is_sqlite: bool) -> None:
+    """定时任务表已由 schedules 更名为 scheduled_tasks，旧表数据直接清空。"""
+    _drop_table(connection, "schedule_runs")
+    _drop_table(connection, "schedule_targets")
+    _drop_table(connection, "schedules", cascade=not is_sqlite)
+
+
+def _rebuild_sqlite_devices(connection) -> None:
+    columns = _table_columns(connection, "devices")
+    if "credential_id" not in columns and "group_id" not in columns:
+        return
+    connection.execute(
+        text(
+            """
+            CREATE TABLE devices_new (
+                id INTEGER NOT NULL PRIMARY KEY,
+                name VARCHAR(128) NOT NULL,
+                host VARCHAR(128) NOT NULL,
+                port INTEGER NOT NULL,
+                vendor VARCHAR(32) NOT NULL,
+                protocol VARCHAR(16) NOT NULL,
+                username VARCHAR(128) NOT NULL DEFAULT '',
+                password_enc TEXT NOT NULL DEFAULT '',
+                enable_password_enc TEXT NOT NULL DEFAULT '',
+                model VARCHAR(128) NOT NULL DEFAULT '',
+                description TEXT NOT NULL DEFAULT '',
+                created_at DATETIME NOT NULL,
+                updated_at DATETIME NOT NULL
+            )
+            """
+        )
+    )
+    connection.execute(
+        text(
+            "INSERT INTO devices_new (id, name, host, port, vendor, protocol, username, "
+            "password_enc, enable_password_enc, model, "
+            "description, created_at, updated_at) "
+            "SELECT id, name, host, port, vendor, protocol, COALESCE(username, ''), "
+            "COALESCE(password_enc, ''), COALESCE(enable_password_enc, ''), "
+            "COALESCE(model, ''), "
+            "COALESCE(description, ''), created_at, updated_at "
+            "FROM devices"
+        )
+    )
+    connection.execute(text("DROP TABLE devices"))
+    connection.execute(text("ALTER TABLE devices_new RENAME TO devices"))
+    connection.execute(
+        text("CREATE UNIQUE INDEX IF NOT EXISTS ix_devices_name ON devices (name)")
+    )
+    connection.execute(
+        text("CREATE INDEX IF NOT EXISTS ix_devices_host ON devices (host)")
+    )
+    connection.execute(
+        text("CREATE INDEX IF NOT EXISTS ix_devices_vendor ON devices (vendor)")
+    )
+
+
+def _migrate_legacy_schema() -> None:
+    """把旧版凭据/分组/采集器/定时任务数据结构迁移到新模型。"""
+    dialect = engine.dialect.name
+    is_sqlite = dialect == "sqlite"
+    with engine.connect() as connection:
+        if is_sqlite:
+            connection.exec_driver_sql("PRAGMA foreign_keys=OFF")
+        try:
+            _migrate_device_credentials(connection)
+            _migrate_templates(connection)
+            _migrate_collectors(connection)
+            _migrate_batch_deploy(connection, is_sqlite)
+            # 执行策略（并行/串行）已下线：统一按「最大并发」执行，清理旧库字段
+            tables = _table_names(connection)
+            if "batch_deploy_tasks" in tables:
+                _drop_column(connection, "batch_deploy_tasks", "strategy")
+            if "collection_tasks" in tables:
+                _drop_column(connection, "collection_tasks", "strategy")
+            _migrate_system_settings(connection)
+            _drop_legacy_scheduled_tasks(connection, is_sqlite)
+            if is_sqlite:
+                _rebuild_sqlite_devices(connection)
+            else:
+                _drop_column(connection, "devices", "credential_id")
+                _drop_column(connection, "devices", "group_id")
+            # 站点、标签、最近在线、状态字段已下线，清理遗留列与索引
+            _drop_column(connection, "devices", "site")
+            _drop_column(connection, "devices", "tags")
+            _drop_column(connection, "devices", "last_seen_at")
+            connection.execute(text("DROP INDEX IF EXISTS ix_devices_status"))
+            connection.execute(text("DROP INDEX IF EXISTS ix_devices_vendor_status"))
+            _drop_column(connection, "devices", "status")
+            _drop_column(connection, "devices", "last_message")
+            # 设备管理 / 自动发现不再维护序列号字段，清理旧库列
+            _drop_column(connection, "devices", "serial")
+            _drop_column(connection, "discovered_devices", "serial")
+            _drop_table(connection, "credentials", cascade=not is_sqlite)
+            _drop_table(connection, "device_groups", cascade=not is_sqlite)
+            connection.commit()
+        finally:
+            if is_sqlite:
+                connection.exec_driver_sql("PRAGMA foreign_keys=ON")
+
+
+def init_db() -> None:
+    from app import models  # noqa: F401  确保模型已注册
+
+    Base.metadata.create_all(bind=engine)
+    _ensure_columns()
+    _migrate_legacy_schema()

@@ -1,0 +1,299 @@
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field, field_validator
+
+RoleLiteral = Literal["admin", "approver", "viewer"]
+
+
+def _coerce_schema(value: Any) -> dict:
+    if value is None or value == "":
+        return {}
+    if isinstance(value, dict):
+        return value
+    if isinstance(value, str):
+        import json
+
+        try:
+            parsed = json.loads(value)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"变量 Schema 不是合法 JSON: {exc}") from exc
+        if not isinstance(parsed, dict):
+            raise ValueError("变量 Schema 必须是 JSON 对象")
+        return parsed
+    raise ValueError("变量 Schema 格式不正确")
+
+
+class ChangePasswordIn(BaseModel):
+    old_password: str
+    new_password: str = Field(min_length=6, max_length=128)
+
+
+class ProfileUpdate(BaseModel):
+    full_name: str | None = Field(default=None, max_length=128)
+    email: str | None = Field(default=None, max_length=128)
+
+
+class UserCreate(BaseModel):
+    username: str = Field(min_length=2, max_length=64)
+    password: str = Field(min_length=6, max_length=128)
+    full_name: str = ""
+    email: str = ""
+    role: RoleLiteral = "viewer"
+    is_active: bool = True
+
+
+class UserUpdate(BaseModel):
+    full_name: str | None = None
+    email: str | None = None
+    role: RoleLiteral | None = None
+    is_active: bool | None = None
+    password: str | None = Field(default=None, min_length=6, max_length=128)
+
+
+class DeviceIn(BaseModel):
+    name: str = Field(min_length=1, max_length=128)
+    host: str = Field(min_length=1, max_length=128)
+    port: int = Field(default=22, ge=1, le=65535)
+    vendor: str = Field(min_length=1, max_length=32)
+    region: str = Field(min_length=1, max_length=31)
+    device_type: str = Field(min_length=1, max_length=31)
+    protocol: Literal["ssh", "telnet"] = "ssh"
+    username: str = Field(default="", max_length=128)
+    password: str = ""
+    enable_password: str = ""
+    model: str = ""
+    description: str = ""
+
+
+class DeviceUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=128)
+    host: str | None = Field(default=None, min_length=1, max_length=128)
+    port: int | None = Field(default=None, ge=1, le=65535)
+    vendor: str | None = None
+    region: str | None = Field(default=None, min_length=1, max_length=31)
+    device_type: str | None = Field(default=None, min_length=1, max_length=31)
+    protocol: Literal["ssh", "telnet"] | None = None
+    username: str | None = None
+    password: str | None = None
+    enable_password: str | None = None
+    model: str | None = None
+    description: str | None = None
+
+
+class ExecIn(BaseModel):
+    commands: list[str] = Field(default_factory=list)
+    allow_dangerous: bool = False
+
+
+class TemplateIn(BaseModel):
+    name: str = Field(min_length=1, max_length=128)
+    body: str = ""
+    variables_schema: dict = Field(default_factory=dict)
+    changelog: str = "创建模板"
+
+    @field_validator("variables_schema", mode="before")
+    @classmethod
+    def _normalize_schema(cls, value):
+        return _coerce_schema(value)
+
+
+class TemplateUpdate(BaseModel):
+    name: str | None = None
+    body: str | None = None
+
+
+class TemplateVersionIn(BaseModel):
+    body: str = ""
+    variables_schema: dict = Field(default_factory=dict)
+    changelog: str = ""
+
+    @field_validator("variables_schema", mode="before")
+    @classmethod
+    def _normalize_schema(cls, value):
+        return _coerce_schema(value)
+
+
+class RenderIn(BaseModel):
+    version_id: int | None = None
+    variables: dict = Field(default_factory=dict)
+
+
+class ConfigCheckIn(BaseModel):
+    raw_config: str = ""
+
+
+class CommandCheckIn(BaseModel):
+    commands: list[str] = Field(default_factory=list)
+
+
+class BatchDeployIn(BaseModel):
+    name: str = Field(min_length=1, max_length=128)
+    device_ids: list[int] = Field(default_factory=list)
+    raw_config: str = ""
+    max_concurrency: int = Field(default=20, ge=1, le=200)
+    stop_on_error: bool = True
+    allow_dangerous: bool = False
+
+
+class CollectorVariantIn(BaseModel):
+    vendor: str = Field(min_length=1, max_length=32)
+    command: str = ""
+    textfsm_template: str = ""
+
+
+class CollectorIn(BaseModel):
+    name: str = Field(min_length=1, max_length=128)
+    description: str = ""
+    variants: list[CollectorVariantIn] = Field(default_factory=list)
+
+
+class CollectorUpdate(BaseModel):
+    name: str | None = None
+    description: str | None = None
+    variants: list[CollectorVariantIn] | None = None
+
+
+class TextFSMValidateIn(BaseModel):
+    textfsm_template: str = ""
+
+
+class CollectorRunIn(BaseModel):
+    device_ids: list[int] = Field(default_factory=list)
+
+
+class CollectorBatchRunIn(BaseModel):
+    collector_ids: list[int] = Field(default_factory=list)
+    device_ids: list[int] = Field(default_factory=list)
+
+
+class CollectionTaskIn(BaseModel):
+    name: str = Field(default="", max_length=128)
+    collector_ids: list[int] = Field(default_factory=list)
+    device_ids: list[int] = Field(default_factory=list)
+    max_concurrency: int = Field(default=20, ge=1, le=200)
+
+
+class TransferIn(BaseModel):
+    name: str = Field(default="", max_length=128)
+    protocol: Literal["ftp", "scp", "sftp", "tftp"] = "sftp"
+    direction: Literal["upload", "download"] = "upload"
+    device_ids: list[int] = Field(default_factory=list)
+    remote_path: str = Field(default="", max_length=512)
+    port: int | None = Field(default=None, ge=1, le=65535)
+    concurrency: int = Field(default=5, ge=1, le=32)
+    # 可选登录凭据；留空时使用设备管理中保存的账号密码
+    username: str = Field(default="", max_length=128)
+    password: str = Field(default="", max_length=128)
+
+
+class SystemSettingsUpdate(BaseModel):
+    values: dict[str, Any] = Field(default_factory=dict)
+
+
+class LayoutDefaultsIn(BaseModel):
+    """前端表格列宽与分页大小的全局默认布局。"""
+
+    page_sizes: dict[str, int] = Field(default_factory=dict)
+    table_widths: dict[str, dict[str, int]] = Field(default_factory=dict)
+
+
+class ScheduledTaskIn(BaseModel):
+    name: str = Field(min_length=1, max_length=128)
+    kind: Literal["backup", "collector", "inspect", "save", "transfer_cleanup", "discover"] = "backup"
+    collector_ids: list[int] = Field(default_factory=list)
+    device_ids: list[int] = Field(default_factory=list)
+    cron: str = "0 2 * * *"
+    enabled: bool = True
+    # 传输文件清理保留天数，仅 transfer_cleanup 使用
+    retention_days: int = Field(default=3, ge=1, le=365)
+    # 设备自动发现配置（仅 discover 使用）；编辑时密码留空表示保持原值
+    discover_targets: str = Field(default="", max_length=20000)
+    discover_protocol: Literal["ssh", "telnet", "snmp"] = "ssh"
+    discover_port: int = Field(default=22, ge=1, le=65535)
+    discover_username: str = Field(default="", max_length=128)
+    discover_password: str = Field(default="", max_length=128)
+    discover_enable_password: str = Field(default="", max_length=128)
+    # SNMP 团体名（仅 snmp 协议使用），编辑时留空保持原值
+    discover_community: str = Field(default="", max_length=128)
+    # 自动发现并发数，后端会规范化到 1~64（超过 64 自动按 64 执行）
+    discover_concurrency: int = 32
+
+
+class DeviceBatchIdsIn(BaseModel):
+    ids: list[int] = Field(default_factory=list)
+
+
+class DeviceBatchUpdateIn(BaseModel):
+    """设备批量修改：设备区域 / 设备类型 / 账号 / 密码 / 特权密码，留空表示不修改。"""
+
+    ids: list[int] = Field(default_factory=list)
+    region: str = ""
+    device_type: str = ""
+    username: str = ""
+    password: str = ""
+    enable_password: str = ""
+
+
+class DiscoveredDeviceAddItem(BaseModel):
+    """自动发现设备加入设备管理：厂商、名称与型号均取自发现结果，无需提交。"""
+
+    id: int
+    region: str = Field(min_length=1, max_length=31)
+    device_type: str = Field(min_length=1, max_length=31)
+    # SNMP 发现结果加入时可指定设备管理登录协议与端口，默认 SSH / 22
+    protocol: Literal["ssh", "telnet"] = "ssh"
+    port: int = Field(default=22, ge=1, le=65535)
+    # SNMP 发现结果需要补充设备管理登录凭据（用于 SSH / Telnet 连接）
+    username: str = Field(default="", max_length=128)
+    password: str = ""
+    enable_password: str = ""
+
+
+class DiscoveredDeviceBatchAddIn(BaseModel):
+    items: list[DiscoveredDeviceAddItem] = Field(default_factory=list)
+
+
+class ConfigCheckItemIn(BaseModel):
+    """一条检查项：配置片段 + 匹配方式。"""
+
+    content: str = Field(min_length=1)
+    mode: Literal["contains", "regex"] = "regex"
+
+
+class ConfigCheckStepIn(BaseModel):
+    """一个检查步骤：步骤内检查项通过自定义表达式按 and / or 组合。"""
+
+    # relation 仅兼容旧客户端；存在 expression 时以 expression 为准
+    relation: Literal["and", "or"] = "and"
+    expression: str = Field(default="", max_length=2000)
+    remark: str = Field(default="", max_length=255)
+    items: list[ConfigCheckItemIn] = Field(default_factory=list)
+
+
+class ConfigCheckRuleIn(BaseModel):
+    name: str = Field(min_length=1, max_length=128)
+    description: str = ""
+    # text=整份配置检查 / block=配置块检查
+    check_type: Literal["text", "block"] = "text"
+    block_start_content: str = ""
+    block_start_mode: Literal["contains", "regex"] = "regex"
+    block_end_content: str = ""
+    block_end_mode: Literal["contains", "regex"] = "regex"
+    steps: list[ConfigCheckStepIn] = Field(default_factory=list)
+
+
+class ConfigCheckRuleUpdate(BaseModel):
+    name: str | None = None
+    description: str | None = None
+    check_type: Literal["text", "block"] | None = None
+    block_start_content: str | None = None
+    block_start_mode: Literal["contains", "regex"] | None = None
+    block_end_content: str | None = None
+    block_end_mode: Literal["contains", "regex"] | None = None
+    steps: list[ConfigCheckStepIn] | None = None
+
+
+class ConfigCheckRunIn(BaseModel):
+    rule_id: int
+    device_ids: list[int] = Field(default_factory=list)
+    source: Literal["live", "backup"] = "live"

@@ -1,0 +1,766 @@
+"""配置检查：按规则检查设备配置中是否存在指定配置片段。
+
+规则结构：规则 -> 步骤（按 step_no 串联）-> 检查项。
+- 规则类型 check_type 分两种：
+  - text：整份配置检查，直接对完整配置文本执行步骤；
+  - block：配置块检查，先按起始/结尾条件逐行匹配出所有配置块（如接口块），
+    再在每个配置块内分别执行步骤，可定位到具体哪个块缺少哪些配置。
+- 步骤内检查项按用户自定义表达式组合：用 1 开始的序号引用检查项，支持 and / or / not 与括号，
+  如 1 and (2 or 3)；未填写表达式时兼容旧规则按 relation（and=且 / or=或）组合；
+- 步骤间为「前一步通过才检查下一步」，某一步不通过即停止；
+- 每个检查项按 contains（配置文本包含）/ regex（正则匹配）判断。
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+from typing import Any
+
+from sqlalchemy.orm import Session
+
+from app.core.db import SessionLocal
+from app.drivers.base import DriverError
+from app.models import (
+    Backup,
+    ConfigCheckResult,
+    ConfigCheckRule,
+    ConfigCheckRun,
+    Device,
+)
+from app.models.base import utcnow
+from app.services.device_service import fetch_config
+
+logger = logging.getLogger(__name__)
+
+RELATION_LABELS = {"and": "且", "or": "或"}
+MODE_LABELS = {"contains": "包含", "regex": "正则"}
+CHECK_TYPE_LABELS = {"text": "整份配置", "block": "配置块"}
+
+
+def default_expression(relation: str | None, item_count: int) -> str:
+    """旧规则未保存表达式时，按 relation 为全部检查项生成默认表达式。"""
+    if item_count <= 0:
+        return ""
+    sep = " or " if relation == "or" else " and "
+    return sep.join(str(index) for index in range(1, item_count + 1))
+
+
+def _tokenize_expression(expression: str) -> list[tuple[str, str, int]]:
+    """把组合表达式拆成 token；支持 and/or/not、且/或/非、&&/||/!/&/| 与括号。"""
+    tokens: list[tuple[str, str, int]] = []
+    text = expression.replace("（", "(").replace("）", ")")
+    index = 0
+    total = len(text)
+    while index < total:
+        char = text[index]
+        if char.isspace():
+            index += 1
+            continue
+        if char.isdigit():
+            end = index
+            while end < total and text[end].isdigit():
+                end += 1
+            tokens.append(("num", text[index:end], index))
+            index = end
+            continue
+        if text.startswith("&&", index):
+            tokens.append(("and", "&&", index))
+            index += 2
+            continue
+        if text.startswith("||", index):
+            tokens.append(("or", "||", index))
+            index += 2
+            continue
+        single_ops = {"&": ("and", "&"), "|": ("or", "|"), "!": ("not", "!")}
+        if char in single_ops:
+            kind, value = single_ops[char]
+            tokens.append((kind, value, index))
+            index += 1
+            continue
+        if char in "()":
+            tokens.append((char, char, index))
+            index += 1
+            continue
+        if char in "且或非":
+            kind = {"且": "and", "或": "or", "非": "not"}[char]
+            tokens.append((kind, char, index))
+            index += 1
+            continue
+        if char.isascii() and (char.isalpha() or char == "_"):
+            end = index
+            while end < total and text[end].isascii() and (text[end].isalnum() or text[end] == "_"):
+                end += 1
+            word = text[index:end]
+            lowered = word.lower()
+            if lowered in ("and", "or", "not"):
+                tokens.append((lowered, word, index))
+            else:
+                raise ValueError(
+                    f"第 {index + 1} 个字符处存在不支持的标记「{word}」，检查项请使用序号引用"
+                )
+            index = end
+            continue
+        raise ValueError(f"第 {index + 1} 个字符「{char}」无法识别")
+    return tokens
+
+
+class _ExpressionParser:
+    """递归下降解析组合表达式，避免使用 eval；优先级 not > and > or。"""
+
+    def __init__(self, tokens: list[tuple[str, str, int]], item_count: int) -> None:
+        self.tokens = tokens
+        self.item_count = item_count
+        self.pos = 0
+        self.used: set[int] = set()
+
+    def parse(self) -> tuple:
+        if not self.tokens:
+            raise ValueError("组合表达式不能为空")
+        node = self._parse_or()
+        if self.pos < len(self.tokens):
+            token = self.tokens[self.pos]
+            raise ValueError(f"表达式在「{token[1]}」处存在多余内容")
+        return node
+
+    def _peek(self) -> tuple[str, str, int] | None:
+        return self.tokens[self.pos] if self.pos < len(self.tokens) else None
+
+    def _advance(self) -> tuple[str, str, int]:
+        token = self.tokens[self.pos]
+        self.pos += 1
+        return token
+
+    def _parse_or(self) -> tuple:
+        node = self._parse_and()
+        while (token := self._peek()) is not None and token[0] == "or":
+            self._advance()
+            node = ("or", node, self._parse_and())
+        return node
+
+    def _parse_and(self) -> tuple:
+        node = self._parse_not()
+        while (token := self._peek()) is not None and token[0] == "and":
+            self._advance()
+            node = ("and", node, self._parse_not())
+        return node
+
+    def _parse_not(self) -> tuple:
+        token = self._peek()
+        if token is not None and token[0] == "not":
+            self._advance()
+            return ("not", self._parse_not())
+        return self._parse_primary()
+
+    def _parse_primary(self) -> tuple:
+        token = self._peek()
+        if token is None:
+            raise ValueError("表达式不完整，缺少检查项序号")
+        kind, value, _ = token
+        if kind == "num":
+            self._advance()
+            index = int(value)
+            if index < 1 or index > self.item_count:
+                raise ValueError(
+                    f"检查项序号 {index} 超出范围（当前步骤共 {self.item_count} 条检查项）"
+                )
+            self.used.add(index)
+            return ("num", index)
+        if kind == "(":
+            self._advance()
+            node = self._parse_or()
+            closing = self._peek()
+            if closing is None or closing[0] != ")":
+                raise ValueError("表达式括号未闭合")
+            self._advance()
+            return node
+        if kind == ")":
+            raise ValueError("表达式存在多余的右括号")
+        raise ValueError(f"表达式在「{value}」处缺少检查项序号")
+
+
+def parse_expression(expression: str, item_count: int, require_all: bool = True) -> tuple:
+    """校验并解析组合表达式，返回可供执行的语法树。"""
+    parser = _ExpressionParser(_tokenize_expression(expression), item_count)
+    node = parser.parse()
+    if require_all:
+        missing = [index for index in range(1, item_count + 1) if index not in parser.used]
+        if missing:
+            refs = "、".join(str(index) for index in missing)
+            raise ValueError(f"表达式未引用第 {refs} 条检查项")
+    return node
+
+
+def _eval_expression(node: tuple, matched: list[bool]) -> bool:
+    kind = node[0]
+    if kind == "num":
+        index = int(node[1])
+        return bool(matched[index - 1]) if 1 <= index <= len(matched) else False
+    if kind == "not":
+        return not _eval_expression(node[1], matched)
+    if kind == "and":
+        return _eval_expression(node[1], matched) and _eval_expression(node[2], matched)
+    if kind == "or":
+        return _eval_expression(node[1], matched) or _eval_expression(node[2], matched)
+    return False
+
+
+def normalize_steps(steps: list[Any]) -> list[dict[str, Any]]:
+    """校验并标准化规则步骤：至少一个步骤，每个步骤至少一条检查项，正则必须可编译。"""
+    if not steps:
+        raise ValueError("请至少配置一个检查步骤")
+    normalized: list[dict[str, Any]] = []
+    for step_index, step in enumerate(steps, start=1):
+        relation = step.relation or "and"
+        if relation not in RELATION_LABELS:
+            raise ValueError(f"第 {step_index} 步的关系只能是「且」或「或」")
+        if not step.items:
+            raise ValueError(f"第 {step_index} 步至少需要一条检查项")
+        items: list[dict[str, Any]] = []
+        for item in step.items:
+            # 只去掉首尾换行，行内前导空格在多空格缩进的配置里有意义
+            content = (item.content or "").strip("\r\n")
+            if not content.strip():
+                raise ValueError(f"第 {step_index} 步存在空的检查内容")
+            mode = item.mode or "regex"
+            if mode not in MODE_LABELS:
+                raise ValueError(f"第 {step_index} 步的匹配方式不支持: {mode}")
+            if mode == "regex":
+                try:
+                    re.compile(content, re.MULTILINE)
+                except re.error as exc:
+                    raise ValueError(f"第 {step_index} 步的正则表达式无效: {exc}") from exc
+            items.append({"content": content, "mode": mode})
+        expression = (getattr(step, "expression", "") or "").strip()
+        if not expression:
+            # 未填写表达式时沿用旧行为：按 relation 组合全部检查项
+            expression = default_expression(relation, len(items))
+        try:
+            parse_expression(expression, len(items), require_all=True)
+        except ValueError as exc:
+            raise ValueError(f"第 {step_index} 步组合表达式无效: {exc}") from exc
+        normalized.append(
+            {
+                "relation": relation,
+                "expression": expression,
+                "remark": (step.remark or "").strip(),
+                "items": items,
+            }
+        )
+    return normalized
+
+
+def normalize_block_check(
+    check_type: str | None,
+    start_content: str | None,
+    start_mode: str | None,
+    end_content: str | None,
+    end_mode: str | None,
+) -> dict[str, str]:
+    """校验并标准化配置块检查条件；整份配置检查时清空块条件。"""
+    kind = check_type or "text"
+    if kind not in CHECK_TYPE_LABELS:
+        raise ValueError(f"不支持的检查类型: {kind}")
+    if kind != "block":
+        return {
+            "check_type": "text",
+            "block_start_content": "",
+            "block_start_mode": "regex",
+            "block_end_content": "",
+            "block_end_mode": "regex",
+        }
+
+    start = (start_content or "").strip("\r\n")
+    if not start.strip():
+        raise ValueError("配置块检查需要填写起始条件")
+    if "\n" in start or "\r" in start:
+        raise ValueError("配置块起始条件仅支持单行")
+    start_mode = start_mode or "regex"
+    if start_mode not in MODE_LABELS:
+        raise ValueError(f"配置块起始条件的匹配方式不支持: {start_mode}")
+    if start_mode == "regex":
+        try:
+            re.compile(start, re.MULTILINE)
+        except re.error as exc:
+            raise ValueError(f"配置块起始条件的正则表达式无效: {exc}") from exc
+
+    end = (end_content or "").strip("\r\n")
+    end_mode = end_mode or "regex"
+    if not end.strip():
+        # 结尾条件可选：留空表示到下一个起始块或配置末尾
+        end = ""
+        end_mode = "regex"
+    else:
+        if "\n" in end or "\r" in end:
+            raise ValueError("配置块结尾条件仅支持单行")
+        if end_mode not in MODE_LABELS:
+            raise ValueError(f"配置块结尾条件的匹配方式不支持: {end_mode}")
+        if end_mode == "regex":
+            try:
+                re.compile(end, re.MULTILINE)
+            except re.error as exc:
+                raise ValueError(f"配置块结尾条件的正则表达式无效: {exc}") from exc
+
+    return {
+        "check_type": "block",
+        "block_start_content": start,
+        "block_start_mode": start_mode,
+        "block_end_content": end,
+        "block_end_mode": end_mode,
+    }
+
+
+def rule_steps(rule: ConfigCheckRule) -> list[dict[str, Any]]:
+    """把 ORM 规则转换成执行用的纯数据结构。"""
+    steps: list[dict[str, Any]] = []
+    for step in rule.steps or []:
+        relation = step.relation or "and"
+        items = [
+            {"content": item.content or "", "mode": item.mode or "regex"}
+            for item in step.items or []
+        ]
+        expression = (getattr(step, "expression", "") or "").strip()
+        if not expression:
+            expression = default_expression(relation, len(items))
+        steps.append(
+            {
+                "step_no": step.step_no,
+                "relation": relation,
+                "expression": expression,
+                "remark": step.remark or "",
+                "items": items,
+            }
+        )
+    return steps
+
+
+def rule_block_config(rule: ConfigCheckRule) -> dict[str, str]:
+    """提取规则中的配置块起止条件，供执行时匹配配置块。"""
+    return {
+        "check_type": rule.check_type or "text",
+        "start_content": rule.block_start_content or "",
+        "start_mode": rule.block_start_mode or "regex",
+        "end_content": rule.block_end_content or "",
+        "end_mode": rule.block_end_mode or "regex",
+    }
+
+
+def _match_item(config: str, item: dict[str, Any]) -> dict[str, Any]:
+    content = item["content"]
+    mode = item["mode"]
+    result: dict[str, Any] = {"content": content, "mode": mode, "matched": False, "error": ""}
+    if not content.strip():
+        result["error"] = "检查内容为空"
+        return result
+    if mode == "regex":
+        try:
+            result["matched"] = re.search(content, config, re.MULTILINE) is not None
+        except re.error as exc:
+            result["error"] = f"正则表达式无效: {exc}"
+    else:
+        result["matched"] = content in config
+    return result
+
+
+def evaluate_steps(config: str, steps: list[dict[str, Any]]) -> dict[str, Any]:
+    """按步骤顺序串联检查一段配置文本，返回每步命中明细与最终结果。"""
+    step_results: list[dict[str, Any]] = []
+    failed_step: int | None = None
+    for step in steps:
+        items = [_match_item(config or "", item) for item in step["items"]]
+        relation = step["relation"]
+        expression = (step.get("expression") or "").strip() or default_expression(
+            relation, len(items)
+        )
+        expression_error = ""
+        try:
+            # 每步按自定义表达式对检查项布尔结果求值
+            node = parse_expression(expression, len(items), require_all=False)
+            passed = _eval_expression(node, [bool(item["matched"]) for item in items])
+        except ValueError as exc:
+            passed = False
+            expression_error = str(exc)
+        step_results.append(
+            {
+                "step_no": step["step_no"],
+                "relation": relation,
+                "expression": expression,
+                "expression_error": expression_error,
+                "remark": step.get("remark", ""),
+                "passed": passed,
+                "items": items,
+            }
+        )
+        if not passed:
+            failed_step = step["step_no"]
+            break
+    return {
+        "passed": bool(step_results) and failed_step is None,
+        "failed_step": failed_step,
+        "steps": step_results,
+    }
+
+
+def evaluate_config(config: str, steps: list[dict[str, Any]]) -> dict[str, Any]:
+    """整份配置检查：直接对完整配置文本执行步骤。"""
+    result = evaluate_steps(config, steps)
+    result["check_type"] = "text"
+    return result
+
+
+def _match_line(
+    line: str,
+    content: str,
+    mode: str,
+    pattern: re.Pattern[str] | None = None,
+) -> tuple[bool, list[str | None]]:
+    """按行匹配配置块的起始/结尾条件；正则模式返回捕获组用于提取块名。"""
+    if mode == "regex":
+        compiled = pattern or re.compile(content, re.MULTILINE)
+        match = compiled.search(line)
+        if match is None:
+            return False, []
+        return True, list(match.groups())
+    return content in line, []
+
+
+def _block_name(header: str, groups: list[str | None]) -> str:
+    """块名优先取起始正则的捕获组，否则使用起始行原文。"""
+    for value in groups:
+        if value is not None and str(value).strip():
+            return str(value).strip()
+    return header
+
+
+def extract_blocks(config: str, block: dict[str, str]) -> list[dict[str, Any]]:
+    """从配置文本中逐行扫描并提取所有匹配的配置块。
+
+    - 起始/结尾条件按行匹配（包含=行内包含，正则=行内搜索），均为单行条件；
+    - 块内容为起始行之后、结尾行之前的内容，不包含起始行与结尾行；
+    - 遇到下一个起始行时优先截断为当前块边界，避免缺失结尾符时吞掉后续块；
+    - 未配置结尾条件时，块持续到下一个起始行或配置末尾。
+    """
+    lines = (config or "").splitlines()
+    start_content = block.get("start_content", "")
+    start_mode = block.get("start_mode", "regex")
+    end_content = block.get("end_content", "")
+    end_mode = block.get("end_mode", "regex")
+    if not start_content.strip():
+        return []
+
+    start_pattern = re.compile(start_content, re.MULTILINE) if start_mode == "regex" else None
+    end_pattern = (
+        re.compile(end_content, re.MULTILINE)
+        if end_content.strip() and end_mode == "regex"
+        else None
+    )
+
+    blocks: list[dict[str, Any]] = []
+    total = len(lines)
+    index = 0
+    while index < total:
+        matched, groups = _match_line(lines[index], start_content, start_mode, start_pattern)
+        if not matched:
+            index += 1
+            continue
+
+        header = lines[index].strip()
+        name = _block_name(header, groups)
+        cursor = index + 1
+        end_at = total
+        next_index = total
+        while cursor < total:
+            # 下一个起始行优先作为边界，并留给下一轮继续匹配
+            is_start, _ = _match_line(lines[cursor], start_content, start_mode, start_pattern)
+            if is_start:
+                end_at = cursor
+                next_index = cursor
+                break
+            if end_content.strip():
+                is_end, _ = _match_line(lines[cursor], end_content, end_mode, end_pattern)
+                if is_end:
+                    end_at = cursor
+                    next_index = cursor + 1
+                    break
+            cursor += 1
+
+        blocks.append(
+            {
+                "index": len(blocks) + 1,
+                "name": name,
+                "header": header,
+                "content": "\n".join(lines[index + 1 : end_at]),
+            }
+        )
+        index = next_index
+    return blocks
+
+
+def evaluate_blocks(
+    config: str, steps: list[dict[str, Any]], block: dict[str, str]
+) -> dict[str, Any]:
+    """配置块检查：提取所有匹配块并逐块执行步骤，未匹配到任何块视为未通过。"""
+    extracted = extract_blocks(config, block)
+    block_results: list[dict[str, Any]] = []
+    for item in extracted:
+        step_result = evaluate_steps(item["content"], steps)
+        block_results.append(
+            {
+                "index": item["index"],
+                "name": item["name"],
+                "header": item["header"],
+                "passed": step_result["passed"],
+                "failed_step": step_result["failed_step"],
+                "steps": step_result["steps"],
+            }
+        )
+    matched_count = len(block_results)
+    failed_count = sum(1 for row in block_results if not row["passed"])
+    return {
+        "check_type": "block",
+        "passed": matched_count > 0 and failed_count == 0,
+        "matched_count": matched_count,
+        "failed_count": failed_count,
+        "block": {
+            "start_content": block.get("start_content", ""),
+            "start_mode": block.get("start_mode", "regex"),
+            "end_content": block.get("end_content", ""),
+            "end_mode": block.get("end_mode", "regex"),
+        },
+        "blocks": block_results,
+    }
+
+
+def _block_missing_items(block: dict[str, Any]) -> list[str]:
+    """取配置块中第一个未通过步骤的缺失检查项，用于结果摘要。"""
+    for step in block.get("steps") or []:
+        if not step.get("passed"):
+            return [
+                item["content"]
+                for item in step.get("items") or []
+                if not item.get("matched")
+            ]
+    return []
+
+
+def summarize_block_result(detail: dict[str, Any]) -> str:
+    """把配置块检查明细压缩成一句结果说明，突出具体哪些块缺少哪些配置。"""
+    matched = int(detail.get("matched_count") or 0)
+    if matched == 0:
+        return "未匹配到配置块"
+    blocks = detail.get("blocks") or []
+    failed_blocks = [block for block in blocks if not block.get("passed")]
+    if not failed_blocks:
+        return f"匹配 {matched} 个配置块，全部通过"
+
+    previews: list[str] = []
+    for block in failed_blocks[:3]:
+        missing = _block_missing_items(block)
+        first = " ".join(missing[0].split())[:40] if missing else ""
+        if len(missing) == 1:
+            previews.append(f"{block.get('name', '配置块')} 缺少 {first}")
+        elif missing:
+            previews.append(f"{block.get('name', '配置块')} 缺少 {len(missing)} 项（如 {first}）")
+        else:
+            previews.append(f"{block.get('name', '配置块')} 未通过")
+    suffix = " 等" if len(failed_blocks) > 3 else ""
+    return (
+        f"匹配 {matched} 个配置块，{len(failed_blocks)} 个未通过: "
+        f"{'；'.join(previews)}{suffix}"
+    )
+
+
+def summarize_result(detail: dict[str, Any]) -> str:
+    """把检查明细压缩成一句结果说明，便于列表展示。"""
+    if detail.get("check_type") == "block":
+        return summarize_block_result(detail)
+    steps = detail.get("steps") or []
+    if not steps:
+        return "规则未配置检查步骤"
+    if detail.get("passed"):
+        return f"全部 {len(steps)} 个步骤通过"
+    failed = next((step for step in steps if not step.get("passed")), None)
+    if failed is None:
+        return "检查未通过"
+    expression = (failed.get("expression") or "").strip()
+    if not expression:
+        expression = RELATION_LABELS.get(failed.get("relation", "and"), "且")
+    if len(expression) > 80:
+        expression = f"{expression[:77]}..."
+    missing = [item["content"] for item in failed.get("items", []) if not item.get("matched")]
+    text = f"第 {failed.get('step_no')} 步未通过（{expression}）"
+    if missing:
+        preview = ", ".join(" ".join(content.split())[:40] for content in missing[:3])
+        text += f": 缺失 {len(missing)} 条，如 {preview}"
+    return text
+
+
+def _latest_backup(db: Session, device: Device) -> Backup | None:
+    return (
+        db.query(Backup)
+        .filter(Backup.device_id == device.id)
+        .order_by(Backup.created_at.desc(), Backup.id.desc())
+        .first()
+    )
+
+
+def load_device_config(db: Session, device: Device, source: str) -> tuple[str, str, str]:
+    """读取检查用的设备配置，并在首选来源不可用时自动回退。
+
+    返回 (配置内容, 实际来源, 回退说明)：
+    - 最近备份：没有备份时回退到实时抓取；
+    - 实时抓取：SSH 读取失败时回退到最近一次备份；
+    - 两种方式都不可用时抛出异常，由调用方标记为异常结果。
+    """
+    if source == "backup":
+        backup = _latest_backup(db, device)
+        if backup is not None:
+            return backup.content or "", "backup", ""
+        try:
+            return fetch_config(db, device), "live", "该设备暂无备份记录，已回退到实时抓取"
+        except Exception as exc:
+            raise RuntimeError(f"暂无备份记录，实时抓取也失败: {exc}") from exc
+
+    try:
+        return fetch_config(db, device), "live", ""
+    except Exception as live_exc:
+        backup = _latest_backup(db, device)
+        if backup is not None:
+            return (
+                backup.content or "",
+                "backup",
+                f"实时抓取失败，已回退到最近一次备份: {live_exc}",
+            )
+        raise RuntimeError(f"实时抓取失败: {live_exc}；该设备也没有可用备份") from live_exc
+
+
+def create_config_check_run(
+    db: Session,
+    rule: ConfigCheckRule,
+    device_ids: list[int],
+    source: str,
+    username: str = "",
+) -> ConfigCheckRun:
+    """创建执行记录，并为每台设备预生成待检查结果。"""
+    devices = (
+        db.query(Device).filter(Device.id.in_(device_ids)).order_by(Device.id).all()
+        if device_ids
+        else []
+    )
+    run = ConfigCheckRun(
+        rule_id=rule.id,
+        rule_name=rule.name,
+        source=source,
+        status="pending",
+        total=len(devices),
+        created_by=username,
+    )
+    db.add(run)
+    db.flush()
+    for device in devices:
+        db.add(
+            ConfigCheckResult(
+                run_id=run.id,
+                device_id=device.id,
+                device_name=device.name,
+                status="pending",
+            )
+        )
+    db.commit()
+    db.refresh(run)
+    return run
+
+
+def _finish_with_error(db: Session, run: ConfigCheckRun, message: str) -> None:
+    for result in run.results or []:
+        result.status = "error"
+        result.message = message
+        result.finished_at = utcnow()
+    run.status = "failed"
+    run.failed = run.total
+    run.passed = 0
+    run.message = message
+    run.finished_at = utcnow()
+    db.commit()
+
+
+def execute_run(run_id: int) -> None:
+    """后台执行一次配置检查；每台设备检查完立即提交，前端可轮询进度。"""
+    db = SessionLocal()
+    run: ConfigCheckRun | None = None
+    try:
+        run = db.get(ConfigCheckRun, run_id)
+        if run is None or run.status != "pending":
+            return
+        run.status = "running"
+        run.started_at = utcnow()
+        db.commit()
+
+        rule = db.get(ConfigCheckRule, run.rule_id) if run.rule_id else None
+        if rule is None:
+            _finish_with_error(db, run, "检查规则已被删除")
+            return
+        steps = rule_steps(rule)
+        if not steps:
+            _finish_with_error(db, run, "检查规则未配置检查步骤")
+            return
+        block_config = rule_block_config(rule)
+        if block_config["check_type"] == "block" and not block_config["start_content"].strip():
+            _finish_with_error(db, run, "配置块检查规则未配置起始条件")
+            return
+
+        passed = 0
+        failed = 0
+        for result in run.results or []:
+            result.started_at = utcnow()
+            device = db.get(Device, result.device_id) if result.device_id else None
+            if device is None:
+                result.status = "error"
+                result.message = "设备已被删除"
+            else:
+                try:
+                    config, actual_source, fallback = load_device_config(db, device, run.source)
+                except (DriverError, RuntimeError) as exc:
+                    result.status = "error"
+                    result.message = f"读取配置失败: {exc}"
+                except Exception as exc:  # 单台设备异常不影响其它设备
+                    logger.exception("配置检查读取配置失败: device=%s", result.device_name)
+                    result.status = "error"
+                    result.message = f"读取配置失败: {exc}"
+                else:
+                    if block_config["check_type"] == "block":
+                        detail = evaluate_blocks(config, steps, block_config)
+                    else:
+                        detail = evaluate_config(config, steps)
+                    # 记录实际使用的配置来源与回退原因，前端据此提示
+                    detail["source"] = actual_source
+                    detail["fallback"] = fallback
+                    result.status = "passed" if detail["passed"] else "failed"
+                    result.detail = detail
+                    summary = summarize_result(detail)
+                    result.message = f"[回退] {fallback}；{summary}" if fallback else summary
+            result.finished_at = utcnow()
+            if result.status == "passed":
+                passed += 1
+            else:
+                failed += 1
+            run.passed = passed
+            run.failed = failed
+            db.commit()
+
+        run.status = "success" if failed == 0 else "failed"
+        run.message = f"通过 {passed} 台，未通过 {failed} 台"
+        run.finished_at = utcnow()
+        db.commit()
+    except Exception as exc:  # 兜底：避免后台线程静默失败
+        logger.exception("配置检查执行失败: run=%s", run_id)
+        try:
+            if run is not None:
+                run.status = "failed"
+                run.message = f"执行失败: {exc}"
+                run.finished_at = utcnow()
+                db.commit()
+        except Exception:  # pragma: no cover - 数据库不可用时无需再抛错
+            db.rollback()
+    finally:
+        db.close()

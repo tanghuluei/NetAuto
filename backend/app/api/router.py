@@ -1,0 +1,58 @@
+from fastapi import APIRouter, Depends
+
+from app.api import (
+    auth,
+    backups,
+    batch_deploy,
+    collectors,
+    config_check,
+    dashboard,
+    devices,
+    discovery,
+    logs,
+    network_dashboard,
+    network_devices,
+    network_import_export,
+    network_requests,
+    scheduled_tasks,
+    settings,
+    system_logs,
+    templates,
+    transfers,
+    users,
+)
+from app.core.deps import require_admin
+
+api_router = APIRouter()
+
+# 认证、账号中心与业务工单由各路由自行校验角色；仪表盘仅管理员可见
+api_router.include_router(auth.router)
+api_router.include_router(
+    dashboard.router, dependencies=[Depends(require_admin)]
+)
+
+# 网络自动化：统一收拢到 /api/automation 下，与业务工单 /api/network 的多层路径保持一致
+# 三种角色中只有管理员拥有网络自动化权限，审批用户与普通用户不可访问（含只读查询）
+automation_router = APIRouter(prefix="/automation", dependencies=[Depends(require_admin)])
+automation_router.include_router(devices.router)
+automation_router.include_router(discovery.router)
+automation_router.include_router(templates.router)
+automation_router.include_router(batch_deploy.router)
+automation_router.include_router(collectors.router)
+automation_router.include_router(transfers.router)
+automation_router.include_router(backups.router)
+automation_router.include_router(scheduled_tasks.router)
+automation_router.include_router(config_check.router)
+api_router.include_router(automation_router)
+
+# 系统管理：统一收拢到 /api/system 下
+api_router.include_router(users.router, prefix="/system")
+api_router.include_router(settings.router, prefix="/system")
+api_router.include_router(system_logs.router, prefix="/system")
+api_router.include_router(logs.router, prefix="/system")
+
+# 业务工单：保持 /api/network 的多层路径
+api_router.include_router(network_devices.router)
+api_router.include_router(network_requests.router)
+api_router.include_router(network_dashboard.router)
+api_router.include_router(network_import_export.router)
