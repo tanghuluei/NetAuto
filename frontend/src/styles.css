@@ -291,6 +291,15 @@ body {
   opacity: 0;
 }
 
+/* 表单项标签：将标签宽度限制为文本实际宽度，避免 label-width 产生的大片空白区域可点击聚焦
+   保留标签文本的原生 <label for> 点击聚焦能力（无障碍访问），仅移除左右 padding 区域的误触
+   注意：需用 !important 覆盖 Element Plus 内联 style width（来自 label-width props） */
+.el-form-item__label {
+  width: max-content !important;
+  max-width: 100% !important;
+  flex: 0 0 auto !important;
+}
+
 /* 全局紧凑布局：统一收紧卡片、表单、弹窗与抽屉的上下间距 */
 .el-card__header {
   padding: 8px 14px;
