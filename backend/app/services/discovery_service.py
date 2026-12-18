@@ -249,6 +249,8 @@ def parse_device_info(vendor: str, output: str, prompt: str = "") -> dict[str, s
     if vendor == "huawei_vrp":
         model_patterns.extend(
             [
+                # sysDescr 首行直接给完整型号，如 "S5735-L48T4X-A2 \r\nHuawei Versatile..."
+                r"^[ \t]*((?:S|AR|NE|CE|USG|AC|AP|ME|CX|ATN)[A-Za-z0-9\-/]+)[ \t]*\r?$",
                 r"HUAWEI\s+((?:S|AR|NE|CE|USG|AC|AP|ME|CX|ATN)[A-Za-z0-9\-/]+)\s",
                 r"VRP.*?\(([A-Za-z0-9\-/]+)\s+V\d",
             ]
@@ -280,6 +282,8 @@ def parse_device_info(vendor: str, output: str, prompt: str = "") -> dict[str, s
             [
                 r"cisco\s+([A-Za-z0-9][A-Za-z0-9\-/]+)\s+\([^)]*\)\s+processor",
                 r"cisco\s+Nexus\d*\s+([A-Za-z0-9\-/]+)\s+[Cc]hassis",
+                # ENTITY-MIB 机框描述常含完整型号，如 "Cisco Systems, Inc. WS-C4500X-16 2 slot switch"
+                r"Cisco\s+Systems,?\s+Inc\.?\s+(?=[A-Za-z0-9\-/]*\d)([A-Za-z0-9][A-Za-z0-9\-/]+)",
                 r"Cisco\s+IOS(?:\s+XT)?\s+Software\s*,\s*([A-Za-z0-9\-/]+)\s+Software",
                 r"Model\s+[Nn]umber\s*[:：]\s*([A-Za-z0-9\-/]+)",
                 r"PID\s*[:：]\s*([A-Za-z0-9\-/]+)",
