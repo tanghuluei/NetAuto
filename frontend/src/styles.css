@@ -34,6 +34,11 @@ body {
   margin-top: -4px;
 }
 
+/* 标签栏与下方卡片头部 / 内容保持一致的左侧间距，避免标签文字紧贴页面左边缘 */
+.page-tabs > .el-tabs__header {
+  padding: 0 14px;
+}
+
 .page-header {
   display: flex;
   align-items: center;
