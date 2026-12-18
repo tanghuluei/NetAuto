@@ -18,15 +18,26 @@ CACHE_TTL_SECONDS = 3.0
 
 SETTING_DEFINITIONS: list[dict[str, Any]] = [
     {
-        "key": "device.connect_timeout",
+        "key": "device.ssh_connect_timeout",
         "group": "device",
         "group_label": "设备连接",
-        "label": "连接超时（秒）",
+        "label": "SSH 连接超时（秒）",
         "type": "int",
-        "default": 10,
+        "default": 16,
         "min": 1,
         "max": 300,
-        "description": "SSH/Telnet 建立连接的超时时间。",
+        "description": "SSH 建立连接的超时时间，默认 16 秒。",
+    },
+    {
+        "key": "device.telnet_connect_timeout",
+        "group": "device",
+        "group_label": "设备连接",
+        "label": "Telnet 连接超时（秒）",
+        "type": "int",
+        "default": 2,
+        "min": 1,
+        "max": 300,
+        "description": "Telnet 建立连接的超时时间，默认 2 秒。",
     },
     {
         "key": "device.command_timeout",
@@ -51,47 +62,14 @@ SETTING_DEFINITIONS: list[dict[str, Any]] = [
         "description": "读取完整配置、下发配置和保存配置的超时时间。",
     },
     {
-        "key": "poll.batch_deploy_interval",
-        "group": "poll",
-        "group_label": "页面刷新",
-        "label": "批量下发轮询间隔（秒）",
-        "type": "int",
-        "default": 5,
-        "min": 1,
-        "max": 120,
-        "description": "前端批量下发列表/详情的自动刷新间隔。",
-    },
-    {
-        "key": "poll.collection_interval",
-        "group": "poll",
-        "group_label": "页面刷新",
-        "label": "采集任务轮询间隔（秒）",
-        "type": "int",
-        "default": 5,
-        "min": 1,
-        "max": 120,
-        "description": "前端采集运行记录的自动刷新间隔。",
-    },
-    {
-        "key": "poll.dashboard_interval",
-        "group": "poll",
-        "group_label": "页面刷新",
-        "label": "仪表盘刷新间隔（秒）",
-        "type": "int",
-        "default": 30,
-        "min": 5,
-        "max": 600,
-        "description": "前端仪表盘统计的自动刷新间隔。",
-    },
-    {
         "key": "log.rotation",
         "group": "log",
         "group_label": "日志轮转",
         "label": "轮转方式",
         "type": "select",
-        "default": "time",
+        "default": "time+size",
         "options": ["time", "size", "time+size"],
-        "description": "time = 按时间轮转；size = 按大小轮转；time+size = 同时。保存后立即应用。",
+        "description": "time = 按时间轮转；size = 按大小轮转；time+size = 时间或大小（任一条件先到即轮转）。保存后立即应用。",
     },
     {
         "key": "log.when",
@@ -112,7 +90,7 @@ SETTING_DEFINITIONS: list[dict[str, Any]] = [
         "default": 10485760,
         "min": 1024,
         "max": 1073741824,
-        "description": "按大小轮转时使用；默认 10 MB。",
+        "description": "按大小轮转或时间或大小轮转时使用；默认 10 MB。",
     },
     {
         "key": "log.backup_count",
@@ -131,10 +109,10 @@ SETTING_DEFINITIONS: list[dict[str, Any]] = [
         "group_label": "备份保留",
         "label": "备份保留天数",
         "type": "int",
-        "default": 0,
+        "default": 90,
         "min": 0,
         "max": 3650,
-        "description": "0 表示不按天数清理；超过天数的备份会自动删除。",
+        "description": "默认 90 天；0 表示不按天数清理；超过天数的备份会自动删除。",
     },
     {
         "key": "backup.retention_count",
@@ -142,10 +120,10 @@ SETTING_DEFINITIONS: list[dict[str, Any]] = [
         "group_label": "备份保留",
         "label": "每台设备保留份数",
         "type": "int",
-        "default": 0,
+        "default": 20,
         "min": 0,
         "max": 10000,
-        "description": "0 表示不按份数清理；每台设备只保留最近的 N 份备份。",
+        "description": "默认 20 份；0 表示不按份数清理；每台设备只保留最近的 N 份备份。",
     },
     {
         "key": "security.password_min_length",
@@ -352,7 +330,8 @@ SETTING_DEFINITIONS: list[dict[str, Any]] = [
 DEFINITION_BY_KEY = {item["key"]: item for item in SETTING_DEFINITIONS}
 
 _ATTR_MAP = {
-    "device.connect_timeout": "device_connect_timeout",
+    "device.ssh_connect_timeout": "ssh_connect_timeout",
+    "device.telnet_connect_timeout": "telnet_connect_timeout",
     "device.command_timeout": "command_timeout",
     "device.config_timeout": "config_timeout",
     "backup.retention_days": "backup_retention_days",
@@ -434,9 +413,6 @@ def get_public_settings(db: Session, user: Any = None) -> dict[str, Any]:
     from app.services.network.config import network_public_settings
 
     return {
-        "batch_deploy_poll_interval": int(value("poll.batch_deploy_interval")),
-        "collection_poll_interval": int(value("poll.collection_interval")),
-        "dashboard_poll_interval": int(value("poll.dashboard_interval")),
         "password_min_length": int(value("security.password_min_length")),
         "force_change_on_first_login": bool(
             value("security.force_change_on_first_login")

@@ -19,6 +19,8 @@ def user_dict(user) -> dict[str, Any]:
         "email": user.email,
         "role": user.role,
         "is_active": user.is_active,
+        "source": getattr(user, "source", "local") or "local",
+        "ldap_dn": getattr(user, "ldap_dn", "") or "",
         "must_change_password": bool(getattr(user, "must_change_password", False)),
         "created_at": iso(user.created_at),
     }

@@ -4,7 +4,7 @@
 - 网络设备/DHCP 登录密码使用 NetAuto 的 Fernet 加密字段（*_enc）
 - 网络设备统一使用 Netmiko，按 protocol 选择 SSH / Telnet，并按品牌型号对应的实际厂商类型连接
 - 配置特权密码时，登录后先进入 enable 特权模式再下发命令
-- 超时复用 NetAuto 系统配置：device.connect_timeout / device.command_timeout
+- 超时复用 NetAuto 系统配置：device.ssh_connect_timeout / device.telnet_connect_timeout / device.command_timeout
 - DHCP PowerShell 超时使用新增配置 network.dhcp_ps_timeout
 - 下发日志写入 NetAuto 日志目录下的 network/deploy.log
 """
@@ -263,7 +263,7 @@ def _execute_netmiko_command(
     protocol: str,
     operator: str = "",
     module: str = "",
-    connect_timeout: int = 10,
+    connect_timeout: int = 16,
     command_timeout: int = 30,
 ) -> dict:
     """通过 Netmiko 在设备上逐行执行命令，按实际协议记录日志与失败详情。"""
@@ -352,7 +352,7 @@ def execute_ssh_command(
     command: str,
     operator: str = "",
     module: str = "",
-    connect_timeout: int = 10,
+    connect_timeout: int = 16,
     command_timeout: int = 30,
 ) -> dict:
     """通过 Netmiko 按实际厂商类型以 SSH 在设备上逐行执行命令。"""
@@ -370,7 +370,8 @@ def execute_ssh_command(
 def get_deploy_timeouts(db: Session) -> dict[str, int]:
     runtime = get_runtime_settings(db)
     return {
-        "connect_timeout": int(runtime.device_connect_timeout),
+        "ssh_connect_timeout": int(runtime.ssh_connect_timeout),
+        "telnet_connect_timeout": int(runtime.telnet_connect_timeout),
         "command_timeout": int(runtime.command_timeout),
         "ps_timeout": network_config.dhcp_ps_timeout(db),
     }
@@ -417,7 +418,7 @@ def execute_telnet_command(
     command: str,
     operator: str = "",
     module: str = "",
-    connect_timeout: int = 10,
+    connect_timeout: int = 2,
     command_timeout: int = 30,
 ) -> dict:
     """通过 Netmiko 按实际厂商类型以 Telnet 在设备上逐行执行命令。"""
@@ -437,7 +438,7 @@ def execute_device_commands(
     command: str,
     operator: str = "",
     module: str = "",
-    connect_timeout: int = 10,
+    connect_timeout: int = 16,
     command_timeout: int = 30,
 ) -> dict:
     """按设备配置的协议选择 SSH / Telnet 执行。"""
@@ -486,13 +487,19 @@ def execute_deployment(
         device = next((d for d in target_devices if d.id == device_cmds["device_id"]), None)
         if not device:
             continue
+        protocol = (getattr(device, "protocol", "") or "ssh").lower()
+        connect_timeout = (
+            timeouts["telnet_connect_timeout"]
+            if protocol == "telnet"
+            else timeouts["ssh_connect_timeout"]
+        )
         for cmd_info in device_cmds["commands"]:
             result = execute_device_commands(
                 device,
                 cmd_info["command"],
                 operator=operator,
                 module=module,
-                connect_timeout=timeouts["connect_timeout"],
+                connect_timeout=connect_timeout,
                 command_timeout=timeouts["command_timeout"],
             )
             result["template_name"] = cmd_info["template_name"]

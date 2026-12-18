@@ -109,6 +109,22 @@ def _ensure_columns() -> None:
                 "token_version",
                 "token_version INTEGER NOT NULL DEFAULT 0",
             )
+            # 用户来源与 AD 域同步账号 DN；旧库默认全部为本地账号
+            _add_column(
+                connection,
+                "users",
+                "source",
+                "source VARCHAR(16) NOT NULL DEFAULT 'local'",
+            )
+            _add_column(
+                connection,
+                "users",
+                "ldap_dn",
+                "ldap_dn VARCHAR(512) NOT NULL DEFAULT ''",
+            )
+            connection.execute(
+                text("CREATE INDEX IF NOT EXISTS ix_users_source ON users (source)")
+            )
         for target_table in ("task_targets", "batch_deploy_targets"):
             if target_table in tables:
                 _add_column(
@@ -556,6 +572,31 @@ def _migrate_system_settings(connection) -> None:
                 ")"
             )
         )
+        # 页面自动刷新已下线，除仪表盘内置 5 秒外其余页面均手动刷新，清理旧轮询配置
+        connection.execute(
+            text("DELETE FROM system_settings WHERE key LIKE 'poll.%'")
+        )
+        # SSH/Telnet 连接超时拆分配置，旧的通用连接超时迁移为 SSH 超时，Telnet 使用默认值
+        has_ssh_timeout = connection.execute(
+            text(
+                "SELECT 1 FROM system_settings "
+                "WHERE key = 'device.ssh_connect_timeout'"
+            )
+        ).first()
+        if has_ssh_timeout:
+            connection.execute(
+                text(
+                    "DELETE FROM system_settings "
+                    "WHERE key = 'device.connect_timeout'"
+                )
+            )
+        else:
+            connection.execute(
+                text(
+                    "UPDATE system_settings SET key = 'device.ssh_connect_timeout' "
+                    "WHERE key = 'device.connect_timeout'"
+                )
+            )
     except Exception:
         pass
 

@@ -3,11 +3,11 @@ import { onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'element-plus'
 import { Plus, Refresh, Search } from '@element-plus/icons-vue'
 import {
-  createUser,
-  deleteUser,
+  createLocalUser,
+  deleteLocalUser,
   getErrorMessage,
-  getUsers,
-  updateUser
+  getLocalUsers,
+  updateLocalUser
 } from '../api'
 import { formatTime, type Role, type User } from '../types'
 import { useAuthStore } from '../stores/auth'
@@ -25,7 +25,7 @@ const loading = ref(false)
 const users = ref<User[]>([])
 const total = ref(0)
 const page = ref(1)
-const pageSize = ref(readPageSize('users', 20))
+const pageSize = ref(readPageSize('users', 30))
 const keyword = ref('')
 
 const dialogVisible = ref(false)
@@ -65,7 +65,7 @@ function roleType(role: string): TagType {
 async function loadUsers() {
   loading.value = true
   try {
-    const result = await getUsers({
+    const result = await getLocalUsers({
       page: page.value,
       page_size: pageSize.value,
       q: keyword.value || undefined
@@ -166,10 +166,10 @@ async function submitForm() {
 
   try {
     if (form.id) {
-      await updateUser(form.id, payload)
+      await updateLocalUser(form.id, payload)
       ElMessage.success('用户更新成功')
     } else {
-      await createUser(payload)
+      await createLocalUser(payload)
       ElMessage.success('用户创建成功')
     }
     dialogVisible.value = false
@@ -193,7 +193,7 @@ async function handleDelete(row: User) {
       '删除确认',
       { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' }
     )
-    await deleteUser(row.id)
+    await deleteLocalUser(row.id)
     ElMessage.success('删除成功')
     if (users.value.length === 1 && page.value > 1) page.value -= 1
     loadUsers()

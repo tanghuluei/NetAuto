@@ -121,16 +121,28 @@ const routes: RouteRecordRaw[] = [
       { path: 'collectors', redirect: (to) => ({ path: '/automation/collectors', query: to.query }) },
       { path: 'automations', redirect: (to) => ({ path: '/automation/scheduled-tasks', query: to.query }) },
       { path: 'scheduled-tasks', redirect: (to) => ({ path: '/automation/scheduled-tasks', query: to.query }) },
-      { path: 'users', redirect: (to) => ({ path: '/system/users', query: to.query }) },
+      // 用户管理已抽为一级菜单：本地用户 / AD 域同步用户；旧地址保留跳转
+      { path: 'users', redirect: (to) => ({ path: '/users/local', query: to.query }) },
       { path: 'settings', redirect: (to) => ({ path: '/system/settings', query: to.query }) },
       { path: 'system-logs', redirect: (to) => ({ path: '/system/logs', query: to.query }) },
       { path: 'automation', redirect: '/automation/devices' },
-      { path: 'system', redirect: '/system/users' },
+      { path: 'system', redirect: '/system/settings' },
+      { path: 'system/users', redirect: (to) => ({ path: '/users/local', query: to.query }) },
       {
-        path: 'system/users',
-        name: 'users',
+        path: 'users/local',
+        name: 'local-users',
         component: () => import('../views/Users.vue'),
-        meta: { title: '用户管理', roles: ['admin'], description: '管理平台账号、角色与启用状态' }
+        meta: { title: '本地用户', roles: ['admin'], description: '管理本地平台账号、角色与启用状态' }
+      },
+      {
+        path: 'users/sync',
+        name: 'sync-users',
+        component: () => import('../views/SyncUsers.vue'),
+        meta: {
+          title: '同步用户',
+          roles: ['admin'],
+          description: '配置 AD 域（LDAP）同步并维护域同步账号'
+        }
       },
       {
         path: 'system/settings',

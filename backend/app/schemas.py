@@ -50,6 +50,22 @@ class UserUpdate(BaseModel):
     password: str | None = Field(default=None, min_length=6, max_length=128)
 
 
+class LdapConfigUpdate(BaseModel):
+    enabled: bool = False
+    server_url: str = Field(default="", max_length=255)
+    base_dn: str = Field(default="", max_length=512)
+    bind_dn: str = Field(default="", max_length=512)
+    # 留空表示保持原绑定密码，避免编辑其他配置时误清空
+    bind_password: str | None = Field(default=None, max_length=256)
+    clear_bind_password: bool = False
+    user_filter: str = Field(default="", max_length=1024)
+    username_attribute: str = Field(default="sAMAccountName", max_length=128)
+    display_name_attribute: str = Field(default="displayName", max_length=128)
+    email_attribute: str = Field(default="mail", max_length=128)
+    default_role: RoleLiteral = "viewer"
+    connect_timeout: int = Field(default=5, ge=1, le=60)
+
+
 class DeviceIn(BaseModel):
     name: str = Field(min_length=1, max_length=128)
     host: str = Field(min_length=1, max_length=128)

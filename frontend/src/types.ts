@@ -8,9 +8,42 @@ export interface User {
   email?: string
   role: Role
   is_active: boolean
+  /** 账号来源：local=本地账号，ldap=AD 域（LDAP）同步账号 */
+  source?: 'local' | 'ldap' | string
+  ldap_dn?: string
   must_change_password?: boolean
   created_at?: string
   updated_at?: string
+}
+
+export interface LdapConfig {
+  enabled: boolean
+  server_url: string
+  base_dn: string
+  bind_dn: string
+  bind_password?: string
+  has_bind_password?: boolean
+  user_filter: string
+  username_attribute: string
+  display_name_attribute: string
+  email_attribute: string
+  default_role: Role
+  connect_timeout: number
+}
+
+export interface LdapSyncStats {
+  total: number
+  created: number
+  updated: number
+  disabled: number
+  conflicts: number
+  skipped: number
+  synced: number
+}
+
+export interface LdapSyncRunResult {
+  ok: boolean
+  stats: LdapSyncStats
 }
 
 export interface LoginResponse {
@@ -498,9 +531,6 @@ export interface UiLayoutDefaultsPayload {
 }
 
 export interface PublicSettings {
-  batch_deploy_poll_interval: number
-  collection_poll_interval: number
-  dashboard_poll_interval: number
   password_min_length: number
   force_change_on_first_login: boolean
   danger_check_enabled: boolean

@@ -664,7 +664,10 @@ def _scan_device_cli(
     settings,
 ) -> ScanResult:
     """通过 paramiko（SSH）或原生 socket（Telnet）登录并自动识别厂商与设备信息。"""
-    connect_timeout = max(3, min(int(settings.device_connect_timeout or 10), 10))
+    if protocol == "telnet":
+        connect_timeout = max(1, int(getattr(settings, "telnet_connect_timeout", 2) or 2))
+    else:
+        connect_timeout = max(1, int(getattr(settings, "ssh_connect_timeout", 16) or 16))
     command_timeout = max(3, min(int(settings.command_timeout or 60), 30))
     session = None
     try:
@@ -875,7 +878,7 @@ def _scan_device_snmp(
 
     if not community:
         raise RuntimeError("自动发现任务未配置 SNMP 团体名")
-    timeout = max(1.5, min(float(settings.device_connect_timeout or 10), 5.0))
+    timeout = max(1.5, min(float(getattr(settings, "ssh_connect_timeout", 16) or 16), 5.0))
     try:
         values = snmp_get_available(
             host,

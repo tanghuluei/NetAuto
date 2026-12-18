@@ -10,6 +10,7 @@ import {
   Download,
   Monitor,
   Odometer,
+  Refresh,
   Setting,
   SwitchButton,
   Tickets,
@@ -87,11 +88,19 @@ const menuGroups: MenuGroup[] = [
     ]
   },
   {
+    title: '用户管理',
+    icon: UserFilled,
+    roles: ['admin'],
+    items: [
+      { path: '/users/local', title: '本地用户', icon: UserFilled },
+      { path: '/users/sync', title: '同步用户', icon: Refresh }
+    ]
+  },
+  {
     title: '系统管理',
     icon: Setting,
     roles: ['admin'],
     items: [
-      { path: '/system/users', title: '用户管理', icon: UserFilled },
       { path: '/system/settings', title: '系统设置', icon: Tools },
       { path: '/system/logs', title: '系统日志', icon: Tickets }
     ]

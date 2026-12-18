@@ -22,6 +22,12 @@ class NetmikoDriver(BaseDriver):
         )
         if not self.device.username or not self.device.password_enc:
             raise DriverError("设备未配置登录账号或密码，无法建立连接")
+        protocol = (self.device.protocol or "ssh").lower()
+        connect_timeout = (
+            self.settings.telnet_connect_timeout
+            if protocol == "telnet"
+            else self.settings.ssh_connect_timeout
+        )
         return {
             "device_type": netmiko_type,
             "host": self.device.host,
@@ -29,8 +35,8 @@ class NetmikoDriver(BaseDriver):
             "username": self.device.username,
             "password": decrypt_value(self.device.password_enc),
             "secret": decrypt_value(self.device.enable_password_enc),
-            "timeout": self.settings.device_connect_timeout,
-            "conn_timeout": self.settings.device_connect_timeout,
+            "timeout": connect_timeout,
+            "conn_timeout": connect_timeout,
             "fast_cli": False,
             "global_delay_factor": 0.2,
         }

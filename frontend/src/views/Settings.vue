@@ -37,12 +37,12 @@ const clearedSecrets = reactive<Record<string, boolean>>({})
 const activeTab = ref('')
 const form = reactive<Record<string, any>>({})
 
-const rotationMode = computed(() => form['log.rotation'] || 'time')
+const rotationMode = computed(() => form['log.rotation'] || 'time+size')
 
 const SELECT_OPTION_LABELS: Record<string, string> = {
   time: '时间',
   size: '大小',
-  'time+size': '时间和大小',
+  'time+size': '时间或大小',
   weekly: '每周',
   monthly: '每月'
 }

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox, type UploadUserFile } from 'element-plus'
 import { Download, Plus, Refresh, Search, UploadFilled, VideoPlay } from '@element-plus/icons-vue'
 import {
@@ -32,7 +32,6 @@ const pageSize = ref(readPageSize('transfers', 10))
 const keyword = ref('')
 const statusFilter = ref('')
 const loading = ref(false)
-let refreshTimer: number | undefined
 
 const submitting = ref(false)
 const formVisible = ref(false)
@@ -105,24 +104,7 @@ function jobPercent(job: TransferJob): number {
   return Math.min(100, Math.round((job.transferred_bytes / job.total_bytes) * 100))
 }
 
-function hasActiveJobs() {
-  return jobs.value.some((job) => ['pending', 'running'].includes(job.status))
-}
-
-function clearRefreshTimer() {
-  if (refreshTimer) {
-    window.clearInterval(refreshTimer)
-    refreshTimer = undefined
-  }
-}
-
-function scheduleRefresh() {
-  clearRefreshTimer()
-  if (hasActiveJobs()) {
-    refreshTimer = window.setInterval(() => loadJobs(false), 2000)
-  }
-}
-
+// 列表改为手动刷新，不再自动轮询
 async function loadJobs(showLoading = true) {
   if (showLoading) loading.value = true
   try {
@@ -135,14 +117,9 @@ async function loadJobs(showLoading = true) {
     jobs.value = result.items
     total.value = result.total
   } catch (error) {
-    if (showLoading) ElMessage.error(getErrorMessage(error))
-    else clearRefreshTimer()
+    ElMessage.error(getErrorMessage(error))
   } finally {
     if (showLoading) loading.value = false
-    scheduleRefresh()
-    if (detailVisible.value && detail.value && ['pending', 'running'].includes(detail.value.status)) {
-      refreshDetail(detail.value.id)
-    }
   }
 }
 
@@ -323,7 +300,6 @@ onMounted(() => {
   loadJobs()
 })
 
-onUnmounted(clearRefreshTimer)
 </script>
 
 <template>

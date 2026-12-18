@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Delete, Plus, Refresh, Search, VideoPlay } from '@element-plus/icons-vue'
 import {
@@ -65,7 +65,6 @@ const runKeyword = ref('')
 const detailVisible = ref(false)
 const detailLoading = ref(false)
 const detail = ref<ConfigCheckRunDetail | null>(null)
-let refreshTimer: number | undefined
 
 const runStatusMap: Record<string, { label: string; type: TagType }> = {
   pending: { label: '等待中', type: 'info' },
@@ -108,34 +107,7 @@ function runPercent(run: ConfigCheckRun): number {
   return Math.min(100, Math.round(((run.passed + run.failed) / run.total) * 100))
 }
 
-function hasActiveRuns() {
-  return runs.value.some((run) => ['pending', 'running'].includes(run.status))
-}
-
-function clearRefreshTimer() {
-  if (refreshTimer) {
-    window.clearInterval(refreshTimer)
-    refreshTimer = undefined
-  }
-}
-
-/** 有进行中的检查时自动刷新列表与详情，结束后停止轮询 */
-function scheduleRefresh() {
-  const detailActive = !!detail.value && ['pending', 'running'].includes(detail.value.status)
-  if (!hasActiveRuns() && !detailActive) {
-    clearRefreshTimer()
-    return
-  }
-  // 已有定时器时不重复创建，避免每次刷新都重置计时
-  if (refreshTimer) return
-  refreshTimer = window.setInterval(() => {
-    loadRuns(false)
-    if (detailVisible.value && detail.value) {
-      loadDetail(detail.value.id, false)
-    }
-  }, 2500)
-}
-
+// 检查记录改为手动刷新，不再自动轮询
 async function loadRuns(showLoading = true) {
   if (showLoading) runLoading.value = true
   try {
@@ -147,10 +119,8 @@ async function loadRuns(showLoading = true) {
     })
     runs.value = result.items
     runTotal.value = result.total
-    scheduleRefresh()
   } catch (error) {
-    if (showLoading) ElMessage.error(getErrorMessage(error))
-    else clearRefreshTimer()
+    ElMessage.error(getErrorMessage(error))
   } finally {
     runLoading.value = false
   }
@@ -194,7 +164,6 @@ async function loadDetail(id: number, showLoading = true) {
   if (showLoading) detailLoading.value = true
   try {
     detail.value = await getConfigCheckRun(id)
-    scheduleRefresh()
   } catch (error) {
     if (showLoading) ElMessage.error(getErrorMessage(error))
   } finally {
@@ -581,18 +550,13 @@ function refreshCurrent() {
 
 watch(activeTab, (tab) => {
   if (tab === 'runs') loadRuns()
-  else {
-    clearRefreshTimer()
-    loadRules()
-  }
+  else loadRules()
 })
 
 onMounted(() => {
   loadRuns()
   loadRules()
 })
-
-onUnmounted(clearRefreshTimer)
 </script>
 
 <template>
@@ -1068,7 +1032,7 @@ onUnmounted(clearRefreshTimer)
             type="info"
             :closable="false"
             show-icon
-            title="检查正在后台执行，结果会自动刷新。"
+            title="检查正在后台执行，请点击刷新查看最新结果。"
           />
 
           <el-table :data="detail.results" border stripe class="detail-table">

@@ -14,6 +14,7 @@ from app.core.security import (
 )
 from app.models import User
 from app.schemas import ChangePasswordIn, ProfileUpdate
+from app.services.ldap_service import verify_ldap_user
 from app.services.settings_service import get_runtime_settings
 
 router = APIRouter(prefix="/auth", tags=["认证"])
@@ -25,7 +26,13 @@ def login(
     db: Session = Depends(get_db),
 ):
     user = db.query(User).filter(User.username == form.username.strip()).first()
-    if user is None or not verify_password(form.password, user.hashed_password):
+    if user is None:
+        raise HTTPException(status_code=401, detail="用户名或密码错误")
+    if (getattr(user, "source", "local") or "local") == "ldap":
+        # AD 域同步用户由域控校验密码，本地随机密码不参与登录
+        if not verify_ldap_user(db, user.username, form.password):
+            raise HTTPException(status_code=401, detail="用户名或密码错误")
+    elif not verify_password(form.password, user.hashed_password):
         raise HTTPException(status_code=401, detail="用户名或密码错误")
     if not user.is_active:
         raise HTTPException(status_code=403, detail="账号已被禁用")
@@ -62,6 +69,8 @@ def change_password(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    if (getattr(user, "source", "local") or "local") == "ldap":
+        raise HTTPException(status_code=400, detail="AD 域同步用户请在 AD 域中修改密码")
     if not verify_password(payload.old_password, user.hashed_password):
         raise HTTPException(status_code=400, detail="原密码不正确")
     if payload.old_password == payload.new_password:

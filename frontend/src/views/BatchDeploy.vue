@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'element-plus'
 import { Plus, Refresh, Search, VideoPlay } from '@element-plus/icons-vue'
 import {
@@ -34,7 +34,6 @@ const pageSize = ref(readPageSize('batch-deploy', 20))
 const statusFilter = ref('')
 const loading = ref(false)
 const DEFAULT_MAX_CONCURRENCY = 20
-let refreshTimer: number | undefined
 
 const formRef = ref<FormInstance>()
 const submitting = ref(false)
@@ -81,23 +80,7 @@ function taskPercent(task: BatchDeployTask) {
   )
 }
 
-function clearRefreshTimer() {
-  if (refreshTimer) {
-    window.clearInterval(refreshTimer)
-    refreshTimer = undefined
-  }
-}
-
-function scheduleRefresh() {
-  clearRefreshTimer()
-  if (tasks.value.some((task) => ['pending', 'running'].includes(task.status))) {
-    refreshTimer = window.setInterval(
-      () => loadTasks(false),
-      Math.max(1, appSettings.batchDeployPollInterval) * 1000
-    )
-  }
-}
-
+// 列表改为手动刷新，不再自动轮询
 async function loadTasks(showLoading = true) {
   if (showLoading) loading.value = true
   try {
@@ -107,11 +90,9 @@ async function loadTasks(showLoading = true) {
     tasks.value = result.items
     total.value = result.total
   } catch (error) {
-    if (showLoading) ElMessage.error(getErrorMessage(error))
-    else clearRefreshTimer()
+    ElMessage.error(getErrorMessage(error))
   } finally {
     if (showLoading) loading.value = false
-    scheduleRefresh()
   }
 }
 
@@ -323,7 +304,6 @@ onMounted(async () => {
   loadTasks()
 })
 
-onUnmounted(clearRefreshTimer)
 </script>
 
 <template>

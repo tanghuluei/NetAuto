@@ -62,7 +62,8 @@ _RUNTIME_MANAGED_FIELDS = frozenset(
         "log_when",
         "log_max_bytes",
         "log_backup_count",
-        "device_connect_timeout",
+        "ssh_connect_timeout",
+        "telnet_connect_timeout",
         "command_timeout",
         "config_timeout",
     }
@@ -131,19 +132,22 @@ class Settings(BaseSettings):
     # 日志文件目录：部署路径，可由环境变量覆盖（Docker 中为 /app/logs）
     log_dir: str = "./logs"
     # 以下为系统设置默认值，不读取环境变量；实际值由系统设置页面保存到数据库
-    # time = 按时间轮转，size = 按大小轮转，time+size = 同时
-    log_rotation: str = "time"
+    # time = 按时间轮转，size = 按大小轮转，time+size = 时间或大小（任一先到即轮转）
+    log_rotation: str = "time+size"
     log_when: str = "midnight"
     log_max_bytes: int = 10 * 1024 * 1024
     log_backup_count: int = 14
 
     # 设备交互默认值，不读取环境变量；实际值由系统设置页面保存到数据库
-    device_connect_timeout: int = 10
+    # SSH 与 Telnet 连接超时分开配置：SSH 默认 16 秒，Telnet 默认 2 秒
+    ssh_connect_timeout: int = 16
+    telnet_connect_timeout: int = 2
     command_timeout: int = 60
     config_timeout: int = 180
     log_max_chars: int = 20000
-    backup_retention_days: int = 0
-    backup_retention_count: int = 0
+    # 备份保留默认 90 天、每台设备 20 份
+    backup_retention_days: int = 90
+    backup_retention_count: int = 20
     password_min_length: int = 6
     force_change_on_first_login: bool = True
     danger_check_enabled: bool = True

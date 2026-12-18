@@ -380,7 +380,7 @@ def main() -> None:
         # ========== 三种角色：管理员 / 审批用户 / 普通用户 ==========
         viewer = check(
             client.post(
-                "/api/system/users",
+                "/api/users/local",
                 json={
                     "username": "smoke-viewer",
                     "password": "Smoke@123",
@@ -393,7 +393,7 @@ def main() -> None:
         )
         approver = check(
             client.post(
-                "/api/system/users",
+                "/api/users/local",
                 json={
                     "username": "smoke-approver",
                     "password": "Smoke@123",
@@ -421,7 +421,7 @@ def main() -> None:
         viewer_headers = {"Authorization": "Bearer " + viewer_login["access_token"]}
         approver_headers = {"Authorization": "Bearer " + approver_login["access_token"]}
         searched_users = check(
-            client.get("/api/system/users", params={"q": "smoke-"}, headers=headers),
+            client.get("/api/users/local", params={"q": "smoke-"}, headers=headers),
             "用户列表查询过滤",
         )
         assert searched_users["total"] == 2, searched_users

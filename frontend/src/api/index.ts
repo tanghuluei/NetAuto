@@ -19,6 +19,8 @@ import type {
   DeviceImportResult,
   DeviceOptions,
   FileServerStatus,
+  LdapConfig,
+  LdapSyncRunResult,
   LoginResponse,
   LogInfo,
   NetworkBusinessLogResult,
@@ -714,28 +716,55 @@ export async function getSystemLogs(params: {
   return toPage<SystemLog>(data)
 }
 
-// ---------- 用户 ----------
-export async function getUsers(params: {
+// ---------- 用户管理（本地用户 / AD 域同步用户） ----------
+export async function getLocalUsers(params: {
   page?: number
   page_size?: number
   q?: string
 } = {}): Promise<Paginated<User>> {
-  const { data } = await client.get('/system/users', { params })
+  const { data } = await client.get('/users/local', { params })
   return toPage<User>(data)
 }
 
-export async function createUser(payload: Record<string, any>): Promise<User> {
-  const { data } = await client.post('/system/users', payload)
+export async function createLocalUser(payload: Record<string, any>): Promise<User> {
+  const { data } = await client.post('/users/local', payload)
   return data
 }
 
-export async function updateUser(id: number, payload: Record<string, any>): Promise<User> {
-  const { data } = await client.put(`/system/users/${id}`, payload)
+export async function updateLocalUser(
+  id: number,
+  payload: Record<string, any>
+): Promise<User> {
+  const { data } = await client.put(`/users/local/${id}`, payload)
   return data
 }
 
-export async function deleteUser(id: number): Promise<void> {
-  await client.delete(`/system/users/${id}`)
+export async function deleteLocalUser(id: number): Promise<void> {
+  await client.delete(`/users/local/${id}`)
+}
+
+export async function getSyncUsers(params: {
+  page?: number
+  page_size?: number
+  q?: string
+} = {}): Promise<Paginated<User>> {
+  const { data } = await client.get('/users/sync', { params })
+  return toPage<User>(data)
+}
+
+export async function getLdapConfig(): Promise<LdapConfig> {
+  const { data } = await client.get('/users/sync/config')
+  return data
+}
+
+export async function saveLdapConfig(payload: Record<string, any>): Promise<LdapConfig> {
+  const { data } = await client.put('/users/sync/config', payload)
+  return data
+}
+
+export async function runLdapSync(): Promise<LdapSyncRunResult> {
+  const { data } = await client.post('/users/sync/run')
+  return data
 }
 
 // ---------- 定时任务 ----------

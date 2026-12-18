@@ -4,7 +4,6 @@ import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { CircleCheck, FolderOpened, Monitor, Refresh, Tickets } from '@element-plus/icons-vue'
 import { getDashboardSummary, getErrorMessage } from '../api'
-import { useAppSettingsStore } from '../stores/appSettings'
 import {
   formatTime,
   type BatchDeployTask,
@@ -13,7 +12,6 @@ import {
 } from '../types'
 import { networkModuleRoute, networkStatusLabel, networkStatusType } from '../utils/network'
 
-const appSettings = useAppSettingsStore()
 const router = useRouter()
 
 type TagType = 'primary' | 'success' | 'info' | 'warning' | 'danger'
@@ -114,13 +112,10 @@ async function load(showLoading = true) {
   }
 }
 
-onMounted(async () => {
-  await appSettings.load()
+onMounted(() => {
   load()
-  refreshTimer = window.setInterval(
-    () => load(false),
-    Math.max(5, appSettings.dashboardPollInterval) * 1000
-  )
+  // 仪表盘内置每 5 秒自动刷新，不再提供系统设置项
+  refreshTimer = window.setInterval(() => load(false), 5000)
 })
 
 onUnmounted(() => {

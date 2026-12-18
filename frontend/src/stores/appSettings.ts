@@ -3,9 +3,6 @@ import { getPublicSettings } from '../api'
 import type { NetworkModule, NetworkPublicSettings } from '../types'
 
 interface AppSettingsState {
-  batchDeployPollInterval: number
-  collectionPollInterval: number
-  dashboardPollInterval: number
   passwordMinLength: number
   forceChangeOnFirstLogin: boolean
   dangerCheckEnabled: boolean
@@ -32,9 +29,6 @@ function defaultNetworkSettings(): NetworkPublicSettings {
 
 export const useAppSettingsStore = defineStore('appSettings', {
   state: (): AppSettingsState => ({
-    batchDeployPollInterval: 5,
-    collectionPollInterval: 5,
-    dashboardPollInterval: 30,
     passwordMinLength: 6,
     forceChangeOnFirstLogin: true,
     dangerCheckEnabled: true,
@@ -50,12 +44,6 @@ export const useAppSettingsStore = defineStore('appSettings', {
       if (this.loaded && !force) return
       try {
         const settings = await getPublicSettings()
-        this.batchDeployPollInterval = Math.max(
-          1,
-          settings.batch_deploy_poll_interval || 5
-        )
-        this.collectionPollInterval = Math.max(1, settings.collection_poll_interval || 5)
-        this.dashboardPollInterval = Math.max(5, settings.dashboard_poll_interval || 30)
         this.passwordMinLength = Math.max(6, settings.password_min_length || 6)
         this.forceChangeOnFirstLogin = !!settings.force_change_on_first_login
         this.dangerCheckEnabled = settings.danger_check_enabled !== false

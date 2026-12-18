@@ -23,3 +23,7 @@ class User(Base, TimestampMixin):
     must_change_password: Mapped[bool] = mapped_column(Boolean, default=False)
     # 修改密码后递增，使旧 JWT 自动失效
     token_version: Mapped[int] = mapped_column(Integer, default=0)
+    # 账号来源：local=本地账号，ldap=AD 域（LDAP）同步账号
+    source: Mapped[str] = mapped_column(String(16), default="local", index=True)
+    # AD 域同步用户的 LDAP DN，用于排查与后续扩展认证
+    ldap_dn: Mapped[str] = mapped_column(String(512), default="")

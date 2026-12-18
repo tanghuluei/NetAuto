@@ -43,6 +43,9 @@ const title = computed(() =>
   props.force ? '请先修改初始密码' : '账号设置'
 )
 
+// AD 域同步用户在域控修改密码，账号设置中不显示修改密码页签
+const isLdapUser = computed(() => auth.user?.source === 'ldap')
+
 function resetForms() {
   void appSettings.load()
   profileForm.full_name = auth.user?.full_name || ''
@@ -134,6 +137,13 @@ async function savePassword() {
       :closable="false"
       class="mb-16"
     />
+    <el-alert
+      v-else-if="isLdapUser"
+      title="当前为 AD 域同步账号，密码请在 AD 域中修改；账号资料以同步结果为准。"
+      type="info"
+      :closable="false"
+      class="mb-16"
+    />
 
     <el-tabs v-if="!force" v-model="activeTab">
       <el-tab-pane label="基本资料" name="profile">
@@ -155,7 +165,7 @@ async function savePassword() {
         </div>
       </el-tab-pane>
 
-      <el-tab-pane label="修改密码" name="password">
+      <el-tab-pane v-if="!isLdapUser" label="修改密码" name="password">
         <el-form label-width="86px">
           <el-form-item label="原密码">
             <MaskedPasswordInput

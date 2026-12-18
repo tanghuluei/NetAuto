@@ -1,0 +1,496 @@
+"""AD 域（LDAP）用户同步与认证。
+
+配置保存在 system_settings 表的 ldap.* 键中，绑定密码加密存储。
+同步仅维护 source='ldap' 的账号，不覆盖本地账号；同步用户登录时由 AD 验证密码。
+"""
+
+from __future__ import annotations
+
+import logging
+import secrets
+from typing import Any
+from urllib.parse import urlparse
+
+from sqlalchemy.orm import Session
+
+from app.core.crypto import decrypt_value, encrypt_value
+from app.core.security import hash_password
+from app.models import SystemSetting, User
+from app.services.settings_service import invalidate_runtime_cache
+
+logger = logging.getLogger(__name__)
+
+LDAP_GROUP = "ldap"
+LDAP_KEY_PREFIX = "ldap."
+LDAP_DEFAULTS: dict[str, Any] = {
+    "enabled": False,
+    "server_url": "ldap://localhost:389",
+    "base_dn": "",
+    "bind_dn": "",
+    "bind_password": "",
+    "user_filter": "(&(objectCategory=person)(objectClass=user))",
+    "username_attribute": "sAMAccountName",
+    "display_name_attribute": "displayName",
+    "email_attribute": "mail",
+    "default_role": "viewer",
+    "connect_timeout": 5,
+}
+# 不能通过通用系统设置接口修改的 LDAP 配置键，统一在同步用户页面维护
+LDAP_CONFIG_KEYS = tuple(LDAP_DEFAULTS.keys())
+
+
+class LdapSyncError(RuntimeError):
+    """LDAP 配置或同步过程错误，由 API 转换为 400 提示。"""
+
+
+def _import_ldap3():
+    try:
+        import ldap3  # type: ignore
+        from ldap3.utils.conv import escape_filter_chars  # type: ignore
+    except ImportError as exc:  # pragma: no cover - 依赖缺失时给出明确提示
+        raise LdapSyncError("未安装 ldap3 依赖，请先重新安装后端依赖") from exc
+    return ldap3, escape_filter_chars
+
+
+def _full_key(key: str) -> str:
+    return key if key.startswith(LDAP_KEY_PREFIX) else LDAP_KEY_PREFIX + key
+
+
+def _read_rows(db: Session) -> dict[str, Any]:
+    keys = [_full_key(key) for key in LDAP_CONFIG_KEYS]
+    rows = db.query(SystemSetting).filter(SystemSetting.key.in_(keys)).all()
+    return {row.key: row.value for row in rows}
+
+
+def _decrypt_password(raw: Any) -> str:
+    if not raw:
+        return ""
+    try:
+        return decrypt_value(str(raw))
+    except Exception:
+        logger.exception("解密 LDAP 绑定密码失败")
+        return ""
+
+
+def get_ldap_config(db: Session, *, include_password: bool = True) -> dict[str, Any]:
+    stored = _read_rows(db)
+    config: dict[str, Any] = {}
+    for key, default in LDAP_DEFAULTS.items():
+        value = stored.get(_full_key(key), default)
+        config[key] = default if value is None else value
+    config["enabled"] = bool(config["enabled"])
+    try:
+        config["connect_timeout"] = max(1, min(int(config["connect_timeout"] or 5), 60))
+    except (TypeError, ValueError):
+        config["connect_timeout"] = 5
+    raw_password = stored.get(_full_key("bind_password"))
+    has_password = bool(raw_password)
+    if include_password:
+        config["bind_password"] = _decrypt_password(raw_password)
+    else:
+        config["bind_password"] = ""
+    config["has_bind_password"] = has_password
+    return config
+
+
+def validate_ldap_config(config: dict[str, Any]) -> None:
+    timeout = config.get("connect_timeout", 5)
+    try:
+        timeout_int = int(timeout)
+    except (TypeError, ValueError) as exc:
+        raise LdapSyncError("连接超时必须是整数") from exc
+    if timeout_int < 1 or timeout_int > 60:
+        raise LdapSyncError("连接超时必须在 1-60 秒之间")
+    if config.get("default_role") not in ("admin", "approver", "viewer"):
+        raise LdapSyncError("默认角色不正确")
+    server_url = str(config.get("server_url") or "").strip()
+    if not server_url:
+        if config.get("enabled"):
+            raise LdapSyncError("启用 AD 域同步时必须填写服务器地址")
+        return
+    if "://" not in server_url:
+        server_url = "ldap://" + server_url
+    parsed = urlparse(server_url)
+    if parsed.scheme.lower() not in ("ldap", "ldaps"):
+        raise LdapSyncError("服务器地址仅支持 ldap:// 或 ldaps://")
+    if not parsed.hostname:
+        raise LdapSyncError("服务器地址格式不正确，例如 ldap://ad.example.com:389")
+    for field, label in (
+        ("base_dn", "Base DN"),
+        ("user_filter", "用户过滤条件"),
+        ("username_attribute", "用户名属性"),
+    ):
+        if not str(config.get(field) or "").strip():
+            if config.get("enabled"):
+                raise LdapSyncError(f"启用 AD 域同步时必须填写{label}")
+    user_filter = str(config.get("user_filter") or "").strip()
+    if user_filter and not (user_filter.startswith("(") and user_filter.endswith(")")):
+        raise LdapSyncError("用户过滤条件必须是完整的 LDAP 过滤表达式，例如 (&(objectClass=user))")
+
+
+def save_ldap_config(
+    db: Session,
+    values: dict[str, Any],
+    username: str = "",
+    *,
+    password_provided: bool = False,
+) -> dict[str, Any]:
+    existing = get_ldap_config(db, include_password=True)
+    next_config = dict(existing)
+    for key in LDAP_CONFIG_KEYS:
+        if key == "bind_password" and not password_provided:
+            continue
+        if key in values and values[key] is not None:
+            next_config[key] = values[key]
+    next_config["enabled"] = bool(next_config.get("enabled"))
+    next_config["server_url"] = str(next_config.get("server_url") or "").strip()
+    for key in (
+        "base_dn",
+        "bind_dn",
+        "user_filter",
+        "username_attribute",
+        "display_name_attribute",
+        "email_attribute",
+        "default_role",
+    ):
+        next_config[key] = str(next_config.get(key) or "").strip()
+    for key, default in (
+        ("username_attribute", "sAMAccountName"),
+        ("display_name_attribute", "displayName"),
+        ("email_attribute", "mail"),
+        ("default_role", "viewer"),
+        ("user_filter", LDAP_DEFAULTS["user_filter"]),
+    ):
+        if not next_config.get(key):
+            next_config[key] = default
+    try:
+        next_config["connect_timeout"] = int(next_config.get("connect_timeout") or 5)
+    except (TypeError, ValueError) as exc:
+        raise LdapSyncError("连接超时必须是整数") from exc
+    validate_ldap_config(next_config)
+
+    # 未修改绑定密码时直接保留原密文，避免每次保存都重新加密
+    stored_password_raw = _read_rows(db).get(_full_key("bind_password"), "") or ""
+    for key in LDAP_CONFIG_KEYS:
+        full_key = _full_key(key)
+        row = db.get(SystemSetting, full_key)
+        if key == "bind_password":
+            if password_provided:
+                new_password = str(values.get("bind_password") or "")
+                value: Any = encrypt_value(new_password) if new_password else ""
+            else:
+                value = stored_password_raw
+        else:
+            value = next_config.get(key, LDAP_DEFAULTS[key])
+        if row is None:
+            db.add(
+                SystemSetting(
+                    key=full_key,
+                    value=value,
+                    group_name=LDAP_GROUP,
+                    updated_by=username,
+                )
+            )
+        else:
+            row.value = value
+            row.group_name = LDAP_GROUP
+            row.updated_by = username
+    db.commit()
+    invalidate_runtime_cache()
+    return get_ldap_config(db, include_password=True)
+
+
+def _parse_server(server_url: str) -> dict[str, Any]:
+    raw = (server_url or "").strip()
+    if not raw:
+        raise LdapSyncError("尚未配置 AD 域服务器地址")
+    if "://" not in raw:
+        raw = "ldap://" + raw
+    parsed = urlparse(raw)
+    scheme = parsed.scheme.lower()
+    if scheme not in ("ldap", "ldaps"):
+        raise LdapSyncError("服务器地址仅支持 ldap:// 或 ldaps://")
+    if not parsed.hostname:
+        raise LdapSyncError("服务器地址格式不正确")
+    use_ssl = scheme == "ldaps"
+    port = parsed.port or (636 if use_ssl else 389)
+    return {"host": parsed.hostname, "port": port, "use_ssl": use_ssl}
+
+
+def _build_server(ldap3, config: dict[str, Any]):
+    server_info = _parse_server(str(config.get("server_url") or ""))
+    timeout = int(config.get("connect_timeout") or 5)
+    return ldap3.Server(
+        server_info["host"],
+        port=server_info["port"],
+        use_ssl=server_info["use_ssl"],
+        connect_timeout=timeout,
+        get_info=ldap3.NONE,
+    )
+
+
+def _connect(ldap3, config: dict[str, Any], *, user: str | None, password: str):
+    server = _build_server(ldap3, config)
+    timeout = int(config.get("connect_timeout") or 5)
+    conn = ldap3.Connection(
+        server,
+        user=user or None,
+        password=password or None,
+        auto_bind=False,
+        receive_timeout=max(timeout * 2, 10),
+        raise_exceptions=False,
+    )
+    try:
+        ok = conn.bind()
+    except Exception as exc:
+        try:
+            conn.unbind()
+        except Exception:
+            pass
+        raise LdapSyncError(f"连接 AD 域服务器失败：{exc}") from exc
+    if not ok:
+        result = getattr(conn, "result", None) or {}
+        try:
+            conn.unbind()
+        except Exception:
+            pass
+        description = result.get("description") or result.get("message") or "绑定失败"
+        raise LdapSyncError(f"AD 域认证失败：{description}")
+    return conn
+
+
+def _first_value(entry, attribute: str) -> str:
+    if not attribute:
+        return ""
+    try:
+        raw = entry.entry_attributes_as_dict or {}
+    except Exception:
+        raw = {}
+    for key, value in raw.items():
+        if str(key).lower() != attribute.lower():
+            continue
+        values = value if isinstance(value, (list, tuple)) else [value]
+        for item in values:
+            if item is None:
+                continue
+            text = str(item).strip()
+            if text:
+                return text
+    return ""
+
+
+def _is_disabled_account(entry) -> bool:
+    raw = _first_value(entry, "userAccountControl")
+    try:
+        return bool(int(raw) & 0x2)
+    except (TypeError, ValueError):
+        return False
+
+
+def _search_entries(conn, config: dict[str, Any]):
+    base_dn = str(config.get("base_dn") or "").strip()
+    user_filter = str(config.get("user_filter") or "").strip()
+    username_attr = str(config.get("username_attribute") or "sAMAccountName").strip()
+    display_attr = str(config.get("display_name_attribute") or "displayName").strip()
+    email_attr = str(config.get("email_attribute") or "mail").strip()
+    attributes = list(dict.fromkeys([
+        username_attr,
+        display_attr,
+        email_attr,
+        "userAccountControl",
+    ]))
+    cookie = None
+    entries = []
+    while True:
+        ok = conn.search(
+            search_base=base_dn,
+            search_filter=user_filter,
+            search_scope="SUBTREE",
+            attributes=attributes,
+            paged_size=500,
+            paged_cookie=cookie,
+        )
+        if not ok:
+            result = getattr(conn, "result", None) or {}
+            raise LdapSyncError(
+                f"查询 AD 域用户失败：{result.get('description') or result.get('message') or '未知错误'}"
+            )
+        entries.extend(list(conn.entries))
+        controls = (getattr(conn, "result", None) or {}).get("controls", {}) or {}
+        paged = controls.get("1.2.840.113556.1.4.319") or {}
+        value = paged.get("value") if isinstance(paged, dict) else None
+        cookie = value.get("cookie") if isinstance(value, dict) else None
+        if not cookie:
+            break
+    return entries
+
+
+def sync_ldap_users(db: Session) -> dict[str, int]:
+    """从 AD 域同步用户：新增/更新同步账号，未出现在域中的历史同步账号停用。"""
+    ldap3, _ = _import_ldap3()
+    config = get_ldap_config(db, include_password=True)
+    if not config.get("enabled"):
+        raise LdapSyncError("请先启用 AD 域同步并保存配置")
+    validate_ldap_config(config)
+    conn = _connect(
+        ldap3,
+        config,
+        user=str(config.get("bind_dn") or "").strip(),
+        password=str(config.get("bind_password") or ""),
+    )
+    try:
+        entries = _search_entries(conn, config)
+    finally:
+        try:
+            conn.unbind()
+        except Exception:
+            pass
+
+    username_attr = str(config.get("username_attribute") or "sAMAccountName")
+    display_attr = str(config.get("display_name_attribute") or "displayName")
+    email_attr = str(config.get("email_attribute") or "mail")
+    default_role = str(config.get("default_role") or "viewer")
+    if default_role not in ("admin", "approver", "viewer"):
+        default_role = "viewer"
+
+    discovered: dict[str, dict[str, str]] = {}
+    skipped = 0
+    for entry in entries:
+        username = _first_value(entry, username_attr).strip()
+        if not username:
+            skipped += 1
+            continue
+        if _is_disabled_account(entry):
+            skipped += 1
+            continue
+        discovered[username.lower()] = {
+            "username": username,
+            "full_name": _first_value(entry, display_attr),
+            "email": _first_value(entry, email_attr),
+            "ldap_dn": str(getattr(entry, "entry_dn", "") or ""),
+        }
+
+    created = 0
+    updated = 0
+    disabled = 0
+    conflicts = 0
+    existing_ldap = db.query(User).filter(User.source == "ldap").all()
+    # 按不区分大小写的用户名匹配所有账号，避免与本地账号同名冲突
+    existing_by_username = {
+        user.username.lower(): user for user in db.query(User).all()
+    }
+    existing_ldap_by_username = {
+        user.username.lower(): user for user in existing_ldap
+    }
+    matched_names: set[str] = set()
+    for key, info in discovered.items():
+        username = info["username"]
+        if len(username) > 64:
+            # users.username 最大 64 字符，超长 AD 账号跳过
+            skipped += 1
+            continue
+        existing = existing_by_username.get(key)
+        if existing is not None and existing.source != "ldap":
+            # 本地账号优先，同名 AD 账号不覆盖本地账号
+            conflicts += 1
+            continue
+        matched_names.add(key)
+        if existing is None:
+            db.add(
+                User(
+                    username=username,
+                    full_name=info["full_name"],
+                    email=info["email"],
+                    hashed_password=hash_password(secrets.token_urlsafe(32)),
+                    role=default_role,
+                    is_active=True,
+                    must_change_password=False,
+                    source="ldap",
+                    ldap_dn=info["ldap_dn"],
+                )
+            )
+            created += 1
+        else:
+            changed = False
+            if not existing.is_active:
+                # AD 中重新启用或恢复出现的账号，同步时重新启用
+                existing.is_active = True
+                changed = True
+            if (existing.full_name or "") != info["full_name"]:
+                existing.full_name = info["full_name"]
+                changed = True
+            if (existing.email or "") != info["email"]:
+                existing.email = info["email"]
+                changed = True
+            if (existing.ldap_dn or "") != info["ldap_dn"]:
+                existing.ldap_dn = info["ldap_dn"]
+                changed = True
+            if changed:
+                updated += 1
+    for key, user in existing_ldap_by_username.items():
+        if key in matched_names:
+            continue
+        if user.is_active:
+            user.is_active = False
+            disabled += 1
+    db.commit()
+    return {
+        "total": len(entries),
+        "created": created,
+        "updated": updated,
+        "disabled": disabled,
+        "conflicts": conflicts,
+        "skipped": skipped,
+        "synced": len(discovered),
+    }
+
+
+def verify_ldap_user(db: Session, username: str, password: str) -> bool:
+    """AD 同步用户登录时使用 AD 简单绑定校验密码。"""
+    if not username or not password:
+        return False
+    config = get_ldap_config(db, include_password=True)
+    if not config.get("enabled"):
+        return False
+    if not str(config.get("server_url") or "").strip() or not str(config.get("base_dn") or "").strip():
+        return False
+    ldap3, escape_filter_chars = _import_ldap3()
+    try:
+        conn = _connect(
+            ldap3,
+            config,
+            user=str(config.get("bind_dn") or "").strip(),
+            password=str(config.get("bind_password") or ""),
+        )
+        try:
+            username_attr = str(config.get("username_attribute") or "sAMAccountName").strip()
+            base_filter = str(config.get("user_filter") or "").strip() or "(objectClass=*)"
+            escaped = escape_filter_chars(username)
+            combined_filter = f"(&{base_filter}({username_attr}={escaped}))"
+            ok = conn.search(
+                search_base=str(config.get("base_dn") or "").strip(),
+                search_filter=combined_filter,
+                search_scope="SUBTREE",
+                attributes=[username_attr],
+                size_limit=2,
+            )
+            if not ok or not conn.entries:
+                return False
+            user_dn = str(getattr(conn.entries[0], "entry_dn", "") or "")
+            if not user_dn:
+                return False
+        finally:
+            try:
+                conn.unbind()
+            except Exception:
+                pass
+        # 使用搜索到的用户 DN 与用户输入的密码再次绑定，验证 AD 密码
+        verify_conn = _connect(ldap3, config, user=user_dn, password=password)
+        try:
+            verify_conn.unbind()
+        except Exception:
+            pass
+        return True
+    except Exception as exc:
+        logger.warning("AD 域用户 %s 认证失败: %s", username, exc)
+        return False

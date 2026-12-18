@@ -43,8 +43,10 @@ automation_router.include_router(scheduled_tasks.router)
 automation_router.include_router(config_check.router)
 api_router.include_router(automation_router)
 
+# 用户管理：独立一级模块，/api/users/local 本地用户、/api/users/sync AD 域同步用户
+api_router.include_router(users.router)
+
 # 系统管理：统一收拢到 /api/system 下
-api_router.include_router(users.router, prefix="/system")
 api_router.include_router(settings.router, prefix="/system")
 api_router.include_router(system_logs.router, prefix="/system")
 api_router.include_router(logs.router, prefix="/system")
