@@ -31,6 +31,9 @@ from app.models.base import utcnow
 
 CHUNK = 64 * 1024
 DEFAULT_PORTS = {"sftp": 22, "scp": 22, "ftp": 21, "tftp": 69}
+# SCP / SFTP 通道空闲超时（秒）：超过该时间无任何收发即判定设备无响应，
+# 避免传输途中设备掉线时 chan.recv / sendall 永久阻塞（paramiko 默认 timeout=None）
+TRANSFER_IO_TIMEOUT = 30
 # 上传 / 下载任务完成后，服务端作业目录中的中转文件保留天数
 TRANSFER_FILE_RETENTION_DAYS = 3
 TRANSFER_FINISHED_STATUSES = ("success", "partial", "incomplete", "failed", "cancelled")
@@ -243,6 +246,8 @@ def _sftp_client(
         if ssh_client is None:
             raise RuntimeError("SSH 连接未建立，无法创建 SFTP 通道")
         sftp = ssh_client.open_sftp()
+        # paramiko 通道默认不设超时，断开后会一直阻塞，这里统一设置空闲超时
+        sftp.get_channel().settimeout(TRANSFER_IO_TIMEOUT)
     except Exception:
         _close_netmiko_connection(connection)
         raise
@@ -283,6 +288,10 @@ def _sftp_put(
                     sent += len(chunk)
                     progress(sent)
         _verify_size(int(sftp.stat(remote).st_size or 0), local_size, "远端文件")
+    except socket.timeout as exc:
+        raise RuntimeError(
+            f"SFTP 传输超时：{TRANSFER_IO_TIMEOUT} 秒内设备无响应，可能已中途掉线"
+        ) from exc
     finally:
         try:
             sftp.close()
@@ -318,6 +327,10 @@ def _sftp_get(
                     received += len(chunk)
                     progress(received)
         _verify_size(_local_size(local), remote_size, "本地文件")
+    except socket.timeout as exc:
+        raise RuntimeError(
+            f"SFTP 传输超时：{TRANSFER_IO_TIMEOUT} 秒内设备无响应，可能已中途掉线"
+        ) from exc
     finally:
         try:
             sftp.close()
@@ -352,7 +365,10 @@ def _scp_session(connection):
     transport = ssh_client.get_transport() if ssh_client is not None else None
     if transport is None:
         raise RuntimeError("SSH 连接未建立，无法创建 SCP 会话")
-    return transport.open_session()
+    chan = transport.open_session()
+    # 设置通道空闲超时，recv / sendall 超时抛出 socket.timeout，而不是永久阻塞
+    chan.settimeout(TRANSFER_IO_TIMEOUT)
+    return chan
 
 
 def _scp_expect_ok(chan) -> None:
@@ -397,6 +413,10 @@ def _scp_put(
         chan.sendall(b"\x00")
         _scp_expect_ok(chan)
         chan.close()
+    except socket.timeout as exc:
+        raise RuntimeError(
+            f"SCP 传输超时：{TRANSFER_IO_TIMEOUT} 秒内设备无响应，可能已中途掉线"
+        ) from exc
     finally:
         _close_netmiko_connection(connection)
 
@@ -436,6 +456,10 @@ def _scp_get(
         _scp_expect_ok(chan)
         chan.sendall(b"\x00")
         chan.close()
+    except socket.timeout as exc:
+        raise RuntimeError(
+            f"SCP 传输超时：{TRANSFER_IO_TIMEOUT} 秒内设备无响应，可能已中途掉线"
+        ) from exc
     finally:
         _close_netmiko_connection(connection)
 
