@@ -370,7 +370,11 @@ onMounted(load)
             />
           </div>
 
-          <el-form label-width="180px" class="setting-form">
+          <el-form
+            label-width="180px"
+            class="setting-form"
+            :class="{ 'file-server-form': group.key === 'file_server' }"
+          >
             <el-form-item
               v-for="item in group.items"
               :key="item.key"
@@ -437,7 +441,7 @@ onMounted(load)
                 <el-button link type="primary" @click="resetItem(item)">
                   恢复默认
                 </el-button>
-                <span class="setting-tip">
+                <span class="setting-tip" :title="item.description">
                   {{ item.description }}
                   <span v-if="item.type !== 'password'" class="muted">
                     （默认 {{ item.default }}）
@@ -470,7 +474,6 @@ onMounted(load)
 }
 
 .server-status-panel {
-  max-width: 900px;
   margin-bottom: 16px;
 }
 
@@ -508,6 +511,11 @@ onMounted(load)
   max-width: 900px;
 }
 
+/* FTP/TFTP 服务器配置说明较长：占满横向空间并单行展示，避免换行挤占垂直空间 */
+.file-server-form {
+  max-width: none;
+}
+
 .setting-row {
   display: flex;
   align-items: center;
@@ -521,5 +529,11 @@ onMounted(load)
   color: #909399;
   font-size: 12px;
   line-height: 1.5;
+}
+
+.file-server-form .setting-tip {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 </style>
