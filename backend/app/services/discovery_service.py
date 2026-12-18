@@ -249,10 +249,14 @@ def parse_device_info(vendor: str, output: str, prompt: str = "") -> dict[str, s
     if vendor == "huawei_vrp":
         model_patterns.extend(
             [
+                # 华为云引擎 YunShan OS：末行 "HUAWEI CloudEngine S8700-6" 给出完整型号
+                r"HUAWEI\s+CloudEngine\s+([A-Za-z0-9][A-Za-z0-9\-/]*)",
                 # sysDescr 首行直接给完整型号，如 "S5735-L48T4X-A2 \r\nHuawei Versatile..."
                 r"^[ \t]*((?:S|AR|NE|CE|USG|AC|AP|ME|CX|ATN)[A-Za-z0-9\-/]+)[ \t]*\r?$",
                 r"HUAWEI\s+((?:S|AR|NE|CE|USG|AC|AP|ME|CX|ATN)[A-Za-z0-9\-/]+)\s",
                 r"VRP.*?\(([A-Za-z0-9\-/]+)\s+V\d",
+                # 兼容 YunShan OS 的 "Version 1.24.1.1 (S8700 V600R024C10SPC500)" 系列兜底
+                r"Version\s+\S+\s+\(([A-Za-z0-9\-/]+)\s+V\d",
             ]
         )
     elif vendor == "h3c_comware":
