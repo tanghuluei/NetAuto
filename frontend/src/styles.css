@@ -291,13 +291,15 @@ body {
   opacity: 0;
 }
 
-/* 表单项标签：将标签宽度限制为文本实际宽度，避免 label-width 产生的大片空白区域可点击聚焦
-   保留标签文本的原生 <label for> 点击聚焦能力（无障碍访问），仅移除左右 padding 区域的误触
-   注意：需用 !important 覆盖 Element Plus 内联 style width（来自 label-width props） */
+/* 表单项标签：禁用整体点击代理，仅保留文本区域可点击
+   - pointer-events: none 禁用 label 整体的原生 <label for> 点击聚焦行为
+   - .label-text span 恢复 pointer-events: auto，点击文本仍能聚焦（无障碍访问）
+   - 标签宽度保持 label-width 设定，视觉对齐不变 */
 .el-form-item__label {
-  width: max-content !important;
-  max-width: 100% !important;
-  flex: 0 0 auto !important;
+  pointer-events: none;
+}
+.el-form-item__label .label-text {
+  pointer-events: auto;
 }
 
 /* 全局紧凑布局：统一收紧卡片、表单、弹窗与抽屉的上下间距 */

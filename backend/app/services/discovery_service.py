@@ -210,6 +210,14 @@ def _first_match(patterns: list[str], text: str) -> str:
     return ""
 
 
+def _strip_test_suffix(name: str) -> str:
+    """自动发现设备名去掉末尾的 .test 域名后缀（不区分大小写）。"""
+    text = (name or "").strip()
+    if text.lower().endswith(".test"):
+        return text[: -len(".test")].strip()
+    return text
+
+
 def _extract_prompt_name(prompt: str) -> str:
     value = (prompt or "").strip().splitlines()[-1].strip() if prompt else ""
     value = re.sub(r"[#>\]\)]+$", "", value).strip()
@@ -234,6 +242,8 @@ def parse_device_info(vendor: str, output: str, prompt: str = "") -> dict[str, s
     )
     if not name:
         name = _extract_prompt_name(prompt)
+    # 自动发现新设备名称只去掉末尾 .test 后缀，避免带出测试域名
+    name = _strip_test_suffix(name)
 
     model_patterns: list[str] = []
     if vendor == "huawei_vrp":
@@ -544,8 +554,9 @@ def _scan_device_snmp(
     sys_descr = values.get(OID_SYS_DESCR, "")
     sys_name = values.get(OID_SYS_NAME, "")
     sys_object_id = values.get(OID_SYS_OBJECT_ID, "")
-    # 设备名称统一取通用 SNMPv2-MIB::sysName.0（1.3.6.1.2.1.1.5.0），缺失时回退管理地址
-    device_name = (sys_name or "").strip() or host
+    # 设备名称统一取通用 SNMPv2-MIB::sysName.0（1.3.6.1.2.1.1.5.0），缺失时回退管理地址；
+    # 新发现设备名称去掉末尾 .test 后缀（不影响设备管理中已有记录）
+    device_name = _strip_test_suffix(sys_name) or host
     if not any((sys_descr, sys_name, sys_object_id)):
         raise RuntimeError(f"{host}:{port} 未返回可用的 SNMP 设备信息")
 
