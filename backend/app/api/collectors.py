@@ -43,8 +43,8 @@ def _get_collector(db: Session, collector_id: int) -> Collector:
     return collector
 
 
-def _validate_textfsm_template(text: str) -> None:
-    """校验 TextFSM 模板非空且语法合法；校验不通过无法保存。"""
+def _extract_textfsm_headers(text: str) -> list[str]:
+    """解析 TextFSM 模板并返回表头字段；模板需非空且至少包含一条解析规则。"""
     if not (text or "").strip():
         raise HTTPException(status_code=400, detail="TextFSM 模板不能为空")
     import textfsm
@@ -54,9 +54,33 @@ def _validate_textfsm_template(text: str) -> None:
         # TextFSM 解析器允许只有 Value/State 而没有任何规则的模板，但此类模板无法解析出结果，按无效模板处理
         if not any(parser.states.values()):
             raise ValueError("模板未定义任何解析规则")
+        headers = list(parser.header or [])
         parser.Reset()
+        return headers
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"TextFSM 模板无效: {exc}") from exc
+
+
+def _validate_textfsm_template(text: str) -> list[str]:
+    """校验 TextFSM 模板非空且语法合法；校验不通过无法保存。"""
+    return _extract_textfsm_headers(text)
+
+
+def _normalize_header_cn(raw_mapping, headers: list[str]) -> dict[str, str]:
+    """仅保留当前 TextFSM 模板实际存在的表头字段，中文名去空白并忽略空值。"""
+    if not isinstance(raw_mapping, dict):
+        return {}
+    header_cn: dict[str, str] = {}
+    for header in headers:
+        value = raw_mapping.get(header)
+        if value is None:
+            continue
+        label = str(value).strip()
+        if label:
+            header_cn[header] = label
+    return header_cn
 
 
 def _apply_variants(
@@ -77,12 +101,17 @@ def _apply_variants(
     for item in variants:
         template = (item.textfsm_template or "").strip()
         # 采集命令与 TextFSM 均为必填项，空模板不允许保存
-        _validate_textfsm_template(template)
+        headers = _validate_textfsm_template(template)
+        # 表头中文映射随 TextFSM 表头字段自动对应，只保留当前模板中存在的字段
+        header_cn = _normalize_header_cn(
+            getattr(item, "textfsm_header_cn", None) or {}, headers
+        )
         collector.variants.append(
             CollectorVariant(
                 vendor=item.vendor.strip(),
                 command=item.command or "",
                 textfsm_template=item.textfsm_template or "",
+                textfsm_header_cn=header_cn,
             )
         )
 
@@ -109,6 +138,18 @@ def validate_textfsm(
     template = (payload.textfsm_template or "").strip()
     _validate_textfsm_template(template)
     return {"valid": True}
+
+
+@router.post("/extract-textfsm-headers")
+def extract_textfsm_headers(
+    payload: TextFSMValidateIn,
+    _: User = Depends(require_admin),
+):
+    """解析 TextFSM 模板并返回表头字段列表，前端据此生成中英映射表单。"""
+    template = (payload.textfsm_template or "").strip()
+    if not template:
+        return {"headers": []}
+    return {"headers": _validate_textfsm_template(template)}
 
 
 @router.post("")
@@ -480,10 +521,25 @@ def _export_rows(db: Session, task: CollectionTask) -> tuple[list[str], list[lis
         .filter(Device.id.in_([r.device_id for r in runs if r.device_id]))
         .all()
     }
+    collector_ids = {r.collector_id for r in runs if r.collector_id}
+    header_maps: dict[tuple[int, str], dict] = {}
+    if collector_ids:
+        for variant in (
+            db.query(CollectorVariant)
+            .filter(CollectorVariant.collector_id.in_(collector_ids))
+            .all()
+        ):
+            header_maps[(variant.collector_id, variant.vendor or "")] = (
+                variant.textfsm_header_cn or {}
+            )
     records: list[dict] = []
     field_order: list[str] = []
     for run in runs:
         device = devices.get(run.device_id)
+        # 兼容历史采集结果：旧记录以英文字段保存，导出时按当前映射转成中文列名
+        header_map = header_maps.get(
+            (run.collector_id, getattr(device, "vendor", "") or ""), {}
+        )
         outputs = (run.result or {}).get("outputs") or []
         if not outputs:
             records.append(
@@ -509,9 +565,13 @@ def _export_rows(db: Session, task: CollectionTask) -> tuple[list[str], list[lis
                 for item in parsed:
                     row = dict(base)
                     for key, value in item.items():
-                        row[str(key)] = value
-                        if str(key) not in field_order:
-                            field_order.append(str(key))
+                        raw_key = str(key)
+                        label = raw_key
+                        if raw_key in header_map:
+                            label = str(header_map.get(raw_key) or "").strip() or raw_key
+                        row[label] = value
+                        if label not in field_order:
+                            field_order.append(label)
                     records.append(row)
             elif isinstance(parsed, list) and parsed:
                 for item in parsed:

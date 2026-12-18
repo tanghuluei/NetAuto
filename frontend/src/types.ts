@@ -149,6 +149,8 @@ export interface CollectorVariant {
   vendor: string
   command: string
   textfsm_template: string
+  /** TextFSM 表头字段中文映射：键为字段名，值为用户填写的中文 */
+  textfsm_header_cn?: Record<string, string>
 }
 
 export interface Collector {

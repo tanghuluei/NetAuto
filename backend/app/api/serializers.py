@@ -185,6 +185,7 @@ def collector_variant_dict(variant) -> dict[str, Any]:
         "vendor": variant.vendor or "",
         "command": variant.command or "",
         "textfsm_template": variant.textfsm_template or "",
+        "textfsm_header_cn": variant.textfsm_header_cn or {},
     }
 
 

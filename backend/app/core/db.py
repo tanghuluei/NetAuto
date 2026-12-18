@@ -130,6 +130,14 @@ def _ensure_columns() -> None:
                 "collection_task_id",
                 "collection_task_id INTEGER",
             )
+        if "collector_variants" in tables:
+            # TextFSM 表头字段中文映射
+            _add_column(
+                connection,
+                "collector_variants",
+                "textfsm_header_cn",
+                "textfsm_header_cn JSON NOT NULL DEFAULT '{}'",
+            )
         if "collection_tasks" in tables:
             _add_column(
                 connection,

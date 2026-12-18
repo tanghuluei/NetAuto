@@ -443,6 +443,16 @@ export async function validateCollectorTextfsm(
   return data
 }
 
+/** 解析 TextFSM 模板表头字段，用于「中英映射表」自动生成映射行。 */
+export async function extractTextfsmHeaders(
+  textfsm_template: string
+): Promise<{ headers: string[] }> {
+  const { data } = await client.post('/automation/collectors/extract-textfsm-headers', {
+    textfsm_template
+  })
+  return data
+}
+
 export async function deleteCollector(id: number): Promise<void> {
   await client.delete(`/automation/collectors/${id}`)
 }

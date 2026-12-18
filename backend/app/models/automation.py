@@ -163,6 +163,8 @@ class CollectorVariant(Base, TimestampMixin):
     vendor: Mapped[str] = mapped_column(String(32), default="")
     command: Mapped[str] = mapped_column(Text, default="")
     textfsm_template: Mapped[str] = mapped_column(Text, default="")
+    # TextFSM 表头字段中文映射：键为 TextFSM 模板中的字段名，值为用户自定义的中文名称
+    textfsm_header_cn: Mapped[dict] = mapped_column(JSON, default=dict)
 
     collector: Mapped[Collector] = relationship(back_populates="variants")
 

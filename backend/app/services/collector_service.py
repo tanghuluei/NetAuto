@@ -72,7 +72,18 @@ def parse_output(raw: str, spec: dict) -> Any:
         parser_obj = textfsm.TextFSM(io.StringIO(template_text))
         parsed = parser_obj.ParseText(raw)
         headers = parser_obj.header
-        return [dict(zip(headers, row)) for row in parsed]
+        # 按表头中文映射输出字段名；未配置映射或中文名为空时保留原英文字段
+        header_cn = spec.get("textfsm_header_cn") or {}
+        if not isinstance(header_cn, dict):
+            header_cn = {}
+        rows: list[dict[str, Any]] = []
+        for row in parsed:
+            item: dict[str, Any] = {}
+            for header, value in zip(headers, row):
+                label = str(header_cn.get(header) or "").strip() or header
+                item[label] = value
+            rows.append(item)
+        return rows
     raise ValueError(f"未知的解析器类型: {parser}")
 
 
@@ -142,6 +153,7 @@ def execute_run(run_id: int) -> None:
                 if (variant.textfsm_template or "").strip()
                 else "raw",
                 "textfsm_template": variant.textfsm_template or "",
+                "textfsm_header_cn": variant.textfsm_header_cn or {},
             }
             try:
                 parsed = parse_output(raw, spec)

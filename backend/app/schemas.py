@@ -140,6 +140,8 @@ class CollectorVariantIn(BaseModel):
     vendor: str = Field(min_length=1, max_length=32)
     command: str = ""
     textfsm_template: str = ""
+    # TextFSM 表头字段中文映射：键为 TextFSM 模板中的字段名，值为用户自定义的中文名称
+    textfsm_header_cn: dict = Field(default_factory=dict)
 
 
 class CollectorIn(BaseModel):
