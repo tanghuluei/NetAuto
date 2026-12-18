@@ -619,7 +619,7 @@ def run_discover_task(db, scheduled_task: ScheduledTask) -> dict:
     # 混合协议与 SNMP 单协议都需要读取团体名
     is_mixed = protocol == "snmp+cli"
     is_snmp_like = protocol == "snmp" or is_mixed
-    # snmp+cli 回退到 SSH / Telnet 时使用的端口（旧任务缺省时按默认 22 / 23）
+    # snmp+cli 的 SSH / Telnet 端口：用于对应阶段扫描，也是命中后写入设备管理的登录端口（旧任务缺省时按默认 22 / 23）
     ssh_port = int(getattr(scheduled_task, "discover_ssh_port", None) or 22)
     telnet_port = int(getattr(scheduled_task, "discover_telnet_port", None) or 23)
     username = "" if protocol == "snmp" else (scheduled_task.discover_username or "")
@@ -644,10 +644,10 @@ def run_discover_task(db, scheduled_task: ScheduledTask) -> dict:
         # SSH / Telnet 单协议与 snmp+cli 的 CLI 回退阶段都需要登录账号与密码
         raise RuntimeError("自动发现任务未配置登录账号或密码")
     classification = _resolve_discover_device_config(scheduled_task)
-    # 设备管理登录协议 / 端口：SNMP 单协议必填；snmp+cli 下 SNMP 命中时使用
+    # 设备管理登录协议 / 端口：仅纯 SNMP 单协议使用任务单独选择的登录协议 / 端口（snmp+cli 不再读取这两个字段）
     device_protocol = "ssh"
     device_port = 22
-    if is_snmp_like:
+    if protocol == "snmp":
         device_protocol = (
             getattr(scheduled_task, "discover_login_protocol", "") or "ssh"
         ).lower()
@@ -672,7 +672,9 @@ def run_discover_task(db, scheduled_task: ScheduledTask) -> dict:
             raise RuntimeError("自动发现任务未配置设备管理登录账号或密码")
         description_suffix = "（SNMP 发现）"
     elif is_mixed:
-        # SNMP + CLI：三级共用同一套 CLI 登录凭据；设备管理登录凭据随 SNMP / SSH / Telnet 实际命中通道写入
+        # SNMP + CLI：三级共用同一套 CLI 登录凭据；SNMP 命中按 ssh + discover_ssh_port 加入（无需再单独选登录协议 / 端口）
+        device_protocol = "ssh"
+        device_port = ssh_port
         device_username = username
         device_password = password
         device_enable_password = enable_password
@@ -695,19 +697,15 @@ def run_discover_task(db, scheduled_task: ScheduledTask) -> dict:
     def resolve_device_login(result: ScanResult) -> tuple[str, int]:
         """按实际成功的扫描通道决定写入设备管理的登录协议与端口。
 
-        - snmp+cli 且 SNMP 命中：沿用任务中选择的登录协议 / 登录端口；
-        - SSH 命中：ssh + 配置的 SSH 回退端口；Telnet 命中：telnet + 配置的 Telnet 回退端口；
+        - snmp+cli 且 SNMP 或 SSH 命中：ssh + 配置的 SSH 端口（旧任务残留的 discover_login_protocol / discover_login_port 不再读取）；
+        - snmp+cli 且 Telnet 命中：telnet + 配置的 Telnet 端口；
         - 其他单协议任务：保持原有固定写入的协议 / 端口。
         """
         if not is_mixed:
             return device_protocol, device_port
-        actual = (result.protocol or "").lower()
-        if actual == "ssh":
-            return "ssh", ssh_port
-        if actual == "telnet":
+        if (result.protocol or "").lower() == "telnet":
             return "telnet", telnet_port
-        # 默认按 SNMP 命中处理：使用任务里选择的登录协议 / 登录端口
-        return device_protocol, device_port
+        return "ssh", ssh_port
 
     def scan(host: str):
         try:

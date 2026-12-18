@@ -498,7 +498,7 @@ export interface ScheduledTask {
   /** ssh | telnet | snmp | snmp+cli（SNMP + CLI 混合，按 SNMP → SSH → Telnet 回退） */
   discover_protocol?: string
   discover_port?: number
-  /** snmp+cli 回退到 SSH / Telnet 时使用的端口 */
+  /** snmp+cli 的 SSH / Telnet 端口：对应阶段扫描用，命中后也作为设备管理登录端口（SNMP 命中按 ssh + SSH 端口加入） */
   discover_ssh_port?: number
   discover_telnet_port?: number
   discover_username?: string
@@ -509,7 +509,7 @@ export interface ScheduledTask {
   /** 自动发现设备自动加入设备管理：设备区域 / 设备类型 */
   discover_region?: string
   discover_device_type?: string
-  /** 自动发现设备自动加入设备管理：登录协议 / 端口 / 账号（SSH / Telnet 沿用扫描字段，SNMP 单独填写） */
+  /** 自动发现设备自动加入设备管理：登录协议 / 端口 / 账号（SSH / Telnet 沿用扫描字段；仅纯 SNMP 单独填写，snmp+cli 不再使用登录协议 / 端口，按实际命中通道与 SSH / Telnet 端口加入） */
   discover_login_protocol?: string
   discover_login_port?: number
   discover_login_username?: string

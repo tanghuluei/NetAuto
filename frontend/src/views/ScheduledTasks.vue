@@ -389,7 +389,7 @@ async function submitForm() {
         ElMessage.warning('请输入自动发现登录密码')
         return
       }
-      // 回退使用的 SSH / Telnet 端口与 SNMP 命中时设备管理使用的登录端口都需合法
+      // SSH / Telnet 端口既用于对应回退阶段扫描，也是命中后写入设备管理的登录端口；SNMP 命中统一按 ssh + SSH 端口加入
       const sshPort = Number(form.discover_ssh_port)
       if (!Number.isInteger(sshPort) || sshPort < 1 || sshPort > 65535) {
         ElMessage.warning('SSH 端口需为 1-65535 的整数')
@@ -398,11 +398,6 @@ async function submitForm() {
       const telnetPort = Number(form.discover_telnet_port)
       if (!Number.isInteger(telnetPort) || telnetPort < 1 || telnetPort > 65535) {
         ElMessage.warning('Telnet 端口需为 1-65535 的整数')
-        return
-      }
-      const loginPort = Number(form.discover_login_port)
-      if (!Number.isInteger(loginPort) || loginPort < 1 || loginPort > 65535) {
-        ElMessage.warning('登录端口需为 1-65535 的整数')
         return
       }
     }
@@ -483,15 +478,13 @@ async function submitForm() {
     // 自动发现设备自动加入设备管理的区域 / 类型与登录配置
     discover_region: form.kind === 'discover' ? form.discover_region : '',
     discover_device_type: form.kind === 'discover' ? form.discover_device_type : '',
-    // snmp 单独填写的登录配置；snmp+cli 下 SNMP 命中时使用所选登录协议 / 端口（账号密码与扫描凭据共用）
+    // 仅纯 SNMP 单独填写设备管理登录配置；SNMP + CLI 不再提交自定义登录协议 / 端口，统一按实际命中通道与 SSH / Telnet 端口加入
     discover_login_protocol:
-      form.kind === 'discover' &&
-      (form.discover_protocol === 'snmp' || form.discover_protocol === 'snmp+cli')
+      form.kind === 'discover' && form.discover_protocol === 'snmp'
         ? form.discover_login_protocol
         : 'ssh',
     discover_login_port:
-      form.kind === 'discover' &&
-      (form.discover_protocol === 'snmp' || form.discover_protocol === 'snmp+cli')
+      form.kind === 'discover' && form.discover_protocol === 'snmp'
         ? Number(form.discover_login_port)
         : 22,
     discover_login_username:
@@ -550,6 +543,7 @@ async function toggleEnabled(row: ScheduledTask) {
       discover_community: '',
       discover_region: row.discover_region || '',
       discover_device_type: row.discover_device_type || '',
+      // 纯 SNMP 使用的单独登录配置；SNMP + CLI 不再读取，切换启用状态时保持原样不改写
       discover_login_protocol: row.discover_login_protocol || 'ssh',
       discover_login_port:
         row.discover_login_port ||
@@ -1027,34 +1021,10 @@ onMounted(() => {
               </el-form-item>
             </el-col>
           </el-row>
-          <!-- SNMP + CLI 混合：SNMP 命中时设备管理使用的登录协议 / 登录端口（账号密码与扫描凭据共用） -->
-          <el-row v-if="form.discover_protocol === 'snmp+cli'" :gutter="12">
-            <el-col :span="8">
-              <el-form-item label="登录协议" required>
-                <el-select
-                  v-model="form.discover_login_protocol"
-                  style="width: 100%"
-                  @change="handleDiscoverLoginProtocolChange"
-                >
-                  <el-option label="SSH" value="ssh" />
-                  <el-option label="Telnet" value="telnet" />
-                </el-select>
-              </el-form-item>
-            </el-col>
-            <el-col :span="8">
-              <el-form-item label="登录端口" required>
-                <el-input-number
-                  v-model="form.discover_login_port"
-                  :min="1"
-                  :max="65535"
-                  controls-position="right"
-                  style="width: 100%"
-                />
-              </el-form-item>
-            </el-col>
-          </el-row>
-          <div v-if="form.discover_protocol === 'snmp+cli'" class="form-tip" style="margin: -8px 0 12px 130px">
-            每个目标按 SNMP → SSH → Telnet 顺序逐级尝试，任一级成功即停止；登录账号、密码与特权密码三级共用。SNMP 命中时用这套账号 / 密码 / 特权密码按上方「登录协议 / 登录端口」加入设备管理；SSH 命中时沿用 SSH 发现逻辑（SSH 协议 + 上方 SSH 端口 + 这套凭据）；Telnet 命中时沿用 Telnet 发现逻辑（Telnet 协议 + 上方 Telnet 端口 + 这套凭据）。
+          <!-- SNMP + CLI 混合不单独选择设备管理登录协议 / 端口（避免与 SSH/Telnet 回退端口重复）：
+               按 SNMP → SSH → Telnet 逐级尝试，SNMP 命中用 ssh + 上方 SSH 端口加入设备管理，SSH/Telnet 命中按各自回退端口加入，凭据三级共用。 -->
+          <div v-if="form.discover_protocol === 'snmp+cli'" class="form-tip form-tip--indent">
+            按 SNMP → SSH → Telnet 逐级尝试，成功即停；账号 / 密码 / 特权密码三级共用，SNMP 命中按 SSH 端口加入设备管理。
           </div>
           <template v-if="form.discover_protocol === 'snmp'">
             <el-row :gutter="12">
@@ -1097,7 +1067,7 @@ onMounted(() => {
               </el-col>
             </el-row>
           </template>
-          <div v-else-if="form.discover_protocol !== 'snmp+cli'" class="form-tip" style="margin: -8px 0 12px 130px">
+          <div v-else-if="form.discover_protocol !== 'snmp+cli'" class="form-tip form-tip--indent">
             扫描成功后自动加入设备管理，登录协议、端口、账号、密码与特权密码沿用上方扫描配置。
           </div>
         </template>
@@ -1203,10 +1173,21 @@ onMounted(() => {
 }
 
 .form-tip {
-  width: 100%;
+  /* 约束在表单内容区内自然换行，避免固定左边距叠加 width: 100% 后冲出弹窗 */
+  box-sizing: border-box;
+  width: auto;
+  max-width: 100%;
   margin-top: 6px;
   font-size: 12px;
   line-height: 1.5;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
   color: var(--el-text-color-secondary);
+}
+
+.form-tip--indent {
+  /* 独立于 el-form-item 的提示：用内边距与字段左边缘对齐（而非 margin-left），文字仍可在整个内容区内换行 */
+  padding: 0 0 6px 130px;
 }
 </style>

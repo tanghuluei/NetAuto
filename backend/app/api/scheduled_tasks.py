@@ -78,8 +78,8 @@ def _prepare_discover(
 
     扫描成功的设备会直接写入设备管理，因此所有协议都必须配置设备区域 / 设备类型；
     SSH / Telnet 的设备管理登录配置沿用扫描字段，SNMP 需单独填写设备管理登录配置；
-    snmp+cli（SNMP + CLI 混合）同时保存团体名与 CLI 登录凭据，并单独保存设备管理登录协议 / 端口，
-    SNMP 命中时设备管理使用该登录协议 / 端口，SSH / Telnet 命中时按实际成功通道保存。
+    snmp+cli（SNMP + CLI 混合）同时保存团体名与 CLI 登录凭据，不再使用任务单独选择的登录协议 / 端口：
+    设备管理按实际成功通道保存（SNMP 或 SSH 命中为 ssh + discover_ssh_port，Telnet 命中为 telnet + discover_telnet_port）。
     """
     if payload.kind != "discover":
         return {
@@ -205,9 +205,10 @@ def _prepare_discover(
             "discover_password_enc": password_enc,
             "discover_enable_password_enc": enable_password_enc,
             "discover_community_enc": community_enc,
-            # 设备管理登录协议 / 端口：SNMP 命中时使用；登录账号 / 密码 / 特权密码与 CLI 扫描凭据一致，直接镜像
-            "discover_login_protocol": payload.discover_login_protocol,
-            "discover_login_port": payload.discover_login_port,
+            # 历史兼容字段：snmp+cli 不再支持单独选择登录协议 / 端口，执行时忽略这些值；
+            # 统一镜像为 SNMP 命中时的实际登录方式（ssh + discover_ssh_port），凭据与 CLI 扫描共用
+            "discover_login_protocol": "ssh",
+            "discover_login_port": payload.discover_ssh_port,
             "discover_login_username": username,
             "discover_login_password_enc": password_enc,
             "discover_login_enable_password_enc": enable_password_enc,

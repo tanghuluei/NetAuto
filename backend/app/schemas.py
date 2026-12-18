@@ -225,8 +225,8 @@ class ScheduledTaskIn(BaseModel):
     # 自动发现设备自动加入设备管理：设备区域 / 设备类型（所有协议必填）
     discover_region: str = Field(default="", max_length=31)
     discover_device_type: str = Field(default="", max_length=31)
-    # 加入设备管理的登录配置：SSH / Telnet 沿用扫描字段；SNMP 单独填写；
-    # snmp+cli 下 SNMP 命中时使用该登录协议 / 端口，SSH / Telnet 命中时按实际成功通道与回退端口保存
+    # 加入设备管理的登录配置：SSH / Telnet 沿用扫描字段；仅纯 SNMP 单独填写登录协议 / 端口；
+    # snmp+cli 不使用该登录协议 / 端口，按实际命中通道与 discover_ssh_port / discover_telnet_port 保存（SNMP / SSH 命中均为 ssh + SSH 端口）
     discover_login_protocol: Literal["ssh", "telnet"] = "ssh"
     discover_login_port: int = Field(default=22, ge=1, le=65535)
     discover_login_username: str = Field(default="", max_length=128)

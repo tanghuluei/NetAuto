@@ -312,7 +312,7 @@ class ScheduledTask(Base, TimestampMixin):
     discover_protocol: Mapped[str] = mapped_column(String(16), default="ssh")
     # 扫描端口：SSH/Telnet 单协议或 SNMP 单协议使用；snmp+cli 下为 SNMP 端口（默认 161）
     discover_port: Mapped[int] = mapped_column(Integer, default=22)
-    # snmp+cli 混合协议回退到 CLI 时使用的 SSH / Telnet 端口
+    # snmp+cli 混合协议的 SSH / Telnet 端口：既用于对应回退阶段扫描，也是命中后写入设备管理的登录端口（SNMP 命中同样按 ssh + SSH 端口加入）
     discover_ssh_port: Mapped[int] = mapped_column(Integer, default=22)
     discover_telnet_port: Mapped[int] = mapped_column(Integer, default=23)
     discover_username: Mapped[str] = mapped_column(String(128), default="")
@@ -325,7 +325,7 @@ class ScheduledTask(Base, TimestampMixin):
     # 自动发现设备加入设备管理：设备区域 / 设备类型（所有扫描协议均必填）
     discover_region: Mapped[str] = mapped_column(String(32), default="")
     discover_device_type: Mapped[str] = mapped_column(String(32), default="")
-    # 自动发现设备加入设备管理时的登录配置：SSH / Telnet 沿用扫描字段，SNMP 需单独配置
+    # 自动发现设备加入设备管理时的登录配置：SSH / Telnet 沿用扫描字段；仅纯 SNMP 单独配置登录协议 / 端口与凭据（snmp+cli 不再读取这些字段）
     discover_login_protocol: Mapped[str] = mapped_column(String(16), default="ssh")
     discover_login_port: Mapped[int] = mapped_column(Integer, default=22)
     discover_login_username: Mapped[str] = mapped_column(String(128), default="")
