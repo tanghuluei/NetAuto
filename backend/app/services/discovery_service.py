@@ -258,13 +258,19 @@ def parse_device_info(vendor: str, output: str, prompt: str = "") -> dict[str, s
     elif vendor == "h3c_comware":
         model_patterns.extend(
             [
+                # sysDescr 首行直接给完整型号时优先提取
+                r"^[ \t]*((?:S|MSR|SR|CR|ER|WA|WX|LS|SecPath|CE)[A-Za-z0-9\-/]+)[ \t]*\r?$",
                 r"H3C\s+((?:S|MSR|SR|CR|ER|WA|WX|LS|SecPath|CE)[A-Za-z0-9\-/]+)",
+                # 兼容 "H3C MSR 36-20" / "H3C SecPath F1000-AK..." 中间带空格的部分型号
+                r"H3C\s+((?:MSR|SecPath)\s+[A-Za-z0-9\-/]+)",
                 r"Comware.*?\s+([A-Z]\d[A-Za-z0-9\-/]+)\s",
             ]
         )
     elif vendor in ("ruijie_os",):
         model_patterns.extend(
             [
+                # Ruijie 型号通常以 RG- 开头，可能出现在 "Ruijie Networks ..." 之后或实体描述中
+                r"\b(RG-[A-Za-z0-9\-/]+)",
                 r"Ruijie\s+(RG-[A-Za-z0-9\-/]+|[A-Za-z]*\d[A-Za-z0-9\-/]+)",
                 r"Model\s+([A-Za-z0-9\-/]+)",
             ]
@@ -273,7 +279,7 @@ def parse_device_info(vendor: str, output: str, prompt: str = "") -> dict[str, s
         model_patterns.extend(
             [
                 r"ZXR10\s+([A-Za-z0-9\-/]+)",
-                r"ZTE\s+([A-Za-z0-9\-/]+)",
+                r"ZTE\s+(?:ZXR10\s+)?([A-Za-z0-9][A-Za-z0-9\-/]+)",
                 r"Model\s*[:：]\s*([A-Za-z0-9\-/]+)",
             ]
         )
@@ -281,10 +287,12 @@ def parse_device_info(vendor: str, output: str, prompt: str = "") -> dict[str, s
         model_patterns.extend(
             [
                 r"cisco\s+([A-Za-z0-9][A-Za-z0-9\-/]+)\s+\([^)]*\)\s+processor",
-                r"cisco\s+Nexus\d*\s+([A-Za-z0-9\-/]+)\s+[Cc]hassis",
+                # NX-OS 机框行如 "cisco Nexus9000 C9504 (4 Slot) Chassis"
+                r"cisco\s+Nexus\d*\s+([A-Za-z0-9][A-Za-z0-9\-/]*\d[A-Za-z0-9\-/]*)(?:\s+\([^)]*\))?\s+[Cc]hassis",
+                r"cisco\s+Nexus\d*\s+([A-Za-z0-9][A-Za-z0-9\-/]*\d[A-Za-z0-9\-/]*)",
                 # ENTITY-MIB 机框描述常含完整型号，如 "Cisco Systems, Inc. WS-C4500X-16 2 slot switch"
                 r"Cisco\s+Systems,?\s+Inc\.?\s+(?=[A-Za-z0-9\-/]*\d)([A-Za-z0-9][A-Za-z0-9\-/]+)",
-                r"Cisco\s+IOS(?:\s+XT)?\s+Software\s*,\s*([A-Za-z0-9\-/]+)\s+Software",
+                r"Cisco\s+IOS(?:\s+XT|\s+XE|\s+XR)?\s+Software\s*,\s*([A-Za-z0-9\-/]+)\s+Software",
                 r"Model\s+[Nn]umber\s*[:：]\s*([A-Za-z0-9\-/]+)",
                 r"PID\s*[:：]\s*([A-Za-z0-9\-/]+)",
             ]
@@ -295,6 +303,8 @@ def parse_device_info(vendor: str, output: str, prompt: str = "") -> dict[str, s
                 r"Model\s*[:：]\s*([A-Za-z0-9\-/]+)",
                 r"Chassis\s+([A-Za-z0-9\-/]+)",
                 r"Juniper\s+Networks[^,]*,\s*(?:Inc\.?\s*)?([A-Za-z0-9][A-Za-z0-9\-/]+)",
+                # 兼容实体描述无逗号/Inc 的格式，如 "Juniper Networks EX4300-48T chassis"
+                r"Juniper\s+Networks(?:,?\s*Inc\.?)?\s+((?:EX|MX|QFX|PTX|SRX|ACX|NFX|VMX)[A-Za-z0-9\-/]+)",
             ]
         )
     model_patterns.extend(
