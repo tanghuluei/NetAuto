@@ -198,7 +198,6 @@ def collector_dict(collector) -> dict[str, Any]:
     return {
         "id": collector.id,
         "name": collector.name,
-        "description": collector.description,
         "variants": [collector_variant_dict(v) for v in variants],
         "vendors": [v.vendor for v in variants if v.vendor],
         "created_at": iso(collector.created_at),
@@ -407,7 +406,6 @@ def config_check_rule_dict(rule) -> dict[str, Any]:
     return {
         "id": rule.id,
         "name": rule.name,
-        "description": rule.description or "",
         "created_by": rule.created_by or "",
         "created_at": iso(rule.created_at),
         "updated_at": iso(rule.updated_at),

@@ -396,7 +396,6 @@ onMounted(async () => {
           </el-col>
         </el-row>
       </el-form>
-      <div class="form-tip">创建后立即执行，可在下方列表实时查看每台设备的进度与日志。</div>
       <template #footer>
         <el-button @click="formVisible = false">取消</el-button>
         <el-button

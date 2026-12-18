@@ -189,7 +189,6 @@ export interface CollectorVariant {
 export interface Collector {
   id: number
   name: string
-  description?: string
   variants: CollectorVariant[]
   vendors: string[]
   created_at?: string
@@ -317,7 +316,6 @@ export interface ConfigCheckBranch {
 export interface ConfigCheckRule {
   id: number
   name: string
-  description?: string
   created_by?: string
   created_at?: string
   updated_at?: string

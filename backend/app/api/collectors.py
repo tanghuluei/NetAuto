@@ -231,7 +231,7 @@ def create_collector(
         raise HTTPException(status_code=409, detail="采集模板名称已存在")
     if not payload.variants:
         raise HTTPException(status_code=400, detail="请至少配置一个厂商的命令")
-    collector = Collector(name=payload.name, description=payload.description)
+    collector = Collector(name=payload.name)
     db.add(collector)
     db.flush()
     _apply_variants(db, collector, payload.variants, request)
@@ -256,8 +256,6 @@ def update_collector(
         if db.query(Collector).filter(Collector.name == payload.name).first():
             raise HTTPException(status_code=409, detail="采集模板名称已存在")
         collector.name = payload.name
-    if payload.description is not None:
-        collector.description = payload.description
     if payload.variants is not None:
         if not payload.variants:
             raise HTTPException(status_code=400, detail="请至少配置一个厂商的命令")

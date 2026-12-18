@@ -208,7 +208,6 @@ const ruleSaving = ref(false)
 const editingId = ref<number | null>(null)
 const ruleForm = reactive({
   name: '',
-  description: '',
   check_type: 'text' as CheckType,
   block_start_content: '',
   block_start_mode: 'regex' as ItemMode,
@@ -221,11 +220,7 @@ const ruleForm = reactive({
 const filteredRules = computed(() => {
   const text = ruleKeyword.value.trim().toLowerCase()
   if (!text) return rules.value
-  return rules.value.filter(
-    (rule) =>
-      rule.name.toLowerCase().includes(text) ||
-      (rule.description || '').toLowerCase().includes(text)
-  )
+  return rules.value.filter((rule) => rule.name.toLowerCase().includes(text))
 })
 
 async function loadRules() {
@@ -263,7 +258,6 @@ function emptyBranch(): BranchDraft {
 function resetRuleForm() {
   editingId.value = null
   ruleForm.name = ''
-  ruleForm.description = ''
   ruleForm.check_type = 'text'
   ruleForm.block_start_content = ''
   ruleForm.block_start_mode = 'regex'
@@ -301,7 +295,6 @@ function mapSteps(steps: ConfigCheckStep[] | undefined): StepDraft[] {
 function openEditRule(row: ConfigCheckRule) {
   editingId.value = row.id
   ruleForm.name = row.name
-  ruleForm.description = row.description || ''
   ruleForm.check_type = row.check_type === 'block' ? 'block' : 'text'
   ruleForm.block_start_content = row.block_start_content || ''
   ruleForm.block_start_mode = row.block_start_mode === 'contains' ? 'contains' : 'regex'
@@ -444,7 +437,6 @@ async function submitRule() {
   })
   const payload = {
     name: ruleForm.name.trim(),
-    description: ruleForm.description.trim(),
     check_type: ruleForm.check_type,
     block_start_content: ruleForm.block_start_content,
     block_start_mode: ruleForm.block_start_mode,
@@ -591,7 +583,7 @@ onMounted(() => {
       <div v-else class="header-filters">
         <el-input
           v-model="ruleKeyword"
-          placeholder="搜索规则名称 / 描述"
+          placeholder="搜索规则名称"
           clearable
           :prefix-icon="Search"
           style="width: 150px"
@@ -639,7 +631,11 @@ onMounted(() => {
                     :percentage="runPercent(row)"
                     :stroke-width="8"
                     :status="row.failed ? 'exception' : undefined"
-                  />
+                  >
+                    <template #default>
+                      <span>{{ runPercent(row) }}%</span>
+                    </template>
+                  </el-progress>
                   <div class="muted progress-text">
                     通过 {{ row.passed || 0 }} · 未通过 {{ row.failed || 0 }} / 共 {{ row.total || 0 }}
                   </div>
@@ -693,7 +689,6 @@ onMounted(() => {
               empty-text="暂无检查规则"
             >
               <el-table-column prop="name" label="规则名称" min-width="170" show-overflow-tooltip />
-              <el-table-column prop="description" label="说明" min-width="220" show-overflow-tooltip />
               <el-table-column label="检查类型" width="110">
                 <template #default="{ row }">
                   <el-tag size="small" :type="row.check_type === 'block' ? 'warning' : 'info'">
@@ -781,18 +776,9 @@ onMounted(() => {
       :close-on-click-modal="false"
     >
       <el-form label-width="90px">
-        <el-row :gutter="16">
-          <el-col :span="12">
-            <el-form-item label="规则名称">
-              <el-input v-model="ruleForm.name" placeholder="例如：核心交换机基线检查" maxlength="128" />
-            </el-form-item>
-          </el-col>
-          <el-col :span="12">
-            <el-form-item label="说明">
-              <el-input v-model="ruleForm.description" placeholder="可选，说明规则用途" maxlength="255" />
-            </el-form-item>
-          </el-col>
-        </el-row>
+        <el-form-item label="规则名称">
+          <el-input v-model="ruleForm.name" placeholder="例如：核心交换机基线检查" maxlength="128" />
+        </el-form-item>
         <el-form-item label="检查类型">
           <el-radio-group v-model="ruleForm.check_type">
             <el-radio-button value="text">整份配置</el-radio-button>
@@ -899,10 +885,6 @@ onMounted(() => {
                 placeholder="如 1 and (2 or 3)，留空默认全部检查项「且」组合"
               />
             </div>
-            <div class="block-tip branch-tip">
-              判断条件命中后按组合表达式检查下方检查项；配置块内任意一个分支通过即视为正常，未命中任何分支判断条件或命中的分支检查项未通过则视为未通过。
-            </div>
-
             <div class="branch-items">
               <div v-for="(item, itemIndex) in branch.items" :key="itemIndex" class="item-row">
                 <span class="item-index">{{ itemIndex + 1 }}</span>
@@ -1018,7 +1000,7 @@ onMounted(() => {
               </el-tag>
             </el-descriptions-item>
             <el-descriptions-item label="进度">
-              通过 {{ detail.passed }} · 未通过 {{ detail.failed }} / 共 {{ detail.total }}
+              {{ runPercent(detail) }}% · 通过 {{ detail.passed }} · 未通过 {{ detail.failed }} / 共 {{ detail.total }}
             </el-descriptions-item>
             <el-descriptions-item label="创建人">{{ detail.created_by || '-' }}</el-descriptions-item>
             <el-descriptions-item label="创建时间">{{ formatTime(detail.created_at) }}</el-descriptions-item>

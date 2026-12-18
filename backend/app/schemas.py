@@ -162,13 +162,11 @@ class CollectorVariantIn(BaseModel):
 
 class CollectorIn(BaseModel):
     name: str = Field(min_length=1, max_length=128)
-    description: str = ""
     variants: list[CollectorVariantIn] = Field(default_factory=list)
 
 
 class CollectorUpdate(BaseModel):
     name: str | None = None
-    description: str | None = None
     variants: list[CollectorVariantIn] | None = None
 
 
@@ -305,7 +303,6 @@ class ConfigCheckBranchIn(BaseModel):
 
 class ConfigCheckRuleIn(BaseModel):
     name: str = Field(min_length=1, max_length=128)
-    description: str = ""
     # text=整份配置检查 / block=配置块检查
     check_type: Literal["text", "block"] = "text"
     block_start_content: str = ""
@@ -320,7 +317,6 @@ class ConfigCheckRuleIn(BaseModel):
 
 class ConfigCheckRuleUpdate(BaseModel):
     name: str | None = None
-    description: str | None = None
     check_type: Literal["text", "block"] | None = None
     block_start_content: str | None = None
     block_start_mode: Literal["contains", "regex"] | None = None

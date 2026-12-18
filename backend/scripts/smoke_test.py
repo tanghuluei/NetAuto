@@ -279,7 +279,6 @@ def main() -> None:
                 "/api/automation/collectors",
                 json={
                     "name": "冒烟采集模板",
-                    "description": "smoke",
                     "variants": [
                         {
                             "vendor": "mock",
@@ -298,7 +297,6 @@ def main() -> None:
             "/api/automation/collectors",
             json={
                 "name": "非法 TextFSM 采集模板",
-                "description": "invalid",
                 "variants": [
                     {
                         "vendor": "mock",

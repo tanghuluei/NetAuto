@@ -58,7 +58,6 @@ const filteredCollectors = computed(() => {
   return collectors.value.filter(
     (item) =>
       (item.name || '').toLowerCase().includes(keyword) ||
-      (item.description || '').toLowerCase().includes(keyword) ||
       (item.vendors || []).some((vendor) => vendor.toLowerCase().includes(keyword))
   )
 })
@@ -103,8 +102,7 @@ const saving = ref(false)
 const formRef = ref<FormInstance>()
 const form = reactive({
   id: null as number | null,
-  name: '',
-  description: ''
+  name: ''
 })
 
 // 采集模板按厂商分别保存编辑中的内容：
@@ -281,8 +279,7 @@ function openCreate() {
   dialogMode.value = 'create'
   Object.assign(form, {
     id: null,
-    name: '',
-    description: ''
+    name: ''
   })
   // 初始状态：不选择厂商，所有厂商的内容均为空
   resetVariantDrafts()
@@ -295,8 +292,7 @@ function openEdit(row: Collector) {
   dialogMode.value = 'edit'
   Object.assign(form, {
     id: row.id,
-    name: row.name,
-    description: row.description || ''
+    name: row.name
   })
   resetVariantDrafts()
   for (const item of row.variants || []) {
@@ -329,7 +325,6 @@ async function submitForm() {
 
     const payload = {
       name: form.name.trim(),
-      description: form.description.trim(),
       variants
     }
     try {
@@ -701,7 +696,7 @@ onMounted(async () => {
       <div v-else-if="activeTab === 'templates'" class="header-filters">
         <el-input
           v-model="collKeyword"
-          placeholder="搜索模板名称 / 描述 / 厂商"
+          placeholder="搜索模板名称 / 厂商"
           clearable
           :prefix-icon="Search"
           @keyup.enter="applyCollKeyword"
@@ -906,9 +901,6 @@ onMounted(async () => {
                   <span v-if="!(row.vendors || []).length" class="muted">-</span>
                 </template>
               </el-table-column>
-              <el-table-column prop="description" label="描述" min-width="200" show-overflow-tooltip>
-                <template #default="{ row }">{{ row.description || '-' }}</template>
-              </el-table-column>
               <el-table-column label="创建时间" min-width="165">
                 <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
               </el-table-column>
@@ -975,18 +967,9 @@ onMounted(async () => {
         label-width="100px"
         @focusin="formRef?.clearValidate()"
       >
-        <el-row :gutter="16">
-          <el-col :span="12">
-            <el-form-item label="名称" prop="name">
-              <el-input v-model="form.name" placeholder="例如：设备版本信息" />
-            </el-form-item>
-          </el-col>
-          <el-col :span="12">
-            <el-form-item label="描述">
-              <el-input v-model="form.description" placeholder="采集模板用途说明" />
-            </el-form-item>
-          </el-col>
-        </el-row>
+        <el-form-item label="名称" prop="name">
+          <el-input v-model="form.name" placeholder="例如：设备版本信息" />
+        </el-form-item>
 
         <div class="variant-title">
           <span>厂商命令与解析</span>

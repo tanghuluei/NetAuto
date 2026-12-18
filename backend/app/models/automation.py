@@ -138,7 +138,6 @@ class Collector(Base, TimestampMixin):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String(128), unique=True, index=True)
-    description: Mapped[str] = mapped_column(Text, default="")
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
 
     variants: Mapped[list["CollectorVariant"]] = relationship(
@@ -408,7 +407,6 @@ class ConfigCheckRule(Base, TimestampMixin):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String(128), unique=True, index=True)
-    description: Mapped[str] = mapped_column(Text, default="")
     created_by: Mapped[str] = mapped_column(String(64), default="")
     check_type: Mapped[str] = mapped_column(String(16), default="text")  # text | block
     # 配置块起始/结尾条件，均按行匹配；结尾留空表示到下一个起始块或配置末尾

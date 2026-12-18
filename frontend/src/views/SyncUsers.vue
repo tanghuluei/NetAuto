@@ -218,7 +218,7 @@ onMounted(async () => {
       </div>
     </div>
 
-    <el-tabs v-model="activeTab">
+    <el-tabs v-model="activeTab" class="page-tabs">
       <el-tab-pane label="同步用户" name="users">
         <el-card shadow="never">
           <div class="table-wrap">

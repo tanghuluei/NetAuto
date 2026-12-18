@@ -8,6 +8,7 @@ import {
   Document,
   DocumentChecked,
   Download,
+  Menu,
   Monitor,
   Odometer,
   Refresh,
@@ -129,6 +130,8 @@ const openedGroups = computed(() =>
 )
 
 const accountVisible = ref(false)
+// 小屏幕下侧边菜单默认隐藏，通过页头按钮以浮层方式展开
+const mobileMenuOpen = ref(false)
 const forceChangePassword = computed(
   () => !!auth.user?.must_change_password
 )
@@ -139,6 +142,13 @@ watch(
     if (force) accountVisible.value = true
   },
   { immediate: true }
+)
+
+watch(
+  () => route.path,
+  () => {
+    mobileMenuOpen.value = false
+  }
 )
 
 const displayName = computed(
@@ -167,7 +177,7 @@ function handleCommand(command: string) {
 
 <template>
   <el-container class="layout">
-    <el-aside width="220px" class="aside">
+    <el-aside width="180px" class="aside" :class="{ 'mobile-open': mobileMenuOpen }">
       <div class="logo">
         <el-icon :size="26"><Connection /></el-icon>
         <span>NetAuto</span>
@@ -182,6 +192,7 @@ function handleCommand(command: string) {
         text-color="#bfcbd9"
         active-text-color="#409eff"
         class="side-menu"
+        @select="mobileMenuOpen = false"
       >
         <!-- 仪表盘仅管理员可见，审批用户/普通用户登录后进入各自唯一菜单 -->
         <el-menu-item v-if="auth.isAdmin" :index="dashboardItem.path">
@@ -204,10 +215,22 @@ function handleCommand(command: string) {
         </el-sub-menu>
       </el-menu>
     </el-aside>
+    <div
+      v-if="mobileMenuOpen"
+      class="mobile-mask"
+      @click="mobileMenuOpen = false"
+    ></div>
 
     <el-container class="right-container">
       <el-header height="60px" class="header">
         <div class="header-left">
+          <el-button
+            class="mobile-menu-btn"
+            :icon="Menu"
+            circle
+            size="small"
+            @click="mobileMenuOpen = !mobileMenuOpen"
+          />
           <span class="page-name">{{ route.meta.title || 'NetAuto' }}</span>
           <span v-if="pageDescription" class="page-desc">
             {{ pageDescription }}
@@ -261,21 +284,30 @@ function handleCommand(command: string) {
 
 .logo {
   height: 60px;
-  padding: 0 20px;
+  padding: 0 14px;
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   color: #fff;
-  font-size: 21px;
+  font-size: 19px;
   font-weight: 700;
   letter-spacing: 1px;
 }
 
 .logo-sub {
-  padding: 0 20px 14px;
+  padding: 0 14px 14px;
   color: #7c8a9a;
   font-size: 12px;
   letter-spacing: 2px;
+}
+
+.mobile-menu-btn {
+  display: none;
+  flex-shrink: 0;
+}
+
+.mobile-mask {
+  display: none;
 }
 
 .side-menu {
@@ -352,5 +384,47 @@ function handleCommand(command: string) {
   padding: 8px 10px 10px;
   overflow: hidden;
   background: #f5f7fa;
+}
+
+/* 浏览器窗口很小时自动隐藏侧边菜单，释放右侧内容宽度 */
+@media (max-width: 768px) {
+  .aside {
+    position: fixed;
+    top: 0;
+    left: 0;
+    bottom: 0;
+    z-index: 2001;
+    transform: translateX(-100%);
+    transition: transform 0.2s ease;
+  }
+
+  .aside.mobile-open {
+    transform: translateX(0);
+    box-shadow: 2px 0 12px rgba(0, 0, 0, 0.25);
+  }
+
+  .mobile-mask {
+    position: fixed;
+    inset: 0;
+    z-index: 2000;
+    display: block;
+    background: rgba(0, 0, 0, 0.35);
+  }
+
+  .mobile-menu-btn {
+    display: inline-flex;
+  }
+
+  .header {
+    padding: 0 10px;
+  }
+
+  .header-left {
+    gap: 8px;
+  }
+
+  .main {
+    padding: 8px 6px;
+  }
 }
 </style>

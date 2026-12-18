@@ -216,7 +216,7 @@ SETTING_DEFINITIONS: list[dict[str, Any]] = [
         "type": "multi_select",
         "options_from": "approver_accounts",
         "default": "",
-        "description": "下拉框仅显示审批用户（approver）角色的账号，可多选；留空表示全部审批用户可审批；admin 始终可审批。",
+        "description": "可多选；留空表示全部审批用户可审批；admin 始终可审批。",
     },
     {
         "key": "network.ip_binding_approvers",
@@ -226,7 +226,7 @@ SETTING_DEFINITIONS: list[dict[str, Any]] = [
         "type": "multi_select",
         "options_from": "approver_accounts",
         "default": "",
-        "description": "下拉框仅显示审批用户（approver）角色的账号，可多选；留空表示全部审批用户可审批；admin 始终可审批。",
+        "description": "可多选；留空表示全部审批用户可审批；admin 始终可审批。",
     },
     {
         "key": "network.international_approvers",
@@ -236,7 +236,7 @@ SETTING_DEFINITIONS: list[dict[str, Any]] = [
         "type": "multi_select",
         "options_from": "approver_accounts",
         "default": "",
-        "description": "下拉框仅显示审批用户（approver）角色的账号，可多选；留空表示全部审批用户可审批；admin 始终可审批。",
+        "description": "可多选；留空表示全部审批用户可审批；admin 始终可审批。",
     },
     {
         "key": "network.dhcp_ps_timeout",
@@ -294,7 +294,7 @@ SETTING_DEFINITIONS: list[dict[str, Any]] = [
         "label": "FTP 密码",
         "type": "password",
         "default": "",
-        "description": "启用 FTP 前必须设置；加密保存，页面默认以 * 掩码展示并可点击眼睛查看，留空保存表示保持原密码，恢复默认并保存表示清空密码。",
+        "description": "启用 FTP 前必须设置；恢复默认并保存表示清空密码。",
     },
     {
         "key": "file_server.ftp_passive_ports",

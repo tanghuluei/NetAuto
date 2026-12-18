@@ -507,10 +507,10 @@ def _migrate_templates(connection) -> None:
 
 
 def _migrate_collectors(connection) -> None:
-    """采集模板改为「一个模板按厂商维护多套命令」，旧单厂商字段下线。"""
+    """采集模板改为「一个模板按厂商维护多套命令」，旧单厂商字段与描述字段下线。"""
     if "collectors" not in _table_names(connection):
         return
-    for column in ("commands", "vendor", "command", "textfsm_template"):
+    for column in ("description", "commands", "vendor", "command", "textfsm_template"):
         _drop_column(connection, "collectors", column)
 
 
@@ -719,6 +719,9 @@ def _migrate_legacy_schema() -> None:
                 _drop_column(connection, "batch_deploy_tasks", "strategy")
             if "collection_tasks" in tables:
                 _drop_column(connection, "collection_tasks", "strategy")
+            if "config_check_rules" in tables:
+                # 检查规则不再保存说明字段，清理旧库列
+                _drop_column(connection, "config_check_rules", "description")
             _migrate_system_settings(connection)
             _drop_legacy_scheduled_tasks(connection, is_sqlite)
             if is_sqlite:

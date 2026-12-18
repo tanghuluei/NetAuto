@@ -190,7 +190,6 @@ def create_rule(
 
     rule = ConfigCheckRule(
         name=name,
-        description=payload.description or "",
         created_by=user.username,
         **block,
     )
@@ -235,8 +234,6 @@ def update_rule(
             raise HTTPException(status_code=400, detail="规则名称不能为空")
         _ensure_name_unique(db, name, exclude_id=rule.id)
         rule.name = name
-    if payload.description is not None:
-        rule.description = payload.description
     # 部分更新：未传入的块相关字段沿用当前规则的值再统一校验
     block_fields_provided = any(
         value is not None
