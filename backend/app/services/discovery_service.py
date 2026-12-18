@@ -12,12 +12,7 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 
 from app.core.crypto import decrypt_value, encrypt_value
-from app.drivers.registry import (
-    VENDORS,
-    get_netmiko_type,
-    get_vendor_meta,
-    mock_enabled,
-)
+from app.drivers.registry import get_vendor_meta, mock_enabled
 from app.drivers.ssh_compat import enable_legacy_ssh_algorithms
 from app.models import Device, ScheduledTask
 from app.services.settings_service import get_runtime_settings
@@ -166,45 +161,6 @@ def _port_open(host: str, port: int, timeout: float) -> bool:
         return False
 
 
-def _netmiko_vendor_map() -> tuple[dict[str, str], list[tuple[str, str]]]:
-    """返回 netmiko 类型到项目厂商代码映射，以及候选厂商顺序。"""
-    mapping: dict[str, str] = {}
-    candidates: list[tuple[str, str]] = []
-    for code, meta in VENDORS.items():
-        if code == "mock" or not meta.get("netmiko"):
-            continue
-        netmiko_type = str(meta["netmiko"])
-        mapping[netmiko_type] = code
-        mapping[netmiko_type + "_telnet"] = code
-        candidates.append((code, netmiko_type))
-    # SSHDetect 可能返回同一系列的细分类型，统一按最接近的已支持厂商处理
-    aliases = {
-        "huawei_vrpv8": "huawei_vrp",
-        "huawei_smartax": "huawei_vrp",
-        "h3c_comware": "h3c_comware",
-        "cisco_xe": "cisco_ios",
-        "cisco_xr": "cisco_ios",
-        "cisco_xr_2": "cisco_ios",
-        "cisco_asa": "cisco_ios",
-        "cisco_ftd": "cisco_ios",
-    }
-    for alias, code in aliases.items():
-        mapping[alias] = code
-        mapping[alias + "_telnet"] = code
-    return mapping, candidates
-
-
-def _map_detected_vendor(device_type: str | None) -> str | None:
-    if not device_type:
-        return None
-    mapping, _ = _netmiko_vendor_map()
-    normalized = device_type.lower()
-    for suffix in ("_telnet", "_ssh"):
-        if normalized.endswith(suffix):
-            normalized = normalized[: -len(suffix)]
-    return mapping.get(normalized) or mapping.get(device_type.lower())
-
-
 def _first_match(patterns: list[str], text: str) -> str:
     for pattern in patterns:
         match = re.search(pattern, text, re.IGNORECASE | re.MULTILINE)
@@ -332,8 +288,324 @@ def parse_device_info(vendor: str, output: str, prompt: str = "") -> dict[str, s
     }
 
 
-def _connect_candidate(
-    vendor: str,
+# 自动发现 SSH / Telnet 会话与厂商识别辅助
+_CLI_PROMPT_PATTERNS = (r"(?m)[>#\$]\s*$",)
+_CLI_LOGIN_PROMPTS = (
+    r"login\s*:",
+    r"username\s*:",
+    r"user\s*name\s*:",
+    r"用户名\s*[:：]",
+)
+_CLI_PASSWORD_PROMPTS = (r"password\s*:", r"passwd\s*:", r"密码\s*[:：]")
+_CLI_DEVICE_ERROR_PATTERN = re.compile(
+    r"(invalid|%\s*error|syntax error|unrecognized|incomplete command|incorrect|access denied|authentication failed)",
+    re.I,
+)
+TELNET_IAC = 255
+TELNET_DONT = 254
+TELNET_DO = 253
+TELNET_WONT = 252
+TELNET_WILL = 251
+TELNET_SB = 250
+TELNET_SE = 240
+# 华为 / 华三使用 display version，其余厂商使用 show version；banner 无法识别厂商时依次探测
+_CLI_VERSION_PROBES = ("display version", "show version")
+# 分页提示（Cisco / 华为 / 华三 / 锐捷 / 中兴等）；遇到时自动发送空格翻页，避免长输出停在分页处等待超时
+_CLI_PAGER_PATTERN = re.compile(
+    r"(-{2,}\s*More\s*-{2,}|<---\s*More\s*--->|--More--)", re.I
+)
+
+
+class _TelnetSession:
+    """最小化的原生 socket Telnet 会话：处理 IAC 协商、按提示符读取、按行发送命令。"""
+
+    def __init__(self, host: str, port: int, timeout: int) -> None:
+        self.sock = socket.create_connection((host, port), timeout=timeout)
+        self.sock.settimeout(0.3)
+        # 跨多次 recv 被截断的 IAC 控制序列
+        self._pending = b""
+
+    def _parse(self, chunk: bytes) -> str:
+        data = self._pending + chunk
+        self._pending = b""
+        out = bytearray()
+        index = 0
+        while index < len(data):
+            byte = data[index]
+            if byte != TELNET_IAC:
+                out.append(byte)
+                index += 1
+                continue
+            if index + 1 >= len(data):
+                self._pending = data[index:]
+                break
+            command = data[index + 1]
+            if command == TELNET_IAC:
+                out.append(TELNET_IAC)
+                index += 2
+            elif command in (TELNET_DO, TELNET_DONT, TELNET_WILL, TELNET_WONT):
+                if index + 2 >= len(data):
+                    self._pending = data[index:]
+                    break
+                option = data[index + 2]
+                # 婉拒所有选项，保持纯文本通道；对端 WILL 时回 DONT
+                if command == TELNET_DO:
+                    self.sock.sendall(bytes([TELNET_IAC, TELNET_WONT, option]))
+                elif command == TELNET_WILL:
+                    self.sock.sendall(bytes([TELNET_IAC, TELNET_DONT, option]))
+                index += 3
+            elif command == TELNET_SB:
+                end = data.find(bytes([TELNET_IAC, TELNET_SE]), index + 2)
+                if end == -1:
+                    self._pending = data[index:]
+                    break
+                index = end + 2
+            else:
+                index += 2
+        return out.decode("utf-8", errors="replace")
+
+    def read(self, timeout: float, idle: float = 0.8) -> str:
+        """读取到超时或连续 idle 秒无新数据为止。"""
+        deadline = time.time() + timeout
+        last_data = time.time()
+        text = ""
+        while time.time() < deadline:
+            try:
+                chunk = self.sock.recv(4096)
+            except socket.timeout:
+                if text and time.time() - last_data >= idle:
+                    break
+                # 短暂让出 CPU，避免等待提示符时空转
+                time.sleep(0.02)
+                continue
+            if not chunk:
+                break
+            text += self._parse(chunk)
+            last_data = time.time()
+        return text
+
+    def read_until(self, patterns: tuple[str, ...], timeout: float) -> str:
+        deadline = time.time() + timeout
+        text = ""
+        while time.time() < deadline:
+            chunk = self.read(min(0.4, max(0.05, deadline - time.time())), idle=0.25)
+            text += chunk
+            if _CLI_PAGER_PATTERN.search(chunk):
+                # 自动翻页，避免版本查询等长输出停在分页提示等待超时
+                self.send_raw(" ")
+            if any(re.search(pattern, text, re.I | re.M) for pattern in patterns):
+                break
+        return text
+
+
+    def send(self, line: str) -> None:
+        self.sock.sendall((line + "\r\n").encode("utf-8", errors="replace"))
+
+    def send_raw(self, text: str) -> None:
+        self.sock.sendall(text.encode("utf-8", errors="replace"))
+
+    def close(self) -> None:
+        try:
+            self.sock.close()
+        except Exception:
+            pass
+
+
+class _ParamikoShellSession:
+    """将 paramiko SSH 交互式 shell 通道适配为与 Telnet 会话一致的读取接口。"""
+
+    def __init__(self, client, channel) -> None:
+        self.client = client
+        self.channel = channel
+        self.channel.settimeout(0.3)
+
+    def read(self, timeout: float, idle: float = 0.8) -> str:
+        deadline = time.time() + timeout
+        last_data = time.time()
+        text = ""
+        while time.time() < deadline:
+            try:
+                if self.channel.recv_ready():
+                    chunk = self.channel.recv(65535)
+                    if not chunk:
+                        break
+                    text += chunk.decode("utf-8", errors="replace")
+                    last_data = time.time()
+                elif self.channel.closed or self.channel.exit_status_ready():
+                    break
+                elif text and time.time() - last_data >= idle:
+                    break
+                else:
+                    time.sleep(0.02)
+            except (socket.timeout, TimeoutError):
+                if text and time.time() - last_data >= idle:
+                    break
+                time.sleep(0.02)
+        return text
+
+    def read_until(self, patterns: tuple[str, ...], timeout: float) -> str:
+        deadline = time.time() + timeout
+        text = ""
+        while time.time() < deadline:
+            chunk = self.read(min(0.4, max(0.05, deadline - time.time())), idle=0.25)
+            text += chunk
+            if _CLI_PAGER_PATTERN.search(chunk):
+                # 自动翻页，避免版本查询等长输出停在分页提示等待超时
+                self.send_raw(" ")
+            if any(re.search(pattern, text, re.I | re.M) for pattern in patterns):
+                break
+        return text
+
+
+    def send(self, line: str) -> None:
+        self.channel.sendall((line + "\n").encode("utf-8", errors="replace"))
+
+    def send_raw(self, text: str) -> None:
+        self.channel.sendall(text.encode("utf-8", errors="replace"))
+
+    def close(self) -> None:
+        try:
+            self.channel.close()
+        except Exception:
+            pass
+        try:
+            self.client.close()
+        except Exception:
+            pass
+
+
+def _extract_cli_prompt(text: str) -> str:
+    """取回显中最后一个命令提示符行（如 HUAWEI# / <H3C> / Ruijie>）。"""
+    lines = [line.strip() for line in (text or "").splitlines() if line.strip()]
+    for line in reversed(lines):
+        if re.search(r"[>#\$]\s*$", line):
+            return line
+    return lines[-1] if lines else ""
+
+
+def _open_ssh_cli_session(
+    host: str, port: int, username: str, password: str, timeout: int
+):
+    """通过 paramiko 建立 SSH 交互式 shell 会话并读取登录 banner / 提示符。"""
+    import paramiko
+
+    enable_legacy_ssh_algorithms()
+    client = paramiko.SSHClient()
+    client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+    try:
+        client.connect(
+            hostname=host,
+            port=port,
+            username=username,
+            password=password,
+            timeout=timeout,
+            allow_agent=False,
+            look_for_keys=False,
+        )
+        channel = client.invoke_shell(width=511, height=200)
+    except Exception:
+        try:
+            client.close()
+        except Exception:
+            pass
+        raise
+    session = _ParamikoShellSession(client, channel)
+    try:
+        initial_text = session.read_until(
+            _CLI_PROMPT_PATTERNS, min(3.0, max(1.0, float(timeout)))
+        )
+    except Exception:
+        session.close()
+        raise
+    return session, initial_text
+
+
+def _telnet_login(
+    session: _TelnetSession, username: str, password: str, timeout: int
+) -> str:
+    """处理 Telnet 登录提示；账号 / 密码未配置但设备要求时给出明确错误。"""
+    text = session.read_until(
+        _CLI_LOGIN_PROMPTS + _CLI_PASSWORD_PROMPTS + _CLI_PROMPT_PATTERNS,
+        timeout,
+    )
+    if any(re.search(pattern, text, re.I) for pattern in _CLI_LOGIN_PROMPTS):
+        if not username:
+            raise RuntimeError("设备要求登录账号，但自动发现任务未配置登录账号")
+        session.send(username)
+        text = session.read_until(
+            _CLI_PASSWORD_PROMPTS + _CLI_PROMPT_PATTERNS, timeout
+        )
+    if any(re.search(pattern, text, re.I) for pattern in _CLI_PASSWORD_PROMPTS):
+        if not password:
+            raise RuntimeError("设备要求登录密码，但自动发现任务未配置登录密码")
+        session.send(password)
+        text = session.read_until(_CLI_PROMPT_PATTERNS, timeout)
+    if _CLI_DEVICE_ERROR_PATTERN.search(text) and not any(
+        re.search(pattern, text, re.I | re.M) for pattern in _CLI_PROMPT_PATTERNS
+    ):
+        raise RuntimeError(f"Telnet 登录失败: {' '.join(text.split())[-200:]}")
+    if not any(
+        re.search(pattern, text, re.I | re.M) for pattern in _CLI_PROMPT_PATTERNS
+    ):
+        # 部分设备登录成功后不会立刻输出提示符，再等一小段时间
+        text += session.read(2, idle=0.5)
+    if not any(
+        re.search(pattern, text, re.I | re.M) for pattern in _CLI_PROMPT_PATTERNS
+    ):
+        raise RuntimeError("Telnet 登录后未获取到命令提示符")
+    return text
+
+
+def _cli_enter_enable(session, enable_password: str, timeout: int) -> str:
+    """配置了特权密码时进入 enable 模式；返回交互回显。"""
+    if not enable_password:
+        return ""
+    session.send("enable")
+    resp = session.read_until(
+        _CLI_PASSWORD_PROMPTS + _CLI_PROMPT_PATTERNS, timeout
+    )
+    if any(re.search(pattern, resp, re.I) for pattern in _CLI_PASSWORD_PROMPTS):
+        session.send(enable_password)
+        resp += session.read_until(_CLI_PROMPT_PATTERNS, timeout)
+    return resp
+
+
+def _detect_vendor_from_text(text: str) -> str:
+    """从登录 banner / 版本回显识别项目厂商代码，无法识别时返回空串。"""
+    return _vendor_from_snmp(text, "")
+
+
+def _discover_vendor_and_output(
+    session, initial_text: str, command_timeout: int
+) -> tuple[str, str, str]:
+    """自动探测厂商并执行对应版本查询命令，返回厂商、命令回显与提示符。"""
+    combined = initial_text or ""
+    vendor = _detect_vendor_from_text(combined)
+    if vendor:
+        commands = (get_vendor_meta(vendor)["show_version"],)
+    else:
+        commands = _CLI_VERSION_PROBES
+    responses: list[str] = []
+    for command in commands:
+        session.send(command)
+        response = session.read_until(_CLI_PROMPT_PATTERNS, command_timeout)
+        responses.append(response)
+        combined += "\n" + response
+        if not vendor:
+            vendor = _detect_vendor_from_text(combined)
+            if vendor:
+                break
+    if not vendor:
+        raise RuntimeError(
+            "未能从设备回显识别厂商（支持华为 VRP、华三 Comware、思科 IOS / NX-OS、"
+            "锐捷 RGOS、中兴 ZXROS、Juniper Junos）"
+        )
+    output = next((item for item in reversed(responses) if item.strip()), combined)
+    prompt = _extract_cli_prompt(responses[-1] if responses else combined)
+    return vendor, output, prompt
+
+
+def _scan_device_cli(
     host: str,
     protocol: str,
     port: int,
@@ -341,47 +613,38 @@ def _connect_candidate(
     password: str,
     enable_password: str,
     settings,
-):
-    from netmiko import ConnectHandler
-
-    meta = get_vendor_meta(vendor)
-    netmiko_type = get_netmiko_type(vendor, protocol)
+) -> ScanResult:
+    """通过 paramiko（SSH）或原生 socket（Telnet）登录并自动识别厂商与设备信息。"""
     connect_timeout = max(3, min(int(settings.device_connect_timeout or 10), 10))
-    params = {
-        "device_type": netmiko_type,
-        "host": host,
-        "port": port,
-        "username": username,
-        "password": password,
-        "timeout": connect_timeout,
-        "conn_timeout": connect_timeout,
-        "fast_cli": False,
-        "global_delay_factor": 0.2,
-    }
-    if enable_password:
-        params["secret"] = enable_password
-    connection = ConnectHandler(**params)
+    command_timeout = max(3, min(int(settings.command_timeout or 60), 30))
+    session = None
     try:
-        if enable_password:
-            try:
-                connection.enable()
-            except Exception:
-                pass
-        prompt = ""
-        try:
-            prompt = connection.find_prompt() or ""
-        except Exception:
-            pass
-        output = connection.send_command(
-            meta["show_version"],
-            read_timeout=min(int(settings.command_timeout or 60), 30),
+        if protocol == "telnet":
+            session = _TelnetSession(host, port, connect_timeout)
+            initial_text = _telnet_login(session, username, password, connect_timeout)
+        else:
+            session, initial_text = _open_ssh_cli_session(
+                host, port, username, password, connect_timeout
+            )
+        enable_output = _cli_enter_enable(session, enable_password, command_timeout)
+        if enable_output.strip():
+            initial_text += "\n" + enable_output
+        vendor, output, prompt = _discover_vendor_and_output(
+            session, initial_text, command_timeout
         )
-        return output or "", prompt
+        info = parse_device_info(vendor, output, prompt)
+        return ScanResult(
+            host=host,
+            protocol=protocol,
+            port=port,
+            name=info["name"] or host,
+            vendor=vendor,
+            model=info["model"],
+            raw_output=output,
+        )
     finally:
-        try:
-            connection.disconnect()
-        except Exception:
-            pass
+        if session is not None:
+            session.close()
 
 
 # ENTITY-MIB entPhysicalClass=3 表示 chassis（机框/整机）
@@ -522,12 +785,15 @@ def _vendor_from_snmp(sys_descr: str, sys_object_id: str) -> str:
     if "nx-os" in text or "nexus" in text:
         return "cisco_nxos"
     keyword_rules = [
-        (("huawei",), "huawei_vrp"),
-        (("h3c", "comware"), "h3c_comware"),
-        (("ruijie", "rgos"), "ruijie_os"),
-        (("zte", "zxr10", "zxros"), "zte_zxros"),
-        (("juniper", "junos"), "juniper_junos"),
-        (("cisco",), "cisco_ios"),
+        (
+            ("huawei", "versatile routing platform", "yunshan", "cloudengine", "华为"),
+            "huawei_vrp",
+        ),
+        (("h3c", "comware", "华三", "新华三"), "h3c_comware"),
+        (("ruijie", "rgos", "锐捷"), "ruijie_os"),
+        (("zte", "zxr10", "zxros", "中兴"), "zte_zxros"),
+        (("juniper", "junos", "瞻博"), "juniper_junos"),
+        (("cisco", "catalyst", "思科"), "cisco_ios"),
     ]
     for keywords, vendor in keyword_rules:
         if any(keyword in text for keyword in keywords):
@@ -683,81 +949,26 @@ def scan_device(
     enable_password: str = "",
     community: str = "",
 ) -> ScanResult:
-    """通过 SSH / Telnet 登录或 SNMP 读取目标设备，自动识别厂商并读取设备信息。"""
+    """通过 paramiko SSH / 原生 Telnet / SNMP 读取目标设备，自动识别厂商并读取设备信息。"""
     settings = get_runtime_settings()
     if protocol == "snmp":
         return _scan_device_snmp(host, port, community, settings)
     if not _port_open(host, port, timeout=1.5):
         raise RuntimeError(f"{host}:{port} 端口不可达")
-    enable_legacy_ssh_algorithms()
-    mapping, candidates = _netmiko_vendor_map()
-    ordered_candidates: list[str] = []
-
-    if protocol == "ssh":
-        # SSH 优先使用 Netmiko SSHDetect 自动识别类型，失败时按已支持厂商依次尝试
-        guesser = None
-        try:
-            from netmiko import SSHDetect
-
-            connect_timeout = max(3, min(int(settings.device_connect_timeout or 10), 10))
-            guesser = SSHDetect(
-                device_type="autodetect",
-                host=host,
-                port=port,
-                username=username,
-                password=password,
-                timeout=connect_timeout,
-                conn_timeout=connect_timeout,
-                fast_cli=True,
-            )
-            detected = guesser.autodetect()
-            detected_vendor = _map_detected_vendor(detected)
-            if detected_vendor:
-                ordered_candidates.append(detected_vendor)
-        except Exception as exc:
-            logger.debug("SSHDetect %s 失败，改为逐厂商尝试: %s", host, exc)
-        finally:
-            # SSHDetect 没有公开 disconnect，直接关闭其底层连接，避免句柄泄漏
-            if guesser is not None:
-                try:
-                    guesser.connection.disconnect()
-                except Exception:
-                    pass
-
-    for vendor, netmiko_type in candidates:
-        if protocol == "telnet" and not netmiko_type:
-            continue
-        if vendor not in ordered_candidates:
-            ordered_candidates.append(vendor)
-
-    errors: list[str] = []
-    for vendor in ordered_candidates:
-        try:
-            output, prompt = _connect_candidate(
-                vendor,
-                host,
-                protocol,
-                port,
-                username,
-                password,
-                enable_password,
-                settings,
-            )
-            info = parse_device_info(vendor, output, prompt)
-            return ScanResult(
-                host=host,
-                protocol=protocol,
-                port=port,
-                name=info["name"] or host,
-                vendor=vendor,
-                model=info["model"],
-                raw_output=output,
-            )
-        except Exception as exc:
-            errors.append(f"{vendor}: {exc}")
-            continue
-    detail = errors[0] if errors else "没有可用驱动"
-    raise RuntimeError(f"{host} 自动发现失败：{detail}")
+    try:
+        return _scan_device_cli(
+            host,
+            protocol,
+            port,
+            username,
+            password,
+            enable_password,
+            settings,
+        )
+    except Exception as exc:
+        raise RuntimeError(
+            f"{host}:{port} {protocol.upper()} 自动发现失败({type(exc).__name__}): {exc}"
+        ) from exc
 
 
 def scan_device_with_fallback(
@@ -785,14 +996,14 @@ def scan_device_with_fallback(
         errors.append("SNMP 失败：未能识别设备厂商")
     except Exception as exc:
         errors.append(f"SNMP 失败：{exc}")
-    # 第二级：SSH 登录（内部沿用 SSHDetect 自动识别厂商 + 候选厂商依次尝试）
+    # 第二级：SSH 登录（paramiko 交互式 shell，自动探测厂商）
     try:
         return scan_device(
             host, "ssh", ssh_port, username, password, enable_password
         )
     except Exception as exc:
         errors.append(f"SSH 失败：{exc}")
-    # 第三级：Telnet 登录（内部沿用候选厂商依次尝试）
+    # 第三级：Telnet 登录（原生 socket Telnet 会话，自动探测厂商）
     try:
         return scan_device(
             host, "telnet", telnet_port, username, password, enable_password
