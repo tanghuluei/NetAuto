@@ -234,7 +234,7 @@ def parse_device_info(vendor: str, output: str, prompt: str = "") -> dict[str, s
     elif vendor in ("ruijie_os",):
         model_patterns.extend(
             [
-                # Ruijie 型号通常以 RG- 开头，可能出现在 "Ruijie Networks ..." 之后
+                # Ruijie 型号通常以 RG- 开头，可能出现在 "Ruijie Networks ..." 之后或实体描述中
                 r"\b(RG-[A-Za-z0-9\-/]+)",
                 r"Ruijie\s+(RG-[A-Za-z0-9\-/]+|[A-Za-z]*\d[A-Za-z0-9\-/]+)",
                 r"Model\s+([A-Za-z0-9\-/]+)",
@@ -255,6 +255,8 @@ def parse_device_info(vendor: str, output: str, prompt: str = "") -> dict[str, s
                 # NX-OS 机框行如 "cisco Nexus9000 C9504 (4 Slot) Chassis"
                 r"cisco\s+Nexus\d*\s+([A-Za-z0-9][A-Za-z0-9\-/]*\d[A-Za-z0-9\-/]*)(?:\s+\([^)]*\))?\s+[Cc]hassis",
                 r"cisco\s+Nexus\d*\s+([A-Za-z0-9][A-Za-z0-9\-/]*\d[A-Za-z0-9\-/]*)",
+                # ENTITY-MIB 机框描述常含完整型号，如 "Cisco Systems, Inc. WS-C4500X-16 2 slot switch"
+                r"Cisco\s+Systems,?\s+Inc\.?\s+(?=[A-Za-z0-9\-/]*\d)([A-Za-z0-9][A-Za-z0-9\-/]+)",
                 # IOS-XE sysDescr 中的平台名称，如 "Catalyst 4500 L3 Switch Software"
                 r"\b(Catalyst\s+[A-Za-z0-9][A-Za-z0-9\-/]*)",
                 # 经典 IOS sysDescr 如 "Cisco IOS Software, C2960X Software ..."，跳过 IOS-XE/XR 等软件平台名
@@ -269,7 +271,7 @@ def parse_device_info(vendor: str, output: str, prompt: str = "") -> dict[str, s
                 r"Model\s*[:：]\s*([A-Za-z0-9\-/]+)",
                 r"Chassis\s+([A-Za-z0-9\-/]+)",
                 r"Juniper\s+Networks[^,]*,\s*(?:Inc\.?\s*)?([A-Za-z0-9][A-Za-z0-9\-/]+)",
-                # 兼容无逗号/Inc 的描述格式，如 "Juniper Networks EX4300-48T chassis"
+                # 兼容实体描述无逗号/Inc 的格式，如 "Juniper Networks EX4300-48T chassis"
                 r"Juniper\s+Networks(?:,?\s*Inc\.?)?\s+((?:EX|MX|QFX|PTX|SRX|ACX|NFX|VMX)[A-Za-z0-9\-/]+)",
             ]
         )
@@ -648,6 +650,12 @@ def _scan_device_cli(
             session.close()
 
 
+# ENTITY-MIB entPhysicalClass=3 表示 chassis（机框/整机）
+_ENT_CLASS_CHASSIS = "3"
+# ENTITY-MIB 中可能承载整机型号的非机框实体类型：backplane / container / stack
+_ENT_CLASS_MODEL_FALLBACKS = ("3", "4", "5", "11")
+# 明显不是整机型号来源的实体类型：powerSupply / fan / sensor / port
+_ENT_CLASS_NON_CHASSIS = ("6", "7", "8", "10")
 # 设备型号占位符（忽略大小写），避免把 N/A、unknown 等写入设备管理
 _INVALID_MODEL_VALUES = {
     "",
@@ -682,6 +690,85 @@ def _clean_model(value: str) -> str:
     if parts and all(_INVALID_MODEL_PATTERN.fullmatch(part) for part in parts):
         return ""
     return text
+
+
+def _entity_index_key(row: dict) -> tuple:
+    """实体索引数值优先排序，非数字索引按字符串兜底。"""
+    index = str(row.get("index", ""))
+    try:
+        return (0, int(index), "")
+    except ValueError:
+        return (1, 0, index)
+
+
+def _entity_sort_key(row: dict) -> tuple:
+    """顶层实体（containedIn=0/空）优先，其余按实体索引升序。"""
+    contained = str(row.get("contained_in", "")).strip()
+    return (0 if contained in ("", "0") else 1, _entity_index_key(row))
+
+
+def _build_entity_rows(entity_values: dict[str, dict[str, str]]) -> list[dict]:
+    """把 ENTITY-MIB 各列遍历结果按实体索引合并成行。"""
+    from app.services.snmp_client import (
+        OID_ENT_PHYSICAL_CLASS_COLUMN,
+        OID_ENT_PHYSICAL_CONTAINED_IN_COLUMN,
+        OID_ENT_PHYSICAL_DESCR_COLUMN,
+        OID_ENT_PHYSICAL_MODEL_COLUMN,
+        OID_ENT_PHYSICAL_NAME_COLUMN,
+    )
+
+    column_fields = {
+        OID_ENT_PHYSICAL_CLASS_COLUMN: "class",
+        OID_ENT_PHYSICAL_MODEL_COLUMN: "model",
+        OID_ENT_PHYSICAL_DESCR_COLUMN: "descr",
+        OID_ENT_PHYSICAL_NAME_COLUMN: "name",
+        OID_ENT_PHYSICAL_CONTAINED_IN_COLUMN: "contained_in",
+    }
+    rows: dict[str, dict] = {}
+    for column_oid, field in column_fields.items():
+        values = entity_values.get(column_oid) or {}
+        prefix = column_oid + "."
+        for oid, value in values.items():
+            if not oid.startswith(prefix):
+                continue
+            index = oid[len(prefix) :]
+            row = rows.setdefault(index, {"index": index})
+            row[field] = (value or "").strip()
+    return list(rows.values())
+
+
+def _select_primary_entity(rows: list[dict]) -> dict | None:
+    """选择用于识别型号的主实体：优先 chassis，其次顶层非子卡/端口实体。"""
+    if not rows:
+        return None
+    chassis_rows = [
+        row for row in rows if str(row.get("class", "")).strip() == _ENT_CLASS_CHASSIS
+    ]
+    if chassis_rows:
+        return sorted(chassis_rows, key=_entity_sort_key)[0]
+    root_rows = [
+        row
+        for row in rows
+        if str(row.get("contained_in", "")).strip() in ("", "0")
+    ]
+    candidates = root_rows or rows
+    filtered = [
+        row
+        for row in candidates
+        if str(row.get("class", "")).strip() not in _ENT_CLASS_NON_CHASSIS
+    ]
+    if filtered:
+        return sorted(filtered, key=_entity_sort_key)[0]
+    return None
+
+
+def _first_entity_descr(rows: list[dict]) -> str:
+    """取主实体或索引最小实体的描述，兼容旧版只读 entPhysicalDescr.1 的行为。"""
+    for row in sorted(rows, key=_entity_sort_key):
+        descr = (row.get("descr") or "").strip()
+        if descr:
+            return descr
+    return ""
 
 
 # SNMP sysObjectID 企业编号到项目厂商代码映射
@@ -726,14 +813,18 @@ def _scan_device_snmp(
     community: str,
     settings,
 ) -> ScanResult:
-    """通过 SNMP v2c 读取 MIB-II 基础信息，厂商与型号统一从 sysDescr 解析。"""
+    """通过 SNMP v2c 读取 MIB-II 与 ENTITY-MIB 基本信息。"""
     from app.services.snmp_client import (
-        DEFAULT_SNMP_OIDS,
+        ENTITY_PHYSICAL_COLUMNS,
+        OID_ENT_PHYSICAL_DESCR,
+        OID_ENT_PHYSICAL_MODEL,
         OID_SYS_DESCR,
         OID_SYS_NAME,
         OID_SYS_OBJECT_ID,
+        SCALAR_SNMP_OIDS,
         SnmpError,
         snmp_get_available,
+        snmp_walk,
     )
 
     if not community:
@@ -743,7 +834,7 @@ def _scan_device_snmp(
         values = snmp_get_available(
             host,
             community,
-            DEFAULT_SNMP_OIDS,
+            SCALAR_SNMP_OIDS,
             port=port,
             timeout=timeout,
         )
@@ -759,12 +850,87 @@ def _scan_device_snmp(
     if not any((sys_descr, sys_name, sys_object_id)):
         raise RuntimeError(f"{host}:{port} 未返回可用的 SNMP 设备信息")
 
-    # sysDescr 已包含厂商、版本与型号，直接解析；sysDescr 缺少厂商关键字时用 sysObjectID 企业编号兜底
-    vendor = _vendor_from_snmp(sys_descr, sys_object_id)
-    info = parse_device_info(vendor, sys_descr, sys_name)
-    model = _clean_model(info["model"])
+    # 遍历 ENTITY-MIB 实体表：仅读取索引 1 容易拿到子卡/电源/风扇型号，
+    # 这里读取整表并按 entPhysicalClass 选择 chassis 实体。ENTITY-MIB 为可选信息，
+    # 遍历失败不阻断基础发现，统一限定总耗时避免慢设备拖长扫描。
+    entity_values: dict[str, dict[str, str]] = {}
+    walk_deadline = time.monotonic() + max(2.0, min(timeout * 2.0, 6.0))
+    for column_oid in ENTITY_PHYSICAL_COLUMNS:
+        if time.monotonic() >= walk_deadline:
+            break
+        try:
+            entity_values[column_oid] = snmp_walk(
+                host,
+                community,
+                column_oid,
+                port=port,
+                timeout=timeout,
+                deadline=walk_deadline,
+            )
+        except SnmpError as exc:
+            logger.debug("SNMP 遍历 %s ENTITY-MIB 列 %s 失败: %s", host, column_oid, exc)
+            if "超时" in str(exc):
+                break
+    rows = _build_entity_rows(entity_values)
+    primary = _select_primary_entity(rows)
+
+    # 不支持 GETNEXT/GETBULK 的设备退回旧逻辑，直接 GET 实体索引 1
+    legacy_values: dict[str, str] = {}
+    if not rows:
+        try:
+            legacy_values = snmp_get_available(
+                host,
+                community,
+                (OID_ENT_PHYSICAL_DESCR, OID_ENT_PHYSICAL_MODEL),
+                port=port,
+                timeout=timeout,
+            )
+        except SnmpError as exc:
+            logger.debug("SNMP 读取 %s 旧版实体信息失败: %s", host, exc)
+
+    entity_descr = (primary or {}).get("descr", "").strip()
+    if not entity_descr:
+        entity_descr = _first_entity_descr(rows) or legacy_values.get(
+            OID_ENT_PHYSICAL_DESCR, ""
+        )
+    # sysDescr 与主实体描述一起参与厂商识别，避免子卡描述干扰厂商判断
+    vendor = _vendor_from_snmp(f"{sys_descr} {entity_descr}", sys_object_id)
+    parse_text = "\n".join(filter(None, [sys_descr, entity_descr]))
+    info = parse_device_info(vendor, parse_text, sys_name)
+
+    # 型号优先级：chassis 实体的 entPhysicalModelName > sysDescr 解析
+    # > 其他整机类实体型号 > 旧版索引 1 的 entPhysicalModelName
+    model = _clean_model((primary or {}).get("model", ""))
+    if not model:
+        model = _clean_model(info["model"])
+    if not model:
+        for row in sorted(rows, key=_entity_sort_key):
+            if str(row.get("class", "")).strip() in _ENT_CLASS_MODEL_FALLBACKS:
+                candidate = _clean_model(row.get("model", ""))
+                if candidate:
+                    model = candidate
+                    break
+    if not model and not legacy_values:
+        # 遍历结果缺少可用型号时补读索引 1，兼容 GETNEXT 结果不完整的设备
+        try:
+            legacy_values = snmp_get_available(
+                host,
+                community,
+                (OID_ENT_PHYSICAL_DESCR, OID_ENT_PHYSICAL_MODEL),
+                port=port,
+                timeout=timeout,
+            )
+        except SnmpError as exc:
+            logger.debug("SNMP 读取 %s 旧版实体信息失败: %s", host, exc)
+    if not model:
+        model = _clean_model(legacy_values.get(OID_ENT_PHYSICAL_MODEL, ""))
+
+    raw_values = dict(values)
+    for column_values in entity_values.values():
+        raw_values.update(column_values)
+    raw_values.update(legacy_values)
     raw_output = "\n".join(
-        f"{key}={value}" for key, value in values.items() if value
+        f"{key}={value}" for key, value in raw_values.items() if value
     )
     return ScanResult(
         host=host,
