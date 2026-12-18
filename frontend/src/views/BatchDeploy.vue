@@ -33,6 +33,7 @@ const page = ref(1)
 const pageSize = ref(readPageSize('batch-deploy', 20))
 const statusFilter = ref('')
 const loading = ref(false)
+const DEFAULT_MAX_CONCURRENCY = 20
 let refreshTimer: number | undefined
 
 const formRef = ref<FormInstance>()
@@ -43,8 +44,9 @@ const form = reactive({
   name: '',
   device_ids: [] as number[],
   rawConfig: '',
-  max_concurrency: 20,
-  stop_on_error: true
+  max_concurrency: DEFAULT_MAX_CONCURRENCY,
+  stop_on_error: true,
+  backup_before_deploy: true
 })
 
 const rules = computed<FormRules>(() => ({
@@ -142,8 +144,9 @@ function resetForm() {
     name: '',
     device_ids: [],
     rawConfig: '',
-    max_concurrency: appSettings.taskDefaultMaxConcurrency || 20,
-    stop_on_error: appSettings.taskDefaultStopOnError
+    max_concurrency: DEFAULT_MAX_CONCURRENCY,
+    stop_on_error: true,
+    backup_before_deploy: true
   })
   formRef.value?.clearValidate()
 }
@@ -183,7 +186,8 @@ async function submit() {
     device_ids: form.device_ids,
     raw_config: form.rawConfig,
     max_concurrency: form.max_concurrency,
-    stop_on_error: form.stop_on_error
+    stop_on_error: form.stop_on_error,
+    backup_before_deploy: form.backup_before_deploy
   }
   const checkPayload = { raw_config: form.rawConfig }
 
@@ -237,7 +241,8 @@ async function openEdit(row: BatchDeployTask) {
         .filter((value): value is number => value != null),
       rawConfig: record.raw_config || '',
       max_concurrency: record.max_concurrency,
-      stop_on_error: record.stop_on_error
+      stop_on_error: record.stop_on_error,
+      backup_before_deploy: record.backup_before_deploy !== false
     })
     formRef.value?.clearValidate()
     formVisible.value = true
@@ -360,7 +365,7 @@ onUnmounted(clearRefreshTimer)
         ref="formRef"
         :model="form"
         :rules="rules"
-        label-width="96px"
+        label-width="120px"
         @focusin="formRef?.clearValidate()"
       >
         <el-row :gutter="16">
@@ -399,6 +404,14 @@ onUnmounted(clearRefreshTimer)
             <el-form-item label="失败即停">
               <el-switch v-model="form.stop_on_error" />
               <span class="switch-tip">设备命令报错时停止该设备后续命令</span>
+            </el-form-item>
+          </el-col>
+        </el-row>
+        <el-row :gutter="16">
+          <el-col :span="24">
+            <el-form-item label="下发前自动备份">
+              <el-switch v-model="form.backup_before_deploy" />
+              <span class="switch-tip">写入设备前自动保存当前配置，失败时可尝试回滚</span>
             </el-form-item>
           </el-col>
         </el-row>
@@ -506,6 +519,7 @@ onUnmounted(clearRefreshTimer)
             </el-descriptions-item>
             <el-descriptions-item label="最大并发">{{ detail.max_concurrency }}</el-descriptions-item>
             <el-descriptions-item label="失败即停">{{ detail.stop_on_error ? '是' : '否' }}</el-descriptions-item>
+            <el-descriptions-item label="下发前自动备份">{{ detail.backup_before_deploy !== false ? '是' : '否' }}</el-descriptions-item>
             <el-descriptions-item label="创建人">{{ detail.created_by || '-' }}</el-descriptions-item>
             <el-descriptions-item label="创建时间">{{ formatTime(detail.created_at) }}</el-descriptions-item>
             <el-descriptions-item label="开始时间">{{ formatTime(detail.started_at) }}</el-descriptions-item>

@@ -36,6 +36,8 @@ type TagType = 'primary' | 'success' | 'info' | 'warning' | 'danger'
 const appSettings = useAppSettingsStore()
 
 const activeTab = useTabQuery<'tasks' | 'templates'>(['tasks', 'templates'], 'tasks')
+// 采集运行默认最大并发（系统设置不再提供默认并发项，与后端默认值保持一致）
+const DEFAULT_RUN_MAX_CONCURRENCY = 20
 
 // ---------- 采集模板 ----------
 const loading = ref(false)
@@ -463,7 +465,7 @@ function resetRunForm() {
   runName.value = ''
   runCollectorIds.value = []
   runDeviceIds.value = []
-  runMaxConcurrency.value = appSettings.taskDefaultMaxConcurrency || 20
+  runMaxConcurrency.value = DEFAULT_RUN_MAX_CONCURRENCY
 }
 
 function openRunDialog() {
@@ -573,7 +575,7 @@ onMounted(async () => {
   await appSettings.load()
   await loadVendors()
   await loadCollectors()
-  runMaxConcurrency.value = appSettings.taskDefaultMaxConcurrency || 20
+  runMaxConcurrency.value = DEFAULT_RUN_MAX_CONCURRENCY
   loadCollTasks()
 })
 

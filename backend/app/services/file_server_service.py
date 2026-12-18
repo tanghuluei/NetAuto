@@ -170,7 +170,7 @@ def load_file_server_config(db: Session | None = None) -> FileServerConfig:
 
     return FileServerConfig(
         root_dir=str(value(ROOT_DIR_KEY, "file_server")),
-        ftp_enabled=_as_bool(value(FTP_ENABLED_KEY, False)),
+        ftp_enabled=_as_bool(value(FTP_ENABLED_KEY, True)),
         ftp_port=_as_int(value(FTP_PORT_KEY, 21), 21),
         ftp_username=str(value(FTP_USERNAME_KEY, "netauto")),
         ftp_password=ftp_password,
@@ -178,7 +178,7 @@ def load_file_server_config(db: Session | None = None) -> FileServerConfig:
         ftp_passive_ports=str(
             value(FTP_PASSIVE_PORTS_KEY, FTP_DEFAULT_PASSIVE_PORTS)
         ),
-        tftp_enabled=_as_bool(value(TFTP_ENABLED_KEY, False)),
+        tftp_enabled=_as_bool(value(TFTP_ENABLED_KEY, True)),
         tftp_port=_as_int(value(TFTP_PORT_KEY, 69), 69),
     )
 

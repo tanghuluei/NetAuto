@@ -137,6 +137,14 @@ def _ensure_columns() -> None:
                 "max_concurrency",
                 "max_concurrency INTEGER NOT NULL DEFAULT 20",
             )
+        if "batch_deploy_tasks" in tables:
+            # 批量下发「下发前自动备份」改为按任务在弹窗中选择，旧任务默认开启
+            _add_column(
+                connection,
+                "batch_deploy_tasks",
+                "backup_before_deploy",
+                "backup_before_deploy BOOLEAN NOT NULL DEFAULT TRUE",
+            )
         if "devices" in tables:
             # 设备管理新增设备区域 / 设备类型，旧设备默认空串，后续编辑时补选
             _add_column(
@@ -456,10 +464,16 @@ def _migrate_system_settings(connection) -> None:
                 "WHERE key = 'poll.deployment_interval'"
             )
         )
+        # 旧 SSH 兼容开关已内置；任务执行分组已下线（并发 / 失败即停 / 自动备份改为任务弹窗参数），清理旧配置
         connection.execute(
             text(
                 "DELETE FROM system_settings "
-                "WHERE key = 'device.ssh_legacy_algorithms'"
+                "WHERE key IN ("
+                "'device.ssh_legacy_algorithms', "
+                "'task.default_max_concurrency', "
+                "'task.default_stop_on_error', "
+                "'task.backup_before_deploy'"
+                ")"
             )
         )
     except Exception:

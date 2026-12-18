@@ -144,6 +144,7 @@ def update_batch_deploy(
     task.name = payload.name
     task.max_concurrency = payload.max_concurrency
     task.stop_on_error = payload.stop_on_error
+    task.backup_before_deploy = payload.backup_before_deploy
     try:
         devices = resolve_devices(db, payload.device_ids)
     except ValueError as exc:

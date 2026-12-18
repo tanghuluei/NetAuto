@@ -8,8 +8,6 @@ interface AppSettingsState {
   dashboardPollInterval: number
   passwordMinLength: number
   forceChangeOnFirstLogin: boolean
-  taskDefaultMaxConcurrency: number
-  taskDefaultStopOnError: boolean
   dangerCheckEnabled: boolean
   /** 业务工单审批/下发确认开关与当前用户审批权限 */
   network: NetworkPublicSettings
@@ -39,8 +37,6 @@ export const useAppSettingsStore = defineStore('appSettings', {
     dashboardPollInterval: 30,
     passwordMinLength: 6,
     forceChangeOnFirstLogin: true,
-    taskDefaultMaxConcurrency: 20,
-    taskDefaultStopOnError: true,
     dangerCheckEnabled: true,
     network: defaultNetworkSettings(),
     loaded: false
@@ -62,11 +58,6 @@ export const useAppSettingsStore = defineStore('appSettings', {
         this.dashboardPollInterval = Math.max(5, settings.dashboard_poll_interval || 30)
         this.passwordMinLength = Math.max(6, settings.password_min_length || 6)
         this.forceChangeOnFirstLogin = !!settings.force_change_on_first_login
-        this.taskDefaultMaxConcurrency = Math.max(
-          1,
-          settings.task_default_max_concurrency || 20
-        )
-        this.taskDefaultStopOnError = settings.task_default_stop_on_error !== false
         this.dangerCheckEnabled = settings.danger_check_enabled !== false
         if (settings.network) {
           this.network = settings.network

@@ -132,6 +132,7 @@ class BatchDeployIn(BaseModel):
     raw_config: str = ""
     max_concurrency: int = Field(default=20, ge=1, le=200)
     stop_on_error: bool = True
+    backup_before_deploy: bool = True
     allow_dangerous: bool = False
 
 

@@ -64,6 +64,8 @@ class BatchDeployTask(Base, TimestampMixin):
 
     max_concurrency: Mapped[int] = mapped_column(Integer, default=20)
     stop_on_error: Mapped[bool] = mapped_column(Boolean, default=True)
+    # 下发前是否自动备份当前配置，创建 / 编辑时在弹窗中按任务选择
+    backup_before_deploy: Mapped[bool] = mapped_column(Boolean, default=True)
 
     status: Mapped[str] = mapped_column(String(16), default="pending", index=True)
     total: Mapped[int] = mapped_column(Integer, default=0)

@@ -70,6 +70,7 @@ def create_batch_deploy(db: Session, payload, username: str) -> BatchDeployTask:
         raw_config=raw_config,
         max_concurrency=payload.max_concurrency,
         stop_on_error=payload.stop_on_error,
+        backup_before_deploy=payload.backup_before_deploy,
         status="pending",
         total=len(devices),
         created_by=username,
@@ -183,7 +184,7 @@ def execute_target(target_id: int) -> None:
                 )
                 append_log(target.log_path, "配置差异预览：\n" + (target.diff or "(无)"))
 
-                if runtime.config_backup_on_deploy and current:
+                if task.backup_before_deploy and current:
                     backup = store_backup(
                         db, device, current, "pre_deploy", task.created_by
                     )

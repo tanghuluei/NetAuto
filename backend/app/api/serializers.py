@@ -95,6 +95,7 @@ def batch_deploy_dict(task, with_targets: bool = False) -> dict[str, Any]:
         "skipped": task.skipped,
         "max_concurrency": task.max_concurrency,
         "stop_on_error": task.stop_on_error,
+        "backup_before_deploy": bool(getattr(task, "backup_before_deploy", True)),
         "status": task.status,
         "created_by": task.created_by,
         "created_at": iso(task.created_at),

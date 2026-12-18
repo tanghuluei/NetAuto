@@ -54,7 +54,7 @@ def _resolve_project_path(value: str | Path) -> Path:
     return path.resolve()
 
 
-# 设备连接超时、下发前备份和日志轮转统一在系统设置页面维护，
+# 设备连接超时和日志轮转统一在系统设置页面维护，
 # Settings 中只保留代码默认值，忽略环境变量 / .env 的同名项。
 _RUNTIME_MANAGED_FIELDS = frozenset(
     {
@@ -65,7 +65,6 @@ _RUNTIME_MANAGED_FIELDS = frozenset(
         "device_connect_timeout",
         "command_timeout",
         "config_timeout",
-        "config_backup_on_deploy",
     }
 )
 
@@ -142,7 +141,6 @@ class Settings(BaseSettings):
     device_connect_timeout: int = 10
     command_timeout: int = 60
     config_timeout: int = 180
-    config_backup_on_deploy: bool = True
     log_max_chars: int = 20000
     backup_retention_days: int = 0
     backup_retention_count: int = 0

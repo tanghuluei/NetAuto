@@ -51,35 +51,6 @@ SETTING_DEFINITIONS: list[dict[str, Any]] = [
         "description": "读取完整配置、下发配置和保存配置的超时时间。",
     },
     {
-        "key": "task.default_max_concurrency",
-        "group": "task",
-        "group_label": "任务执行",
-        "label": "默认并发数",
-        "type": "int",
-        "default": 20,
-        "min": 1,
-        "max": 200,
-        "description": "批量下发时默认填入的并发数。",
-    },
-    {
-        "key": "task.default_stop_on_error",
-        "group": "task",
-        "group_label": "任务执行",
-        "label": "默认失败即停",
-        "type": "bool",
-        "default": True,
-        "description": "批量下发时，设备命令报错是否停止下发该设备的后续命令；连接异常不会跳过其他设备。",
-    },
-    {
-        "key": "task.backup_before_deploy",
-        "group": "task",
-        "group_label": "任务执行",
-        "label": "下发前自动备份",
-        "type": "bool",
-        "default": True,
-        "description": "仅对批量下发生效：实际写入设备前自动保存当前配置，失败时可尝试回滚。采集、定时任务不涉及。",
-    },
-    {
         "key": "poll.batch_deploy_interval",
         "group": "poll",
         "group_label": "页面刷新",
@@ -315,8 +286,8 @@ SETTING_DEFINITIONS: list[dict[str, Any]] = [
         "group_label": "FTP/TFTP 服务器",
         "label": "启用 FTP 服务器",
         "type": "bool",
-        "default": False,
-        "description": "内嵌 FTP 服务，强制账号密码登录，禁止匿名访问；保存后立即启停，应用重启后按保存状态自动恢复。",
+        "default": True,
+        "description": "内嵌 FTP 服务，默认开启，强制账号密码登录，禁止匿名访问；首次使用需先设置 FTP 密码；保存后立即启停，应用重启后按保存状态自动恢复。",
     },
     {
         "key": "file_server.ftp_port",
@@ -362,8 +333,8 @@ SETTING_DEFINITIONS: list[dict[str, Any]] = [
         "group_label": "FTP/TFTP 服务器",
         "label": "启用 TFTP 服务器",
         "type": "bool",
-        "default": False,
-        "description": "内嵌 TFTP 服务（UDP，协议本身无认证），文件访问范围限制在共享根目录内；保存后立即启停，重启自动恢复。",
+        "default": True,
+        "description": "内嵌 TFTP 服务（UDP，协议本身无认证），默认开启，文件访问范围限制在共享根目录内；保存后立即启停，重启自动恢复。",
     },
     {
         "key": "file_server.tftp_port",
@@ -384,7 +355,6 @@ _ATTR_MAP = {
     "device.connect_timeout": "device_connect_timeout",
     "device.command_timeout": "command_timeout",
     "device.config_timeout": "config_timeout",
-    "task.backup_before_deploy": "config_backup_on_deploy",
     "backup.retention_days": "backup_retention_days",
     "backup.retention_count": "backup_retention_count",
     "security.password_min_length": "password_min_length",
@@ -465,10 +435,6 @@ def get_public_settings(db: Session, user: Any = None) -> dict[str, Any]:
         "force_change_on_first_login": bool(
             value("security.force_change_on_first_login")
         ),
-        "task_default_max_concurrency": int(
-            value("task.default_max_concurrency")
-        ),
-        "task_default_stop_on_error": bool(value("task.default_stop_on_error")),
         "danger_check_enabled": bool(value("security.danger_check_enabled")),
         "network": network_public_settings(db, user),
     }

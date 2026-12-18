@@ -117,6 +117,7 @@ export interface BatchDeployTask {
   skipped: number
   max_concurrency: number
   stop_on_error: boolean
+  backup_before_deploy: boolean
   created_by?: string
   created_at?: string
   started_at?: string | null
@@ -467,8 +468,6 @@ export interface PublicSettings {
   dashboard_poll_interval: number
   password_min_length: number
   force_change_on_first_login: boolean
-  task_default_max_concurrency: number
-  task_default_stop_on_error: boolean
   danger_check_enabled: boolean
   /** 业务工单开关与当前用户审批权限 */
   network: NetworkPublicSettings
