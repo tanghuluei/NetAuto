@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import ipaddress
 import logging
+import os
 import re
 import socket
+import subprocess
 import time
 from collections.abc import Iterator
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
@@ -151,6 +153,50 @@ def _existing_discovery_ips(db) -> set[str]:
         if key:
             ips.add(key)
     return ips
+
+
+# SSH / Telnet 自动发现前的 ICMP 连通性探测：发送 3 个包，单包等待 1 秒
+_DISCOVER_PING_COUNT = 3
+_DISCOVER_PING_REPLY_TIMEOUT = 1.0
+
+
+class _PingUnreachable(RuntimeError):
+    """目标 IP 经 ICMP ping 3 个包均不通时直接终止后续 SSH / Telnet 探测。"""
+
+
+def _ping_host(host: str, count: int = _DISCOVER_PING_COUNT) -> bool:
+    """调用系统 ping 发送 count 个 ICMP 包，任一响应即视为连通。"""
+    reply_timeout_ms = int(_DISCOVER_PING_REPLY_TIMEOUT * 1000)
+    if os.name == "nt":
+        command = ["ping", "-n", str(count), "-w", str(reply_timeout_ms), host]
+    else:
+        command = [
+            "ping",
+            "-c",
+            str(count),
+            "-W",
+            str(int(_DISCOVER_PING_REPLY_TIMEOUT)),
+            host,
+        ]
+    try:
+        completed = subprocess.run(
+            command,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=float(count) * (_DISCOVER_PING_REPLY_TIMEOUT + 1.0) + 2.0,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        # 缺少 ping 命令或命令执行超时均按不可达处理
+        logger.debug("ping %s 执行失败: %s", host, exc)
+        return False
+    return completed.returncode == 0
+
+
+def _ensure_ping_reachable(host: str) -> None:
+    """ping 3 个包均无响应时直接抛出 IP不通，阻止后续 SSH / Telnet 连接。"""
+    if not _ping_host(host, _DISCOVER_PING_COUNT):
+        raise _PingUnreachable(f"{host} IP不通")
 
 
 def _port_open(host: str, port: int, timeout: float) -> bool:
@@ -943,19 +989,16 @@ def _scan_device_snmp(
     )
 
 
-def scan_device(
+def _scan_cli_with_port_check(
     host: str,
     protocol: str,
     port: int,
-    username: str = "",
-    password: str = "",
-    enable_password: str = "",
-    community: str = "",
+    username: str,
+    password: str,
+    enable_password: str,
+    settings,
 ) -> ScanResult:
-    """通过 paramiko SSH / 原生 Telnet / SNMP 读取目标设备，自动识别厂商并读取设备信息。"""
-    settings = get_runtime_settings()
-    if protocol == "snmp":
-        return _scan_device_snmp(host, port, community, settings)
+    """SSH / Telnet 端口探测并执行 CLI 自动发现；ping 检查由调用方统一执行。"""
     if not _port_open(host, port, timeout=1.5):
         raise RuntimeError(f"{host}:{port} 端口不可达")
     try:
@@ -974,6 +1017,32 @@ def scan_device(
         ) from exc
 
 
+def scan_device(
+    host: str,
+    protocol: str,
+    port: int,
+    username: str = "",
+    password: str = "",
+    enable_password: str = "",
+    community: str = "",
+) -> ScanResult:
+    """通过 paramiko SSH / 原生 Telnet / SNMP 读取目标设备；SSH / Telnet 连接前先 ping 3 个包。"""
+    settings = get_runtime_settings()
+    if protocol == "snmp":
+        return _scan_device_snmp(host, port, community, settings)
+    # SSH / Telnet 自动发现前先 ping 3 个包，不通直接失败且不执行后续端口探测与登录
+    _ensure_ping_reachable(host)
+    return _scan_cli_with_port_check(
+        host,
+        protocol,
+        port,
+        username,
+        password,
+        enable_password,
+        settings,
+    )
+
+
 def scan_device_with_fallback(
     host: str,
     snmp_port: int,
@@ -984,10 +1053,11 @@ def scan_device_with_fallback(
     password: str,
     enable_password: str = "",
 ) -> ScanResult:
-    """SNMP + CLI 混合发现：优先 SNMP，SNMP 失败（报错、超时或未识别厂商）后使用 SSH，SSH 失败后使用 Telnet。
+    """SNMP + CLI 混合发现：优先 SNMP，失败（报错、超时或未识别厂商）后依次回退 SSH、Telnet。
 
-    任一级成功即返回该级 ScanResult（protocol / port 为实际成功通道），
-    三级全部失败时抛错并在消息中汇总三级失败原因，全部写入任务运行记录。
+    每次执行 SSH / Telnet 前都先 ping 3 个包；不通直接失败并返回 IP不通，不再执行对应 CLI 连接。
+    任一级成功即返回该级 ScanResult（protocol / port 为实际成功通道）；
+    三级全部失败时抛错并在消息中汇总失败原因，全部写入任务运行记录。
     """
     settings = get_runtime_settings()
     errors: list[str] = []
@@ -999,17 +1069,31 @@ def scan_device_with_fallback(
         errors.append("SNMP 失败：未能识别设备厂商")
     except Exception as exc:
         errors.append(f"SNMP 失败：{exc}")
-    # 第二级：SSH 登录（paramiko 交互式 shell，自动探测厂商）
+    # 第二级：SSH 登录（paramiko 交互式 shell，自动探测厂商）；连接前先 ping 3 个包
+    _ensure_ping_reachable(host)
     try:
-        return scan_device(
-            host, "ssh", ssh_port, username, password, enable_password
+        return _scan_cli_with_port_check(
+            host,
+            "ssh",
+            ssh_port,
+            username,
+            password,
+            enable_password,
+            settings,
         )
     except Exception as exc:
         errors.append(f"SSH 失败：{exc}")
-    # 第三级：Telnet 登录（原生 socket Telnet 会话，自动探测厂商）
+    # 第三级：Telnet 登录（原生 socket Telnet 会话，自动探测厂商）；连接前同样先 ping 3 个包
+    _ensure_ping_reachable(host)
     try:
-        return scan_device(
-            host, "telnet", telnet_port, username, password, enable_password
+        return _scan_cli_with_port_check(
+            host,
+            "telnet",
+            telnet_port,
+            username,
+            password,
+            enable_password,
+            settings,
         )
     except Exception as exc:
         errors.append(f"Telnet 失败：{exc}")

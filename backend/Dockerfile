@@ -11,6 +11,11 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
+# 自动发现 SSH / Telnet 前通过系统 ping 探测 IP 连通性，镜像内安装 iputils-ping。
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends iputils-ping \
+    && rm -rf /var/lib/apt/lists/*
+
 # 构建上下文是 backend/，COPY 路径直接相对于该目录
 COPY requirements.txt ./requirements.txt
 RUN pip install --no-cache-dir -r requirements.txt
