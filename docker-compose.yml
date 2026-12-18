@@ -77,7 +77,7 @@ services:
       redis:
         condition: service_healthy
     restart: unless-stopped
-    stop_grace_period: 60s
+    stop_grace_period: 10s
     networks:
       - netauto-net
 
@@ -131,7 +131,7 @@ services:
       api:
         condition: service_healthy
     restart: unless-stopped
-    stop_grace_period: 60s
+    stop_grace_period: 10s
     networks:
       - netauto-net
 
@@ -165,7 +165,7 @@ services:
       api:
         condition: service_healthy
     restart: unless-stopped
-    stop_grace_period: 30s
+    stop_grace_period: 10s
     networks:
       - netauto-net
 

@@ -491,7 +491,7 @@ send_command / send_config / save_config / get_config / restore_config
 - **下发前自动备份**：按任务保存在 `batch_deploy_tasks.backup_before_deploy`；开启时实际写入设备前自动保存当前配置并记录备份 ID，失败时尽力回滚到该备份。
 - **并发**：按记录设置的并发数执行，并受全局最大设备并发限制。
 - **失败即停**：`stop_on_error=true` 时，设备返回常见命令报错（如 `% Invalid input`、`Error: Unrecognized command`、`Wrong parameter`、`syntax error`）后，停止下发该设备的后续命令并标记失败；连接失败 / 超时只影响当前设备，不会跳过其他设备。
-- **设备锁**：Celery 模式使用 Redis，eager 模式使用进程内锁。
+- **设备锁**：Celery 模式使用 Redis，eager 模式使用进程内锁。锁默认 5 分钟过期，持锁期间后台心跳自动续期；未抢到锁时等待一个锁周期后重试，最多重试 2 次，仍失败则报「设备正在被其他任务操作」；释放 / 续期均校验 token，避免误删其他任务的锁。
 - **系统日志**：创建 / 编辑 / 取消 / 重试、手工执行命令、备份、模板变更等都会写系统日志。
 
 ### 4. 信息采集

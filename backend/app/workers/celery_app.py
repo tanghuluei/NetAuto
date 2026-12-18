@@ -21,8 +21,8 @@ celery_app.conf.update(
     timezone=settings.timezone,
     enable_utc=True,
     task_track_started=True,
-    task_time_limit=3600,
-    task_soft_time_limit=3300,
+    # 不设置任务级总超时（task_time_limit / task_soft_time_limit），
+    # 长耗时批量任务允许跑完；单设备连接/命令超时由 device.*_timeout 配置兜底。
     worker_max_tasks_per_child=200,
     broker_connection_retry_on_startup=True,
     beat_schedule={
