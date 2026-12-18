@@ -19,6 +19,7 @@ import {
   updateDhcpServer,
   updateNetworkDevice
 } from '../../api'
+import MaskedPasswordInput from '../../components/MaskedPasswordInput.vue'
 import type { DhcpServer, NetworkDevice, NetworkImportResult } from '../../types'
 import { useTabQuery } from '../../utils/tabQuery'
 
@@ -644,9 +645,8 @@ onMounted(() => {
           </el-col>
           <el-col :span="12">
             <el-form-item label="登录密码">
-              <el-input
+              <MaskedPasswordInput
                 v-model="devForm.login_password"
-                type="password"
                 autocomplete="new-password"
                 :placeholder="
                   devForm.id
@@ -660,9 +660,8 @@ onMounted(() => {
           </el-col>
           <el-col :span="12">
             <el-form-item label="特权密码">
-              <el-input
+              <MaskedPasswordInput
                 v-model="devForm.enable_password"
-                type="password"
                 autocomplete="new-password"
                 :placeholder="
                   devForm.id
@@ -738,9 +737,8 @@ onMounted(() => {
           <el-input v-model="dhcpForm.login_user" placeholder="远程执行凭据（可选）" />
         </el-form-item>
         <el-form-item label="登录密码">
-          <el-input
+          <MaskedPasswordInput
             v-model="dhcpForm.login_password"
-            type="password"
             :placeholder="
               dhcpForm.id
                 ? dhcpHasLoginPassword

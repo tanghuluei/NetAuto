@@ -13,6 +13,7 @@ import { formatTime, type Role, type User } from '../types'
 import { useAuthStore } from '../stores/auth'
 import { useAppSettingsStore } from '../stores/appSettings'
 import { readPageSize, savePageSize } from '../utils/pageSize'
+import MaskedPasswordInput from '../components/MaskedPasswordInput.vue'
 import { validatePasswordPolicy } from '../utils/password'
 
 type TagType = 'primary' | 'success' | 'info' | 'warning' | 'danger'
@@ -322,10 +323,8 @@ onMounted(() => {
           </el-col>
           <el-col :span="12">
             <el-form-item label="密码">
-              <el-input
+              <MaskedPasswordInput
                 v-model="form.password"
-                type="password"
-                show-password
                 :placeholder="dialogMode === 'edit' ? '留空表示不修改' : '请输入初始密码'"
               />
               <div class="field-hint">至少 2 种字符类型（大写 / 小写 / 数字 / 特殊符号）</div>

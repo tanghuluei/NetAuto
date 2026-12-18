@@ -3,6 +3,7 @@ import { reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
 import { Connection, Lock, User } from '@element-plus/icons-vue'
+import MaskedPasswordInput from '../components/MaskedPasswordInput.vue'
 import { getErrorMessage } from '../api'
 import { useAuthStore } from '../stores/auth'
 
@@ -76,12 +77,10 @@ async function submit() {
           />
         </el-form-item>
         <el-form-item prop="password">
-          <el-input
+          <MaskedPasswordInput
             v-model="form.password"
-            type="password"
             placeholder="请输入密码"
             :prefix-icon="Lock"
-            show-password
             autocomplete="current-password"
           />
         </el-form-item>

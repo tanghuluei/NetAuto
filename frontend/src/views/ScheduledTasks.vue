@@ -21,6 +21,7 @@ import {
   type ScheduledTaskRun
 } from '../types'
 import DevicePicker from '../components/DevicePicker.vue'
+import MaskedPasswordInput from '../components/MaskedPasswordInput.vue'
 import { readPageSize, savePageSize } from '../utils/pageSize'
 
 type TagType = 'primary' | 'success' | 'info' | 'warning' | 'danger'
@@ -911,9 +912,8 @@ onMounted(() => {
           <el-row v-if="form.discover_protocol === 'snmp'" :gutter="12">
             <el-col :span="8">
               <el-form-item label="团体名">
-                <el-input
+                <MaskedPasswordInput
                   v-model="form.discover_community"
-                  type="password"
                   autocomplete="new-password"
                   :placeholder="
                     form.id && form.has_discover_community
@@ -952,9 +952,8 @@ onMounted(() => {
           <el-row v-else-if="form.discover_protocol === 'snmp+cli'" :gutter="12">
             <el-col :span="8">
               <el-form-item label="团体名" required>
-                <el-input
+                <MaskedPasswordInput
                   v-model="form.discover_community"
-                  type="password"
                   autocomplete="new-password"
                   :placeholder="
                     form.id && form.has_discover_community
@@ -998,9 +997,8 @@ onMounted(() => {
             </el-col>
             <el-col :span="8">
               <el-form-item label="登录密码" :required="form.discover_protocol === 'snmp+cli'">
-                <el-input
+                <MaskedPasswordInput
                   v-model="form.discover_password"
-                  type="password"
                   autocomplete="new-password"
                   :placeholder="form.id && form.has_discover_password ? '********（留空保持原值）' : '设备登录密码'"
                 />
@@ -1008,9 +1006,8 @@ onMounted(() => {
             </el-col>
             <el-col :span="8">
               <el-form-item label="特权密码">
-                <el-input
+                <MaskedPasswordInput
                   v-model="form.discover_enable_password"
-                  type="password"
                   autocomplete="new-password"
                   :placeholder="
                     form.id && form.has_discover_enable_password
@@ -1039,9 +1036,8 @@ onMounted(() => {
               </el-col>
               <el-col :span="8">
                 <el-form-item label="登录密码" required>
-                  <el-input
+                  <MaskedPasswordInput
                     v-model="form.discover_login_password"
-                    type="password"
                     autocomplete="new-password"
                     :placeholder="
                       form.id && form.has_discover_login_password
@@ -1053,9 +1049,8 @@ onMounted(() => {
               </el-col>
               <el-col :span="8">
                 <el-form-item label="特权密码">
-                  <el-input
+                  <MaskedPasswordInput
                     v-model="form.discover_login_enable_password"
-                    type="password"
                     autocomplete="new-password"
                     :placeholder="
                       form.id && form.has_discover_login_enable_password

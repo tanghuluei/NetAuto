@@ -33,6 +33,7 @@ import {
   updateDevice
 } from '../api'
 import ConfigDiff from '../components/ConfigDiff.vue'
+import MaskedPasswordInput from '../components/MaskedPasswordInput.vue'
 import { readPageSize, savePageSize } from '../utils/pageSize'
 import {
   formatTime,
@@ -991,9 +992,8 @@ onMounted(async () => {
           </el-col>
           <el-col :span="12">
             <el-form-item label="密码">
-              <el-input
+              <MaskedPasswordInput
                 v-model="form.password"
-                type="password"
                 autocomplete="new-password"
                 :placeholder="
                   form.id
@@ -1007,9 +1007,8 @@ onMounted(async () => {
           </el-col>
           <el-col :span="12">
             <el-form-item label="特权密码">
-              <el-input
+              <MaskedPasswordInput
                 v-model="form.enable_password"
-                type="password"
                 autocomplete="new-password"
                 :placeholder="
                   form.id
@@ -1080,18 +1079,16 @@ onMounted(async () => {
           />
         </el-form-item>
         <el-form-item label="密码">
-          <el-input
+          <MaskedPasswordInput
             v-model="batchEditForm.password"
-            type="password"
             clearable
             placeholder="不修改请留空"
             autocomplete="new-password"
           />
         </el-form-item>
         <el-form-item label="特权密码">
-          <el-input
+          <MaskedPasswordInput
             v-model="batchEditForm.enable_password"
-            type="password"
             clearable
             placeholder="不修改请留空"
             autocomplete="new-password"

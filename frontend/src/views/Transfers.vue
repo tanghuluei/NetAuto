@@ -13,6 +13,7 @@ import {
 } from '../api'
 import type { TransferDetail, TransferJob, TransferTarget } from '../types'
 import DevicePicker from '../components/DevicePicker.vue'
+import MaskedPasswordInput from '../components/MaskedPasswordInput.vue'
 import { readPageSize, savePageSize } from '../utils/pageSize'
 
 type TagType = 'primary' | 'success' | 'info' | 'warning' | 'danger'
@@ -404,10 +405,8 @@ onUnmounted(clearRefreshTimer)
           </el-col>
           <el-col :span="12">
             <el-form-item label="登录密码">
-              <el-input
+              <MaskedPasswordInput
                 v-model="form.password"
-                type="password"
-                show-password
                 placeholder="留空使用设备管理中保存的密码"
                 maxlength="128"
                 autocomplete="new-password"

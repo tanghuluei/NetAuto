@@ -4,6 +4,7 @@ import { ElMessage } from 'element-plus'
 import { getErrorMessage } from '../api'
 import { useAppSettingsStore } from '../stores/appSettings'
 import { useAuthStore } from '../stores/auth'
+import MaskedPasswordInput from './MaskedPasswordInput.vue'
 import { validatePasswordPolicy } from '../utils/password'
 
 const props = defineProps<{
@@ -157,26 +158,20 @@ async function savePassword() {
       <el-tab-pane label="修改密码" name="password">
         <el-form label-width="86px">
           <el-form-item label="原密码">
-            <el-input
+            <MaskedPasswordInput
               v-model="passwordForm.old_password"
-              type="password"
-              show-password
               autocomplete="current-password"
             />
           </el-form-item>
           <el-form-item label="新密码">
-            <el-input
+            <MaskedPasswordInput
               v-model="passwordForm.new_password"
-              type="password"
-              show-password
               autocomplete="new-password"
             />
           </el-form-item>
           <el-form-item label="确认密码">
-            <el-input
+            <MaskedPasswordInput
               v-model="passwordForm.confirm_password"
-              type="password"
-              show-password
               autocomplete="new-password"
             />
           </el-form-item>
@@ -194,26 +189,20 @@ async function savePassword() {
 
     <el-form v-else label-width="86px">
       <el-form-item label="原密码">
-        <el-input
+        <MaskedPasswordInput
           v-model="passwordForm.old_password"
-          type="password"
-          show-password
           autocomplete="current-password"
         />
       </el-form-item>
       <el-form-item label="新密码">
-        <el-input
+        <MaskedPasswordInput
           v-model="passwordForm.new_password"
-          type="password"
-          show-password
           autocomplete="new-password"
         />
       </el-form-item>
       <el-form-item label="确认密码">
-        <el-input
+        <MaskedPasswordInput
           v-model="passwordForm.confirm_password"
-          type="password"
-          show-password
           autocomplete="new-password"
         />
       </el-form-item>

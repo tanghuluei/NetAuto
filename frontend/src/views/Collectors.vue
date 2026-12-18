@@ -349,7 +349,13 @@ async function handleDelete(row: Collector) {
 
 // ---------- 中英映射表 ----------
 // 自动汇总所有采集模板的 TextFSM 表头字段，用户只需填写对应的中文名称，不绑定具体模板 / 厂商
+const MAPPING_COLUMNS = 5
 const mappingRows = ref<Array<{ header: string; cn: string }>>([])
+// 补齐最后一行网格占位，保证网格边框完整
+const mappingFillCount = computed(() => {
+  const remainder = mappingRows.value.length % MAPPING_COLUMNS
+  return remainder ? MAPPING_COLUMNS - remainder : 0
+})
 const mappingLoading = ref(false)
 const mappingSaving = ref(false)
 let mappingRequestId = 0
@@ -919,6 +925,11 @@ onUnmounted(clearCollTimer)
                   clearable
                 />
               </div>
+              <div
+                v-for="index in mappingFillCount"
+                :key="`mapping-fill-${index}`"
+                class="mapping-item mapping-item--empty"
+              />
             </div>
             <el-empty
               v-else-if="!mappingLoading"
@@ -1176,10 +1187,14 @@ onUnmounted(clearCollTimer)
 }
 
 /* 一行三组：表头字段 + 中文名称，自动换行 */
+/* 一行 5 组「表头字段 + 中文名称」，带网格边框 */
 .mapping-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 12px 18px;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  overflow: hidden;
+  border-top: 1px solid var(--el-border-color-lighter, #ebeef5);
+  border-left: 1px solid var(--el-border-color-lighter, #ebeef5);
+  border-radius: 4px;
 }
 
 .mapping-item {
@@ -1187,14 +1202,24 @@ onUnmounted(clearCollTimer)
   align-items: center;
   gap: 8px;
   min-width: 0;
+  padding: 8px 10px;
+  background: var(--el-bg-color, #fff);
+  border-right: 1px solid var(--el-border-color-lighter, #ebeef5);
+  border-bottom: 1px solid var(--el-border-color-lighter, #ebeef5);
+}
+
+.mapping-item--empty {
+  background: var(--el-fill-color-lighter, #fafafa);
 }
 
 .mapping-field-name {
-  flex: 0 0 130px;
+  flex: 0 0 88px;
   overflow: hidden;
   font-family: Consolas, Monaco, 'Courier New', monospace;
   font-size: 13px;
+  line-height: 32px;
   color: #606266;
+  text-align: left;
   text-overflow: ellipsis;
   white-space: nowrap;
 }

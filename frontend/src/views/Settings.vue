@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { useRoute, useRouter } from 'vue-router'
-import { Hide, Refresh, View } from '@element-plus/icons-vue'
+import { Refresh } from '@element-plus/icons-vue'
+import MaskedPasswordInput from '../components/MaskedPasswordInput.vue'
 import {
   getErrorMessage,
   getFileServerStatus,
@@ -32,10 +33,6 @@ const logInfo = ref<LogInfo | null>(null)
 const fileServerStatus = ref<FileServerStatus | null>(null)
 // 记录「恢复默认」后待清空的密钥字段，保存时传 null 清除
 const clearedSecrets = reactive<Record<string, boolean>>({})
-// 密码类配置默认用 * 掩码展示，点击眼睛图标切换明文查看；留空保存时保持原密码
-const passwordVisible = reactive<Record<string, boolean>>({})
-type PasswordInputExpose = { input?: HTMLInputElement | null; focus?: () => void }
-const passwordInputRefs = new Map<string, PasswordInputExpose>()
 // 标签页从空值开始，待分组加载完成后按 ?tab= 或默认分组赋值，避免覆盖 URL 中的标签
 const activeTab = ref('')
 const form = reactive<Record<string, any>>({})
@@ -96,7 +93,6 @@ async function load() {
       form[item.key] = settingToFormValue(item, item.value)
       if (item.type === 'password') {
         clearedSecrets[item.key] = false
-        passwordVisible[item.key] = false
       }
     }
     const requested = typeof route.query.tab === 'string' ? route.query.tab : ''
@@ -162,7 +158,6 @@ async function save() {
       form[item.key] = settingToFormValue(item, item.value)
       if (item.type === 'password') {
         clearedSecrets[item.key] = false
-        passwordVisible[item.key] = false
       }
     }
     if (result.file_server) {
@@ -194,70 +189,13 @@ function parseMultiValue(value: unknown): string[] {
     .filter(Boolean)
 }
 
-function maskPassword(value: unknown): string {
-  return '*'.repeat(String(value ?? '').length)
-}
-
-function setPasswordInputRef(key: string, el: unknown) {
-  if (el) passwordInputRefs.set(key, el as PasswordInputExpose)
-  else passwordInputRefs.delete(key)
-}
-
-function togglePasswordVisible(key: string) {
-  passwordVisible[key] = !passwordVisible[key]
-  nextTick(() => passwordInputRefs.get(key)?.focus?.())
-}
-
-// 掩码输入时根据实际输入内容回写真实密码，并把输入框恢复为等长 * 展示
-function applyMaskedPasswordEdit(previous: string, displayed: string, cursor: number): string {
-  const previousMask = maskPassword(previous)
-  if (displayed === previousMask) return previous
-  if (/^\*+$/.test(displayed)) {
-    if (displayed.length > previousMask.length) {
-      const insertedCount = displayed.length - previousMask.length
-      const start = Math.max(0, Math.min(cursor - insertedCount, previous.length))
-      return previous.slice(0, start) + '*'.repeat(insertedCount) + previous.slice(start)
-    }
-    const removedCount = previousMask.length - displayed.length
-    const start = Math.max(0, Math.min(cursor, previous.length))
-    return previous.slice(0, start) + previous.slice(start + removedCount)
-  }
-  let start = 0
-  while (start < previousMask.length && start < displayed.length && previousMask[start] === displayed[start]) {
-    start += 1
-  }
-  let previousEnd = previousMask.length
-  let displayedEnd = displayed.length
-  while (
-    previousEnd > start &&
-    displayedEnd > start &&
-    previousMask[previousEnd - 1] === displayed[displayedEnd - 1]
-  ) {
-    previousEnd -= 1
-    displayedEnd -= 1
-  }
-  return previous.slice(0, start) + displayed.slice(start, displayedEnd) + previous.slice(previousEnd)
-}
-
-function onPasswordInput(item: SystemSettingItem, value: string) {
-  const key = item.key
-  clearedSecrets[key] = false
-  if (passwordVisible[key]) {
-    form[key] = value
-    return
-  }
-  const input = passwordInputRefs.get(key)?.input
-  const cursor = input?.selectionStart ?? value.length
-  form[key] = applyMaskedPasswordEdit(String(form[key] ?? ''), value, cursor)
-  nextTick(() => {
-    const nextInput = passwordInputRefs.get(key)?.input
-    const position = Math.min(cursor, String(form[key] ?? '').length)
-    nextInput?.setSelectionRange(position, position)
-  })
+function onPasswordModelUpdate(item: SystemSettingItem, value: string) {
+  clearedSecrets[item.key] = false
+  form[item.key] = value
 }
 
 function settingToFormValue(item: SystemSettingItem, value: unknown): unknown {
-  // 密码类配置由管理员设置接口返回明文，页面默认以 * 掩码展示，点击眼睛图标查看明文
+  // 密码类配置由管理员设置接口返回明文，页面默认以 * 掩码展示，按住眼睛图标查看明文
   if (item.type === 'password') return value == null ? '' : String(value)
   if (item.type !== 'multi_select') return value
   const allowed = new Set(item.options || [])
@@ -275,7 +213,6 @@ function resetItem(item: SystemSettingItem) {
     // 密码默认值为空，点击恢复默认后保存会清空已配置密码
     form[item.key] = ''
     clearedSecrets[item.key] = true
-    passwordVisible[item.key] = false
     return
   }
   form[item.key] = settingToFormValue(item, item.default)
@@ -458,32 +395,15 @@ onMounted(load)
                     :value="opt"
                   />
                 </el-select>
-                <el-input
+                <MaskedPasswordInput
                   v-else-if="item.type === 'password'"
-                  :ref="(el) => setPasswordInputRef(item.key, el)"
-                  :model-value="
-                    passwordVisible[item.key]
-                      ? form[item.key]
-                      : maskPassword(form[item.key])
-                  "
-                  type="text"
+                  :model-value="form[item.key]"
+                  hold-reveal
                   autocomplete="new-password"
                   :placeholder="item.has_value ? '留空保持原密码' : '请输入密码'"
                   style="width: 260px"
-                  @update:model-value="onPasswordInput(item, $event)"
-                >
-                  <template #suffix>
-                    <el-icon
-                      class="password-toggle"
-                      :title="passwordVisible[item.key] ? '隐藏密码' : '查看密码'"
-                      @mousedown.prevent
-                      @click="togglePasswordVisible(item.key)"
-                    >
-                      <Hide v-if="passwordVisible[item.key]" />
-                      <View v-else />
-                    </el-icon>
-                  </template>
-                </el-input>
+                  @update:model-value="onPasswordModelUpdate(item, $event)"
+                />
                 <el-input
                   v-else
                   v-model="form[item.key]"
@@ -575,12 +495,4 @@ onMounted(load)
   text-overflow: ellipsis;
 }
 
-.password-toggle {
-  cursor: pointer;
-  color: #909399;
-}
-
-.password-toggle:hover {
-  color: var(--el-color-primary);
-}
 </style>
