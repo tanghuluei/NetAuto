@@ -402,7 +402,7 @@ ENABLE_MOCK_DRIVER=false
 
 - `SECRET_KEY`、`CREDENTIAL_KEY`、`DATABASE_URL` 等启动级配置仍由 `.env` 管理，页面不提供修改；设备区域 / 设备类型下拉选项由 `.env` 中 `DEVICE_REGIONS` / `DEVICE_TYPES` 维护；设备交互和日志轮转配置无需写入 `.env`。
 - 设置页面还提供“系统信息”面板：版本、运行环境、任务模式、数据库类型、时区、设备数、备份数、Mock 开关、日志目录。
-- FTP/TFTP 服务内嵌在 API 进程内运行（`pyftpdlib` FTP + 自研 UDP TFTP，兼容 RFC 1350 与 `blksize` / `timeout` / `tsize` 选项协商），共用共享根目录，支持上传、下载和覆盖；FTP 必须账号密码认证，禁止匿名访问；TFTP 协议本身无认证，仅能访问共享根目录内的文件（拒绝目录穿越）。保存该分组配置后立即按最新配置启停，API 进程启动时按上次保存的开关状态自动恢复，退出时停止服务。设置页「FTP/TFTP 服务器」标签页展示共享根目录、FTP/TFTP 运行状态与错误原因（如端口占用、密码未设置、共享根目录不可用），并提供“重新应用已保存配置”按钮用于启动失败后重试；保存配置时即使服务启动失败也不会阻断配置保存，错误会显示在状态面板中。
+- FTP/TFTP 服务内嵌在 API 进程内运行（`pyftpdlib` FTP + 自研 UDP TFTP，兼容 RFC 1350 与 `blksize` / `timeout` / `tsize` 选项协商），共用共享根目录，支持上传、下载和覆盖；FTP 必须账号密码认证，禁止匿名访问；TFTP 协议本身无认证，仅能访问共享根目录内的文件（拒绝目录穿越）。保存该分组配置后立即按最新配置启停，API 进程启动时按上次保存的开关状态自动恢复，退出时停止服务。设置页「FTP/TFTP 服务器」标签页展示共享根目录、FTP/TFTP 运行状态与错误原因（如端口占用、密码未设置、共享根目录不可用）；保存配置时即使服务启动失败也不会阻断配置保存，错误会显示在状态面板中。
 - FTP/TFTP 服务仅建议在受信任内网使用，不要在公网直接暴露端口；服务运行在单个 API 进程内，请保持 `uvicorn` 单 worker 运行，多 worker 会争抢同一监听端口；Docker Compose 部署时需在 `.env` 中按需调整端口映射并与系统设置保持一致。
 - 时间存储与展示：数据库统一按 UTC 保存时间，前端展示自动转换为浏览器本地时间；后端生成的文件名、导出文件时间、日志时间戳及定时任务 cron 调度统一按 `.env` 中 `TIMEZONE`（默认 `Asia/Shanghai`）转换。
 - `GET /api/system/settings/public` 返回前端需要的轮询间隔、密码策略和任务默认值；`GET/PUT /api/system/settings` 仅管理员可用。
@@ -724,7 +724,6 @@ API 按菜单分组为多层路径：网络自动化为 `/api/automation/*`，�
 | GET | `/api/system/settings/public` | 前端公共设置 |
 | GET/PUT | `/api/system/settings` | 系统设置（管理员）；保存 `file_server.*` 配置后立即应用 FTP/TFTP 服务，响应附带 `file_server` 最新运行状态 |
 | GET | `/api/system/settings/file-server/status` | 获取内嵌 FTP/TFTP 服务运行状态（管理员） |
-| POST | `/api/system/settings/file-server/apply` | 按已保存配置重新应用 FTP/TFTP 服务（管理员，用于启动失败后重试，写入系统日志） |
 | GET/PUT | `/api/system/settings/layout-defaults` | 读取全局默认布局（登录用户）/ 保存全局默认布局（管理员，文件存储于 `backend/data/ui_layout_defaults.json`） |
 | GET | `/api/system/settings/system-info` | 系统信息（管理员） |
 | GET | `/api/system/log-files/info` | 日志目录与轮转配置（管理员） |

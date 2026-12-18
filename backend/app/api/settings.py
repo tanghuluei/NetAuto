@@ -10,10 +10,7 @@ from app.core.db import engine, get_db
 from app.core.deps import get_current_user, require_admin
 from app.models import Backup, Device, User
 from app.schemas import LayoutDefaultsIn, SystemSettingsUpdate
-from app.services.file_server_service import (
-    get_file_server_status,
-    sync_file_servers,
-)
+from app.services.file_server_service import get_file_server_status
 from app.services.settings_service import (
     get_public_settings,
     get_settings_items,
@@ -69,33 +66,6 @@ def save_settings(
 def file_server_status(_: User = Depends(require_admin)):
     """获取内嵌 FTP/TFTP 服务运行状态。"""
     return get_file_server_status()
-
-
-@router.post("/file-server/apply")
-def apply_file_server(
-    request: Request,
-    admin: User = Depends(require_admin),
-    db: Session = Depends(get_db),
-):
-    """重新读取已保存配置并应用 FTP/TFTP 服务（用于启动失败后重试）。"""
-    status = sync_file_servers(db)
-    errors = [
-        f"{name}：{info.get('error')}"
-        for name, info in (("FTP", status.get("ftp")), ("TFTP", status.get("tftp")))
-        if info and info.get("error")
-    ]
-    write_system_log(
-        admin,
-        "file_server.apply",
-        "file_server",
-        {
-            "ftp_running": bool((status.get("ftp") or {}).get("running")),
-            "tftp_running": bool((status.get("tftp") or {}).get("running")),
-            "errors": errors,
-        },
-        request,
-    )
-    return status
 
 
 @router.get("/layout-defaults")

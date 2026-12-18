@@ -648,11 +648,6 @@ export async function getFileServerStatus(): Promise<FileServerStatus> {
   return data
 }
 
-export async function applyFileServerSettings(): Promise<FileServerStatus> {
-  const { data } = await client.post('/system/settings/file-server/apply')
-  return data
-}
-
 /** 读取全局默认布局；每次路由切换会轻量拉取以同步默认值版本 */
 export async function getLayoutDefaults(): Promise<UiLayoutDefaults> {
   const { data } = await client.get('/system/settings/layout-defaults', { timeout: 5000 })

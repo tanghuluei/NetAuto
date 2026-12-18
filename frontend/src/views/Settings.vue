@@ -4,7 +4,6 @@ import { ElMessage } from 'element-plus'
 import { useRoute, useRouter } from 'vue-router'
 import { Refresh } from '@element-plus/icons-vue'
 import {
-  applyFileServerSettings,
   getErrorMessage,
   getFileServerStatus,
   getLogInfo,
@@ -31,7 +30,6 @@ const items = ref<SystemSettingItem[]>([])
 const systemInfo = ref<SystemInfo | null>(null)
 const logInfo = ref<LogInfo | null>(null)
 const fileServerStatus = ref<FileServerStatus | null>(null)
-const applyingFileServer = ref(false)
 // 密码类配置不回显；记录「恢复默认」后待清空的密钥字段，保存时传 null 清除
 const clearedSecrets = reactive<Record<string, boolean>>({})
 // 标签页从空值开始，待分组加载完成后按 ?tab= 或默认分组赋值，避免覆盖 URL 中的标签
@@ -131,25 +129,6 @@ function serverStatusTagType(
   if (info.error) return 'danger'
   if (info.enabled) return 'warning'
   return 'info'
-}
-
-async function applyServerSettings() {
-  if (applyingFileServer.value) return
-  applyingFileServer.value = true
-  try {
-    const status = await applyFileServerSettings()
-    fileServerStatus.value = status
-    const errors = fileServerErrors(status)
-    if (errors.length) {
-      ElMessage.warning(`服务应用完成，但存在错误：${errors.join('；')}`)
-    } else {
-      ElMessage.success('已按已保存配置应用 FTP/TFTP 服务')
-    }
-  } catch (error) {
-    ElMessage.error(getErrorMessage(error))
-  } finally {
-    applyingFileServer.value = false
-  }
 }
 
 async function save() {
@@ -302,15 +281,8 @@ onMounted(load)
           :name="group.key"
         >
           <div v-if="group.key === 'file_server'" class="server-status-panel">
-            <div class="card-header-row mb-8">
+            <div class="mb-8">
               <span class="card-header">服务运行状态</span>
-              <el-button
-                size="small"
-                :loading="applyingFileServer"
-                @click="applyServerSettings"
-              >
-                重新应用已保存配置
-              </el-button>
             </div>
             <el-descriptions
               v-if="fileServerStatus"
@@ -359,14 +331,8 @@ onMounted(load)
               v-else
               type="info"
               :closable="false"
-              title="暂未获取到服务状态，可点击右上角刷新重试。"
+              title="暂未获取到服务状态，请刷新页面重试。"
               class="mb-16"
-            />
-            <el-alert
-              type="info"
-              :closable="false"
-              class="mb-16"
-              title="FTP/TFTP 共用共享根目录，支持上传、下载与覆盖；FTP 必须账号密码登录（禁止匿名），TFTP 协议本身无认证；保存后立即启停，应用重启按保存状态自动恢复。"
             />
           </div>
 
@@ -494,12 +460,6 @@ onMounted(load)
 
 .card-header {
   font-weight: 600;
-}
-
-.card-header-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
 }
 
 .header-actions {
