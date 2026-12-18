@@ -495,8 +495,12 @@ export interface ScheduledTask {
   enabled: boolean
   retention_days?: number
   discover_targets?: string
+  /** ssh | telnet | snmp | snmp+cli（SNMP + CLI 混合，按 SNMP → SSH → Telnet 回退） */
   discover_protocol?: string
   discover_port?: number
+  /** snmp+cli 回退到 SSH / Telnet 时使用的端口 */
+  discover_ssh_port?: number
+  discover_telnet_port?: number
   discover_username?: string
   discover_concurrency?: number
   has_discover_password?: boolean

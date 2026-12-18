@@ -530,6 +530,48 @@ def scan_device(
     raise RuntimeError(f"{host} 自动发现失败：{detail}")
 
 
+def scan_device_with_fallback(
+    host: str,
+    snmp_port: int,
+    ssh_port: int,
+    telnet_port: int,
+    community: str,
+    username: str,
+    password: str,
+    enable_password: str = "",
+) -> ScanResult:
+    """SNMP + CLI 混合发现：优先 SNMP，SNMP 失败（报错、超时或未识别厂商）后使用 SSH，SSH 失败后使用 Telnet。
+
+    任一级成功即返回该级 ScanResult（protocol / port 为实际成功通道），
+    三级全部失败时抛错并在消息中汇总三级失败原因，全部写入任务运行记录。
+    """
+    settings = get_runtime_settings()
+    errors: list[str] = []
+    # 第一级：SNMP v2c 读取基础信息；返回结果必须能识别厂商才算成功，否则交给 CLI 继续尝试
+    try:
+        result = _scan_device_snmp(host, snmp_port, community, settings)
+        if (result.vendor or "").strip():
+            return result
+        errors.append("SNMP 失败：未能识别设备厂商")
+    except Exception as exc:
+        errors.append(f"SNMP 失败：{exc}")
+    # 第二级：SSH 登录（内部沿用 SSHDetect 自动识别厂商 + 候选厂商依次尝试）
+    try:
+        return scan_device(
+            host, "ssh", ssh_port, username, password, enable_password
+        )
+    except Exception as exc:
+        errors.append(f"SSH 失败：{exc}")
+    # 第三级：Telnet 登录（内部沿用候选厂商依次尝试）
+    try:
+        return scan_device(
+            host, "telnet", telnet_port, username, password, enable_password
+        )
+    except Exception as exc:
+        errors.append(f"Telnet 失败：{exc}")
+    raise RuntimeError(f"{host} 自动发现失败：" + "；".join(errors))
+
+
 # 设备名称最大长度与 Device.name 字段一致
 DEVICE_NAME_MAX_LENGTH = 128
 
@@ -574,6 +616,12 @@ def run_discover_task(db, scheduled_task: ScheduledTask) -> dict:
     protocol = (scheduled_task.discover_protocol or "ssh").lower()
     default_port = {"snmp": 161, "telnet": 23}.get(protocol, 22)
     port = int(scheduled_task.discover_port or default_port)
+    # 混合协议与 SNMP 单协议都需要读取团体名
+    is_mixed = protocol == "snmp+cli"
+    is_snmp_like = protocol == "snmp" or is_mixed
+    # snmp+cli 回退到 SSH / Telnet 时使用的端口（旧任务缺省时按默认 22 / 23）
+    ssh_port = int(getattr(scheduled_task, "discover_ssh_port", None) or 22)
+    telnet_port = int(getattr(scheduled_task, "discover_telnet_port", None) or 23)
     username = "" if protocol == "snmp" else (scheduled_task.discover_username or "")
     password = (
         ""
@@ -586,17 +634,20 @@ def run_discover_task(db, scheduled_task: ScheduledTask) -> dict:
         else decrypt_value(scheduled_task.discover_enable_password_enc)
     )
     community = ""
-    if protocol == "snmp":
+    if is_snmp_like:
         community = decrypt_value(
             getattr(scheduled_task, "discover_community_enc", "") or ""
         )
         if not community:
             raise RuntimeError("自动发现任务未配置 SNMP 团体名")
-    elif not username or not password:
+    if (not is_snmp_like or is_mixed) and (not username or not password):
+        # SSH / Telnet 单协议与 snmp+cli 的 CLI 回退阶段都需要登录账号与密码
         raise RuntimeError("自动发现任务未配置登录账号或密码")
     classification = _resolve_discover_device_config(scheduled_task)
-    if protocol == "snmp":
-        # SNMP 扫描不携带登录凭据，设备管理登录配置取任务单独填写的字段
+    # 设备管理登录协议 / 端口：SNMP 单协议必填；snmp+cli 下 SNMP 命中时使用
+    device_protocol = "ssh"
+    device_port = 22
+    if is_snmp_like:
         device_protocol = (
             getattr(scheduled_task, "discover_login_protocol", "") or "ssh"
         ).lower()
@@ -606,6 +657,8 @@ def run_discover_task(db, scheduled_task: ScheduledTask) -> dict:
             getattr(scheduled_task, "discover_login_port", 0)
             or (22 if device_protocol == "ssh" else 23)
         )
+    if protocol == "snmp":
+        # SNMP 扫描不携带登录凭据，设备管理登录配置取任务单独填写的字段
         device_username = (
             getattr(scheduled_task, "discover_login_username", "") or ""
         ).strip()
@@ -618,6 +671,12 @@ def run_discover_task(db, scheduled_task: ScheduledTask) -> dict:
         if not device_username or not device_password:
             raise RuntimeError("自动发现任务未配置设备管理登录账号或密码")
         description_suffix = "（SNMP 发现）"
+    elif is_mixed:
+        # SNMP + CLI：三级共用同一套 CLI 登录凭据；设备管理登录凭据随 SNMP / SSH / Telnet 实际命中通道写入
+        device_username = username
+        device_password = password
+        device_enable_password = enable_password
+        description_suffix = "（SNMP + CLI 发现）"
     else:
         # SSH / Telnet 扫描凭据可直接登录设备管理，沿用扫描协议、端口与凭据
         device_protocol = protocol
@@ -633,10 +692,39 @@ def run_discover_task(db, scheduled_task: ScheduledTask) -> dict:
         f"自动发现任务：{scheduled_task.name}" if scheduled_task.name else "自动发现"
     ) + description_suffix
 
+    def resolve_device_login(result: ScanResult) -> tuple[str, int]:
+        """按实际成功的扫描通道决定写入设备管理的登录协议与端口。
+
+        - snmp+cli 且 SNMP 命中：沿用任务中选择的登录协议 / 登录端口；
+        - SSH 命中：ssh + 配置的 SSH 回退端口；Telnet 命中：telnet + 配置的 Telnet 回退端口；
+        - 其他单协议任务：保持原有固定写入的协议 / 端口。
+        """
+        if not is_mixed:
+            return device_protocol, device_port
+        actual = (result.protocol or "").lower()
+        if actual == "ssh":
+            return "ssh", ssh_port
+        if actual == "telnet":
+            return "telnet", telnet_port
+        # 默认按 SNMP 命中处理：使用任务里选择的登录协议 / 登录端口
+        return device_protocol, device_port
+
     def scan(host: str):
         try:
             if protocol == "snmp":
                 result = scan_device(host, protocol, port, community=community)
+            elif is_mixed:
+                # SNMP + CLI：优先 SNMP，失败（含未识别厂商）后依次回退 SSH、Telnet
+                result = scan_device_with_fallback(
+                    host,
+                    port,
+                    ssh_port,
+                    telnet_port,
+                    community,
+                    username,
+                    password,
+                    enable_password,
+                )
             else:
                 result = scan_device(
                     host, protocol, port, username, password, enable_password
@@ -715,14 +803,16 @@ def run_discover_task(db, scheduled_task: ScheduledTask) -> dict:
                     errors.append(f"{result.host} 无法加入设备管理：{exc}")
                     continue
                 device_name = _unique_device_name(name, existing_names)
+                # 混合协议按实际成功通道写入设备管理登录协议与端口，其余协议保持固定写入
+                actual_protocol, actual_port = resolve_device_login(result)
                 device = Device(
                     name=device_name,
                     host=result.host,
-                    port=device_port,
+                    port=actual_port,
                     vendor=vendor,
                     region=classification["region"],
                     device_type=classification["device_type"],
-                    protocol=device_protocol,
+                    protocol=actual_protocol,
                     source="discovery",
                     username=device_username,
                     password_enc=password_enc,

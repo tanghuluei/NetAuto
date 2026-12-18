@@ -208,8 +208,13 @@ class ScheduledTaskIn(BaseModel):
     retention_days: int = Field(default=3, ge=1, le=365)
     # 设备自动发现配置（仅 discover 使用）；编辑时密码留空表示保持原值
     discover_targets: str = Field(default="", max_length=20000)
-    discover_protocol: Literal["ssh", "telnet", "snmp"] = "ssh"
+    # snmp+cli：SNMP + CLI 混合协议，按 SNMP → SSH → Telnet 逐级回退
+    discover_protocol: Literal["ssh", "telnet", "snmp", "snmp+cli"] = "ssh"
+    # 扫描端口：SSH / Telnet / SNMP 单协议使用；snmp+cli 下表示 SNMP 端口（默认 161）
     discover_port: int = Field(default=22, ge=1, le=65535)
+    # snmp+cli 回退到 SSH / Telnet 时使用的端口
+    discover_ssh_port: int = Field(default=22, ge=1, le=65535)
+    discover_telnet_port: int = Field(default=23, ge=1, le=65535)
     discover_username: str = Field(default="", max_length=128)
     discover_password: str = Field(default="", max_length=128)
     discover_enable_password: str = Field(default="", max_length=128)
@@ -220,7 +225,8 @@ class ScheduledTaskIn(BaseModel):
     # 自动发现设备自动加入设备管理：设备区域 / 设备类型（所有协议必填）
     discover_region: str = Field(default="", max_length=31)
     discover_device_type: str = Field(default="", max_length=31)
-    # 加入设备管理的登录配置：SSH / Telnet 沿用扫描字段，SNMP 单独填写
+    # 加入设备管理的登录配置：SSH / Telnet 沿用扫描字段；SNMP 单独填写；
+    # snmp+cli 下 SNMP 命中时使用该登录协议 / 端口，SSH / Telnet 命中时按实际成功通道与回退端口保存
     discover_login_protocol: Literal["ssh", "telnet"] = "ssh"
     discover_login_port: int = Field(default=22, ge=1, le=65535)
     discover_login_username: str = Field(default="", max_length=128)

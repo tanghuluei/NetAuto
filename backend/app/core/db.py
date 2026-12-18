@@ -245,6 +245,19 @@ def _ensure_columns() -> None:
                 "discover_port",
                 "discover_port INTEGER NOT NULL DEFAULT 22",
             )
+            # SNMP + CLI 混合协议回退到 SSH / Telnet 时使用的端口
+            _add_column(
+                connection,
+                "scheduled_tasks",
+                "discover_ssh_port",
+                "discover_ssh_port INTEGER NOT NULL DEFAULT 22",
+            )
+            _add_column(
+                connection,
+                "scheduled_tasks",
+                "discover_telnet_port",
+                "discover_telnet_port INTEGER NOT NULL DEFAULT 23",
+            )
             _add_column(
                 connection,
                 "scheduled_tasks",

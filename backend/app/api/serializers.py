@@ -292,6 +292,10 @@ def scheduled_task_dict(scheduled_task) -> dict[str, Any]:
         "discover_targets": scheduled_task.discover_targets or "",
         "discover_protocol": scheduled_task.discover_protocol or "ssh",
         "discover_port": scheduled_task.discover_port or 22,
+        # snmp+cli 回退到 SSH / Telnet 时使用的端口
+        "discover_ssh_port": getattr(scheduled_task, "discover_ssh_port", None) or 22,
+        "discover_telnet_port": getattr(scheduled_task, "discover_telnet_port", None)
+        or 23,
         "discover_username": scheduled_task.discover_username or "",
         "has_discover_password": bool(scheduled_task.discover_password_enc),
         "has_discover_enable_password": bool(scheduled_task.discover_enable_password_enc),

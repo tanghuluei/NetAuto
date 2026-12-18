@@ -308,8 +308,13 @@ class ScheduledTask(Base, TimestampMixin):
     retention_days: Mapped[int] = mapped_column(Integer, default=3)
     # 设备自动发现配置（仅 discover 使用），凭据加密保存
     discover_targets: Mapped[str] = mapped_column(Text, default="")
+    # ssh | telnet | snmp | snmp+cli（SNMP + CLI 混合：SNMP → SSH → Telnet 逐级回退）
     discover_protocol: Mapped[str] = mapped_column(String(16), default="ssh")
+    # 扫描端口：SSH/Telnet 单协议或 SNMP 单协议使用；snmp+cli 下为 SNMP 端口（默认 161）
     discover_port: Mapped[int] = mapped_column(Integer, default=22)
+    # snmp+cli 混合协议回退到 CLI 时使用的 SSH / Telnet 端口
+    discover_ssh_port: Mapped[int] = mapped_column(Integer, default=22)
+    discover_telnet_port: Mapped[int] = mapped_column(Integer, default=23)
     discover_username: Mapped[str] = mapped_column(String(128), default="")
     discover_password_enc: Mapped[str] = mapped_column(Text, default="")
     discover_enable_password_enc: Mapped[str] = mapped_column(Text, default="")

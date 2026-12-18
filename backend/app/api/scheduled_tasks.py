@@ -77,13 +77,17 @@ def _prepare_discover(
     """校验自动发现配置并加密登录密码；编辑时密码留空表示保持原值。
 
     扫描成功的设备会直接写入设备管理，因此所有协议都必须配置设备区域 / 设备类型；
-    SSH / Telnet 的设备管理登录配置沿用扫描字段，SNMP 需单独填写设备管理登录配置。
+    SSH / Telnet 的设备管理登录配置沿用扫描字段，SNMP 需单独填写设备管理登录配置；
+    snmp+cli（SNMP + CLI 混合）同时保存团体名与 CLI 登录凭据，并单独保存设备管理登录协议 / 端口，
+    SNMP 命中时设备管理使用该登录协议 / 端口，SSH / Telnet 命中时按实际成功通道保存。
     """
     if payload.kind != "discover":
         return {
             "discover_targets": "",
             "discover_protocol": "ssh",
             "discover_port": 22,
+            "discover_ssh_port": 22,
+            "discover_telnet_port": 23,
             "discover_username": "",
             "discover_password_enc": "",
             "discover_enable_password_enc": "",
@@ -150,6 +154,8 @@ def _prepare_discover(
         )
         return {
             **base,
+            "discover_ssh_port": payload.discover_ssh_port,
+            "discover_telnet_port": payload.discover_telnet_port,
             "discover_username": "",
             "discover_password_enc": "",
             "discover_enable_password_enc": "",
@@ -159,6 +165,52 @@ def _prepare_discover(
             "discover_login_username": login_username,
             "discover_login_password_enc": login_password_enc,
             "discover_login_enable_password_enc": login_enable_password_enc,
+        }
+    if payload.discover_protocol == "snmp+cli":
+        # SNMP + CLI 混合：团体名（SNMP 阶段）与登录账号 / 密码 / 可选特权密码（SSH、Telnet 阶段共用）均需配置
+        community_enc = (
+            existing.discover_community_enc
+            if existing is not None and not payload.discover_community
+            else encrypt_value(payload.discover_community)
+        )
+        if not community_enc and not payload.discover_community:
+            raise HTTPException(status_code=400, detail="请输入 SNMP 团体名")
+        username = (payload.discover_username or "").strip()
+        if not username:
+            raise HTTPException(status_code=400, detail="请输入自动发现登录账号")
+        password_enc = (
+            existing.discover_password_enc
+            if existing is not None and not payload.discover_password
+            else encrypt_value(payload.discover_password)
+        )
+        if not password_enc and not payload.discover_password:
+            raise HTTPException(status_code=400, detail="请输入自动发现登录密码")
+        enable_password_enc = (
+            existing.discover_enable_password_enc
+            if existing is not None and not payload.discover_enable_password
+            else encrypt_value(payload.discover_enable_password)
+        )
+        # 前端切换协议时会显式提交 SNMP 端口（默认 161）；接口调用方未传 discover_port 时也按 161 保存
+        snmp_port = (
+            payload.discover_port
+            if "discover_port" in payload.model_fields_set
+            else 161
+        )
+        return {
+            **base,
+            "discover_port": snmp_port,
+            "discover_ssh_port": payload.discover_ssh_port,
+            "discover_telnet_port": payload.discover_telnet_port,
+            "discover_username": username,
+            "discover_password_enc": password_enc,
+            "discover_enable_password_enc": enable_password_enc,
+            "discover_community_enc": community_enc,
+            # 设备管理登录协议 / 端口：SNMP 命中时使用；登录账号 / 密码 / 特权密码与 CLI 扫描凭据一致，直接镜像
+            "discover_login_protocol": payload.discover_login_protocol,
+            "discover_login_port": payload.discover_login_port,
+            "discover_login_username": username,
+            "discover_login_password_enc": password_enc,
+            "discover_login_enable_password_enc": enable_password_enc,
         }
     username = (payload.discover_username or "").strip()
     if not username:
@@ -177,6 +229,8 @@ def _prepare_discover(
     )
     return {
         **base,
+        "discover_ssh_port": payload.discover_ssh_port,
+        "discover_telnet_port": payload.discover_telnet_port,
         "discover_username": username,
         "discover_password_enc": password_enc,
         "discover_enable_password_enc": enable_password_enc,
