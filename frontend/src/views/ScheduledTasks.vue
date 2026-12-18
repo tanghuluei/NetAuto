@@ -843,8 +843,8 @@ onMounted(() => {
                 />
               </el-form-item>
             </el-col>
-            <!-- SSH / Telnet：并发数放在登录账号所在位置（协议 / 端口同一行） -->
-            <el-col v-if="form.discover_protocol !== 'snmp'" :span="8">
+            <!-- 并发数放在端口后面（SSH / Telnet 与 SNMP 一致） -->
+            <el-col :span="8">
               <el-form-item label="并发数">
                 <el-input-number
                   v-model="form.discover_concurrency"
@@ -871,6 +871,30 @@ onMounted(() => {
                       ? '********（留空保持原值）'
                       : 'SNMP 团体名（Community）'
                   "
+                />
+              </el-form-item>
+            </el-col>
+            <!-- SNMP：登录协议 / 端口紧跟团体名之后 -->
+            <el-col :span="8">
+              <el-form-item label="登录协议" required>
+                <el-select
+                  v-model="form.discover_login_protocol"
+                  style="width: 100%"
+                  @change="handleDiscoverLoginProtocolChange"
+                >
+                  <el-option label="SSH" value="ssh" />
+                  <el-option label="Telnet" value="telnet" />
+                </el-select>
+              </el-form-item>
+            </el-col>
+            <el-col :span="8">
+              <el-form-item label="登录端口" required>
+                <el-input-number
+                  v-model="form.discover_login_port"
+                  :min="1"
+                  :max="65535"
+                  controls-position="right"
+                  style="width: 100%"
                 />
               </el-form-item>
             </el-col>
@@ -908,46 +932,6 @@ onMounted(() => {
             </el-col>
           </el-row>
           <template v-if="form.discover_protocol === 'snmp'">
-            <el-row :gutter="12">
-              <el-col :span="8">
-                <el-form-item label="登录协议" required>
-                  <el-select
-                    v-model="form.discover_login_protocol"
-                    style="width: 100%"
-                    @change="handleDiscoverLoginProtocolChange"
-                  >
-                    <el-option label="SSH" value="ssh" />
-                    <el-option label="Telnet" value="telnet" />
-                  </el-select>
-                </el-form-item>
-              </el-col>
-              <el-col :span="8">
-                <el-form-item label="登录端口" required>
-                  <el-input-number
-                    v-model="form.discover_login_port"
-                    :min="1"
-                    :max="65535"
-                    controls-position="right"
-                    style="width: 100%"
-                  />
-                </el-form-item>
-              </el-col>
-              <!-- SNMP：并发数放在设备管理登录账号所在位置（协议 / 端口同一行），账号 / 密码 / 特权密码统一在同一行 -->
-              <el-col :span="8">
-                <el-form-item label="并发数">
-                  <el-input-number
-                    v-model="form.discover_concurrency"
-                    :min="1"
-                    :max="MAX_DISCOVER_CONCURRENCY"
-                    :step="1"
-                    step-strictly
-                    controls-position="right"
-                    style="width: 100%"
-                    @change="normalizeDiscoverConcurrency"
-                  />
-                </el-form-item>
-              </el-col>
-            </el-row>
             <el-row :gutter="12">
               <el-col :span="8">
                 <el-form-item label="登录账号" required>
