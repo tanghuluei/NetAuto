@@ -14,15 +14,69 @@ set -euo pipefail
 
 cd "$(dirname "$0")"
 
-# ---------- 0. 关键环境变量（仅当外部未设置时生效，优先于 .env） ----------
+# ---------- 0. 读取根目录 .env 环境变量 ----------
+# 启动时先读取根目录 .env 并导出到当前进程环境；外部已设置的变量优先，不覆盖。
+if [ -f ".env" ]; then
+    while IFS= read -r line || [ -n "$line" ]; do
+        line="${line%$'\r'}"
+        # 去掉行首空白与注释 / 空行
+        line="${line#"${line%%[![:space:]]*}"}"
+        if [ -z "$line" ]; then
+            continue
+        fi
+        case "$line" in
+            \#*) continue ;;
+        esac
+        line="${line#export }"
+        case "$line" in
+            *=*) ;;
+            *) continue ;;
+        esac
+        key="${line%%=*}"
+        value="${line#*=}"
+        # 去掉键两侧空白，并移除值两端成对引号
+        key="${key%"${key##*[![:space:]]}"}"
+        key="${key#"${key%%[![:space:]]*}"}"
+        case "$key" in
+            ''|*[!A-Za-z0-9_]*) continue ;;
+        esac
+        case "$value" in
+            \"*\") value="${value#\"}"; value="${value%\"}" ;;
+            \'*\') value="${value#\'}"; value="${value%\'}" ;;
+        esac
+        if ! printenv "$key" >/dev/null 2>&1; then
+            export "$key=$value"
+        fi
+    done < ".env"
+fi
+
+# 以下默认值仅在外部未设置且 .env 未配置时生效。
 # 注意：SECRET_KEY / CREDENTIAL_KEY 轮换后，已加密保存的设备密码将无法解密；
 # 管理员账号固定为 admin / admin123，重置密码请执行：
 #   python -m scripts.reset_admin_password --password <新密码>
-export SECRET_KEY="${SECRET_KEY:-cm4R7tuB4gc61Yn-EUPz4aBRDshpwQamenZK7Sb-p7Sikuywog8Lj4YAy8omyxXA}"
-export CREDENTIAL_KEY="${CREDENTIAL_KEY:-cJ59xlkRSyQN-TF4zzx7hhbUXuob_IkBydjkLld-Vsc=}"
+if [ -z "${SECRET_KEY:-}" ]; then
+    export SECRET_KEY="cm4R7tuB4gc61Yn-EUPz4aBRDshpwQamenZK7Sb-p7Sikuywog8Lj4YAy8omyxXA"
+fi
+if [ -z "${CREDENTIAL_KEY:-}" ]; then
+    export CREDENTIAL_KEY="cJ59xlkRSyQN-TF4zzx7hhbUXuob_IkBydjkLld-Vsc="
+fi
 
-BACKEND_PORT="${BACKEND_PORT:-8000}"
-FRONTEND_PORT="${FRONTEND_PORT:-5173}"
+if [ -z "${BACKEND_PORT:-}" ]; then
+    BACKEND_PORT="8000"
+fi
+if [ -z "${VITE_PORT:-}" ] && [ -n "${FRONTEND_PORT:-}" ]; then
+    VITE_PORT="$FRONTEND_PORT"
+fi
+if [ -z "${VITE_PORT:-}" ]; then
+    VITE_PORT="5173"
+fi
+if [ -z "${FRONTEND_PORT:-}" ]; then
+    FRONTEND_PORT="$VITE_PORT"
+fi
+if [ -z "${VITE_API_PROXY:-}" ]; then
+    VITE_API_PROXY="http://localhost:$BACKEND_PORT"
+fi
+export BACKEND_PORT FRONTEND_PORT VITE_PORT VITE_API_PROXY
 VENV_PY="$PWD/.venv/bin/python"
 STAMP="$PWD/.venv/.requirements.stamp"
 
@@ -99,7 +153,7 @@ trap cleanup EXIT INT TERM
 
 echo ""
 echo "启动后端: http://localhost:$BACKEND_PORT"
-echo "启动前端: http://localhost:$FRONTEND_PORT"
+echo "启动前端: http://localhost:$VITE_PORT"
 echo "API 文档: http://localhost:$BACKEND_PORT/api/docs"
 echo "初始管理员: admin / admin123（首次登录强制改密）"
 echo "重置管理员密码: cd backend && ../.venv/bin/python -m scripts.reset_admin_password --password <新密码>"
@@ -142,6 +196,4 @@ if [ "$READY" -ne 1 ]; then
 fi
 
 cd frontend
-export VITE_PORT="$FRONTEND_PORT"
-export VITE_API_PROXY="http://localhost:$BACKEND_PORT"
 npm run dev

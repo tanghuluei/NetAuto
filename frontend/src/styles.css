@@ -17,6 +17,13 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
+/* 输入类控件统一继承页面字体，避免浏览器默认 Arial 与中文回退字体基线不一致导致输入光标/文字上下错位 */
+input,
+textarea,
+select {
+  font-family: inherit;
+}
+
 .page {
   flex: 1;
   min-height: 0;

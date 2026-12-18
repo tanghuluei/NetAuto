@@ -111,15 +111,15 @@ NetAuto/
 
 脚本会：
 
-1. 检查 Python 3.11+ 和 Node.js / npm。
-2. 创建 `.venv` 并安装后端依赖。
-3. 安装前端依赖。
-4. 预置关键环境变量 `SECRET_KEY`、`CREDENTIAL_KEY`（仅当外部未设置时生效，值可在脚本顶部修改）。
+1. 读取根目录 `.env` 环境变量并导出到当前启动进程，外部已设置的同名变量优先，不会被 `.env` 覆盖。
+2. 检查 Python 3.11+ 和 Node.js / npm。
+3. 创建 `.venv` 并安装后端依赖。
+4. 安装前端依赖。
 5. 同时启动后端 `uvicorn --reload` 和前端 `vite`。
 
 不会生成任何演示数据。
 
-> 启动脚本中的 `SECRET_KEY` / `CREDENTIAL_KEY` 优先于 `.env`，修改或轮换后已登录令牌会失效，已加密保存的设备密码将无法解密，请同步修改并妥善保管。初始管理员固定为 `admin / admin123`，已有账号重置密码请使用下方的密码重置脚本。
+> 启动脚本中的端口等默认值仅在外部环境和 `.env` 都未配置时生效；`BACKEND_PORT` / `FRONTEND_PORT` / `VITE_PORT` / `VITE_API_PROXY` 均可直接写在根目录 `.env` 中。`SECRET_KEY` / `CREDENTIAL_KEY` 修改或轮换后已登录令牌会失效，已加密保存的设备密码将无法解密，请同步修改并妥善保管。初始管理员固定为 `admin / admin123`，已有账号重置密码请使用下方的密码重置脚本。
 
 Windows：
 
@@ -348,10 +348,10 @@ ENABLE_MOCK_DRIVER=false
 | `FTP_PASSIVE_PORTS` | Compose FTP 被动端口范围（宿主机与容器使用同一范围），需与系统设置被动端口范围一致 | `30000-30100` | Docker Compose |
 | `TFTP_HOST_PORT` | Compose TFTP 映射到宿主机的端口（UDP） | `69` | Docker Compose（启用内嵌 TFTP 时调整） |
 | `TFTP_CONTAINER_PORT` | Compose TFTP 容器内监听端口（UDP），需与系统设置 TFTP 端口一致 | `69` | Docker Compose |
-| `BACKEND_PORT` | 本地开发后端端口 | `8000` | `start_windows.bat` / `start_linux.sh` |
-| `FRONTEND_PORT` | 本地开发前端端口 | `5173` | 同上 |
-| `VITE_PORT` | Vite 开发服务器端口 | `5173` | 直接跑前端 `npm run dev` 或启动脚本派生 |
-| `VITE_API_PROXY` | Vite 开发代理的后端地址 | `http://localhost:8000` | 同上 |
+| `BACKEND_PORT` | 本地开发后端端口 | `8000` | `start_windows.bat` / `start_linux.sh`（可写在 `.env`，外部变量优先） |
+| `FRONTEND_PORT` | 本地开发前端端口 | `5173`（未设置时可由 `VITE_PORT` 派生） | 同上 |
+| `VITE_PORT` | Vite 开发服务器端口 | `5173` | 直接跑前端 `npm run dev` 或启动脚本读取 `.env` / `FRONTEND_PORT` 派生 |
+| `VITE_API_PROXY` | Vite 开发代理的后端地址 | `http://localhost:8000` | 同上（可写在 `.env`，未配置时按 `BACKEND_PORT` 生成） |
 | `LOG_DIR` | 日志目录 | `./logs` | 代码支持；Compose 覆盖为 `/app/logs` |
 | `API_PREFIX` | API 路径前缀 | `/api` | 代码支持的高级项，一般不用改 |
 
@@ -398,7 +398,7 @@ ENABLE_MOCK_DRIVER=false
 说明：
 
 - `SECRET_KEY`、`CREDENTIAL_KEY`、`DATABASE_URL` 等启动级配置仍由 `.env` 管理，页面不提供修改；设备区域 / 设备类型下拉选项由 `.env` 中 `DEVICE_REGIONS` / `DEVICE_TYPES` 维护；设备交互和日志轮转配置无需写入 `.env`。
-- 设置页面还提供“系统信息”面板：版本、运行环境、任务模式、数据库类型、时区、设备数、备份数、Mock 开关、日志目录。
+- 设置页面还提供“系统信息”面板：版本、运行环境、任务模式、数据库类型、时区、设备数、备份数、Mock 开关、日志目录；面板内表格紧贴卡片边框左右铺满并压缩单元格上下留白，保持紧凑易读。
 - FTP/TFTP 服务内嵌在 API 进程内运行（`pyftpdlib` FTP + 自研 UDP TFTP，兼容 RFC 1350 与 `blksize` / `timeout` / `tsize` 选项协商），共用共享根目录，支持上传、下载和覆盖；FTP 必须账号密码认证，禁止匿名访问；TFTP 协议本身无认证，仅能访问共享根目录内的文件（拒绝目录穿越）。保存该分组配置后立即按最新配置启停，API 进程启动时按上次保存的开关状态自动恢复，退出时停止服务。设置页「FTP/TFTP 服务器」标签页展示共享根目录、FTP/TFTP 运行状态与错误原因（如端口占用、密码未设置、共享根目录不可用）；保存配置时即使服务启动失败也不会阻断配置保存，错误会显示在状态面板中。
 - FTP/TFTP 服务仅建议在受信任内网使用，不要在公网直接暴露端口；服务运行在单个 API 进程内，请保持 `uvicorn` 单 worker 运行，多 worker 会争抢同一监听端口；Docker Compose 部署时需在 `.env` 中按需调整端口映射并与系统设置保持一致。
 - 时间存储与展示：数据库统一按 UTC 保存时间，前端展示自动转换为浏览器本地时间；后端生成的文件名、导出文件时间、日志时间戳及定时任务 cron 调度统一按 `.env` 中 `TIMEZONE`（默认 `Asia/Shanghai`）转换。
@@ -501,7 +501,8 @@ send_command / send_config / save_config / get_config / restore_config
 - 每个厂商变体的采集命令和 TextFSM 模板均为必填项，留空不允许保存；保存前还会通过后端校验 TextFSM 语法（需包含合法的 Value 定义、Start 状态及至少一条解析规则）。采集命令或 TextFSM 为空、TextFSM 语法错误均在对应输入框内联提示；厂商下拉框不显示校验错误，未选择任何厂商时保存会给出提示。
 - 采集结果支持导出为 Excel（`.xlsx`）或 CSV；已配置中文映射的 TextFSM 表头字段在结果展示、详情与导出列名中显示为中文，未配置或留空的字段保留原英文名。
 - 采集模板可按厂商分别配置命令与 TextFSM：选择厂商并填写内容即添加该厂商，切换到其他厂商可继续添加；未填写内容的厂商不会保存，清空内容即移除该厂商。
-- 「中英映射表」标签页自动读取所有采集模板的 TextFSM 表头字段并生成映射行（无需选择模板 / 厂商，也无需手动添加字段），每行展示五组「表头字段 + 中文名称」，带网格边框且变量名称与输入框对齐，用户只需填写对应中文名称；保存按钮位于刷新按钮之后，保存后同步写入包含对应表头字段的所有厂商变体（`collector_variants.textfsm_header_cn`），仅保留当前 TextFSM 模板中存在的字段；编辑采集模板时已配置的映射会保留。
+- 「采集模板」与「中英映射表」均与系统其他列表页一致支持分页（总数、每页条数、页码与跳转，记住每页条数）；采集模板按模板条数分页，中英映射表按表头字段分页（每页条数即字段数，每行展示 5 组字段）。
+- 「中英映射表」标签页自动读取所有采集模板的 TextFSM 表头字段并生成映射行（无需选择模板 / 厂商，也无需手动添加字段），使用与采集模板一致的固定边框表格（表头行展示每列含义，不再显示提示行），每行展示五组「表头字段 + 中文名称」，表格外框固定、列分隔线可拖拽调整列宽并持久化，变量名称与输入框对齐，用户只需填写对应中文名称；保存按钮位于刷新按钮之后，保存后同步写入包含对应表头字段的所有厂商变体（`collector_variants.textfsm_header_cn`），仅保留当前 TextFSM 模板中存在的字段；编辑采集模板时已配置的映射会保留。
 
 自动巡检任务支持同时选择多个采集模板。
 

@@ -50,6 +50,9 @@ const collectors = ref<Collector[]>([])
 const vendors = ref<Vendor[]>([])
 const collKeyword = ref('')
 const appliedKeyword = ref('')
+// 采集模板前端分页，筛选后只展示当前页，避免模板较多时纵向撑满页面
+const tplPage = ref(1)
+const tplPageSize = ref(readPageSize('collectors.templates', 30))
 
 const filteredCollectors = computed(() => {
   const keyword = appliedKeyword.value.trim().toLowerCase()
@@ -62,13 +65,38 @@ const filteredCollectors = computed(() => {
   )
 })
 
+const pagedCollectors = computed(() => {
+  const start = (tplPage.value - 1) * tplPageSize.value
+  return filteredCollectors.value.slice(start, start + tplPageSize.value)
+})
+
+watch(
+  () => filteredCollectors.value.length,
+  (total) => {
+    const maxPage = Math.max(1, Math.ceil(total / tplPageSize.value))
+    if (tplPage.value > maxPage) tplPage.value = maxPage
+  }
+)
+
 function applyCollKeyword() {
   appliedKeyword.value = collKeyword.value
+  tplPage.value = 1
 }
 
 function resetCollKeyword() {
   collKeyword.value = ''
   appliedKeyword.value = ''
+  tplPage.value = 1
+}
+
+function handleTplPageChange(value: number) {
+  tplPage.value = value
+}
+
+function handleTplSizeChange(value: number) {
+  tplPageSize.value = value
+  savePageSize('collectors.templates', value)
+  tplPage.value = 1
 }
 
 const dialogVisible = ref(false)
@@ -350,12 +378,39 @@ async function handleDelete(row: Collector) {
 // ---------- 中英映射表 ----------
 // 自动汇总所有采集模板的 TextFSM 表头字段，用户只需填写对应的中文名称，不绑定具体模板 / 厂商
 const MAPPING_COLUMNS = 5
-const mappingRows = ref<Array<{ header: string; cn: string }>>([])
-// 补齐最后一行网格占位，保证网格边框完整
-const mappingFillCount = computed(() => {
-  const remainder = mappingRows.value.length % MAPPING_COLUMNS
-  return remainder ? MAPPING_COLUMNS - remainder : 0
+// 中英映射按表头字段分页，默认每页 30 个字段（每行 5 组，即 6 行）
+const mappingPage = ref(1)
+const mappingPageSize = ref(readPageSize('collectors.mapping', 30))
+type MappingCell = { header: string; cn: string; empty?: boolean }
+const mappingRows = ref<MappingCell[]>([])
+const mappingTotal = computed(() => mappingRows.value.length)
+// 当前页字段每 5 组拼成一行，不足 5 组时用空格补齐，保证表格边框完整
+const mappingPagedRows = computed(() => {
+  const start = (mappingPage.value - 1) * mappingPageSize.value
+  const pageItems = mappingRows.value.slice(start, start + mappingPageSize.value)
+  const rows: Array<{ cells: MappingCell[] }> = []
+  for (let index = 0; index < pageItems.length; index += MAPPING_COLUMNS) {
+    const cells: MappingCell[] = []
+    for (let slot = 0; slot < MAPPING_COLUMNS; slot += 1) {
+      const item = pageItems[index + slot]
+      cells.push(item || { header: '', cn: '', empty: true })
+    }
+    rows.push({ cells })
+  }
+  return rows
 })
+watch(mappingTotal, (total) => {
+  const maxPage = Math.max(1, Math.ceil(total / mappingPageSize.value))
+  if (mappingPage.value > maxPage) mappingPage.value = maxPage
+})
+function handleMappingPageChange(value: number) {
+  mappingPage.value = value
+}
+function handleMappingSizeChange(value: number) {
+  mappingPageSize.value = value
+  savePageSize('collectors.mapping', value)
+  mappingPage.value = 1
+}
 const mappingLoading = ref(false)
 const mappingSaving = ref(false)
 let mappingRequestId = 0
@@ -372,6 +427,7 @@ async function loadMappingRows() {
       header,
       cn: saved[header] || ''
     }))
+    mappingPage.value = 1
   } catch (error) {
     if (requestId !== mappingRequestId) return
     mappingRows.value = []
@@ -396,6 +452,8 @@ async function saveMapping() {
       header,
       cn: saved[header] || ''
     }))
+    const maxPage = Math.max(1, Math.ceil(mappingRows.value.length / mappingPageSize.value))
+    if (mappingPage.value > maxPage) mappingPage.value = maxPage
     ElMessage.success('中英映射保存成功')
     await loadCollectors()
   } catch (error) {
@@ -694,9 +752,7 @@ onUnmounted(clearCollTimer)
         <el-button type="primary" :icon="Search" @click="applyCollKeyword">查询</el-button>
         <el-button :icon="Refresh" @click="resetCollKeyword">重置</el-button>
       </div>
-      <div v-else class="header-filters">
-        <span class="mapping-header-tip">自动读取所有采集模板的 TextFSM 表头字段，只需填写对应的中文名称</span>
-      </div>
+
       <div class="header-actions">
         <el-button :icon="Refresh" @click="refreshCurrent">刷新</el-button>
         <el-button
@@ -871,7 +927,7 @@ onUnmounted(clearCollTimer)
           <div class="table-wrap">
             <el-table
               v-loading="loading"
-              :data="filteredCollectors"
+              :data="pagedCollectors"
               height="100%"
               border
               stripe
@@ -906,35 +962,76 @@ onUnmounted(clearCollTimer)
               </el-table-column>
             </el-table>
           </div>
+          <div class="pagination">
+            <el-pagination
+              v-model:current-page="tplPage"
+              v-model:page-size="tplPageSize"
+              :page-sizes="[30, 100, 200]"
+              :total="filteredCollectors.length"
+              layout="total, sizes, prev, pager, next, jumper"
+              @current-change="handleTplPageChange"
+              @size-change="handleTplSizeChange"
+            />
+          </div>
         </el-card>
       </el-tab-pane>
 
       <el-tab-pane label="中英映射表" name="mapping">
         <el-card shadow="never">
-          <div class="form-tip mapping-tip">
-            自动读取所有采集模板的 TextFSM 表头字段，只需填写对应的中文名称；留空时采集结果与导出保留原英文字段。
+          <div class="table-wrap">
+            <el-table
+              v-loading="mappingLoading"
+              :data="mappingPagedRows"
+              class="mapping-table"
+              height="100%"
+              border
+              stripe
+              empty-text="暂无 TextFSM 表头字段，请先创建采集模板"
+            >
+              <template v-for="slot in MAPPING_COLUMNS" :key="slot">
+                <el-table-column
+                  :prop="`field_${slot}`"
+                  :label="`表头字段 ${slot}`"
+                  min-width="138"
+                  show-overflow-tooltip
+                >
+                  <template #default="{ row }">
+                    <span
+                      v-if="!row.cells[slot - 1].empty"
+                      class="mapping-field-name"
+                      :title="row.cells[slot - 1].header"
+                    >
+                      {{ row.cells[slot - 1].header }}
+                    </span>
+                  </template>
+                </el-table-column>
+                <el-table-column
+                  :prop="`cn_${slot}`"
+                  :label="`中文名称 ${slot}`"
+                  min-width="100"
+                >
+                  <template #default="{ row }">
+                    <el-input
+                      v-if="!row.cells[slot - 1].empty"
+                      v-model="row.cells[slot - 1].cn"
+                      :placeholder="`请输入 ${row.cells[slot - 1].header} 对应的中文名称`"
+                      maxlength="64"
+                      clearable
+                    />
+                  </template>
+                </el-table-column>
+              </template>
+            </el-table>
           </div>
-          <div v-loading="mappingLoading" class="mapping-panel">
-            <div v-if="mappingRows.length" class="mapping-grid">
-              <div v-for="row in mappingRows" :key="row.header" class="mapping-item">
-                <span class="mapping-field-name" :title="row.header">{{ row.header }}</span>
-                <el-input
-                  v-model="row.cn"
-                  :placeholder="`请输入 ${row.header} 对应的中文名称`"
-                  maxlength="64"
-                  clearable
-                />
-              </div>
-              <div
-                v-for="index in mappingFillCount"
-                :key="`mapping-fill-${index}`"
-                class="mapping-item mapping-item--empty"
-              />
-            </div>
-            <el-empty
-              v-else-if="!mappingLoading"
-              description="暂无 TextFSM 表头字段，请先创建采集模板"
-              :image-size="60"
+          <div class="pagination">
+            <el-pagination
+              v-model:current-page="mappingPage"
+              v-model:page-size="mappingPageSize"
+              :page-sizes="[30, 100, 200]"
+              :total="mappingTotal"
+              layout="total, sizes, prev, pager, next, jumper"
+              @current-change="handleMappingPageChange"
+              @size-change="handleMappingSizeChange"
             />
           </div>
         </el-card>
@@ -1168,52 +1265,8 @@ onUnmounted(clearCollTimer)
   background: #fafafa;
 }
 
-.mapping-header-tip {
-  font-size: 13px;
-  color: #909399;
-}
-
-.mapping-tip {
-  flex-shrink: 0;
-  margin: 10px 14px 0;
-  padding: 0;
-}
-
-.mapping-panel {
-  flex: 1;
-  min-height: 0;
-  overflow: auto;
-  padding: 12px 14px 14px;
-}
-
-/* 一行三组：表头字段 + 中文名称，自动换行 */
-/* 一行 5 组「表头字段 + 中文名称」，带网格边框 */
-.mapping-grid {
-  display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  overflow: hidden;
-  border-top: 1px solid var(--el-border-color-lighter, #ebeef5);
-  border-left: 1px solid var(--el-border-color-lighter, #ebeef5);
-  border-radius: 4px;
-}
-
-.mapping-item {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  padding: 8px 10px;
-  background: var(--el-bg-color, #fff);
-  border-right: 1px solid var(--el-border-color-lighter, #ebeef5);
-  border-bottom: 1px solid var(--el-border-color-lighter, #ebeef5);
-}
-
-.mapping-item--empty {
-  background: var(--el-fill-color-lighter, #fafafa);
-}
-
 .mapping-field-name {
-  flex: 0 0 88px;
+  display: block;
   overflow: hidden;
   font-family: Consolas, Monaco, 'Courier New', monospace;
   font-size: 13px;
@@ -1224,9 +1277,13 @@ onUnmounted(clearCollTimer)
   white-space: nowrap;
 }
 
-.mapping-item .el-input {
-  flex: 1;
-  min-width: 0;
+/* 映射表单元格收紧左右内边距，输入框占满列宽并随列宽拖拽自适应 */
+.mapping-table :deep(.cell) {
+  padding: 0 8px;
+}
+
+.mapping-table :deep(.el-input) {
+  width: 100%;
 }
 
 .detail-body {

@@ -248,7 +248,7 @@ onMounted(load)
       </div>
     </div>
 
-    <el-card v-if="systemInfo" shadow="never" class="mb-16">
+    <el-card v-if="systemInfo" shadow="never" class="mb-16 system-info-card">
       <template #header>
         <span class="card-header">系统信息</span>
       </template>
@@ -438,6 +438,25 @@ onMounted(load)
 <style scoped>
 .mb-8 {
   margin-bottom: 8px;
+}
+
+/* 系统信息表格紧贴卡片边框并铺满左右宽度，压缩单元格上下留白提升紧凑性 */
+.system-info-card :deep(.el-card__body) {
+  padding: 0;
+}
+
+.system-info-card :deep(.el-descriptions__table) {
+  width: 100%;
+}
+
+.system-info-card :deep(.el-descriptions__cell) {
+  padding: 3px 10px;
+  line-height: 20px;
+}
+
+.system-info-card :deep(.el-descriptions__label) {
+  width: 1%;
+  white-space: nowrap;
 }
 
 .mb-16 {
