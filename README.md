@@ -450,7 +450,7 @@ send_command / send_config / save_config / get_config / restore_config
 
 **旧设备 SSH 兼容**：paramiko 4 / 5 默认移除了 SHA-1 系列密钥交换和 `ssh-rsa` 主机密钥，连接老固件的华为、华三、锐捷、中兴设备时会报 `Incompatible ssh peer (no acceptable kex algorithm)`。`app/drivers/ssh_compat.py` 会内置把 `diffie-hellman-group14-sha1`、`diffie-hellman-group-exchange-sha1`、`diffie-hellman-group1-sha1` 以及 `ssh-rsa` 重新注册到 paramiko 并追加到偏好列表末尾（新算法仍然优先），无需任何开关或环境变量配置。
 
-该兼容层不只是 Netmiko 驱动使用：API 进程启动时会调用一次预置，Netmiko 驱动（`app/drivers/netmiko_driver.py`）每次连接前也会调用；业务工单下发（`app/services/network/executor.py`）和文件传输（`app/services/transfer_service.py`）直接使用 paramiko 建连，同样在连接前自动启用旧算法兼容。
+该兼容层覆盖所有网络设备连接：API 进程启动时会调用一次预置，Netmiko 驱动（`app/drivers/netmiko_driver.py`）、定时任务自动发现（`app/services/discovery_service.py`）、业务工单下发（`app/services/network/executor.py`）以及文件传输的 SFTP / SCP 通道（`app/services/transfer_service.py`）均通过 Netmiko 建立连接，并在连接前自动启用旧算法兼容。
 
 ### 2. 配置生成
 
@@ -540,6 +540,7 @@ send_command / send_config / save_config / get_config / restore_config
 
 - 页面通过「新建传输」按钮打开弹窗填写参数，不再把表单平铺在列表上方。
 - 支持 FTP / SCP / SFTP / TFTP 上传与下载。
+- SFTP / SCP 通过 Netmiko 按设备管理中的实际厂商类型建立 SSH 连接并复用其 SSH 通道；FTP / TFTP 保持各自协议实现（无需 Netmiko SSH 连接）。
 - 切换协议时自动填入默认端口（FTP 21 / SCP、SFTP 22 / TFTP 69），端口可再手动调整；留空时后端按协议默认端口执行。
 - 登录账号 / 登录密码为可选表单项，SFTP / SCP / FTP 可填写，密码使用 `CREDENTIAL_KEY` 加密保存且接口不回显；留空时沿用设备管理中为该设备配置的账号密码；TFTP 不需要账号密码。
 - 上传文件由浏览器选择，后端接收后保存到作业目录；下载文件保存到服务端作业目录，可从页面下载。
@@ -594,7 +595,7 @@ Celery 模式下由 beat 每分钟扫描一次；eager 开发模式不会启动 
 - 下发前确认开启：管理员在 `approved` / `failed` 状态点击下发，先弹窗预览命令再确认；关闭时审批通过后自动下发（提交即自动下发的场景同样返回执行结果，失败会明确提示）。
 - 目标匹配：MAC 白名单 / 国际网按「楼栋位置 + 业务类型」匹配网络设备；IP-MAC 绑定按「园区 + 业务类型」匹配 DHCP 服务器，并按 IP 与网段解析 Scope ID。
 - 命令匹配：模板的 `business_type` + `device_type` + `model`（设备品牌型号 / DHCP 服务器型号）三者同时匹配；MAC 按模板 `mac_format` 转换后渲染 `{MAC}`。
-- 网络设备按 `protocol` 选择 SSH（paramiko）或 Telnet（原生 socket）执行；配置了特权密码时，登录成功后先进入 enable 模式再执行命令。
+- 网络设备统一通过 Netmiko 按 `protocol` 选择 SSH 或 Telnet 执行，并按设备清单「品牌型号」解析实际厂商（华为 / H3C / 思科 IOS / 思科 NX-OS / 锐捷 / 中兴 / Juniper）选择对应 Netmiko `device_type`；无法识别品牌型号厂商时返回明确失败原因，不再使用 paramiko 或原生 socket。配置了特权密码时，登录成功后先进入 enable 模式再执行命令。
 - 删除 `deployed` 工单时尽力下发对应的 `undo` 命令；空下发结果强制标记为 `failed`，避免假成功。
 - 导入导出：设备 / DHCP 台账支持 Excel 导入导出；设备导入导出列包含「协议 / 端口 / 登录账号 / 登录密码 / 特权密码」，账号与密码可为空，端口留空时按协议默认 22 / 23；三类工单在工单申请页对应标签下由管理员按当前状态 / 关键词导出 Excel（不受系统设置开关限制，始终可用）。
 - 审计：台账、模板、工单提交 / 审批 / 驳回 / 下发 / 撤销 / 导入导出统一写入系统日志（`network.*`），可在系统日志页查看系统日志，并在「业务日志」标签页查看业务下发记录。
@@ -618,7 +619,7 @@ Celery 模式下由 beat 每分钟扫描一次；eager 开发模式不会启动 
 - 自动发现仅通过「定时任务」中的「设备自动发现」类型配置和执行，设备管理页不再提供自动发现标签页，也不再有手动批量加入弹窗。
 - 扫描目标不限数量，CIDR 网段与 IP 范围按配置的并发数 N（默认 32，最大 64）并探测，最多保留 2N 个待处理任务的滑动窗口惰性展开，不会预先生成完整 IP 列表，填写超大网段时扫描耗时相应增加。
 - 扫描前仅按 IP 比对设备管理（`devices`）中的管理地址；目标 IP 已存在时直接跳过不探测，主机名不参与比对，任务结果消息中会显示跳过的数量。
-- 扫描支持 SSH（优先使用 Netmiko SSHDetect 自动识别厂商，失败时按已支持厂商依次尝试）、Telnet（按已支持厂商依次尝试）与 SNMP v2c（标准库实现 GET / GETNEXT / GETBULK，不新增依赖；通过通用设备名称 OID（SNMPv2-MIB::sysName.0，`1.3.6.1.2.1.1.5.0`）获取设备名称，同时读取 sysDescr / sysObjectID，并遍历 ENTITY-MIB entPhysicalTable（entPhysicalClass / entPhysicalModelName / entPhysicalDescr / entPhysicalName / entPhysicalContainedIn）按实体索引合并，优先选择 entPhysicalClass=3（chassis）实体获取设备型号并过滤 N/A、unknown 等占位值，chassis 实体型号为空时支持从各厂商实体描述与 sysDescr 首行解析完整型号（覆盖华为（含 YunShan OS / CloudEngine）、H3C、思科 IOS / NX-OS、锐捷、中兴、Juniper，如 Cisco WS-C4500X-16、华为 S5735-L48T4X-A2、CloudEngine S8700-6）；型号回退顺序为 chassis 实体型号 → sysDescr / 实体描述解析 → 背板/容器/堆叠实体型号 → 旧版索引 1 的 entPhysicalModelName；遍历优先使用 GETBULK，设备返回错误状态（如不支持 GETBULK）时回退 GETNEXT，ENTITY-MIB 遍历失败或超时不影响基础信息发现；按 sysDescr / 主实体描述关键字或 sysObjectID 企业编号识别厂商；自动发现仅获取设备名称、设备厂商、设备型号，不再采集序列号；批量 GET 遇到设备返回错误状态（如 genErr）时自动降级为逐个 OID 查询并忽略不支持的可选 OID，避免 ENTITY-MIB 缺失导致整批失败）；支持厂商与设备管理内置驱动一致（华为 VRP、华三 Comware、思科 IOS / NX-OS、锐捷 RGOS、中兴 ZXROS、Juniper Junos）。
+- 扫描支持 SSH（使用 Netmiko 自动类型 `autodetect` / SSHDetect 自动识别类型，映射到内置厂商；未识别时按已支持厂商依次尝试）、Telnet（Netmiko 未提供 Telnet 版 SSHDetect，按内置厂商对应的 `*_telnet` 类型自动依次探测，首个成功类型即采用）与 SNMP v2c（标准库实现 GET / GETNEXT / GETBULK，不新增依赖；通过通用设备名称 OID（SNMPv2-MIB::sysName.0，`1.3.6.1.2.1.1.5.0`）获取设备名称，同时读取 sysDescr / sysObjectID，并遍历 ENTITY-MIB entPhysicalTable（entPhysicalClass / entPhysicalModelName / entPhysicalDescr / entPhysicalName / entPhysicalContainedIn）按实体索引合并，优先选择 entPhysicalClass=3（chassis）实体获取设备型号并过滤 N/A、unknown 等占位值，chassis 实体型号为空时支持从各厂商实体描述与 sysDescr 首行解析完整型号（覆盖华为（含 YunShan OS / CloudEngine）、H3C、思科 IOS / NX-OS、锐捷、中兴、Juniper，如 Cisco WS-C4500X-16、华为 S5735-L48T4X-A2、CloudEngine S8700-6）；型号回退顺序为 chassis 实体型号 → sysDescr / 实体描述解析 → 背板/容器/堆叠实体型号 → 旧版索引 1 的 entPhysicalModelName；遍历优先使用 GETBULK，设备返回错误状态（如不支持 GETBULK）时回退 GETNEXT，ENTITY-MIB 遍历失败或超时不影响基础信息发现；按 sysDescr / 主实体描述关键字或 sysObjectID 企业编号识别厂商；自动发现仅获取设备名称、设备厂商、设备型号，不再采集序列号；批量 GET 遇到设备返回错误状态（如 genErr）时自动降级为逐个 OID 查询并忽略不支持的可选 OID，避免 ENTITY-MIB 缺失导致整批失败）；支持厂商与设备管理内置驱动一致（华为 VRP、华三 Comware、思科 IOS / NX-OS、锐捷 RGOS、中兴 ZXROS、Juniper Junos）。
 - SNMP + CLI 混合发现（`discover_protocol='snmp+cli'`，界面选项「SNMP + CLI」）：每个目标优先尝试 SNMP v2c，SNMP 报错、超时、无可用信息或返回信息但无法识别厂商时回退到 SSH，SSH 也失败后再回退到 Telnet；任一级成功即停止后续尝试，返回实际成功的通道。SNMP 使用 `discover_port`（该模式下默认 161）与团体名 `discover_community`（加密保存且接口不回显）；SSH / Telnet 使用 `discover_ssh_port`（默认 22）/ `discover_telnet_port`（默认 23），并共用同一套 `discover_username` / `discover_password` / 可选 `discover_enable_password`。设备加入设备管理时按实际成功通道决定登录方式：SNMP 命中与 SSH 命中均保存为 `ssh` + `discover_ssh_port`，Telnet 命中保存为 `telnet` + `discover_telnet_port`，分别沿用 SSH / Telnet 单协议的凭据写入逻辑；登录账号、密码、特权密码三级共用同一套。`snmp+cli` 不单独选择登录协议 / 登录端口（与 SSH / Telnet 端口重复），表单中仅保留 SNMP 端口（`discover_port`，默认 161）、SSH 端口（`discover_ssh_port`，默认 22）、Telnet 端口（`discover_telnet_port`，默认 23）与团体名；「登录账号 / 登录密码 / 特权密码」一行对 SSH、Telnet、SNMP + CLI 均显示（仅纯 SNMP 使用下方专属的设备管理登录凭据）。旧任务中残留的 `discover_login_protocol` / `discover_login_port` 在 `snmp+cli` 下执行时不再读取。三级全部失败时该目标记为失败，运行记录消息中包含 SNMP、SSH、Telnet 三级的失败原因；并发数、跳过已存在 IP、厂商校验、重名后缀等规则与其他协议一致。
 - 扫描成功后直接把设备写入设备管理：厂商、名称、型号取自发现结果；设备区域、设备类型取自任务配置（必填且必须在环境变量可选范围内）；SSH / Telnet 发现到的登录协议、端口、账号、密码与特权密码直接沿用，SNMP 发现到的设备使用任务中填写的设备管理登录协议、端口、账号、密码与可选特权密码（密码加密保存），SNMP + CLI 发现到的设备按实际成功通道保存登录协议与端口（见上条）。识别不到厂商或厂商不受支持的设备记为加入失败，不写入设备管理。
 - 自动发现写入的新设备名称会去掉末尾的 `.test` 域名后缀（不区分大小写，仅影响新发现设备，不回溯修改设备管理已有记录，设备名称为空时仍回退管理地址）；设备名称与已有设备重名时自动追加 `-重名` 后缀（如 `SW-01` → `SW-01-重名`，仍冲突递增 `-重名2`、`-重名3`…，不超过设备名称长度上限），不因重名丢弃设备；同一任务一次运行内多台设备重名同样按该规则处理。

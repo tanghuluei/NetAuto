@@ -5,7 +5,7 @@ from app.drivers.base import (
     DriverError,
     detect_command_error,
 )
-from app.drivers.registry import get_vendor_meta
+from app.drivers.registry import get_netmiko_type, get_vendor_meta
 from app.drivers.ssh_compat import enable_legacy_ssh_algorithms
 
 
@@ -17,14 +17,11 @@ class NetmikoDriver(BaseDriver):
         self.conn = None
 
     def _connection_params(self) -> dict:
-        meta = get_vendor_meta(self.device.vendor)
-        netmiko_type = meta["netmiko"]
-        if not netmiko_type:
-            raise DriverError(f"厂商 {self.device.vendor} 未配置 Netmiko 驱动")
+        netmiko_type = get_netmiko_type(
+            self.device.vendor, self.device.protocol or "ssh"
+        )
         if not self.device.username or not self.device.password_enc:
             raise DriverError("设备未配置登录账号或密码，无法建立连接")
-        if self.device.protocol == "telnet":
-            netmiko_type = netmiko_type + "_telnet"
         return {
             "device_type": netmiko_type,
             "host": self.device.host,

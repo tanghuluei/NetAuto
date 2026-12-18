@@ -24,6 +24,7 @@ from sqlalchemy.orm import Session
 from app.core.config import get_settings
 from app.core.crypto import decrypt_value, encrypt_value
 from app.core.db import SessionLocal
+from app.drivers.registry import get_netmiko_type
 from app.drivers.ssh_compat import enable_legacy_ssh_algorithms
 from app.models import Device, TransferJob, TransferTarget
 from app.models.base import utcnow
@@ -195,27 +196,63 @@ def _port_for(device: Device, protocol: str) -> int:
 # ---------------------------------------------------------------- SFTP
 
 
+def _close_netmiko_connection(connection) -> None:
+    if connection is None:
+        return
+    try:
+        connection.disconnect()
+    except Exception:
+        pass
+
+
+def _open_netmiko_connection(
+    device: Device,
+    protocol: str,
+    override_port: int | None = None,
+    credential: tuple[str, str] | None = None,
+):
+    """按设备实际厂商类型建立 Netmiko SSH 连接（供 SFTP / SCP 复用）。"""
+    from netmiko import ConnectHandler
+
+    enable_legacy_ssh_algorithms()
+    username, password, _ = _device_credentials(device, credential)
+    port = override_port or _port_for(device, protocol)
+    device_type = get_netmiko_type(device.vendor, "ssh")
+    return ConnectHandler(
+        device_type=device_type,
+        host=device.host,
+        port=port,
+        username=username,
+        password=password,
+        timeout=20,
+        conn_timeout=20,
+        fast_cli=False,
+        global_delay_factor=0.2,
+    )
+
+
 def _sftp_client(
     device: Device,
     protocol: str,
     override_port: int | None = None,
     credential: tuple[str, str] | None = None,
 ):
-    import paramiko
-
-    enable_legacy_ssh_algorithms()
-    username, password, _ = _device_credentials(device, credential)
-    port = override_port or _port_for(device, protocol)
-    transport = paramiko.Transport((device.host, port))
-    transport.banner_timeout = 20
-    transport.connect(username=username, password=password)
-    return transport, paramiko.SFTPClient.from_transport(transport)
+    connection = _open_netmiko_connection(device, protocol, override_port, credential)
+    try:
+        ssh_client = getattr(connection, "remote_conn_pre", None)
+        if ssh_client is None:
+            raise RuntimeError("SSH 连接未建立，无法创建 SFTP 通道")
+        sftp = ssh_client.open_sftp()
+    except Exception:
+        _close_netmiko_connection(connection)
+        raise
+    return connection, sftp
 
 
 def _sftp_put(
     device, local, remote, progress, resume=False, override_port=None, credential=None
 ) -> None:
-    transport, sftp = _sftp_client(device, "sftp", override_port, credential)
+    connection, sftp = _sftp_client(device, "sftp", override_port, credential)
     try:
         local_size = os.path.getsize(local)
         offset = 0
@@ -247,14 +284,16 @@ def _sftp_put(
                     progress(sent)
         _verify_size(int(sftp.stat(remote).st_size or 0), local_size, "远端文件")
     finally:
-        sftp.close()
-        transport.close()
+        try:
+            sftp.close()
+        finally:
+            _close_netmiko_connection(connection)
 
 
 def _sftp_get(
     device, remote, local, progress, resume=False, override_port=None, credential=None
 ) -> None:
-    transport, sftp = _sftp_client(device, "sftp", override_port, credential)
+    connection, sftp = _sftp_client(device, "sftp", override_port, credential)
     try:
         remote_size = int(sftp.stat(remote).st_size or 0)
         local_size = _local_size(local)
@@ -280,17 +319,21 @@ def _sftp_get(
                     progress(received)
         _verify_size(_local_size(local), remote_size, "本地文件")
     finally:
-        sftp.close()
-        transport.close()
+        try:
+            sftp.close()
+        finally:
+            _close_netmiko_connection(connection)
 
 
 def _sftp_stat(device, remote, override_port=None, credential=None) -> int:
-    transport, sftp = _sftp_client(device, "sftp", override_port, credential)
+    connection, sftp = _sftp_client(device, "sftp", override_port, credential)
     try:
         return int(sftp.stat(remote).st_size or 0)
     finally:
-        sftp.close()
-        transport.close()
+        try:
+            sftp.close()
+        finally:
+            _close_netmiko_connection(connection)
 
 
 # ---------------------------------------------------------------- SCP
@@ -301,15 +344,15 @@ def _scp_transport(
     override_port: int | None = None,
     credential: tuple[str, str] | None = None,
 ):
-    import paramiko
+    return _open_netmiko_connection(device, "scp", override_port, credential)
 
-    enable_legacy_ssh_algorithms()
-    username, password, _ = _device_credentials(device, credential)
-    port = override_port or _port_for(device, "scp")
-    transport = paramiko.Transport((device.host, port))
-    transport.banner_timeout = 20
-    transport.connect(username=username, password=password)
-    return transport
+
+def _scp_session(connection):
+    ssh_client = getattr(connection, "remote_conn_pre", None)
+    transport = ssh_client.get_transport() if ssh_client is not None else None
+    if transport is None:
+        raise RuntimeError("SSH 连接未建立，无法创建 SCP 会话")
+    return transport.open_session()
 
 
 def _scp_expect_ok(chan) -> None:
@@ -333,9 +376,9 @@ def _scp_put(
     size = os.path.getsize(local)
     name = os.path.basename(local)
     remote_dir = posixpath.dirname(remote.rstrip("/")) or "."
-    transport = _scp_transport(device, override_port, credential)
+    connection = _scp_transport(device, override_port, credential)
     try:
-        chan = transport.open_session()
+        chan = _scp_session(connection)
         chan.exec_command("scp -t " + shlex.quote(remote_dir))
         _scp_expect_ok(chan)
         chan.sendall(f"C0644 {size} {name}\n".encode())
@@ -355,15 +398,15 @@ def _scp_put(
         _scp_expect_ok(chan)
         chan.close()
     finally:
-        transport.close()
+        _close_netmiko_connection(connection)
 
 
 def _scp_get(
     device, remote, local, progress, resume=False, override_port=None, credential=None
 ) -> None:
-    transport = _scp_transport(device, override_port, credential)
+    connection = _scp_transport(device, override_port, credential)
     try:
-        chan = transport.open_session()
+        chan = _scp_session(connection)
         chan.exec_command("scp -f " + shlex.quote(remote))
         chan.sendall(b"\x00")
         line = b""
@@ -394,7 +437,7 @@ def _scp_get(
         chan.sendall(b"\x00")
         chan.close()
     finally:
-        transport.close()
+        _close_netmiko_connection(connection)
 
 
 # ---------------------------------------------------------------- FTP

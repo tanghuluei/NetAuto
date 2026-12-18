@@ -12,7 +12,12 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 
 from app.core.crypto import decrypt_value, encrypt_value
-from app.drivers.registry import VENDORS, get_vendor_meta, mock_enabled
+from app.drivers.registry import (
+    VENDORS,
+    get_netmiko_type,
+    get_vendor_meta,
+    mock_enabled,
+)
 from app.drivers.ssh_compat import enable_legacy_ssh_algorithms
 from app.models import Device, ScheduledTask
 from app.services.settings_service import get_runtime_settings
@@ -340,9 +345,7 @@ def _connect_candidate(
     from netmiko import ConnectHandler
 
     meta = get_vendor_meta(vendor)
-    netmiko_type = meta["netmiko"]
-    if protocol == "telnet":
-        netmiko_type += "_telnet"
+    netmiko_type = get_netmiko_type(vendor, protocol)
     connect_timeout = max(3, min(int(settings.device_connect_timeout or 10), 10))
     params = {
         "device_type": netmiko_type,
