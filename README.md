@@ -19,6 +19,7 @@
 | 设备资产 | 单台设备独立账号 / 密码 / 特权密码（Fernet 加密），设备区域 / 设备类型下拉选项由环境变量配置；SSH / Telnet 协议切换自动填入默认端口 22 / 23，按厂商、区域、类型筛选；设备管理支持勾选多台设备批量修改设备区域 / 设备类型 / 账号 / 密码 / 特权密码（留空项不修改）与批量删除；支持 Excel / CSV 导入（区域、类型必填并校验），导出支持合并导出与分区域打包导出（不再导出 CSV）；设备管理页直接展示设备表格（无标签栏）；定时任务「设备自动发现」扫描成功后直接把设备加入设备管理，自动加入的设备名称与型号可在编辑时修正 |
 | 配置生成 | Jinja2 模板内容，自动识别变量（按首次出现顺序），渲染预览，复制渲染结果，保存时直接更新当前内容 |
 | 批量下发 | 填写配置内容后下发，单台 / 批量目标设备，设备模糊搜索与批量选择，创建即执行，下发前自动备份，差异预览，并发控制，设备命令报错即停，逐设备日志，取消 / 重试，高危命令提交前二次确认 |
+| 内嵌 FTP/TFTP 服务器 | 在「系统设置 → FTP/TFTP 服务器」标签页管理服务开关、共享根目录、FTP 端口 / 账号 / 密码 / 被动端口范围与 TFTP 端口；FTP/TFTP 共用根目录并支持上传、下载与覆盖，FTP 强制账号密码登录（禁止匿名、密码加密保存不回显），TFTP 无认证但限制在共享根目录内；保存后立即启停，应用重启按保存状态自动恢复，页面展示运行状态与启动失败原因 |
 | 文件传输 | 支持 FTP / SCP / SFTP / TFTP 上传与下载；浏览器选择本地文件，按「设备 × 文件」展示实时进度、文件大小与速率；切换协议自动填入默认端口（FTP 21 / SCP、SFTP 22 / TFTP 69），端口可自定义，可配置并发数；SFTP / SCP / FTP 可在新建传输时填写登录账号密码，留空则沿用设备管理中保存的账号密码；失败 / 取消 / 文件不完整的作业支持重试并仅重试失败、不完整或跳过目标，SFTP / FTP 支持断点续传，传输完成后校验文件大小，大小不一致标记为「文件不完整」；可在定时任务中通过 cron 表达式配置「传输文件清理」与保留天数（默认 3 天），定时清理服务端上传 / 下载中转文件 |
 | 信息采集 | 选择采集模板与目标设备后直接执行；一个模板可按厂商维护不同命令 + TextFSM，采集时自动匹配设备厂商；结果支持导出 Excel / CSV |
 | 配置检查 | 自定义检查规则，支持「整份配置」与「配置块」两种检查类型；配置块按起始 / 结尾条件（包含或正则，逐行匹配）提取多个配置块（如每个接口块）并逐块执行步骤，可定位具体哪个接口缺少哪些配置；步骤内检查项支持用序号表达式自定义「且 / 或 / 非」组合（如 1 and (2 or 3)，留空默认全部且），每项可选「包含」或「正则」；配置可实时抓取或取最近备份，读取失败自动回退到另一来源并标注回退原因，保存执行历史与逐块 / 逐项命中明细 |
@@ -201,6 +202,8 @@ docker compose up -d --build
 >
 > `api`、`worker`、`beat` 共用同一个后端镜像，并共享宿主机 `./data/app` 与 `./logs` 目录（容器内 `/app/data`、`/app/logs`）；日志不会写入数据库。备份时请同时备份 `./data`（PostgreSQL / Redis / 应用数据）和 `./logs`。Celery Beat 的调度状态文件保存在 `./data/app/celerybeat-schedule`，容器重建后不会丢失进度。
 >
+> 内嵌 FTP/TFTP 服务运行在 `api` 容器内。`docker-compose.yml` 默认映射 FTP `21/TCP`、被动端口 `30000-30100/TCP` 与 TFTP `69/UDP` 到宿主机（服务默认关闭，映射本身不会启动服务）。启用前请确认宿主机端口未被占用并在防火墙放行；如修改了系统设置中的 FTP / TFTP 端口或被动端口范围，需同步在 `.env` 中设置 `FTP_HOST_PORT` / `FTP_CONTAINER_PORT` / `FTP_PASSIVE_PORTS` / `TFTP_HOST_PORT` / `TFTP_CONTAINER_PORT` 后重新执行 `docker compose up -d`。共享根目录默认位于宿主机 `./data/app/file_server`。
+>
 > `api` / `worker` / `beat` 的镜像名由 `NETAUTO_API_IMAGE` 控制（默认 `netauto-api:latest`），`web` 由 `NETAUTO_WEB_IMAGE` 控制（默认 `netauto-web:latest`）。服务器拉取 GitHub Actions 构建的镜像时，在 `.env` 中改成实际地址，例如：
 >
 > ```bash
@@ -317,7 +320,7 @@ ENABLE_MOCK_DRIVER=false
 | `DATABASE_URL` | 数据库连接地址 | 启动时连接数据库 | 本地 SQLite：`backend/data/netauto.db` | 本地可选；Compose 会自动覆盖为 PostgreSQL |
 | `REDIS_URL` | Redis 地址，用于 Celery 任务队列和跨进程锁 | 仅 `TASK_MODE=celery` 时使用 | `redis://localhost:6379/0` | `eager` 开发模式可不配；`celery` 模式需要 |
 | `TASK_MODE` | 任务执行模式：`eager` 单进程线程；`celery` 独立 Worker/Beat | 启动时决定任务执行方式 | `eager` | 可选；生产 Compose 用 `celery` |
-| `DATA_DIR` | 运行数据目录，存放上传/下载中转文件等 | 启动时初始化目录 | `./backend/data`（相对项目根目录） | 可选；Compose 设为 `/app/data` |
+| `DATA_DIR` | 运行数据目录，存放上传/下载中转文件、FTP/TFTP 共享根目录（默认其下的 `file_server`）等 | 启动时初始化目录 | `./backend/data`（相对项目根目录） | 可选；Compose 设为 `/app/data` |
 | `CREDENTIAL_KEY` | 设备密码、网络设备密码、传输作业密码的 Fernet 加密密钥 | 保存/读取加密凭据时使用 | 空字符串；为空时开发环境会从 `SECRET_KEY` 派生 | **生产必填**，且必须显式配置 |
 | `AUTO_CREATE_TABLES` | 启动时自动建表、初始化管理员和业务种子数据 | 启动时使用 | `true` | 可选 |
 | `ENABLE_MOCK_DRIVER` | 是否启用 Mock 厂商驱动，仅用于测试 | 启动时读取，生产环境禁止开启 | `false` | 可选；生产必须 `false` |
@@ -340,6 +343,11 @@ ENABLE_MOCK_DRIVER=false
 | `NETAUTO_API_IMAGE` | 后端镜像地址 | `netauto-api:latest` | Docker Compose 拉取/构建镜像 |
 | `NETAUTO_WEB_IMAGE` | 前端镜像地址 | `netauto-web:latest` | 同上 |
 | `WEB_PORT` | Compose 前端映射到宿主机的端口 | `8080` | Docker Compose |
+| `FTP_HOST_PORT` | Compose FTP 控制连接映射到宿主机的端口 | `21` | Docker Compose（启用内嵌 FTP 时调整） |
+| `FTP_CONTAINER_PORT` | Compose FTP 容器内监听端口，需与系统设置 FTP 端口一致 | `21` | Docker Compose |
+| `FTP_PASSIVE_PORTS` | Compose FTP 被动端口范围（宿主机与容器使用同一范围），需与系统设置被动端口范围一致 | `30000-30100` | Docker Compose |
+| `TFTP_HOST_PORT` | Compose TFTP 映射到宿主机的端口（UDP） | `69` | Docker Compose（启用内嵌 TFTP 时调整） |
+| `TFTP_CONTAINER_PORT` | Compose TFTP 容器内监听端口（UDP），需与系统设置 TFTP 端口一致 | `69` | Docker Compose |
 | `BACKEND_PORT` | 本地开发后端端口 | `8000` | `start_windows.bat` / `start_linux.sh` |
 | `FRONTEND_PORT` | 本地开发前端端口 | `5173` | 同上 |
 | `VITE_PORT` | Vite 开发服务器端口 | `5173` | 直接跑前端 `npm run dev` 或启动脚本派生 |
@@ -373,6 +381,14 @@ ENABLE_MOCK_DRIVER=false
 | 日志轮转 | 保留历史文件数 | 所有类型日志统一保留的最近文件数量 |
 | 备份保留 | 备份保留天数 | 0 表示不按天数清理 |
 | 备份保留 | 每台设备保留份数 | 0 表示不按份数清理 |
+| FTP/TFTP 服务器 | 共享根目录 | FTP 与 TFTP 共用目录，支持上传 / 下载 / 覆盖；相对路径基于 `DATA_DIR`（如默认 `file_server` 即 `backend/data/file_server`），也支持绝对路径，不存在时自动创建 |
+| FTP/TFTP 服务器 | 启用 FTP 服务器 | 默认关闭；启用后按保存配置立即启动，要求已设置 FTP 账号与密码 |
+| FTP/TFTP 服务器 | FTP 端口 | 默认 21（TCP），范围 1~65535；修改后立即重启 FTP 服务 |
+| FTP/TFTP 服务器 | FTP 账号 | 默认 `netauto`；启用 FTP 时不能为空 |
+| FTP/TFTP 服务器 | FTP 密码 | 启用 FTP 前必须设置；使用 `CREDENTIAL_KEY` 加密存入 `system_settings`，接口不回显明文 / 密文，仅返回是否已配置；留空保存保持原密码，点击「恢复默认」后保存会清空密码 |
+| FTP/TFTP 服务器 | FTP 被动端口范围 | 默认 `30000-30100`，支持单个端口或 `起始-结束`；防火墙 / Docker 需放行相同范围 |
+| FTP/TFTP 服务器 | 启用 TFTP 服务器 | 默认关闭；内嵌 TFTP 服务监听 UDP，协议本身无认证，访问范围限制在共享根目录内 |
+| FTP/TFTP 服务器 | TFTP 端口（UDP） | 默认 69，范围 1~65535；修改后立即重启 TFTP 服务 |
 | 安全 | 密码最小长度 | 修改 / 重置密码和创建用户时使用；密码还需至少包含大写字母、小写字母、数字、特殊符号中的 2 种类型 |
 | 安全 | 新用户首次登录强制改密 | 新建用户后是否要求改密 |
 | 业务工单 | MAC白名单需要审批 | 开启后提交进入待审批；关闭后直接进入待下发 |
@@ -386,6 +402,8 @@ ENABLE_MOCK_DRIVER=false
 
 - `SECRET_KEY`、`CREDENTIAL_KEY`、`DATABASE_URL` 等启动级配置仍由 `.env` 管理，页面不提供修改；设备区域 / 设备类型下拉选项由 `.env` 中 `DEVICE_REGIONS` / `DEVICE_TYPES` 维护；设备交互和日志轮转配置无需写入 `.env`。
 - 设置页面还提供“系统信息”面板：版本、运行环境、任务模式、数据库类型、时区、设备数、备份数、Mock 开关、日志目录。
+- FTP/TFTP 服务内嵌在 API 进程内运行（`pyftpdlib` FTP + 自研 UDP TFTP，兼容 RFC 1350 与 `blksize` / `timeout` / `tsize` 选项协商），共用共享根目录，支持上传、下载和覆盖；FTP 必须账号密码认证，禁止匿名访问；TFTP 协议本身无认证，仅能访问共享根目录内的文件（拒绝目录穿越）。保存该分组配置后立即按最新配置启停，API 进程启动时按上次保存的开关状态自动恢复，退出时停止服务。设置页「FTP/TFTP 服务器」标签页展示共享根目录、FTP/TFTP 运行状态与错误原因（如端口占用、密码未设置、共享根目录不可用），并提供“重新应用已保存配置”按钮用于启动失败后重试；保存配置时即使服务启动失败也不会阻断配置保存，错误会显示在状态面板中。
+- FTP/TFTP 服务仅建议在受信任内网使用，不要在公网直接暴露端口；服务运行在单个 API 进程内，请保持 `uvicorn` 单 worker 运行，多 worker 会争抢同一监听端口；Docker Compose 部署时需在 `.env` 中按需调整端口映射并与系统设置保持一致。
 - 时间存储与展示：数据库统一按 UTC 保存时间，前端展示自动转换为浏览器本地时间；后端生成的文件名、导出文件时间、日志时间戳及定时任务 cron 调度统一按 `.env` 中 `TIMEZONE`（默认 `Asia/Shanghai`）转换。
 - `GET /api/system/settings/public` 返回前端需要的轮询间隔、密码策略和任务默认值；`GET/PUT /api/system/settings` 仅管理员可用。
 - `GET /api/system/settings/layout-defaults` 返回全局默认表格列宽与分页大小（登录用户）；`PUT /api/system/settings/layout-defaults` 仅管理员可保存，配置保存在数据目录下的 `ui_layout_defaults.json` 文件（默认 `backend/data/ui_layout_defaults.json`，Docker 中为 `DATA_DIR`），项目启动时读取加载，不再写入数据库；保存后版本号递增，所有浏览器下次刷新或切换页面时会强制覆盖本地记录。
@@ -704,7 +722,9 @@ API 按菜单分组为多层路径：网络自动化为 `/api/automation/*`，�
 | GET | `/api/automation/backups/diff` | 任意两份备份的结构化 diff |
 | GET | `/api/automation/backups/{id}/download` | 下载单份配置 |
 | GET | `/api/system/settings/public` | 前端公共设置 |
-| GET/PUT | `/api/system/settings` | 系统设置（管理员） |
+| GET/PUT | `/api/system/settings` | 系统设置（管理员）；保存 `file_server.*` 配置后立即应用 FTP/TFTP 服务，响应附带 `file_server` 最新运行状态 |
+| GET | `/api/system/settings/file-server/status` | 获取内嵌 FTP/TFTP 服务运行状态（管理员） |
+| POST | `/api/system/settings/file-server/apply` | 按已保存配置重新应用 FTP/TFTP 服务（管理员，用于启动失败后重试，写入系统日志） |
 | GET/PUT | `/api/system/settings/layout-defaults` | 读取全局默认布局（登录用户）/ 保存全局默认布局（管理员，文件存储于 `backend/data/ui_layout_defaults.json`） |
 | GET | `/api/system/settings/system-info` | 系统信息（管理员） |
 | GET | `/api/system/log-files/info` | 日志目录与轮转配置（管理员） |

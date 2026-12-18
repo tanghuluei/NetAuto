@@ -420,13 +420,31 @@ export interface SystemSettingItem {
   group: string
   group_label: string
   label: string
-  type: 'int' | 'bool' | 'str' | 'select' | 'multi_select'
+  type: 'int' | 'bool' | 'str' | 'select' | 'multi_select' | 'password'
   value: any
   default: any
   min?: number
   max?: number
   options?: string[]
   description?: string
+  /** 密码类配置：是否已保存凭据，接口不回显明文 / 密文 */
+  has_value?: boolean
+}
+
+export interface FileServerServiceStatus {
+  enabled: boolean
+  running: boolean
+  port: number
+  error: string
+  /** FTP 专属字段 */
+  username?: string
+  passive_ports?: string
+}
+
+export interface FileServerStatus {
+  root_dir: string
+  ftp: FileServerServiceStatus
+  tftp: FileServerServiceStatus
 }
 
 /** 管理员保存的全局默认布局（表格列宽 + 分页大小） */

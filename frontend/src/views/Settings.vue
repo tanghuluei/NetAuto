@@ -4,7 +4,9 @@ import { ElMessage } from 'element-plus'
 import { useRoute, useRouter } from 'vue-router'
 import { Refresh } from '@element-plus/icons-vue'
 import {
+  applyFileServerSettings,
   getErrorMessage,
+  getFileServerStatus,
   getLogInfo,
   getSystemInfo,
   getSystemSettings,
@@ -13,6 +15,8 @@ import {
 import { useAppSettingsStore } from '../stores/appSettings'
 import {
   formatTime,
+  type FileServerServiceStatus,
+  type FileServerStatus,
   type LogInfo,
   type SystemInfo,
   type SystemSettingItem
@@ -26,6 +30,10 @@ const saving = ref(false)
 const items = ref<SystemSettingItem[]>([])
 const systemInfo = ref<SystemInfo | null>(null)
 const logInfo = ref<LogInfo | null>(null)
+const fileServerStatus = ref<FileServerStatus | null>(null)
+const applyingFileServer = ref(false)
+// 密码类配置不回显；记录「恢复默认」后待清空的密钥字段，保存时传 null 清除
+const clearedSecrets = reactive<Record<string, boolean>>({})
 // 标签页从空值开始，待分组加载完成后按 ?tab= 或默认分组赋值，避免覆盖 URL 中的标签
 const activeTab = ref('')
 const form = reactive<Record<string, any>>({})
@@ -72,16 +80,19 @@ const groups = computed(() => {
 async function load() {
   loading.value = true
   try {
-    const [settingResult, info, log] = await Promise.all([
+    const [settingResult, info, log, serverStatus] = await Promise.all([
       getSystemSettings(),
       getSystemInfo(),
-      getLogInfo()
+      getLogInfo(),
+      getFileServerStatus().catch(() => null)
     ])
     items.value = settingResult.items
     systemInfo.value = info
     logInfo.value = log
+    fileServerStatus.value = serverStatus
     for (const item of settingResult.items) {
       form[item.key] = settingToFormValue(item, item.value)
+      if (item.type === 'password') clearedSecrets[item.key] = false
     }
     const requested = typeof route.query.tab === 'string' ? route.query.tab : ''
     if (groups.value.length) {
@@ -96,21 +107,87 @@ async function load() {
   }
 }
 
+function fileServerErrors(status: FileServerStatus | null | undefined): string[] {
+  if (!status) return []
+  return [
+    status.ftp?.error ? `FTP：${status.ftp.error}` : '',
+    status.tftp?.error ? `TFTP：${status.tftp.error}` : ''
+  ].filter(Boolean)
+}
+
+function serverStatusLabel(info?: FileServerServiceStatus): string {
+  if (!info) return '未知'
+  if (info.running) return '运行中'
+  if (info.error) return '启动失败'
+  if (info.enabled) return '未运行'
+  return '已关闭'
+}
+
+function serverStatusTagType(
+  info?: FileServerServiceStatus
+): 'success' | 'danger' | 'warning' | 'info' {
+  if (!info) return 'info'
+  if (info.running) return 'success'
+  if (info.error) return 'danger'
+  if (info.enabled) return 'warning'
+  return 'info'
+}
+
+async function applyServerSettings() {
+  if (applyingFileServer.value) return
+  applyingFileServer.value = true
+  try {
+    const status = await applyFileServerSettings()
+    fileServerStatus.value = status
+    const errors = fileServerErrors(status)
+    if (errors.length) {
+      ElMessage.warning(`服务应用完成，但存在错误：${errors.join('；')}`)
+    } else {
+      ElMessage.success('已按已保存配置应用 FTP/TFTP 服务')
+    }
+  } catch (error) {
+    ElMessage.error(getErrorMessage(error))
+  } finally {
+    applyingFileServer.value = false
+  }
+}
+
 async function save() {
   if (saving.value) return
   saving.value = true
   try {
     const payload: Record<string, any> = {}
     for (const item of items.value) {
+      if (item.type === 'password') {
+        const rawValue = form[item.key]
+        if (rawValue) {
+          payload[item.key] = String(rawValue)
+        } else if (clearedSecrets[item.key]) {
+          payload[item.key] = null
+        }
+        // 留空且未点击「恢复默认」时不下发该字段，后端保持原密码
+        continue
+      }
       payload[item.key] = formToSettingValue(item, form[item.key])
     }
     const result = await saveSystemSettings(payload)
     items.value = result.items
     for (const item of result.items) {
       form[item.key] = settingToFormValue(item, item.value)
+      if (item.type === 'password') clearedSecrets[item.key] = false
+    }
+    if (result.file_server) {
+      fileServerStatus.value = result.file_server
+    } else if (items.value.some((item) => item.group === 'file_server')) {
+      fileServerStatus.value = await getFileServerStatus().catch(() => fileServerStatus.value)
     }
     await appSettings.load(true)
-    ElMessage.success('系统设置已保存，新的任务会立即使用这些配置')
+    const errors = fileServerErrors(fileServerStatus.value)
+    if (errors.length) {
+      ElMessage.warning(`设置已保存，但文件服务未全部启动：${errors.join('；')}`)
+    } else {
+      ElMessage.success('系统设置已保存，新的任务会立即使用这些配置')
+    }
   } catch (error) {
     ElMessage.error(getErrorMessage(error))
   } finally {
@@ -129,6 +206,8 @@ function parseMultiValue(value: unknown): string[] {
 }
 
 function settingToFormValue(item: SystemSettingItem, value: unknown): unknown {
+  // 密码类配置接口不回显，输入框始终从空值开始，占位符提示是否已配置
+  if (item.type === 'password') return ''
   if (item.type !== 'multi_select') return value
   const allowed = new Set(item.options || [])
   // 历史配置中若包含非审批角色账号，下拉框不展示也不保留
@@ -141,6 +220,12 @@ function formToSettingValue(item: SystemSettingItem, value: unknown): unknown {
 }
 
 function resetItem(item: SystemSettingItem) {
+  if (item.type === 'password') {
+    // 密码默认值为空，点击恢复默认后保存会清空已配置密码
+    form[item.key] = ''
+    clearedSecrets[item.key] = true
+    return
+  }
   form[item.key] = settingToFormValue(item, item.default)
 }
 
@@ -216,6 +301,75 @@ onMounted(load)
           :label="group.label"
           :name="group.key"
         >
+          <div v-if="group.key === 'file_server'" class="server-status-panel">
+            <div class="card-header-row mb-8">
+              <span class="card-header">服务运行状态</span>
+              <el-button
+                size="small"
+                :loading="applyingFileServer"
+                @click="applyServerSettings"
+              >
+                重新应用已保存配置
+              </el-button>
+            </div>
+            <el-descriptions
+              v-if="fileServerStatus"
+              :column="2"
+              border
+              size="small"
+              class="mb-16"
+            >
+              <el-descriptions-item label="共享根目录" :span="2">
+                {{ fileServerStatus.root_dir || '-' }}
+              </el-descriptions-item>
+              <el-descriptions-item label="FTP 服务">
+                <div class="server-status-row">
+                  <el-tag
+                    :type="serverStatusTagType(fileServerStatus.ftp)"
+                    size="small"
+                  >
+                    {{ serverStatusLabel(fileServerStatus.ftp) }}
+                  </el-tag>
+                  <span class="muted">
+                    账号 {{ fileServerStatus.ftp.username || '-' }} · TCP
+                    {{ fileServerStatus.ftp.port }} · 被动端口
+                    {{ fileServerStatus.ftp.passive_ports || '-' }}
+                  </span>
+                </div>
+                <div v-if="fileServerStatus.ftp.error" class="server-error">
+                  {{ fileServerStatus.ftp.error }}
+                </div>
+              </el-descriptions-item>
+              <el-descriptions-item label="TFTP 服务">
+                <div class="server-status-row">
+                  <el-tag
+                    :type="serverStatusTagType(fileServerStatus.tftp)"
+                    size="small"
+                  >
+                    {{ serverStatusLabel(fileServerStatus.tftp) }}
+                  </el-tag>
+                  <span class="muted">UDP {{ fileServerStatus.tftp.port }}</span>
+                </div>
+                <div v-if="fileServerStatus.tftp.error" class="server-error">
+                  {{ fileServerStatus.tftp.error }}
+                </div>
+              </el-descriptions-item>
+            </el-descriptions>
+            <el-alert
+              v-else
+              type="info"
+              :closable="false"
+              title="暂未获取到服务状态，可点击右上角刷新重试。"
+              class="mb-16"
+            />
+            <el-alert
+              type="info"
+              :closable="false"
+              class="mb-16"
+              title="FTP/TFTP 共用共享根目录，支持上传、下载与覆盖；FTP 必须账号密码登录（禁止匿名），TFTP 协议本身无认证；保存后立即启停，应用重启按保存状态自动恢复。"
+            />
+          </div>
+
           <el-form label-width="180px" class="setting-form">
             <el-form-item
               v-for="item in group.items"
@@ -266,6 +420,16 @@ onMounted(load)
                   />
                 </el-select>
                 <el-input
+                  v-else-if="item.type === 'password'"
+                  v-model="form[item.key]"
+                  type="password"
+                  show-password
+                  autocomplete="new-password"
+                  :placeholder="item.has_value ? '已配置，留空保持原密码' : '未配置，请输入密码'"
+                  style="width: 260px"
+                  @input="clearedSecrets[item.key] = false"
+                />
+                <el-input
                   v-else
                   v-model="form[item.key]"
                   style="width: 260px"
@@ -275,7 +439,10 @@ onMounted(load)
                 </el-button>
                 <span class="setting-tip">
                   {{ item.description }}
-                  <span class="muted">（默认 {{ item.default }}）</span>
+                  <span v-if="item.type !== 'password'" class="muted">
+                    （默认 {{ item.default }}）
+                  </span>
+                  <span v-else class="muted">（默认未设置）</span>
                 </span>
               </div>
             </el-form-item>
@@ -294,8 +461,32 @@ onMounted(load)
 </template>
 
 <style scoped>
+.mb-8 {
+  margin-bottom: 8px;
+}
+
 .mb-16 {
   margin-bottom: 10px;
+}
+
+.server-status-panel {
+  max-width: 900px;
+  margin-bottom: 16px;
+}
+
+.server-status-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.server-error {
+  margin-top: 6px;
+  color: #f56c6c;
+  font-size: 12px;
+  line-height: 1.5;
+  word-break: break-all;
 }
 
 .card-header {

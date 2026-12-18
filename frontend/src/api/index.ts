@@ -18,6 +18,7 @@ import type {
   DeviceExecResult,
   DeviceImportResult,
   DeviceOptions,
+  FileServerStatus,
   LoginResponse,
   LogInfo,
   NetworkBusinessLogResult,
@@ -637,8 +638,18 @@ export async function getSystemSettings(): Promise<{
 
 export async function saveSystemSettings(
   values: Record<string, any>
-): Promise<{ items: SystemSettingItem[] }> {
+): Promise<{ items: SystemSettingItem[]; file_server?: FileServerStatus }> {
   const { data } = await client.put('/system/settings', { values })
+  return data
+}
+
+export async function getFileServerStatus(): Promise<FileServerStatus> {
+  const { data } = await client.get('/system/settings/file-server/status')
+  return data
+}
+
+export async function applyFileServerSettings(): Promise<FileServerStatus> {
+  const { data } = await client.post('/system/settings/file-server/apply')
   return data
 }
 

@@ -1,3 +1,4 @@
+import logging
 from contextlib import asynccontextmanager
 
 from colorama import init
@@ -11,9 +12,12 @@ from app.core.db import init_db
 from app.core.log_setup import cleanup_old_logs, setup_logging
 from app.drivers.ssh_compat import enable_legacy_ssh_algorithms
 from app.services.bootstrap import ensure_admin, validate_production_settings
+from app.services.file_server_service import stop_file_servers, sync_file_servers
 from app.services.network.seed import ensure_network_seed
 from app.services.scheduler_service import start_local_scheduler, stop_local_scheduler
 from app.services.ui_layout_service import load_layout_defaults
+
+logger = logging.getLogger(__name__)
 
 # Windows cmd / PowerShell 默认不解析 ANSI 颜色，colorama 负责转换；
 # autoreset=True 保证每条日志后自动复位，避免后续输出被染色。
@@ -38,9 +42,18 @@ async def lifespan(_: FastAPI):
     load_layout_defaults()
     if settings.task_mode != "celery":
         start_local_scheduler()
+    # 内嵌 FTP/TFTP 按已保存配置自动恢复；启动失败只记录状态与日志，不影响 API 启动
+    try:
+        sync_file_servers()
+    except Exception:
+        logger.exception("启动 FTP/TFTP 服务失败")
     try:
         yield
     finally:
+        try:
+            stop_file_servers()
+        except Exception:
+            logger.exception("停止 FTP/TFTP 服务失败")
         if settings.task_mode != "celery":
             stop_local_scheduler()
 

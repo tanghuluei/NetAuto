@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import logging
 import time
 from typing import Any
 
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings, get_settings
+from app.core.crypto import encrypt_value
 from app.core.db import SessionLocal
 from app.models import SystemSetting, User
 
+logger = logging.getLogger(__name__)
 CACHE_TTL_SECONDS = 3.0
 
 SETTING_DEFINITIONS: list[dict[str, Any]] = [
@@ -297,6 +300,82 @@ SETTING_DEFINITIONS: list[dict[str, Any]] = [
         "max": 600,
         "description": "DHCP 保留命令通过 PowerShell 执行的最长等待时间。",
     },
+    {
+        "key": "file_server.root_dir",
+        "group": "file_server",
+        "group_label": "FTP/TFTP 服务器",
+        "label": "共享根目录",
+        "type": "str",
+        "default": "file_server",
+        "description": "FTP 与 TFTP 共用目录，支持上传 / 下载 / 覆盖；相对路径基于 DATA_DIR，也可填写绝对路径；保存后自动创建。",
+    },
+    {
+        "key": "file_server.ftp_enabled",
+        "group": "file_server",
+        "group_label": "FTP/TFTP 服务器",
+        "label": "启用 FTP 服务器",
+        "type": "bool",
+        "default": False,
+        "description": "内嵌 FTP 服务，强制账号密码登录，禁止匿名访问；保存后立即启停，应用重启后按保存状态自动恢复。",
+    },
+    {
+        "key": "file_server.ftp_port",
+        "group": "file_server",
+        "group_label": "FTP/TFTP 服务器",
+        "label": "FTP 端口",
+        "type": "int",
+        "default": 21,
+        "min": 1,
+        "max": 65535,
+        "description": "FTP 控制连接监听端口（TCP）；修改后保存立即重启 FTP 服务，Docker 部署需同步调整端口映射。",
+    },
+    {
+        "key": "file_server.ftp_username",
+        "group": "file_server",
+        "group_label": "FTP/TFTP 服务器",
+        "label": "FTP 账号",
+        "type": "str",
+        "default": "netauto",
+        "description": "FTP 登录账号；启用 FTP 时不能为空。",
+    },
+    {
+        "key": "file_server.ftp_password",
+        "group": "file_server",
+        "group_label": "FTP/TFTP 服务器",
+        "label": "FTP 密码",
+        "type": "password",
+        "default": "",
+        "description": "启用 FTP 前必须设置；加密保存且接口不回显，留空保存表示保持原密码，恢复默认并保存表示清空密码。",
+    },
+    {
+        "key": "file_server.ftp_passive_ports",
+        "group": "file_server",
+        "group_label": "FTP/TFTP 服务器",
+        "label": "FTP 被动端口范围",
+        "type": "str",
+        "default": "30000-30100",
+        "description": "被动模式数据端口，格式 起始-结束 或单个端口；防火墙 / Docker 部署需放行相同范围。",
+    },
+    {
+        "key": "file_server.tftp_enabled",
+        "group": "file_server",
+        "group_label": "FTP/TFTP 服务器",
+        "label": "启用 TFTP 服务器",
+        "type": "bool",
+        "default": False,
+        "description": "内嵌 TFTP 服务（UDP，协议本身无认证），文件访问范围限制在共享根目录内；保存后立即启停，重启自动恢复。",
+    },
+    {
+        "key": "file_server.tftp_port",
+        "group": "file_server",
+        "group_label": "FTP/TFTP 服务器",
+        "label": "TFTP 端口（UDP）",
+        "type": "int",
+        "default": 69,
+        "min": 1,
+        "max": 65535,
+        "description": "TFTP 监听端口（UDP）；修改后保存立即重启 TFTP 服务，Docker 部署需同步调整端口映射。",
+    },
 ]
 
 DEFINITION_BY_KEY = {item["key"]: item for item in SETTING_DEFINITIONS}
@@ -347,6 +426,12 @@ def get_settings_items(db: Session) -> list[dict[str, Any]]:
     items: list[dict[str, Any]] = []
     for definition in SETTING_DEFINITIONS:
         item = dict(definition)
+        if definition.get("type") == "password":
+            # 加密凭据只回传是否已配置，不向前端或日志暴露密文 / 明文
+            item["value"] = ""
+            item["has_value"] = bool(stored.get(definition["key"]))
+            items.append(item)
+            continue
         options = definition.get("options") or []
         if definition.get("options_from") == "approver_accounts":
             options = _approver_account_options(db)
@@ -417,6 +502,12 @@ def _coerce_value(definition: dict[str, Any], value: Any) -> Any:
         return normalized
     if kind == "str":
         return str(value)
+    if kind == "password":
+        if not isinstance(value, str):
+            raise ValueError(f"{definition['label']} 必须是字符串")
+        if len(value) > 128:
+            raise ValueError(f"{definition['label']} 不能超过 128 个字符")
+        return value
     return value
 
 
@@ -428,11 +519,22 @@ def update_settings(
         if definition is None:
             raise ValueError(f"未知配置项: {key}")
         row = db.get(SystemSetting, key)
-        if raw_value is None:
-            if row is not None:
-                db.delete(row)
-            continue
-        value = _coerce_value(definition, raw_value)
+        if definition.get("type") == "password":
+            if raw_value is None:
+                # 明确传 null 表示清空密码（前端「恢复默认」后保存）
+                if row is not None:
+                    db.delete(row)
+                continue
+            if raw_value == "":
+                # 留空保存表示保持已有密码，避免编辑其他字段时误清空
+                continue
+            value = encrypt_value(_coerce_value(definition, raw_value))
+        else:
+            if raw_value is None:
+                if row is not None:
+                    db.delete(row)
+                continue
+            value = _coerce_value(definition, raw_value)
         if row is None:
             row = SystemSetting(
                 key=key,
@@ -454,6 +556,14 @@ def update_settings(
     except Exception:
         # 日志重配置失败不应阻止设置保存
         pass
+    if any(str(key).startswith("file_server.") for key in values):
+        # FTP/TFTP 开关或参数保存后立即应用；启动失败写入服务状态，不阻断配置保存
+        try:
+            from app.services.file_server_service import sync_file_servers
+
+            sync_file_servers(db)
+        except Exception:
+            logger.exception("应用 FTP/TFTP 服务配置失败")
     return get_settings_items(db)
 
 

@@ -68,6 +68,7 @@ _SYSTEM_LOG_TARGET_LABELS = {
     "mac_whitelist": "MAC白名单",
     "ip_binding": "IP-MAC绑定",
     "international": "国际网权限",
+    "file_server": "FTP/TFTP服务器",
 }
 
 # 常用操作的中文描述，便于直接搜索页面详情列展示的中文文案
@@ -92,6 +93,7 @@ _SYSTEM_LOG_ACTION_LABELS = {
     "transfer.cancel": "取消文件传输",
     "transfer.retry": "重试文件传输",
     "transfer.download": "下载传输文件",
+    "file_server.apply": "应用 FTP/TFTP 服务配置",
     "scheduled_task.create": "创建定时任务",
     "scheduled_task.update": "更新定时任务",
     "scheduled_task.delete": "删除定时任务",

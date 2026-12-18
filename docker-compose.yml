@@ -58,6 +58,12 @@ services:
       - ./logs:/app/logs
     expose:
       - "8000"
+    ports:
+      # 内嵌 FTP/TFTP 服务运行在 api 容器内，默认关闭；启用后需将端口映射到宿主机
+      # 容器端口需与系统设置页面保持一致，宿主机端口可单独调整
+      - "${FTP_HOST_PORT:-21}:${FTP_CONTAINER_PORT:-21}"
+      - "${FTP_PASSIVE_PORTS:-30000-30100}:${FTP_PASSIVE_PORTS:-30000-30100}"
+      - "${TFTP_HOST_PORT:-69}:${TFTP_CONTAINER_PORT:-69}/udp"
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
       interval: 5s
