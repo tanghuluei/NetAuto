@@ -11,7 +11,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-# 自动发现 SSH / Telnet 前通过系统 ping 探测 IP 连通性，镜像内安装 iputils-ping。
+# 自动发现 SSH / Telnet 前通过原生 ICMP 探测 IP 连通性，无法使用原始套接字时回退系统 ping，镜像内安装 iputils-ping。
 RUN apt-get update \
     && apt-get install -y --no-install-recommends iputils-ping \
     && rm -rf /var/lib/apt/lists/*

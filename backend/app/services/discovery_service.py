@@ -7,6 +7,7 @@ import logging
 import os
 import re
 import socket
+import struct
 import subprocess
 import time
 from collections.abc import Iterator
@@ -164,8 +165,87 @@ class _PingUnreachable(RuntimeError):
     """目标 IP 经 ICMP ping 3 个包均不通时直接终止后续 SSH / Telnet 探测。"""
 
 
-def _ping_host(host: str, count: int = _DISCOVER_PING_COUNT) -> bool:
-    """调用系统 ping 发送 count 个 ICMP 包，任一响应即视为连通。"""
+def _icmp_checksum(data: bytes) -> int:
+    """计算 ICMP 报文校验和。"""
+    if len(data) % 2:
+        data += b"\x00"
+    total = sum(struct.unpack(f"!{len(data) // 2}H", data))
+    total = (total >> 16) + (total & 0xFFFF)
+    total += total >> 16
+    return (~total) & 0xFFFF
+
+
+def _build_icmp_echo_request(identifier: int, sequence: int, payload: bytes) -> bytes:
+    """构造 ICMP Echo Request 报文。"""
+    header = struct.pack("!BBHHH", 8, 0, 0, identifier, sequence)
+    checksum = _icmp_checksum(header + payload)
+    return struct.pack("!BBHHH", 8, 0, checksum, identifier, sequence) + payload
+
+
+def _native_ping_host(host: str, count: int, timeout: float) -> bool | None:
+    """使用 ICMP 原始套接字探测主机，返回 None 表示需回退系统 ping。
+
+    低完整性进程（如带 Low Mandatory Level 标签的虚拟环境）调用系统 ping 子进程时，
+    Windows 会拒绝 ICMP 发送并返回“传输失败”，而原始套接字在同进程中仍可正常收发。
+    """
+    try:
+        target = socket.gethostbyname(host)
+    except OSError:
+        return False
+    try:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_ICMP)
+    except OSError as exc:
+        logger.debug("创建 ICMP 原始套接字失败，回退系统 ping: %s", exc)
+        return None
+    try:
+        identifier = os.getpid() & 0xFFFF
+        for sequence in range(1, count + 1):
+            payload = b"NetAuto" + struct.pack("!H", sequence) + os.urandom(8)
+            packet = _build_icmp_echo_request(identifier, sequence, payload)
+            try:
+                sock.sendto(packet, (target, 0))
+            except OSError as exc:
+                logger.debug("ICMP 原始套接字发送失败，回退系统 ping: %s", exc)
+                return None
+            deadline = time.monotonic() + timeout
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                sock.settimeout(remaining)
+                try:
+                    data, address = sock.recvfrom(2048)
+                except OSError:
+                    # 超时或收到目标不可达等 ICMP 错误，继续尝试下一个包
+                    break
+                if address[0] != target or len(data) < 8:
+                    continue
+                # Windows / Linux 原始套接字收到的数据包含 IPv4 头，按 IHL 跳过
+                if data[0] >> 4 == 4:
+                    header_len = (data[0] & 0x0F) * 4
+                    if len(data) < header_len + 8:
+                        continue
+                    icmp = data[header_len:]
+                else:
+                    icmp = data
+                icmp_type, icmp_code, _, reply_id, reply_seq = struct.unpack(
+                    "!BBHHH", icmp[:8]
+                )
+                if (
+                    icmp_type == 0
+                    and icmp_code == 0
+                    and reply_id == identifier
+                    and reply_seq == sequence
+                    and icmp[8:] == payload
+                ):
+                    return True
+        return False
+    finally:
+        sock.close()
+
+
+def _system_ping_host(host: str, count: int) -> bool:
+    """回退调用系统 ping 发送 count 个 ICMP 包，任一响应即视为连通。"""
     reply_timeout_ms = int(_DISCOVER_PING_REPLY_TIMEOUT * 1000)
     if os.name == "nt":
         command = ["ping", "-n", str(count), "-w", str(reply_timeout_ms), host]
@@ -191,6 +271,14 @@ def _ping_host(host: str, count: int = _DISCOVER_PING_COUNT) -> bool:
         logger.debug("ping %s 执行失败: %s", host, exc)
         return False
     return completed.returncode == 0
+
+
+def _ping_host(host: str, count: int = _DISCOVER_PING_COUNT) -> bool:
+    """发送 count 个 ICMP 包探测主机，任一响应即视为连通；优先原生套接字，失败回退系统 ping。"""
+    native_result = _native_ping_host(host, count, _DISCOVER_PING_REPLY_TIMEOUT)
+    if native_result is not None:
+        return native_result
+    return _system_ping_host(host, count)
 
 
 def _ensure_ping_reachable(host: str) -> None:
