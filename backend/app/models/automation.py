@@ -396,8 +396,10 @@ class ConfigCheckRule(Base, TimestampMixin):
     """配置检查规则：由若干步骤组成，步骤内多个检查项按「且 / 或」组合。
 
     check_type 区分检查范围：
-    - text：整份配置检查（默认，兼容旧规则）；
-    - block：配置块检查，按起始/结尾条件匹配所有配置块，再在块内逐块执行步骤。
+    - text：整份配置检查（默认，兼容旧规则），直接执行规则下的步骤；
+    - block：配置块检查，先按起始/结尾条件匹配所有配置块，再在每个块内按分支判断：
+      分支先判断块内是否存在某段配置（判断条件），命中后再执行该分支的检查步骤；
+      一个配置块命中任意一个分支即视为该块通过，所有匹配块都通过则规则通过。
     """
 
     __tablename__ = "config_check_rules"
@@ -413,8 +415,42 @@ class ConfigCheckRule(Base, TimestampMixin):
     block_end_content: Mapped[str] = mapped_column(Text, default="")
     block_end_mode: Mapped[str] = mapped_column(String(12), default="regex")
 
+    # 整份配置检查的步骤（branch_id 为空）；配置块检查的步骤挂在 ConfigCheckBranch 下
     steps: Mapped[list["ConfigCheckStep"]] = relationship(
         back_populates="rule",
+        cascade="all, delete-orphan",
+        order_by="ConfigCheckStep.step_no",
+    )
+    # 配置块检查的分支判断：块内命中任意一个分支即视为块通过
+    branches: Mapped[list["ConfigCheckBranch"]] = relationship(
+        back_populates="rule",
+        cascade="all, delete-orphan",
+        order_by="ConfigCheckBranch.sort_order",
+    )
+
+
+class ConfigCheckBranch(Base, TimestampMixin):
+    """配置块检查分支：先判断块内是否存在判断条件，命中后再检查该分支的步骤。
+
+    一个配置块内可以有多个分支（如 access 接口检查 MAC 限制、trunk 接口检查
+    DHCP Snooping），命中任意一个分支即视为该配置块通过；未命中任何分支视为未通过。
+    """
+
+    __tablename__ = "config_check_branches"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    rule_id: Mapped[int] = mapped_column(
+        ForeignKey("config_check_rules.id", ondelete="CASCADE"), index=True
+    )
+    sort_order: Mapped[int] = mapped_column(Integer, default=0)
+    # 分支判断条件：仅用于判断块内是否存在某段配置，不作为缺失项展示
+    condition_content: Mapped[str] = mapped_column(Text, default="")
+    condition_mode: Mapped[str] = mapped_column(String(12), default="regex")
+    remark: Mapped[str] = mapped_column(String(255), default="")
+
+    rule: Mapped[ConfigCheckRule] = relationship(back_populates="branches")
+    steps: Mapped[list["ConfigCheckStep"]] = relationship(
+        back_populates="branch",
         cascade="all, delete-orphan",
         order_by="ConfigCheckStep.step_no",
     )
@@ -435,6 +471,12 @@ class ConfigCheckStep(Base, TimestampMixin):
     rule_id: Mapped[int] = mapped_column(
         ForeignKey("config_check_rules.id", ondelete="CASCADE"), index=True
     )
+    # 配置块检查时所属分支；整份配置检查或旧版块检查步骤为空
+    branch_id: Mapped[int | None] = mapped_column(
+        ForeignKey("config_check_branches.id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+    )
     step_no: Mapped[int] = mapped_column(Integer, default=1)
     # 兼容旧数据：无 expression 时按 relation 将步骤内全部检查项组合（and=且 / or=或）
     relation: Mapped[str] = mapped_column(String(8), default="and")  # and | or
@@ -443,6 +485,7 @@ class ConfigCheckStep(Base, TimestampMixin):
     remark: Mapped[str] = mapped_column(String(255), default="")
 
     rule: Mapped[ConfigCheckRule] = relationship(back_populates="steps")
+    branch: Mapped["ConfigCheckBranch | None"] = relationship(back_populates="steps")
     items: Mapped[list["ConfigCheckItem"]] = relationship(
         back_populates="step",
         cascade="all, delete-orphan",

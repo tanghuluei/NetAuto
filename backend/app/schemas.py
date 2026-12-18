@@ -267,6 +267,15 @@ class ConfigCheckStepIn(BaseModel):
     items: list[ConfigCheckItemIn] = Field(default_factory=list)
 
 
+class ConfigCheckBranchIn(BaseModel):
+    """配置块分支判断：先判断块内是否存在某个配置，命中后再执行检查步骤。"""
+
+    condition_content: str = Field(min_length=1)
+    condition_mode: Literal["contains", "regex"] = "regex"
+    remark: str = Field(default="", max_length=255)
+    steps: list[ConfigCheckStepIn] = Field(default_factory=list)
+
+
 class ConfigCheckRuleIn(BaseModel):
     name: str = Field(min_length=1, max_length=128)
     description: str = ""
@@ -276,7 +285,10 @@ class ConfigCheckRuleIn(BaseModel):
     block_start_mode: Literal["contains", "regex"] = "regex"
     block_end_content: str = ""
     block_end_mode: Literal["contains", "regex"] = "regex"
+    # 整份配置检查的步骤
     steps: list[ConfigCheckStepIn] = Field(default_factory=list)
+    # 配置块检查的分支判断（每个分支含判断条件 + 检查步骤）
+    branches: list[ConfigCheckBranchIn] = Field(default_factory=list)
 
 
 class ConfigCheckRuleUpdate(BaseModel):
@@ -288,6 +300,7 @@ class ConfigCheckRuleUpdate(BaseModel):
     block_end_content: str | None = None
     block_end_mode: Literal["contains", "regex"] | None = None
     steps: list[ConfigCheckStepIn] | None = None
+    branches: list[ConfigCheckBranchIn] | None = None
 
 
 class ConfigCheckRunIn(BaseModel):

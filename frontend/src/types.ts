@@ -267,6 +267,16 @@ export interface ConfigCheckStep {
   items: ConfigCheckItem[]
 }
 
+export interface ConfigCheckBranch {
+  id?: number
+  sort_order?: number
+  /** 分支判断条件：判断块内是否存在某段配置，命中后才执行本分支步骤 */
+  condition_content: string
+  condition_mode: 'contains' | 'regex'
+  remark?: string
+  steps: ConfigCheckStep[]
+}
+
 export interface ConfigCheckRule {
   id: number
   name: string
@@ -280,7 +290,11 @@ export interface ConfigCheckRule {
   block_start_mode?: 'contains' | 'regex'
   block_end_content?: string
   block_end_mode?: 'contains' | 'regex'
+  /** 整份配置检查的步骤 */
   steps: ConfigCheckStep[]
+  /** 配置块检查的分支判断（判断条件 + 检查步骤） */
+  branches?: ConfigCheckBranch[]
+  branch_count?: number
   step_count: number
   item_count: number
 }
@@ -302,13 +316,26 @@ export interface ConfigCheckStepResult {
   items: ConfigCheckItemResult[]
 }
 
+export interface ConfigCheckBranchResult {
+  index: number
+  remark?: string
+  /** 分支判断条件命中结果（判断条件不作为正常检查项展示） */
+  condition: ConfigCheckItemResult
+  passed: boolean
+  failed_step?: number | null
+  steps: ConfigCheckStepResult[]
+}
+
 export interface ConfigCheckBlockResult {
   index: number
   name: string
   header: string
   passed: boolean
   failed_step: number | null
-  steps: ConfigCheckStepResult[]
+  /** 配置块分支判断明细（任意一个分支通过则块通过） */
+  branches?: ConfigCheckBranchResult[]
+  /** 兼容历史明细：旧版块检查步骤直接挂在块上 */
+  steps?: ConfigCheckStepResult[]
 }
 
 export interface ConfigCheckDetail {

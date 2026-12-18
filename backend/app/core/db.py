@@ -226,6 +226,13 @@ def _ensure_columns() -> None:
                 "expression",
                 "expression TEXT NOT NULL DEFAULT ''",
             )
+            # 配置块检查支持多分支判断：步骤可归属到某个分支，旧数据为空
+            _add_column(
+                connection,
+                "config_check_steps",
+                "branch_id",
+                "branch_id INTEGER",
+            )
         if "scheduled_tasks" in tables:
             # 传输文件清理任务可配置保留天数，默认 3 天
             _add_column(
@@ -353,6 +360,71 @@ def _ensure_columns() -> None:
                 "password_enc",
                 "password_enc TEXT NOT NULL DEFAULT ''",
             )
+        _migrate_config_check_branches(connection)
+
+
+def _migrate_config_check_branches(connection) -> None:
+    """兼容旧版配置块检查：把规则下未归属分支的步骤迁移为单个默认分支。
+
+    旧版块检查直接对每个块执行规则步骤；迁移后生成一个判断条件为 .* 的分支
+    （命中任意块），并把旧步骤挂到该分支下，执行结果与旧版保持一致。
+    """
+    tables = _table_names(connection)
+    if "config_check_branches" not in tables:
+        return
+    if "config_check_rules" not in tables or "config_check_steps" not in tables:
+        return
+    rule_ids = [
+        row[0]
+        for row in connection.execute(
+            text("SELECT id FROM config_check_rules WHERE check_type = 'block'")
+        ).fetchall()
+    ]
+    for rule_id in rule_ids:
+        has_branch = connection.execute(
+            text("SELECT 1 FROM config_check_branches WHERE rule_id = :rule_id LIMIT 1"),
+            {"rule_id": rule_id},
+        ).first()
+        if has_branch is not None:
+            continue
+        has_legacy_steps = connection.execute(
+            text(
+                "SELECT 1 FROM config_check_steps "
+                "WHERE rule_id = :rule_id AND branch_id IS NULL LIMIT 1"
+            ),
+            {"rule_id": rule_id},
+        ).first()
+        if has_legacy_steps is None:
+            continue
+        now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S.%f")
+        connection.execute(
+            text(
+                "INSERT INTO config_check_branches "
+                "(rule_id, sort_order, condition_content, condition_mode, remark, "
+                "created_at, updated_at) "
+                "VALUES (:rule_id, 0, '.*', 'regex', :remark, :created_at, :updated_at)"
+            ),
+            {
+                "rule_id": rule_id,
+                "remark": "旧规则迁移：默认匹配所有配置块",
+                "created_at": now,
+                "updated_at": now,
+            },
+        )
+        branch_id = connection.execute(
+            text(
+                "SELECT id FROM config_check_branches "
+                "WHERE rule_id = :rule_id ORDER BY id DESC LIMIT 1"
+            ),
+            {"rule_id": rule_id},
+        ).scalar()
+        connection.execute(
+            text(
+                "UPDATE config_check_steps SET branch_id = :branch_id "
+                "WHERE rule_id = :rule_id AND branch_id IS NULL"
+            ),
+            {"branch_id": branch_id, "rule_id": rule_id},
+        )
 
 
 def _migrate_device_credentials(connection) -> None:

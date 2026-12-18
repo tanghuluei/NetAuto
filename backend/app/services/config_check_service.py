@@ -1,10 +1,13 @@
 """配置检查：按规则检查设备配置中是否存在指定配置片段。
 
-规则结构：规则 -> 步骤（按 step_no 串联）-> 检查项。
+规则结构：规则 -> 步骤（按 step_no 串联）-> 检查项；配置块规则额外按分支组织：
 - 规则类型 check_type 分两种：
   - text：整份配置检查，直接对完整配置文本执行步骤；
-  - block：配置块检查，先按起始/结尾条件逐行匹配出所有配置块（如接口块），
-    再在每个配置块内分别执行步骤，可定位到具体哪个块缺少哪些配置。
+  - block：配置块检查，先按起始/结尾条件逐行匹配出所有配置块（如接口块，块内容包含
+    起始行和结尾行），再在每个配置块内按「分支判断」执行：
+    每个分支先判断块内是否存在某段配置（判断条件，不作为检查项），命中后再执行该分支的
+    检查步骤；一个配置块命中任意一个分支通过即视为正常，未命中任何分支判断条件或命中的
+    分支步骤未通过则视为未通过。所有匹配块都通过则整条规则通过。
 - 步骤内检查项按用户自定义表达式组合：用 1 开始的序号引用检查项，支持 and / or / not 与括号，
   如 1 and (2 or 3)；未填写表达式时兼容旧规则按 relation（and=且 / or=或）组合；
 - 步骤间为「前一步通过才检查下一步」，某一步不通过即停止；
@@ -250,6 +253,58 @@ def normalize_steps(steps: list[Any]) -> list[dict[str, Any]]:
     return normalized
 
 
+def normalize_branches(branches: list[Any]) -> list[dict[str, Any]]:
+    """校验配置块检查分支：至少一个分支，每个分支有判断条件且至少一个检查步骤。
+
+    分支判断条件仅用于判断配置块内是否存在某段配置（命中后才执行该分支的检查步骤）；
+    同一配置块命中任意一个分支通过即视为块通过。
+    """
+    if not branches:
+        raise ValueError("请至少配置一个配置块分支判断")
+    normalized: list[dict[str, Any]] = []
+    for branch_index, branch in enumerate(branches, start=1):
+        condition_content = (branch.condition_content or "").strip("\r\n")
+        if not condition_content.strip():
+            raise ValueError(f"第 {branch_index} 个分支的判断条件不能为空")
+        if "\n" in condition_content or "\r" in condition_content:
+            raise ValueError(f"第 {branch_index} 个分支的判断条件仅支持单行")
+        condition_mode = branch.condition_mode or "regex"
+        if condition_mode not in MODE_LABELS:
+            raise ValueError(
+                f"第 {branch_index} 个分支的判断条件匹配方式不支持: {condition_mode}"
+            )
+        if condition_mode == "regex":
+            try:
+                re.compile(condition_content, re.MULTILINE)
+            except re.error as exc:
+                raise ValueError(
+                    f"第 {branch_index} 个分支的判断条件正则表达式无效: {exc}"
+                ) from exc
+        try:
+            steps = normalize_steps(branch.steps or [])
+        except ValueError as exc:
+            raise ValueError(f"第 {branch_index} 个分支: {exc}") from exc
+        normalized.append(
+            {
+                "condition_content": condition_content,
+                "condition_mode": condition_mode,
+                "remark": (branch.remark or "").strip(),
+                "steps": steps,
+            }
+        )
+    return normalized
+
+
+def legacy_block_branch(steps: list[dict[str, Any]]) -> dict[str, Any]:
+    """把旧版块检查的规则级步骤包装成默认分支，判断条件 .* 命中任意配置块。"""
+    return {
+        "condition_content": ".*",
+        "condition_mode": "regex",
+        "remark": "默认分支（兼容旧规则）",
+        "steps": steps,
+    }
+
+
 def normalize_block_check(
     check_type: str | None,
     start_content: str | None,
@@ -311,9 +366,12 @@ def normalize_block_check(
 
 
 def rule_steps(rule: ConfigCheckRule) -> list[dict[str, Any]]:
-    """把 ORM 规则转换成执行用的纯数据结构。"""
+    """把 ORM 规则转换成执行用的纯数据结构（仅整份配置检查的规则级步骤）。"""
     steps: list[dict[str, Any]] = []
     for step in rule.steps or []:
+        # 配置块分支下的步骤由 rule_branches 处理
+        if getattr(step, "branch_id", None) is not None:
+            continue
         relation = step.relation or "and"
         items = [
             {"content": item.content or "", "mode": item.mode or "regex"}
@@ -343,6 +401,51 @@ def rule_block_config(rule: ConfigCheckRule) -> dict[str, str]:
         "end_content": rule.block_end_content or "",
         "end_mode": rule.block_end_mode or "regex",
     }
+
+
+def rule_branches(rule: ConfigCheckRule) -> list[dict[str, Any]]:
+    """把配置块规则的分支判断转换成执行用的纯数据结构。"""
+    branches: list[dict[str, Any]] = []
+    ordered = sorted(
+        rule.branches or [],
+        key=lambda branch: (
+            branch.sort_order if branch.sort_order is not None else 0,
+            branch.id or 0,
+        ),
+    )
+    for branch in ordered:
+        steps: list[dict[str, Any]] = []
+        for step_index, step in enumerate(branch.steps or [], start=1):
+            relation = step.relation or "and"
+            items = [
+                {"content": item.content or "", "mode": item.mode or "regex"}
+                for item in step.items or []
+            ]
+            expression = (getattr(step, "expression", "") or "").strip()
+            if not expression:
+                expression = default_expression(relation, len(items))
+            steps.append(
+                {
+                    # 分支内步骤从 1 开始编号，便于详情展示
+                    "step_no": step_index,
+                    "relation": relation,
+                    "expression": expression,
+                    "remark": step.remark or "",
+                    "items": items,
+                }
+            )
+        branches.append(
+            {
+                "index": len(branches) + 1,
+                "condition": {
+                    "content": branch.condition_content or "",
+                    "mode": branch.condition_mode or "regex",
+                },
+                "remark": branch.remark or "",
+                "steps": steps,
+            }
+        )
+    return branches
 
 
 def _match_item(config: str, item: dict[str, Any]) -> dict[str, Any]:
@@ -436,7 +539,8 @@ def extract_blocks(config: str, block: dict[str, str]) -> list[dict[str, Any]]:
     """从配置文本中逐行扫描并提取所有匹配的配置块。
 
     - 起始/结尾条件按行匹配（包含=行内包含，正则=行内搜索），均为单行条件；
-    - 块内容为起始行之后、结尾行之前的内容，不包含起始行与结尾行；
+    - 块内容包含起始行与结尾行：未配置结尾或未匹配到结尾行时，包含起始行到下一个
+      起始行之前或配置末尾，便于判断条件与检查项直接匹配起止行；
     - 遇到下一个起始行时优先截断为当前块边界，避免缺失结尾符时吞掉后续块；
     - 未配置结尾条件时，块持续到下一个起始行或配置末尾。
     """
@@ -467,51 +571,88 @@ def extract_blocks(config: str, block: dict[str, str]) -> list[dict[str, Any]]:
         header = lines[index].strip()
         name = _block_name(header, groups)
         cursor = index + 1
-        end_at = total
+        # end_line 为结尾行下标（包含在块内容内）；未匹配到结尾行时用 next_index 截断
+        end_line: int | None = None
         next_index = total
         while cursor < total:
             # 下一个起始行优先作为边界，并留给下一轮继续匹配
             is_start, _ = _match_line(lines[cursor], start_content, start_mode, start_pattern)
             if is_start:
-                end_at = cursor
                 next_index = cursor
                 break
             if end_content.strip():
                 is_end, _ = _match_line(lines[cursor], end_content, end_mode, end_pattern)
                 if is_end:
-                    end_at = cursor
+                    end_line = cursor
                     next_index = cursor + 1
                     break
             cursor += 1
 
+        right = end_line + 1 if end_line is not None else next_index
         blocks.append(
             {
                 "index": len(blocks) + 1,
                 "name": name,
                 "header": header,
-                "content": "\n".join(lines[index + 1 : end_at]),
+                "content": "\n".join(lines[index:right]),
             }
         )
         index = next_index
     return blocks
 
 
+def evaluate_branch(content: str, branch: dict[str, Any]) -> dict[str, Any]:
+    """执行单个分支：先判断条件是否命中，命中后才执行该分支的检查步骤。"""
+    condition = _match_item(content, branch["condition"])
+    if condition["matched"]:
+        step_result = evaluate_steps(content, branch["steps"])
+    else:
+        # 判断条件未命中时不执行后续检查步骤，避免展示无关的缺失项
+        step_result = {"passed": False, "failed_step": None, "steps": []}
+    return {
+        "index": branch["index"],
+        "remark": branch.get("remark", ""),
+        "condition": condition,
+        "passed": bool(condition["matched"]) and step_result["passed"],
+        "failed_step": step_result["failed_step"],
+        "steps": step_result["steps"],
+    }
+
+
 def evaluate_blocks(
-    config: str, steps: list[dict[str, Any]], block: dict[str, str]
+    config: str, branches: list[dict[str, Any]], block: dict[str, str]
 ) -> dict[str, Any]:
-    """配置块检查：提取所有匹配块并逐块执行步骤，未匹配到任何块视为未通过。"""
+    """配置块检查：提取所有匹配块，逐块按分支判断执行。
+
+    每个配置块命中任意一个分支（判断条件命中且该分支步骤全部通过）即视为通过；
+    未命中任何分支判断条件，或命中的分支步骤未通过，则该块未通过；
+    未匹配到任何配置块时规则未通过。
+    """
     extracted = extract_blocks(config, block)
     block_results: list[dict[str, Any]] = []
     for item in extracted:
-        step_result = evaluate_steps(item["content"], steps)
+        branch_results = [evaluate_branch(item["content"], branch) for branch in branches]
+        passed = any(row["passed"] for row in branch_results)
+        # 摘要优先展示第一个「判断条件命中但步骤未通过」的分支
+        failed_branch = next(
+            (
+                row
+                for row in branch_results
+                if row["condition"]["matched"] and not row["passed"]
+            ),
+            None,
+        )
         block_results.append(
             {
                 "index": item["index"],
                 "name": item["name"],
                 "header": item["header"],
-                "passed": step_result["passed"],
-                "failed_step": step_result["failed_step"],
-                "steps": step_result["steps"],
+                "passed": passed,
+                # 仅未通过块记录未通过分支的步骤号，避免其他分支已通过时产生歧义
+                "failed_step": failed_branch["failed_step"]
+                if not passed and failed_branch
+                else None,
+                "branches": branch_results,
             }
         )
     matched_count = len(block_results)
@@ -531,9 +672,9 @@ def evaluate_blocks(
     }
 
 
-def _block_missing_items(block: dict[str, Any]) -> list[str]:
-    """取配置块中第一个未通过步骤的缺失检查项，用于结果摘要。"""
-    for step in block.get("steps") or []:
+def _steps_missing_items(steps: list[dict[str, Any]]) -> list[str]:
+    """取步骤列表中第一个未通过步骤的缺失检查项，用于结果摘要。"""
+    for step in steps or []:
         if not step.get("passed"):
             return [
                 item["content"]
@@ -541,6 +682,21 @@ def _block_missing_items(block: dict[str, Any]) -> list[str]:
                 if not item.get("matched")
             ]
     return []
+
+
+def _block_missing_items(block: dict[str, Any]) -> list[str]:
+    """取配置块中第一个未通过步骤的缺失检查项（兼容旧明细结构）。"""
+    return _steps_missing_items(block.get("steps") or [])
+
+
+def _missing_preview(missing: list[str]) -> str:
+    """生成缺失项预览文本，最多展示第一项并截断。"""
+    if not missing:
+        return ""
+    first = " ".join(missing[0].split())[:40]
+    if len(missing) == 1:
+        return f"缺少 {first}"
+    return f"缺少 {len(missing)} 项（如 {first}）"
 
 
 def summarize_block_result(detail: dict[str, Any]) -> str:
@@ -555,14 +711,28 @@ def summarize_block_result(detail: dict[str, Any]) -> str:
 
     previews: list[str] = []
     for block in failed_blocks[:3]:
-        missing = _block_missing_items(block)
-        first = " ".join(missing[0].split())[:40] if missing else ""
-        if len(missing) == 1:
-            previews.append(f"{block.get('name', '配置块')} 缺少 {first}")
-        elif missing:
-            previews.append(f"{block.get('name', '配置块')} 缺少 {len(missing)} 项（如 {first}）")
+        block_name = block.get("name", "配置块")
+        branches = block.get("branches") or []
+        if branches:
+            # 新结构：先看是否有判断条件命中，再从命中的分支中找未通过项
+            matched_branches = [
+                branch
+                for branch in branches
+                if (branch.get("condition") or {}).get("matched")
+            ]
+            if not matched_branches:
+                previews.append(f"{block_name} 未命中任何分支判断条件")
+                continue
+            failed_branch = next(
+                (branch for branch in matched_branches if not branch.get("passed")),
+                matched_branches[0],
+            )
+            preview = _missing_preview(_steps_missing_items(failed_branch.get("steps") or []))
+            previews.append(f"{block_name} {preview or '分支检查未通过'}")
         else:
-            previews.append(f"{block.get('name', '配置块')} 未通过")
+            # 兼容历史明细：步骤直接挂在块上
+            preview = _missing_preview(_block_missing_items(block))
+            previews.append(f"{block_name} {preview or '未通过'}")
     suffix = " 等" if len(failed_blocks) > 3 else ""
     return (
         f"匹配 {matched} 个配置块，{len(failed_blocks)} 个未通过: "
@@ -700,14 +870,22 @@ def execute_run(run_id: int) -> None:
         if rule is None:
             _finish_with_error(db, run, "检查规则已被删除")
             return
-        steps = rule_steps(rule)
-        if not steps:
-            _finish_with_error(db, run, "检查规则未配置检查步骤")
-            return
         block_config = rule_block_config(rule)
-        if block_config["check_type"] == "block" and not block_config["start_content"].strip():
-            _finish_with_error(db, run, "配置块检查规则未配置起始条件")
-            return
+        steps: list[dict[str, Any]] = []
+        branches: list[dict[str, Any]] = []
+        if block_config["check_type"] == "block":
+            if not block_config["start_content"].strip():
+                _finish_with_error(db, run, "配置块检查规则未配置起始条件")
+                return
+            branches = rule_branches(rule)
+            if not branches:
+                _finish_with_error(db, run, "配置块检查规则未配置分支判断")
+                return
+        else:
+            steps = rule_steps(rule)
+            if not steps:
+                _finish_with_error(db, run, "检查规则未配置检查步骤")
+                return
 
         passed = 0
         failed = 0
@@ -729,7 +907,7 @@ def execute_run(run_id: int) -> None:
                     result.message = f"读取配置失败: {exc}"
                 else:
                     if block_config["check_type"] == "block":
-                        detail = evaluate_blocks(config, steps, block_config)
+                        detail = evaluate_blocks(config, branches, block_config)
                     else:
                         detail = evaluate_config(config, steps)
                     # 记录实际使用的配置来源与回退原因，前端据此提示

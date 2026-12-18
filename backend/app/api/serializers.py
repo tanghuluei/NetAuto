@@ -365,8 +365,45 @@ def config_check_step_dict(step) -> dict[str, Any]:
     }
 
 
+def config_check_branch_dict(branch) -> dict[str, Any]:
+    steps: list[dict[str, Any]] = []
+    for step_index, step in enumerate(branch.steps or [], start=1):
+        step_data = config_check_step_dict(step)
+        # 分支内步骤从 1 开始编号，方便前端按分支展示
+        step_data["step_no"] = step_index
+        steps.append(step_data)
+    return {
+        "id": branch.id,
+        "sort_order": branch.sort_order,
+        "condition_content": branch.condition_content or "",
+        "condition_mode": branch.condition_mode or "regex",
+        "remark": branch.remark or "",
+        "steps": steps,
+    }
+
+
 def config_check_rule_dict(rule) -> dict[str, Any]:
-    steps = [config_check_step_dict(step) for step in rule.steps or []]
+    check_type = rule.check_type or "text"
+    # 仅返回规则级步骤（整份配置检查）；配置块分支步骤统一由 branches 返回
+    steps = [
+        config_check_step_dict(step)
+        for step in rule.steps or []
+        if getattr(step, "branch_id", None) is None
+    ]
+    branches = [
+        config_check_branch_dict(branch)
+        for branch in sorted(
+            rule.branches or [],
+            key=lambda item: (
+                item.sort_order if item.sort_order is not None else 0,
+                item.id or 0,
+            ),
+        )
+    ]
+    branch_step_count = sum(len(branch["steps"]) for branch in branches)
+    branch_item_count = sum(
+        len(step["items"]) for branch in branches for step in branch["steps"]
+    )
     return {
         "id": rule.id,
         "name": rule.name,
@@ -374,14 +411,20 @@ def config_check_rule_dict(rule) -> dict[str, Any]:
         "created_by": rule.created_by or "",
         "created_at": iso(rule.created_at),
         "updated_at": iso(rule.updated_at),
-        "check_type": rule.check_type or "text",
+        "check_type": check_type,
         "block_start_content": rule.block_start_content or "",
         "block_start_mode": rule.block_start_mode or "regex",
         "block_end_content": rule.block_end_content or "",
         "block_end_mode": rule.block_end_mode or "regex",
         "steps": steps,
-        "step_count": len(steps),
-        "item_count": sum(len(step["items"]) for step in steps),
+        "branches": branches,
+        "branch_count": len(branches),
+        "step_count": branch_step_count if branches else len(steps),
+        "item_count": (
+            branch_item_count
+            if branches
+            else sum(len(step["items"]) for step in steps)
+        ),
     }
 
 
