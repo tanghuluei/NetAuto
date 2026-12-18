@@ -270,11 +270,13 @@ export interface ConfigCheckStep {
 export interface ConfigCheckBranch {
   id?: number
   sort_order?: number
-  /** 分支判断条件：判断块内是否存在某段配置，命中后才执行本分支步骤 */
+  /** 分支判断条件：判断块内是否存在某段配置，命中后才检查本分支的检查项 */
   condition_content: string
   condition_mode: 'contains' | 'regex'
   remark?: string
-  steps: ConfigCheckStep[]
+  /** 分支检查项组合表达式，留空时默认全部检查项按「且」组合 */
+  expression?: string
+  items: ConfigCheckItem[]
 }
 
 export interface ConfigCheckRule {
@@ -292,7 +294,7 @@ export interface ConfigCheckRule {
   block_end_mode?: 'contains' | 'regex'
   /** 整份配置检查的步骤 */
   steps: ConfigCheckStep[]
-  /** 配置块检查的分支判断（判断条件 + 检查步骤） */
+  /** 配置块检查的分支判断（判断条件 + 检查项） */
   branches?: ConfigCheckBranch[]
   branch_count?: number
   step_count: number
@@ -322,8 +324,12 @@ export interface ConfigCheckBranchResult {
   /** 分支判断条件命中结果（判断条件不作为正常检查项展示） */
   condition: ConfigCheckItemResult
   passed: boolean
-  failed_step?: number | null
-  steps: ConfigCheckStepResult[]
+  /** 分支检查项组合表达式 */
+  expression?: string
+  expression_error?: string
+  items?: ConfigCheckItemResult[]
+  /** 兼容上一版分支明细：判断条件命中后执行的步骤列表 */
+  steps?: ConfigCheckStepResult[]
 }
 
 export interface ConfigCheckBlockResult {

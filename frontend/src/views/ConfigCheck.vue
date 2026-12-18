@@ -15,6 +15,7 @@ import {
 } from '../api'
 import {
   formatTime,
+  type ConfigCheckItem,
   type ConfigCheckRule,
   type ConfigCheckRun,
   type ConfigCheckRunDetail,
@@ -41,11 +42,13 @@ interface StepDraft {
 }
 
 interface BranchDraft {
-  /** 分支判断条件：块内存在该配置时才执行本分支的检查步骤 */
+  /** 分支判断条件：块内存在该配置时才检查本分支的检查项 */
   condition_content: string
   condition_mode: ItemMode
   remark: string
-  steps: StepDraft[]
+  /** 分支检查项组合表达式，留空时后端按全部检查项「且」组合 */
+  expression: string
+  items: ItemDraft[]
 }
 
 const activeTab = useTabQuery<'runs' | 'rules'>(['runs', 'rules'], 'runs')
@@ -283,7 +286,8 @@ function emptyBranch(): BranchDraft {
     condition_content: '',
     condition_mode: 'regex',
     remark: '',
-    steps: [emptyStep()]
+    expression: '',
+    items: [{ content: '', mode: 'regex' }]
   }
 }
 
@@ -305,12 +309,16 @@ function openCreateRule() {
   ruleVisible.value = true
 }
 
+function mapItems(items: ConfigCheckItem[] | undefined): ItemDraft[] {
+  return (items || []).map((item) => ({
+    content: item.content,
+    mode: item.mode === 'contains' ? 'contains' : 'regex'
+  }))
+}
+
 function mapSteps(steps: ConfigCheckStep[] | undefined): StepDraft[] {
   return (steps || []).map((step) => {
-    const items: ItemDraft[] = (step.items || []).map((item) => ({
-      content: item.content,
-      mode: item.mode === 'contains' ? 'contains' : 'regex'
-    }))
+    const items = mapItems(step.items)
     return {
       // 旧规则没有表达式时按原 relation 推导默认表达式用于回显
       expression:
@@ -335,20 +343,23 @@ function openEditRule(row: ConfigCheckRule) {
     condition_content: branch.condition_content || '',
     condition_mode: branch.condition_mode === 'contains' ? ('contains' as ItemMode) : ('regex' as ItemMode),
     remark: branch.remark || '',
-    steps: mapSteps(branch.steps)
+    expression: branch.expression || '',
+    items: mapItems(branch.items)
   }))
   ruleForm.steps = steps.length ? steps : [emptyStep()]
   if (ruleForm.check_type === 'block') {
     if (branches.length) {
       ruleForm.branches = branches
     } else if (steps.length) {
-      // 兼容尚未迁移的旧版配置块规则：规则级步骤作为默认分支（判断条件 .* 命中所有块）
+      // 兼容尚未迁移的旧版配置块规则：规则级步骤合并为默认分支（判断条件 .* 命中所有块）
+      const flatItems = steps.flatMap((step) => step.items)
       ruleForm.branches = [
         {
           condition_content: '.*',
           condition_mode: 'regex',
           remark: '旧规则默认分支',
-          steps
+          expression: '',
+          items: flatItems.length ? flatItems : [{ content: '', mode: 'regex' }]
         }
       ]
     } else {
@@ -376,33 +387,35 @@ function removeBranch(index: number) {
   ruleForm.branches.splice(index, 1)
 }
 
-function addItem(step: StepDraft) {
-  const previousCount = step.items.length
+type CheckItemOwner = { expression: string; items: ItemDraft[] }
+
+function addItem(target: CheckItemOwner) {
+  const previousCount = target.items.length
   const nextCount = previousCount + 1
   // 若当前表达式是简单的全部「且 / 或」链，自动追加新序号，避免新增检查项后漏引用
   const simpleAnd = defaultStepExpression('and', previousCount)
   const simpleOr = defaultStepExpression('or', previousCount)
-  const trimmed = step.expression.trim()
-  step.items.push({ content: '', mode: 'regex' })
+  const trimmed = target.expression.trim()
+  target.items.push({ content: '', mode: 'regex' })
   if (trimmed && trimmed === simpleAnd) {
-    step.expression = `${trimmed} and ${nextCount}`
+    target.expression = `${trimmed} and ${nextCount}`
   } else if (trimmed && trimmed === simpleOr) {
-    step.expression = `${trimmed} or ${nextCount}`
+    target.expression = `${trimmed} or ${nextCount}`
   }
 }
 
-function removeItem(step: StepDraft, index: number) {
-  const previousCount = step.items.length
-  const trimmed = step.expression.trim()
+function removeItem(target: CheckItemOwner, index: number) {
+  const previousCount = target.items.length
+  const trimmed = target.expression.trim()
   const simpleAnd = defaultStepExpression('and', previousCount)
   const simpleOr = defaultStepExpression('or', previousCount)
-  step.items.splice(index, 1)
-  const nextCount = step.items.length
+  target.items.splice(index, 1)
+  const nextCount = target.items.length
   // 简单链式表达式同步重排序号；复杂表达式保留原文，由保存校验提示用户调整
   if (trimmed && trimmed === simpleAnd) {
-    step.expression = defaultStepExpression('and', nextCount)
+    target.expression = defaultStepExpression('and', nextCount)
   } else if (trimmed && trimmed === simpleOr) {
-    step.expression = defaultStepExpression('or', nextCount)
+    target.expression = defaultStepExpression('or', nextCount)
   }
 }
 
@@ -435,8 +448,12 @@ function validateRuleForm(): string {
     if (branch.condition_content.includes('\n')) {
       return `第 ${index + 1} 个分支的判断条件仅支持单行`
     }
-    const message = validateStepList(branch.steps, `第 ${index + 1} 个分支：`)
-    if (message) return message
+    if (!branch.items.length) {
+      return `第 ${index + 1} 个分支至少需要一条检查项`
+    }
+    if (branch.items.some((item) => !item.content.trim())) {
+      return `第 ${index + 1} 个分支存在空的检查内容`
+    }
   }
   return ''
 }
@@ -447,13 +464,14 @@ async function submitRule() {
     ElMessage.warning(message)
     return
   }
+  const itemPayload = (item: ItemDraft) => ({
+    content: item.content,
+    mode: item.mode
+  })
   const stepPayload = (step: StepDraft) => ({
     expression: step.expression.trim(),
     remark: step.remark.trim(),
-    items: step.items.map((item) => ({
-      content: item.content,
-      mode: item.mode
-    }))
+    items: step.items.map(itemPayload)
   })
   const payload = {
     name: ruleForm.name.trim(),
@@ -470,7 +488,8 @@ async function submitRule() {
             condition_content: branch.condition_content,
             condition_mode: branch.condition_mode,
             remark: branch.remark.trim(),
-            steps: branch.steps.map(stepPayload)
+            expression: branch.expression.trim(),
+            items: branch.items.map(itemPayload)
           }))
         : []
   }
@@ -721,7 +740,7 @@ onUnmounted(clearRefreshTimer)
               <el-table-column label="分支 / 步骤 / 检查项" width="185">
                 <template #default="{ row }">
                   <template v-if="row.check_type === 'block'">
-                    {{ row.branch_count || 0 }} 分支 / {{ row.step_count }} 步 / {{ row.item_count }} 项
+                    {{ row.branch_count || 0 }} 分支 / {{ row.item_count }} 项
                   </template>
                   <template v-else>{{ row.step_count }} 步 / {{ row.item_count }} 项</template>
                 </template>
@@ -759,7 +778,11 @@ onUnmounted(clearRefreshTimer)
             <el-option
               v-for="rule in rules"
               :key="rule.id"
-              :label="`${rule.name}（${checkTypeLabel(rule.check_type)}${rule.check_type === 'block' ? ` / ${rule.branch_count || 0} 分支` : ''} / ${rule.step_count} 步 / ${rule.item_count} 项）`"
+              :label="
+                rule.check_type === 'block'
+                  ? `${rule.name}（配置块 / ${rule.branch_count || 0} 分支 / ${rule.item_count} 项）`
+                  : `${rule.name}（整份配置 / ${rule.step_count} 步 / ${rule.item_count} 项）`
+              "
               :value="rule.id"
             />
           </el-select>
@@ -819,7 +842,7 @@ onUnmounted(clearRefreshTimer)
 
       <div class="rule-tip">
         <template v-if="ruleForm.check_type === 'block'">
-          起始 / 结尾条件按行匹配（包含=该行包含文本，正则=该行正则搜索，默认为正则）；匹配到的每个配置块（内容包含起始行与结尾行）都按下方分支判断逐块执行。每个分支先判断块内是否存在判断条件，命中后再执行该分支的检查步骤；一个配置块命中任意一个分支即视为正常，未命中任何分支判断条件则视为未通过。块名优先取起始正则的第一个捕获组，否则取起始行原文。未匹配到任何配置块时视为未通过。
+          起始 / 结尾条件按行匹配（包含=该行包含文本，正则=该行正则搜索，默认为正则）；匹配到的每个配置块（内容包含起始行与结尾行）都按下方分支判断逐块执行。每个分支先判断块内是否存在判断条件，命中后再按组合表达式检查该分支的检查项；一个配置块命中任意一个分支即视为正常，未命中任何分支判断条件则视为未通过。块名优先取起始正则的第一个捕获组，否则取起始行原文。未匹配到任何配置块时视为未通过。
         </template>
         <template v-else>
           步骤按顺序执行：前一步全部满足后才会继续检查下一步；每个步骤内的检查项用序号（1、2、3…）配合表达式自定义「且 / 或」组合，可为每项单独选择「包含」或「正则」，默认为正则。
@@ -896,79 +919,47 @@ onUnmounted(clearRefreshTimer)
               <span class="branch-label">判断条件</span>
               <el-input
                 v-model="branch.condition_content"
-                placeholder="块内存在该配置时才执行本分支检查，例如：switchport mode access"
+                placeholder="块内存在该配置时才检查本分支，例如：switchport mode access"
               />
               <el-select v-model="branch.condition_mode" class="branch-condition-mode">
                 <el-option label="包含" value="contains" />
                 <el-option label="正则" value="regex" />
               </el-select>
             </div>
+            <div class="branch-condition-row">
+              <span class="branch-label">组合表达式</span>
+              <el-input
+                v-model="branch.expression"
+                clearable
+                maxlength="2000"
+                placeholder="如 1 and (2 or 3)，留空默认全部检查项「且」组合"
+              />
+            </div>
             <div class="block-tip branch-tip">
-              判断条件命中后才执行本分支的检查步骤；配置块内任意一个分支通过即视为正常，未命中任何分支判断条件或命中的分支步骤未通过则视为未通过。
+              判断条件命中后按组合表达式检查下方检查项；配置块内任意一个分支通过即视为正常，未命中任何分支判断条件或命中的分支检查项未通过则视为未通过。
             </div>
 
-            <div class="step-list branch-steps">
-              <el-card
-                v-for="(step, stepIndex) in branch.steps"
-                :key="stepIndex"
-                shadow="never"
-                class="step-card"
-              >
-                <template #header>
-                  <div class="step-header">
-                    <span class="step-title">第 {{ stepIndex + 1 }} 步</span>
-                    <el-input
-                      v-model="step.expression"
-                      size="small"
-                      clearable
-                      maxlength="2000"
-                      placeholder="组合表达式：如 1 and (2 or 3)"
-                      class="step-expression"
-                    />
-                    <el-input
-                      v-model="step.remark"
-                      size="small"
-                      placeholder="步骤说明（可选）"
-                      maxlength="255"
-                      class="step-remark"
-                    />
-                    <el-button
-                      link
-                      type="danger"
-                      :icon="Delete"
-                      :disabled="branch.steps.length <= 1"
-                      @click="removeStep(branch.steps, stepIndex)"
-                    >
-                      删除步骤
-                    </el-button>
-                  </div>
-                </template>
-
-                <div v-for="(item, itemIndex) in step.items" :key="itemIndex" class="item-row">
-                  <span class="item-index">{{ itemIndex + 1 }}</span>
-                  <el-input
-                    v-model="item.content"
-                    placeholder="配置片段，例如：interface GigabitEthernet0/0/1（正则模式需转义特殊字符）"
-                  />
-                  <el-select v-model="item.mode" class="item-mode-select">
-                    <el-option label="包含" value="contains" />
-                    <el-option label="正则" value="regex" />
-                  </el-select>
-                  <el-button
-                    link
-                    type="danger"
-                    :icon="Delete"
-                    :disabled="step.items.length <= 1"
-                    @click="removeItem(step, itemIndex)"
-                  />
-                </div>
-                <el-button link type="primary" :icon="Plus" @click="addItem(step)">添加检查项</el-button>
-              </el-card>
+            <div class="branch-items">
+              <div v-for="(item, itemIndex) in branch.items" :key="itemIndex" class="item-row">
+                <span class="item-index">{{ itemIndex + 1 }}</span>
+                <el-input
+                  v-model="item.content"
+                  placeholder="配置片段，例如：interface GigabitEthernet0/0/1（正则模式需转义特殊字符）"
+                />
+                <el-select v-model="item.mode" class="item-mode-select">
+                  <el-option label="包含" value="contains" />
+                  <el-option label="正则" value="regex" />
+                </el-select>
+                <el-button
+                  link
+                  type="danger"
+                  :icon="Delete"
+                  :disabled="branch.items.length <= 1"
+                  @click="removeItem(branch, itemIndex)"
+                />
+              </div>
+              <el-button link type="primary" :icon="Plus" @click="addItem(branch)">添加检查项</el-button>
             </div>
-
-            <el-button link type="primary" :icon="Plus" @click="addStep(branch.steps)">
-              添加检查步骤
-            </el-button>
           </el-card>
         </div>
 
@@ -1154,7 +1145,35 @@ onUnmounted(clearRefreshTimer)
                             <div v-if="branch.condition.error" class="item-error">{{ branch.condition.error }}</div>
                           </div>
                           <div
-                            v-if="branch.condition.matched && branch.steps?.length"
+                            v-if="branch.condition.matched && (branch.items?.length || branch.expression)"
+                            class="block-steps branch-detail-steps"
+                          >
+                            <div v-if="branch.expression" class="branch-condition">
+                              <span class="muted item-mode">组合表达式</span>
+                              <pre class="item-content">{{ branch.expression }}</pre>
+                            </div>
+                            <div v-if="branch.expression_error" class="item-error step-error">
+                              {{ branch.expression_error }}
+                            </div>
+                            <div
+                              v-for="(item, itemIndex) in branch.items || []"
+                              :key="itemIndex"
+                              class="check-item"
+                            >
+                              <el-tag
+                                size="small"
+                                effect="plain"
+                                :type="item.matched ? 'success' : 'danger'"
+                              >
+                                {{ item.matched ? '存在' : '缺失' }}
+                              </el-tag>
+                              <span class="muted item-mode">{{ item.mode === 'regex' ? '正则' : '包含' }}</span>
+                              <pre class="item-content">{{ item.content }}</pre>
+                              <div v-if="item.error" class="item-error">{{ item.error }}</div>
+                            </div>
+                          </div>
+                          <div
+                            v-else-if="branch.condition.matched && branch.steps?.length"
                             class="block-steps branch-detail-steps"
                           >
                             <div v-for="step in branch.steps" :key="step.step_no" class="detail-step">
@@ -1392,7 +1411,7 @@ onUnmounted(clearRefreshTimer)
 }
 
 .branch-label {
-  width: 56px;
+  width: 72px;
   color: var(--el-text-color-secondary);
   font-size: 13px;
   flex-shrink: 0;
@@ -1410,10 +1429,6 @@ onUnmounted(clearRefreshTimer)
 
 .branch-tip {
   margin-bottom: 10px;
-}
-
-.branch-steps {
-  margin-top: 4px;
 }
 
 .step-list {

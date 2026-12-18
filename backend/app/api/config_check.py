@@ -61,7 +61,7 @@ def _apply_rule_checks(
 
     step_no = 0
     if branches:
-        # 配置块检查：步骤挂在各自分支下，步骤号在规则内全局递增以满足唯一约束
+        # 配置块检查：分支直接包含检查项，复用单条内部步骤承载组合表达式与检查项
         for branch_index, branch in enumerate(branches):
             branch_row = ConfigCheckBranch(
                 rule_id=rule.id,
@@ -72,27 +72,26 @@ def _apply_rule_checks(
             )
             db.add(branch_row)
             db.flush()
-            for step in branch["steps"]:
-                step_no += 1
-                step_row = ConfigCheckStep(
-                    rule_id=rule.id,
-                    branch_id=branch_row.id,
-                    step_no=step_no,
-                    relation=step["relation"],
-                    expression=step.get("expression", ""),
-                    remark=step["remark"],
-                )
-                db.add(step_row)
-                db.flush()
-                for order, item in enumerate(step["items"]):
-                    db.add(
-                        ConfigCheckItem(
-                            step_id=step_row.id,
-                            content=item["content"],
-                            mode=item["mode"],
-                            sort_order=order,
-                        )
+            step_no += 1
+            step_row = ConfigCheckStep(
+                rule_id=rule.id,
+                branch_id=branch_row.id,
+                step_no=step_no,
+                relation="and",
+                expression=branch.get("expression", ""),
+                remark="",
+            )
+            db.add(step_row)
+            db.flush()
+            for order, item in enumerate(branch["items"]):
+                db.add(
+                    ConfigCheckItem(
+                        step_id=step_row.id,
+                        content=item["content"],
+                        mode=item["mode"],
+                        sort_order=order,
                     )
+                )
         return
 
     for step in steps:
@@ -200,11 +199,8 @@ def create_rule(
     _apply_rule_checks(db, rule, steps, branches)
     db.commit()
     db.refresh(rule)
-    step_count = (
-        sum(len(branch["steps"]) for branch in branches) if branches else len(steps)
-    )
     item_count = (
-        sum(len(step["items"]) for branch in branches for step in branch["steps"])
+        sum(len(branch["items"]) for branch in branches)
         if branches
         else sum(len(step["items"]) for step in steps)
     )
@@ -216,7 +212,7 @@ def create_rule(
             "name": rule.name,
             "check_type": rule.check_type,
             "branches": len(branches),
-            "steps": step_count,
+            "steps": len(steps),
             "items": item_count,
         },
         request,

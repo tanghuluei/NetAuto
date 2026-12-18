@@ -5,9 +5,9 @@
   - text：整份配置检查，直接对完整配置文本执行步骤；
   - block：配置块检查，先按起始/结尾条件逐行匹配出所有配置块（如接口块，块内容包含
     起始行和结尾行），再在每个配置块内按「分支判断」执行：
-    每个分支先判断块内是否存在某段配置（判断条件，不作为检查项），命中后再执行该分支的
-    检查步骤；一个配置块命中任意一个分支通过即视为正常，未命中任何分支判断条件或命中的
-    分支步骤未通过则视为未通过。所有匹配块都通过则整条规则通过。
+    每个分支由一条判断条件（不作为检查项）和一组检查项组成；判断条件命中后按分支的
+    组合表达式检查这些检查项；一个配置块命中任意一个分支通过即视为正常，未命中任何
+    分支判断条件或命中的分支检查项未通过则视为未通过。所有匹配块都通过则整条规则通过。
 - 步骤内检查项按用户自定义表达式组合：用 1 开始的序号引用检查项，支持 and / or / not 与括号，
   如 1 and (2 or 3)；未填写表达式时兼容旧规则按 relation（and=且 / or=或）组合；
 - 步骤间为「前一步通过才检查下一步」，某一步不通过即停止；
@@ -208,56 +208,126 @@ def _eval_expression(node: tuple, matched: list[bool]) -> bool:
     return False
 
 
+def _normalize_check_group(
+    relation: str,
+    expression: str | None,
+    remark: str | None,
+    item_inputs: list[Any],
+    prefix: str,
+) -> dict[str, Any]:
+    """校验并标准化一组检查项及其组合表达式；步骤与配置块分支共用。"""
+    if relation not in RELATION_LABELS:
+        raise ValueError(f"{prefix}的关系只能是「且」或「或」")
+    if not item_inputs:
+        raise ValueError(f"{prefix}至少需要一条检查项")
+    items: list[dict[str, Any]] = []
+    for item in item_inputs:
+        # 只去掉首尾换行，行内前导空格在多空格缩进的配置里有意义
+        content = (item.content or "").strip("\r\n")
+        if not content.strip():
+            raise ValueError(f"{prefix}存在空的检查内容")
+        mode = item.mode or "regex"
+        if mode not in MODE_LABELS:
+            raise ValueError(f"{prefix}的匹配方式不支持: {mode}")
+        if mode == "regex":
+            try:
+                re.compile(content, re.MULTILINE)
+            except re.error as exc:
+                raise ValueError(f"{prefix}的正则表达式无效: {exc}") from exc
+        items.append({"content": content, "mode": mode})
+    expression = (expression or "").strip()
+    if not expression:
+        # 未填写表达式时沿用旧行为：按 relation 组合全部检查项
+        expression = default_expression(relation, len(items))
+    try:
+        parse_expression(expression, len(items), require_all=True)
+    except ValueError as exc:
+        raise ValueError(f"{prefix}组合表达式无效: {exc}") from exc
+    return {
+        "relation": relation,
+        "expression": expression,
+        "remark": (remark or "").strip(),
+        "items": items,
+    }
+
+
 def normalize_steps(steps: list[Any]) -> list[dict[str, Any]]:
     """校验并标准化规则步骤：至少一个步骤，每个步骤至少一条检查项，正则必须可编译。"""
     if not steps:
         raise ValueError("请至少配置一个检查步骤")
     normalized: list[dict[str, Any]] = []
     for step_index, step in enumerate(steps, start=1):
-        relation = step.relation or "and"
-        if relation not in RELATION_LABELS:
-            raise ValueError(f"第 {step_index} 步的关系只能是「且」或「或」")
-        if not step.items:
-            raise ValueError(f"第 {step_index} 步至少需要一条检查项")
-        items: list[dict[str, Any]] = []
-        for item in step.items:
-            # 只去掉首尾换行，行内前导空格在多空格缩进的配置里有意义
-            content = (item.content or "").strip("\r\n")
-            if not content.strip():
-                raise ValueError(f"第 {step_index} 步存在空的检查内容")
-            mode = item.mode or "regex"
-            if mode not in MODE_LABELS:
-                raise ValueError(f"第 {step_index} 步的匹配方式不支持: {mode}")
-            if mode == "regex":
-                try:
-                    re.compile(content, re.MULTILINE)
-                except re.error as exc:
-                    raise ValueError(f"第 {step_index} 步的正则表达式无效: {exc}") from exc
-            items.append({"content": content, "mode": mode})
-        expression = (getattr(step, "expression", "") or "").strip()
-        if not expression:
-            # 未填写表达式时沿用旧行为：按 relation 组合全部检查项
-            expression = default_expression(relation, len(items))
-        try:
-            parse_expression(expression, len(items), require_all=True)
-        except ValueError as exc:
-            raise ValueError(f"第 {step_index} 步组合表达式无效: {exc}") from exc
         normalized.append(
-            {
-                "relation": relation,
-                "expression": expression,
-                "remark": (step.remark or "").strip(),
-                "items": items,
-            }
+            _normalize_check_group(
+                step.relation or "and",
+                getattr(step, "expression", ""),
+                step.remark,
+                list(step.items or []),
+                f"第 {step_index} 步",
+            )
         )
     return normalized
 
 
-def normalize_branches(branches: list[Any]) -> list[dict[str, Any]]:
-    """校验配置块检查分支：至少一个分支，每个分支有判断条件且至少一个检查步骤。
+def _shift_expression(expression: str, offset: int) -> str:
+    """把表达式中的检查项序号整体向后偏移，用于合并旧版多步骤检查项。"""
+    if offset <= 0:
+        return expression
+    return re.sub(
+        r"(?<!\d)(\d+)(?!\d)",
+        lambda match: str(int(match.group(1)) + offset),
+        expression,
+    )
 
-    分支判断条件仅用于判断配置块内是否存在某段配置（命中后才执行该分支的检查步骤）；
-    同一配置块命中任意一个分支通过即视为块通过。
+
+def combine_branch_checks(groups: list[dict[str, Any]]) -> dict[str, Any]:
+    """把多组步骤级检查合并成一个组合表达式与检查项列表。
+
+    配置块分支直接展示检查项、不再暴露步骤层级；兼容旧版分支下存在多个串联步骤
+    的数据：步骤间按「且」合并，并把后续步骤表达式中的检查项序号重新编号。
+    """
+    if not groups:
+        return {"expression": "", "items": []}
+    if len(groups) == 1:
+        group = groups[0]
+        return {
+            "expression": (group.get("expression") or "").strip(),
+            "items": list(group.get("items") or []),
+        }
+    merged_items: list[dict[str, Any]] = []
+    parts: list[str] = []
+    for group in groups:
+        group_items = list(group.get("items") or [])
+        expression = (group.get("expression") or "").strip()
+        if not expression:
+            expression = default_expression("and", len(group_items))
+        expression = _shift_expression(expression, len(merged_items))
+        parts.append(f"({expression})")
+        merged_items.extend(group_items)
+    return {"expression": " and ".join(parts), "items": merged_items}
+
+
+def branch_checks_from_steps(steps: list[Any]) -> dict[str, Any]:
+    """从分支存储的检查步骤中提取直接检查项与组合表达式（兼容旧多步骤数据）。"""
+    groups: list[dict[str, Any]] = []
+    for step in steps or []:
+        relation = step.relation or "and"
+        items = [
+            {"content": item.content or "", "mode": item.mode or "regex"}
+            for item in step.items or []
+        ]
+        expression = (getattr(step, "expression", "") or "").strip()
+        if not expression:
+            expression = default_expression(relation, len(items))
+        groups.append({"expression": expression, "items": items})
+    return combine_branch_checks(groups)
+
+
+def normalize_branches(branches: list[Any]) -> list[dict[str, Any]]:
+    """校验配置块检查分支：至少一个分支，每个分支有判断条件和至少一条检查项。
+
+    分支判断条件仅用于判断配置块内是否存在某段配置（命中后才按组合表达式检查该分支的
+    检查项）；同一配置块命中任意一个分支通过即视为块通过。
     """
     if not branches:
         raise ValueError("请至少配置一个配置块分支判断")
@@ -280,16 +350,32 @@ def normalize_branches(branches: list[Any]) -> list[dict[str, Any]]:
                 raise ValueError(
                     f"第 {branch_index} 个分支的判断条件正则表达式无效: {exc}"
                 ) from exc
-        try:
-            steps = normalize_steps(branch.steps or [])
-        except ValueError as exc:
-            raise ValueError(f"第 {branch_index} 个分支: {exc}") from exc
+
+        expression = (getattr(branch, "expression", "") or "").strip()
+        item_inputs = list(getattr(branch, "items", None) or [])
+        legacy_steps = list(getattr(branch, "steps", None) or [])
+        if not item_inputs and legacy_steps:
+            # 兼容上一版分支结构：把多个检查步骤合并为直接检查项 + 组合表达式
+            try:
+                checks = combine_branch_checks(normalize_steps(legacy_steps))
+            except ValueError as exc:
+                raise ValueError(f"第 {branch_index} 个分支: {exc}") from exc
+        else:
+            group = _normalize_check_group(
+                "and",
+                expression,
+                "",
+                item_inputs,
+                f"第 {branch_index} 个分支",
+            )
+            checks = {"expression": group["expression"], "items": group["items"]}
         normalized.append(
             {
                 "condition_content": condition_content,
                 "condition_mode": condition_mode,
                 "remark": (branch.remark or "").strip(),
-                "steps": steps,
+                "expression": checks["expression"],
+                "items": checks["items"],
             }
         )
     return normalized
@@ -297,11 +383,13 @@ def normalize_branches(branches: list[Any]) -> list[dict[str, Any]]:
 
 def legacy_block_branch(steps: list[dict[str, Any]]) -> dict[str, Any]:
     """把旧版块检查的规则级步骤包装成默认分支，判断条件 .* 命中任意配置块。"""
+    checks = combine_branch_checks(steps)
     return {
         "condition_content": ".*",
         "condition_mode": "regex",
         "remark": "默认分支（兼容旧规则）",
-        "steps": steps,
+        "expression": checks["expression"],
+        "items": checks["items"],
     }
 
 
@@ -404,7 +492,7 @@ def rule_block_config(rule: ConfigCheckRule) -> dict[str, str]:
 
 
 def rule_branches(rule: ConfigCheckRule) -> list[dict[str, Any]]:
-    """把配置块规则的分支判断转换成执行用的纯数据结构。"""
+    """把配置块规则的分支判断转换成执行用的纯数据结构（分支直接包含检查项）。"""
     branches: list[dict[str, Any]] = []
     ordered = sorted(
         rule.branches or [],
@@ -414,26 +502,7 @@ def rule_branches(rule: ConfigCheckRule) -> list[dict[str, Any]]:
         ),
     )
     for branch in ordered:
-        steps: list[dict[str, Any]] = []
-        for step_index, step in enumerate(branch.steps or [], start=1):
-            relation = step.relation or "and"
-            items = [
-                {"content": item.content or "", "mode": item.mode or "regex"}
-                for item in step.items or []
-            ]
-            expression = (getattr(step, "expression", "") or "").strip()
-            if not expression:
-                expression = default_expression(relation, len(items))
-            steps.append(
-                {
-                    # 分支内步骤从 1 开始编号，便于详情展示
-                    "step_no": step_index,
-                    "relation": relation,
-                    "expression": expression,
-                    "remark": step.remark or "",
-                    "items": items,
-                }
-            )
+        checks = branch_checks_from_steps(branch.steps or [])
         branches.append(
             {
                 "index": len(branches) + 1,
@@ -442,7 +511,8 @@ def rule_branches(rule: ConfigCheckRule) -> list[dict[str, Any]]:
                     "mode": branch.condition_mode or "regex",
                 },
                 "remark": branch.remark or "",
-                "steps": steps,
+                "expression": checks["expression"],
+                "items": checks["items"],
             }
         )
     return branches
@@ -465,36 +535,58 @@ def _match_item(config: str, item: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
+def evaluate_check_group(
+    config: str,
+    relation: str,
+    expression: str | None,
+    items: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """按组合表达式检查一组检查项并返回逐项命中明细（步骤与配置块分支共用）。"""
+    item_results = [_match_item(config or "", item) for item in items]
+    expression = (expression or "").strip() or default_expression(
+        relation, len(item_results)
+    )
+    expression_error = ""
+    try:
+        # 按自定义表达式对检查项布尔结果求值
+        node = parse_expression(expression, len(item_results), require_all=False)
+        passed = _eval_expression(
+            node, [bool(item["matched"]) for item in item_results]
+        )
+    except ValueError as exc:
+        passed = False
+        expression_error = str(exc)
+    return {
+        "passed": passed,
+        "expression": expression,
+        "expression_error": expression_error,
+        "items": item_results,
+    }
+
+
 def evaluate_steps(config: str, steps: list[dict[str, Any]]) -> dict[str, Any]:
     """按步骤顺序串联检查一段配置文本，返回每步命中明细与最终结果。"""
     step_results: list[dict[str, Any]] = []
     failed_step: int | None = None
     for step in steps:
-        items = [_match_item(config or "", item) for item in step["items"]]
-        relation = step["relation"]
-        expression = (step.get("expression") or "").strip() or default_expression(
-            relation, len(items)
+        group = evaluate_check_group(
+            config,
+            step["relation"],
+            step.get("expression"),
+            step["items"],
         )
-        expression_error = ""
-        try:
-            # 每步按自定义表达式对检查项布尔结果求值
-            node = parse_expression(expression, len(items), require_all=False)
-            passed = _eval_expression(node, [bool(item["matched"]) for item in items])
-        except ValueError as exc:
-            passed = False
-            expression_error = str(exc)
         step_results.append(
             {
                 "step_no": step["step_no"],
-                "relation": relation,
-                "expression": expression,
-                "expression_error": expression_error,
+                "relation": step["relation"],
+                "expression": group["expression"],
+                "expression_error": group["expression_error"],
                 "remark": step.get("remark", ""),
-                "passed": passed,
-                "items": items,
+                "passed": group["passed"],
+                "items": group["items"],
             }
         )
-        if not passed:
+        if not group["passed"]:
             failed_step = step["step_no"]
             break
     return {
@@ -602,20 +694,33 @@ def extract_blocks(config: str, block: dict[str, str]) -> list[dict[str, Any]]:
 
 
 def evaluate_branch(content: str, branch: dict[str, Any]) -> dict[str, Any]:
-    """执行单个分支：先判断条件是否命中，命中后才执行该分支的检查步骤。"""
+    """执行单个分支：先判断条件是否命中，命中后才按表达式检查该分支的检查项。"""
     condition = _match_item(content, branch["condition"])
     if condition["matched"]:
-        step_result = evaluate_steps(content, branch["steps"])
+        group = evaluate_check_group(
+            content,
+            "and",
+            branch.get("expression"),
+            branch.get("items") or [],
+        )
+        passed = group["passed"]
+        expression = group["expression"]
+        expression_error = group["expression_error"]
+        items = group["items"]
     else:
-        # 判断条件未命中时不执行后续检查步骤，避免展示无关的缺失项
-        step_result = {"passed": False, "failed_step": None, "steps": []}
+        # 判断条件未命中时不执行分支检查项，避免展示无关的缺失项
+        passed = False
+        expression = (branch.get("expression") or "").strip()
+        expression_error = ""
+        items = []
     return {
         "index": branch["index"],
         "remark": branch.get("remark", ""),
         "condition": condition,
-        "passed": bool(condition["matched"]) and step_result["passed"],
-        "failed_step": step_result["failed_step"],
-        "steps": step_result["steps"],
+        "passed": bool(condition["matched"]) and passed,
+        "expression": expression,
+        "expression_error": expression_error,
+        "items": items,
     }
 
 
@@ -624,8 +729,8 @@ def evaluate_blocks(
 ) -> dict[str, Any]:
     """配置块检查：提取所有匹配块，逐块按分支判断执行。
 
-    每个配置块命中任意一个分支（判断条件命中且该分支步骤全部通过）即视为通过；
-    未命中任何分支判断条件，或命中的分支步骤未通过，则该块未通过；
+    每个配置块命中任意一个分支（判断条件命中且该分支检查项按表达式通过）即视为通过；
+    未命中任何分支判断条件，或命中的分支检查项未通过，则该块未通过；
     未匹配到任何配置块时规则未通过。
     """
     extracted = extract_blocks(config, block)
@@ -633,25 +738,14 @@ def evaluate_blocks(
     for item in extracted:
         branch_results = [evaluate_branch(item["content"], branch) for branch in branches]
         passed = any(row["passed"] for row in branch_results)
-        # 摘要优先展示第一个「判断条件命中但步骤未通过」的分支
-        failed_branch = next(
-            (
-                row
-                for row in branch_results
-                if row["condition"]["matched"] and not row["passed"]
-            ),
-            None,
-        )
         block_results.append(
             {
                 "index": item["index"],
                 "name": item["name"],
                 "header": item["header"],
                 "passed": passed,
-                # 仅未通过块记录未通过分支的步骤号，避免其他分支已通过时产生歧义
-                "failed_step": failed_branch["failed_step"]
-                if not passed and failed_branch
-                else None,
+                # 配置块分支直接检查项，不再记录步骤号，保留字段兼容旧明细结构
+                "failed_step": None,
                 "branches": branch_results,
             }
         )
@@ -672,15 +766,20 @@ def evaluate_blocks(
     }
 
 
+def _items_missing_items(items: list[dict[str, Any]]) -> list[str]:
+    """取一组检查项中未命中的检查内容，用于结果摘要。"""
+    return [
+        item["content"]
+        for item in items or []
+        if not item.get("matched")
+    ]
+
+
 def _steps_missing_items(steps: list[dict[str, Any]]) -> list[str]:
-    """取步骤列表中第一个未通过步骤的缺失检查项，用于结果摘要。"""
+    """取步骤列表中第一个未通过步骤的缺失检查项（兼容历史明细）。"""
     for step in steps or []:
         if not step.get("passed"):
-            return [
-                item["content"]
-                for item in step.get("items") or []
-                if not item.get("matched")
-            ]
+            return _items_missing_items(step.get("items") or [])
     return []
 
 
@@ -727,7 +826,12 @@ def summarize_block_result(detail: dict[str, Any]) -> str:
                 (branch for branch in matched_branches if not branch.get("passed")),
                 matched_branches[0],
             )
-            preview = _missing_preview(_steps_missing_items(failed_branch.get("steps") or []))
+            if "items" in failed_branch:
+                missing = _items_missing_items(failed_branch.get("items") or [])
+            else:
+                # 兼容上一版分支明细：检查步骤挂在分支 steps 下
+                missing = _steps_missing_items(failed_branch.get("steps") or [])
+            preview = _missing_preview(missing)
             previews.append(f"{block_name} {preview or '分支检查未通过'}")
         else:
             # 兼容历史明细：步骤直接挂在块上

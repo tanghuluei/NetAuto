@@ -366,25 +366,25 @@ def config_check_step_dict(step) -> dict[str, Any]:
 
 
 def config_check_branch_dict(branch) -> dict[str, Any]:
-    steps: list[dict[str, Any]] = []
-    for step_index, step in enumerate(branch.steps or [], start=1):
-        step_data = config_check_step_dict(step)
-        # 分支内步骤从 1 开始编号，方便前端按分支展示
-        step_data["step_no"] = step_index
-        steps.append(step_data)
+    from app.services.config_check_service import combine_branch_checks
+
+    # 分支直接暴露检查项与组合表达式；旧数据中分支下的多个步骤会合并为一个表达式
+    step_dicts = [config_check_step_dict(step) for step in branch.steps or []]
+    checks = combine_branch_checks(step_dicts)
     return {
         "id": branch.id,
         "sort_order": branch.sort_order,
         "condition_content": branch.condition_content or "",
         "condition_mode": branch.condition_mode or "regex",
         "remark": branch.remark or "",
-        "steps": steps,
+        "expression": checks["expression"],
+        "items": checks["items"],
     }
 
 
 def config_check_rule_dict(rule) -> dict[str, Any]:
     check_type = rule.check_type or "text"
-    # 仅返回规则级步骤（整份配置检查）；配置块分支步骤统一由 branches 返回
+    # 仅返回规则级步骤（整份配置检查）；配置块分支检查项统一由 branches 返回
     steps = [
         config_check_step_dict(step)
         for step in rule.steps or []
@@ -400,10 +400,7 @@ def config_check_rule_dict(rule) -> dict[str, Any]:
             ),
         )
     ]
-    branch_step_count = sum(len(branch["steps"]) for branch in branches)
-    branch_item_count = sum(
-        len(step["items"]) for branch in branches for step in branch["steps"]
-    )
+    branch_item_count = sum(len(branch["items"]) for branch in branches)
     return {
         "id": rule.id,
         "name": rule.name,
@@ -419,7 +416,8 @@ def config_check_rule_dict(rule) -> dict[str, Any]:
         "steps": steps,
         "branches": branches,
         "branch_count": len(branches),
-        "step_count": branch_step_count if branches else len(steps),
+        # 配置块检查不再有步骤层级，step_count 仅统计整份配置检查的步骤
+        "step_count": len(steps),
         "item_count": (
             branch_item_count
             if branches

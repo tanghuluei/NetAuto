@@ -398,8 +398,8 @@ class ConfigCheckRule(Base, TimestampMixin):
     check_type 区分检查范围：
     - text：整份配置检查（默认，兼容旧规则），直接执行规则下的步骤；
     - block：配置块检查，先按起始/结尾条件匹配所有配置块，再在每个块内按分支判断：
-      分支先判断块内是否存在某段配置（判断条件），命中后再执行该分支的检查步骤；
-      一个配置块命中任意一个分支即视为该块通过，所有匹配块都通过则规则通过。
+      分支先判断块内是否存在某段配置（判断条件），命中后再按组合表达式检查该分支的
+      检查项；一个配置块命中任意一个分支即视为该块通过，所有匹配块都通过则规则通过。
     """
 
     __tablename__ = "config_check_rules"
@@ -415,7 +415,7 @@ class ConfigCheckRule(Base, TimestampMixin):
     block_end_content: Mapped[str] = mapped_column(Text, default="")
     block_end_mode: Mapped[str] = mapped_column(String(12), default="regex")
 
-    # 整份配置检查的步骤（branch_id 为空）；配置块检查的步骤挂在 ConfigCheckBranch 下
+    # 整份配置检查的步骤（branch_id 为空）；配置块分支的检查项复用单条内部步骤挂在 ConfigCheckBranch 下
     steps: Mapped[list["ConfigCheckStep"]] = relationship(
         back_populates="rule",
         cascade="all, delete-orphan",
@@ -430,10 +430,11 @@ class ConfigCheckRule(Base, TimestampMixin):
 
 
 class ConfigCheckBranch(Base, TimestampMixin):
-    """配置块检查分支：先判断块内是否存在判断条件，命中后再检查该分支的步骤。
+    """配置块检查分支：先判断块内是否存在判断条件，命中后再检查该分支的检查项。
 
     一个配置块内可以有多个分支（如 access 接口检查 MAC 限制、trunk 接口检查
     DHCP Snooping），命中任意一个分支即视为该配置块通过；未命中任何分支视为未通过。
+    分支检查项直接按组合表达式判断，步骤关系仅用于持久化（固定一条，兼容旧多步骤数据）。
     """
 
     __tablename__ = "config_check_branches"
@@ -471,7 +472,7 @@ class ConfigCheckStep(Base, TimestampMixin):
     rule_id: Mapped[int] = mapped_column(
         ForeignKey("config_check_rules.id", ondelete="CASCADE"), index=True
     )
-    # 配置块检查时所属分支；整份配置检查或旧版块检查步骤为空
+    # 配置块分支关联；分支检查项复用单条内部步骤承载 expression/items，整份配置步骤为空
     branch_id: Mapped[int | None] = mapped_column(
         ForeignKey("config_check_branches.id", ondelete="CASCADE"),
         nullable=True,

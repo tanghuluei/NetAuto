@@ -268,12 +268,16 @@ class ConfigCheckStepIn(BaseModel):
 
 
 class ConfigCheckBranchIn(BaseModel):
-    """配置块分支判断：先判断块内是否存在某个配置，命中后再执行检查步骤。"""
+    """配置块分支判断：先判断块内是否存在某个配置，命中后再按表达式检查该分支的检查项。"""
 
     condition_content: str = Field(min_length=1)
     condition_mode: Literal["contains", "regex"] = "regex"
     remark: str = Field(default="", max_length=255)
-    steps: list[ConfigCheckStepIn] = Field(default_factory=list)
+    # 分支检查项组合表达式，留空时默认全部按「且」组合
+    expression: str = Field(default="", max_length=2000)
+    items: list[ConfigCheckItemIn] = Field(default_factory=list)
+    # 兼容上一版分支结构：分支下提交了多个步骤时由服务端合并为单个组合表达式
+    steps: list[ConfigCheckStepIn] | None = None
 
 
 class ConfigCheckRuleIn(BaseModel):
@@ -287,7 +291,7 @@ class ConfigCheckRuleIn(BaseModel):
     block_end_mode: Literal["contains", "regex"] = "regex"
     # 整份配置检查的步骤
     steps: list[ConfigCheckStepIn] = Field(default_factory=list)
-    # 配置块检查的分支判断（每个分支含判断条件 + 检查步骤）
+    # 配置块检查的分支判断（每个分支含判断条件 + 检查项组合表达式）
     branches: list[ConfigCheckBranchIn] = Field(default_factory=list)
 
 
