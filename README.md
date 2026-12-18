@@ -382,7 +382,7 @@ ENABLE_MOCK_DRIVER=false
 | FTP/TFTP 服务器 | 启用 FTP 服务器 | 默认开启；首次使用需设置 FTP 密码，未设置密码时状态面板提示启动失败；按保存配置立即启停 |
 | FTP/TFTP 服务器 | FTP 端口 | 默认 21（TCP），范围 1~65535；修改后立即重启 FTP 服务 |
 | FTP/TFTP 服务器 | FTP 账号 | 默认 `netauto`；启用 FTP 时不能为空 |
-| FTP/TFTP 服务器 | FTP 密码 | 启用 FTP 前必须设置；使用 `CREDENTIAL_KEY` 加密存入 `system_settings`，接口不回显明文 / 密文，仅返回是否已配置；留空保存保持原密码，点击「恢复默认」后保存会清空密码 |
+| FTP/TFTP 服务器 | FTP 密码 | 启用 FTP 前必须设置；使用 `CREDENTIAL_KEY` 加密存入 `system_settings`，接口不回显明文 / 密文，仅返回是否已配置；页面以 `*` 掩码展示，点击眼睛图标可查看 / 隐藏明文；留空保存保持原密码，点击「恢复默认」后保存会清空密码 |
 | FTP/TFTP 服务器 | FTP 被动端口范围 | 默认 `30000-30100`，支持单个端口或 `起始-结束`；防火墙 / Docker 需放行相同范围 |
 | FTP/TFTP 服务器 | 启用 TFTP 服务器 | 默认开启；内嵌 TFTP 服务监听 UDP，协议本身无认证，访问范围限制在共享根目录内 |
 | FTP/TFTP 服务器 | TFTP 端口（UDP） | 默认 69，范围 1~65535；修改后立即重启 TFTP 服务 |

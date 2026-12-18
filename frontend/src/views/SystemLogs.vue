@@ -361,7 +361,7 @@ onMounted(reloadActive)
         </div>
       </template>
 
-      <el-tabs v-model="activeTab" @tab-change="onTabChange">
+      <el-tabs v-model="activeTab" class="log-tabs" @tab-change="onTabChange">
         <el-tab-pane label="系统日志" name="audit">
           <div class="table-wrap">
             <el-table
@@ -480,6 +480,11 @@ onMounted(reloadActive)
 </template>
 
 <style scoped>
+/* 系统日志卡片体为贴合表格取消了内边距，标签栏单独留出与卡片头一致的左侧间距 */
+.log-tabs :deep(.el-tabs__header) {
+  padding: 0 14px;
+}
+
 .card-header {
   display: flex;
   align-items: center;
