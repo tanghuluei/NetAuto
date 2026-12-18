@@ -843,14 +843,24 @@ onMounted(() => {
                 />
               </el-form-item>
             </el-col>
+            <!-- SSH / Telnet：并发数放在登录账号所在位置（协议 / 端口同一行），账号 / 密码 / 特权密码统一在同一行 -->
             <el-col v-if="form.discover_protocol !== 'snmp'" :span="8">
-              <el-form-item label="登录账号">
-                <el-input v-model="form.discover_username" placeholder="设备登录账号" autocomplete="off" />
+              <el-form-item label="并发数">
+                <el-input-number
+                  v-model="form.discover_concurrency"
+                  :min="1"
+                  :max="MAX_DISCOVER_CONCURRENCY"
+                  :step="1"
+                  step-strictly
+                  controls-position="right"
+                  style="width: 100%"
+                  @change="normalizeDiscoverConcurrency"
+                />
               </el-form-item>
             </el-col>
           </el-row>
           <el-row v-if="form.discover_protocol === 'snmp'" :gutter="12">
-            <el-col :span="12">
+            <el-col :span="8">
               <el-form-item label="团体名">
                 <el-input
                   v-model="form.discover_community"
@@ -866,7 +876,12 @@ onMounted(() => {
             </el-col>
           </el-row>
           <el-row v-else :gutter="12">
-            <el-col :span="12">
+            <el-col :span="8">
+              <el-form-item label="登录账号">
+                <el-input v-model="form.discover_username" placeholder="设备登录账号" autocomplete="off" />
+              </el-form-item>
+            </el-col>
+            <el-col :span="8">
               <el-form-item label="登录密码">
                 <el-input
                   v-model="form.discover_password"
@@ -876,7 +891,7 @@ onMounted(() => {
                 />
               </el-form-item>
             </el-col>
-            <el-col :span="12">
+            <el-col :span="8">
               <el-form-item label="特权密码">
                 <el-input
                   v-model="form.discover_enable_password"
@@ -893,7 +908,7 @@ onMounted(() => {
           </el-row>
           <template v-if="form.discover_protocol === 'snmp'">
             <el-row :gutter="12">
-              <el-col :span="12">
+              <el-col :span="8">
                 <el-form-item label="设备管理登录协议" required>
                   <el-select
                     v-model="form.discover_login_protocol"
@@ -905,7 +920,7 @@ onMounted(() => {
                   </el-select>
                 </el-form-item>
               </el-col>
-              <el-col :span="12">
+              <el-col :span="8">
                 <el-form-item label="设备管理登录端口" required>
                   <el-input-number
                     v-model="form.discover_login_port"
@@ -916,9 +931,24 @@ onMounted(() => {
                   />
                 </el-form-item>
               </el-col>
+              <!-- SNMP：并发数放在设备管理登录账号所在位置（协议 / 端口同一行），账号 / 密码 / 特权密码统一在同一行 -->
+              <el-col :span="8">
+                <el-form-item label="并发数">
+                  <el-input-number
+                    v-model="form.discover_concurrency"
+                    :min="1"
+                    :max="MAX_DISCOVER_CONCURRENCY"
+                    :step="1"
+                    step-strictly
+                    controls-position="right"
+                    style="width: 100%"
+                    @change="normalizeDiscoverConcurrency"
+                  />
+                </el-form-item>
+              </el-col>
             </el-row>
             <el-row :gutter="12">
-              <el-col :span="12">
+              <el-col :span="8">
                 <el-form-item label="设备管理登录账号" required>
                   <el-input
                     v-model="form.discover_login_username"
@@ -927,7 +957,7 @@ onMounted(() => {
                   />
                 </el-form-item>
               </el-col>
-              <el-col :span="12">
+              <el-col :span="8">
                 <el-form-item label="设备管理登录密码" required>
                   <el-input
                     v-model="form.discover_login_password"
@@ -941,9 +971,7 @@ onMounted(() => {
                   />
                 </el-form-item>
               </el-col>
-            </el-row>
-            <el-row :gutter="12">
-              <el-col :span="12">
+              <el-col :span="8">
                 <el-form-item label="设备管理特权密码">
                   <el-input
                     v-model="form.discover_login_enable_password"
@@ -960,23 +988,8 @@ onMounted(() => {
             </el-row>
           </template>
           <div v-else class="form-tip" style="margin: -8px 0 12px 100px">
-            扫描成功后自动加入设备管理，登录协议、端口、账号、密码与特权密码沿用上方扫描配置。
+            扫描成功后自动加入设备管理，登录协议、端口、账号、密码与特权密码沿用上方扫描配置；并发数默认 32，最大 {{ MAX_DISCOVER_CONCURRENCY }}（超过自动按 {{ MAX_DISCOVER_CONCURRENCY }} 执行）。
           </div>
-          <el-form-item label="并发数">
-            <el-input-number
-              v-model="form.discover_concurrency"
-              :min="1"
-              :max="MAX_DISCOVER_CONCURRENCY"
-              :step="1"
-              step-strictly
-              controls-position="right"
-              style="width: 160px"
-              @change="normalizeDiscoverConcurrency"
-            />
-            <span style="margin-left: 10px; font-size: 12px; color: var(--el-text-color-secondary)">
-              同时探测的目标数量，默认 32，最大 {{ MAX_DISCOVER_CONCURRENCY }}（超过自动按 {{ MAX_DISCOVER_CONCURRENCY }} 执行）
-            </span>
-          </el-form-item>
         </template>
         <el-form-item v-else label="目标设备">
           <DevicePicker v-model="form.device_ids" placeholder="请选择目标设备" />
