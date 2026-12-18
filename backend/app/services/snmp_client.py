@@ -1,55 +1,27 @@
-"""极简 SNMP v2c 客户端（纯标准库），用于设备自动发现读取 MIB-II / ENTITY-MIB 信息。"""
+"""极简 SNMP v2c GET 客户端（纯标准库），用于设备自动发现读取 MIB-II system 组信息。"""
 
 from __future__ import annotations
 
 import random
 import socket
-import time
 
-# MIB-II system 组标量 OID，仅用于获取设备名称、厂商等基础信息
+# MIB-II system 组，用于获取设备描述（含厂商/版本/型号）、设备名称等基础信息
 OID_SYS_DESCR = "1.3.6.1.2.1.1.1.0"
 OID_SYS_OBJECT_ID = "1.3.6.1.2.1.1.2.0"
 # 通用设备名称 OID：SNMPv2-MIB::sysName.0
 OID_SYS_NAME = "1.3.6.1.2.1.1.5.0"
 
-# ENTITY-MIB entPhysicalTable（1.3.6.1.2.1.47.1.1.1.1）常用列
-OID_ENT_PHYSICAL_DESCR_COLUMN = "1.3.6.1.2.1.47.1.1.1.1.2"
-OID_ENT_PHYSICAL_CONTAINED_IN_COLUMN = "1.3.6.1.2.1.47.1.1.1.1.4"
-OID_ENT_PHYSICAL_CLASS_COLUMN = "1.3.6.1.2.1.47.1.1.1.1.5"
-OID_ENT_PHYSICAL_NAME_COLUMN = "1.3.6.1.2.1.47.1.1.1.1.7"
-OID_ENT_PHYSICAL_MODEL_COLUMN = "1.3.6.1.2.1.47.1.1.1.1.13"
-
-# 兼容旧单点 GET：实体表索引 1 的描述与型号
-OID_ENT_PHYSICAL_DESCR = OID_ENT_PHYSICAL_DESCR_COLUMN + ".1"
-OID_ENT_PHYSICAL_MODEL = OID_ENT_PHYSICAL_MODEL_COLUMN + ".1"
-
-# 基础标量 OID：ENTITY-MIB 型号改为遍历实体表获取，不再只读取索引 1
-SCALAR_SNMP_OIDS = (
+DEFAULT_SNMP_OIDS = (
     OID_SYS_DESCR,
     OID_SYS_OBJECT_ID,
     OID_SYS_NAME,
-)
-DEFAULT_SNMP_OIDS = SCALAR_SNMP_OIDS
-
-# 自动发现遍历 ENTITY-MIB 时读取的列（实体索引从返回的 OID 后缀提取）
-ENTITY_PHYSICAL_COLUMNS = (
-    OID_ENT_PHYSICAL_CLASS_COLUMN,
-    OID_ENT_PHYSICAL_MODEL_COLUMN,
-    OID_ENT_PHYSICAL_DESCR_COLUMN,
-    OID_ENT_PHYSICAL_NAME_COLUMN,
-    OID_ENT_PHYSICAL_CONTAINED_IN_COLUMN,
 )
 
 # SNMP 版本号：v2c 为 1
 _SNMP_VERSION_V2C = 1
 _PDU_GET_REQUEST = 0xA0
-_PDU_GET_NEXT_REQUEST = 0xA1
 _PDU_GET_RESPONSE = 0xA2
-_PDU_GET_BULK_REQUEST = 0xA5
-_END_OF_MIB_VIEW_TAGS = (0x80, 0x81, 0x82)
 _MAX_PACKET_SIZE = 65535
-_DEFAULT_BULK_REPETITIONS = 10
-_DEFAULT_WALK_MAX_RESULTS = 256
 
 
 class SnmpError(RuntimeError):
@@ -159,7 +131,7 @@ def _decode_varbind_value(tag: int, data: bytes) -> str:
             return decode_oid(data)
         except (SnmpError, ValueError):
             return ""
-    if tag in _END_OF_MIB_VIEW_TAGS:  # noSuchObject / noSuchInstance / endOfMibView
+    if tag in (0x80, 0x81, 0x82):  # noSuchObject / noSuchInstance / endOfMibView
         return ""
     if tag == 0x02:
         if not data:
@@ -173,16 +145,8 @@ def _decode_varbind_value(tag: int, data: bytes) -> str:
     return ""
 
 
-def _build_request(
-    oids,
-    community: str,
-    pdu_tag: int,
-    *,
-    error_status: int = 0,
-    error_index: int = 0,
-    request_id: int | None = None,
-) -> tuple[bytes, int]:
-    """构造 SNMP v2c 请求报文（GET / GETNEXT / GETBULK 共用）。"""
+def build_get_request(oids, community: str, request_id: int | None = None) -> tuple[bytes, int]:
+    """构造 SNMP v2c GET 请求报文，返回报文字节与 request-id。"""
     if not community:
         raise SnmpError("SNMP 团体名不能为空")
     if request_id is None:
@@ -196,48 +160,20 @@ def _build_request(
         varbinds.extend(_tlv(0x30, _tlv(0x06, oid_bytes) + _tlv(0x05, b"")))
     pdu_body = (
         _tlv(0x02, _encode_integer(request_id))
-        + _tlv(0x02, _encode_integer(error_status))
-        + _tlv(0x02, _encode_integer(error_index))
+        + _tlv(0x02, _encode_integer(0))
+        + _tlv(0x02, _encode_integer(0))
         + _tlv(0x30, bytes(varbinds))
     )
     message_body = (
         _tlv(0x02, _encode_integer(_SNMP_VERSION_V2C))
         + _tlv(0x04, community.encode("utf-8"))
-        + _tlv(pdu_tag, pdu_body)
+        + _tlv(_PDU_GET_REQUEST, pdu_body)
     )
     return _tlv(0x30, message_body), request_id
 
 
-def build_get_request(oids, community: str, request_id: int | None = None) -> tuple[bytes, int]:
-    """构造 SNMP v2c GET 请求报文，返回报文字节与 request-id。"""
-    return _build_request(oids, community, _PDU_GET_REQUEST, request_id=request_id)
-
-
-def build_get_next_request(oids, community: str, request_id: int | None = None) -> tuple[bytes, int]:
-    """构造 SNMP v2c GETNEXT 请求报文。"""
-    return _build_request(oids, community, _PDU_GET_NEXT_REQUEST, request_id=request_id)
-
-
-def build_get_bulk_request(
-    oids,
-    community: str,
-    max_repetitions: int = _DEFAULT_BULK_REPETITIONS,
-    request_id: int | None = None,
-) -> tuple[bytes, int]:
-    """构造 SNMP v2c GETBULK 请求报文（non-repeaters=0，max-repetitions 取正整数）。"""
-    repetitions = max(1, int(max_repetitions))
-    return _build_request(
-        oids,
-        community,
-        _PDU_GET_BULK_REQUEST,
-        error_status=0,
-        error_index=repetitions,
-        request_id=request_id,
-    )
-
-
-def _parse_response_varbinds(data: bytes, request_id: int | None = None) -> list[tuple[str, int, str]]:
-    """解析 SNMP 响应，按顺序返回 (OID, 值标签, 字符串值) 列表。"""
+def parse_get_response(data: bytes, request_id: int | None = None) -> dict[str, str]:
+    """解析 SNMP GET 响应，返回 {OID: 字符串值} 映射。"""
     tag, body, _ = _decode_tlv(data)
     if tag != 0x30:
         raise SnmpError("SNMP 响应不是 SEQUENCE")
@@ -269,7 +205,7 @@ def _parse_response_varbinds(data: bytes, request_id: int | None = None) -> list
     list_tag, varbind_data, _ = _decode_tlv(pdu_data, pdu_offset)
     if list_tag != 0x30:
         raise SnmpError("SNMP 响应缺少 Variable-Bindings")
-    result: list[tuple[str, int, str]] = []
+    result: dict[str, str] = {}
     offset = 0
     while offset < len(varbind_data):
         vb_tag, vb_body, offset = _decode_tlv(varbind_data, offset)
@@ -283,37 +219,20 @@ def _parse_response_varbinds(data: bytes, request_id: int | None = None) -> list
             oid = decode_oid(name_data)
         except (SnmpError, ValueError):
             continue
-        result.append((oid, value_tag, _decode_varbind_value(value_tag, value_data)))
+        result[oid] = _decode_varbind_value(value_tag, value_data)
     return result
 
 
-def parse_get_response(data: bytes, request_id: int | None = None) -> dict[str, str]:
-    """解析 SNMP GET 响应，返回 {OID: 字符串值} 映射。"""
-    return {
-        oid: value
-        for oid, _tag, value in _parse_response_varbinds(data, request_id)
-    }
-
-
-def _snmp_request_once(
+def _snmp_get_once(
     host: str,
     community: str,
     oids,
-    pdu_tag: int = _PDU_GET_REQUEST,
     port: int = 161,
     timeout: float = 2.0,
     retries: int = 1,
-    error_status: int = 0,
-    error_index: int = 0,
-) -> list[tuple[str, int, str]]:
-    """发送一次 SNMP 请求并解析响应 varbind 列表。"""
-    request, request_id = _build_request(
-        oids,
-        community,
-        pdu_tag,
-        error_status=error_status,
-        error_index=error_index,
-    )
+) -> dict[str, str]:
+    """向目标发送 SNMP v2c GET 请求并解析响应。"""
+    request, request_id = build_get_request(oids, community)
     try:
         addresses = socket.getaddrinfo(host, port, socket.AF_INET, socket.SOCK_DGRAM)
     except OSError as exc:
@@ -340,34 +259,13 @@ def _snmp_request_once(
                 last_error = exc
                 continue
             try:
-                return _parse_response_varbinds(data, request_id)
+                return parse_get_response(data, request_id)
             except SnmpError as exc:
                 last_error = exc
                 continue
     if isinstance(last_error, socket.timeout):
         raise SnmpError(f"{host}:{port} SNMP 请求超时")
     raise SnmpError(f"{host}:{port} SNMP 请求失败：{last_error}")
-
-
-def _snmp_get_once(
-    host: str,
-    community: str,
-    oids,
-    port: int = 161,
-    timeout: float = 2.0,
-    retries: int = 1,
-) -> dict[str, str]:
-    """向目标发送 SNMP v2c GET 请求并解析响应。"""
-    varbinds = _snmp_request_once(
-        host,
-        community,
-        oids,
-        _PDU_GET_REQUEST,
-        port=port,
-        timeout=timeout,
-        retries=retries,
-    )
-    return {oid: value for oid, _tag, value in varbinds}
 
 
 def snmp_get(
@@ -418,149 +316,3 @@ def snmp_get_available(
     if not values:
         raise last_error
     return values
-
-
-def _oid_tuple(oid: str) -> tuple[int, ...]:
-    """把点分 OID 转成整数元组，便于按数值比较字典序而不是字符串比较。"""
-    try:
-        return tuple(
-            int(part) for part in (oid or "").strip().lstrip(".").split(".") if part != ""
-        )
-    except ValueError:
-        return ()
-
-
-def _walk_column_once(
-    host: str,
-    community: str,
-    base_oid: str,
-    *,
-    use_bulk: bool,
-    port: int,
-    timeout: float,
-    retries: int,
-    max_repetitions: int,
-    max_results: int,
-    deadline: float | None,
-) -> dict[str, str]:
-    """遍历单列 OID 子树，返回 {完整 OID: 值}；GETBULK / GETNEXT 共用。"""
-    base_parts = _oid_tuple(base_oid)
-    if not base_parts:
-        raise SnmpError(f"OID 不合法：{base_oid}")
-    results: dict[str, str] = {}
-    current = base_oid
-    current_parts = base_parts
-    for _ in range(max_results):
-        if len(results) >= max_results:
-            break
-        request_timeout = timeout
-        if deadline is not None:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                break
-            request_timeout = max(0.5, min(timeout, remaining))
-        try:
-            if use_bulk:
-                varbinds = _snmp_request_once(
-                    host,
-                    community,
-                    [current],
-                    _PDU_GET_BULK_REQUEST,
-                    port=port,
-                    timeout=request_timeout,
-                    retries=retries,
-                    error_status=0,
-                    error_index=max_repetitions,
-                )
-            else:
-                varbinds = _snmp_request_once(
-                    host,
-                    community,
-                    [current],
-                    _PDU_GET_NEXT_REQUEST,
-                    port=port,
-                    timeout=request_timeout,
-                    retries=retries,
-                )
-        except SnmpError:
-            # 已经拿到部分结果时保留已有行，避免后半段超时/报错导致整列丢失
-            if results:
-                break
-            raise
-        if not varbinds:
-            break
-        ended = False
-        advanced = False
-        for oid, tag, value in varbinds:
-            # endOfMibView / noSuchObject / noSuchInstance 表示已经走到 MIB 末尾
-            if tag in _END_OF_MIB_VIEW_TAGS:
-                ended = True
-                break
-            oid_parts = _oid_tuple(oid)
-            if len(oid_parts) <= len(base_parts) or oid_parts[: len(base_parts)] != base_parts:
-                ended = True
-                break
-            if oid_parts <= current_parts:
-                # 个别设备可能返回不递增 OID，及时终止避免死循环
-                ended = True
-                break
-            current = oid
-            current_parts = oid_parts
-            if oid in results:
-                continue
-            results[oid] = value
-            advanced = True
-            if len(results) >= max_results:
-                ended = True
-                break
-        if ended or not advanced:
-            break
-    return results
-
-
-def snmp_walk(
-    host: str,
-    community: str,
-    base_oid: str,
-    port: int = 161,
-    timeout: float = 2.0,
-    retries: int = 1,
-    max_repetitions: int = _DEFAULT_BULK_REPETITIONS,
-    max_results: int = _DEFAULT_WALK_MAX_RESULTS,
-    deadline: float | None = None,
-) -> dict[str, str]:
-    """遍历 base_oid 子树的表格列，优先使用 GETBULK，设备不支持时退化为 GETNEXT。
-
-    deadline 为 time.monotonic() 截止时间，用于限制可选 ENTITY-MIB 遍历的耗时；
-    超时或网络错误直接抛出，设备显式返回 SNMP 错误状态（如不支持 GETBULK）时回退 GETNEXT。
-    """
-    if not community:
-        raise SnmpError("SNMP 团体名不能为空")
-    try:
-        return _walk_column_once(
-            host,
-            community,
-            base_oid,
-            use_bulk=True,
-            port=port,
-            timeout=timeout,
-            retries=retries,
-            max_repetitions=max(1, int(max_repetitions)),
-            max_results=max(1, int(max_results)),
-            deadline=deadline,
-        )
-    except SnmpError as exc:
-        if "错误状态" not in str(exc):
-            raise
-    return _walk_column_once(
-        host,
-        community,
-        base_oid,
-        use_bulk=False,
-        port=port,
-        timeout=timeout,
-        retries=retries,
-        max_repetitions=1,
-        max_results=max(1, int(max_results)),
-        deadline=deadline,
-    )
