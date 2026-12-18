@@ -30,9 +30,9 @@ const items = ref<SystemSettingItem[]>([])
 const systemInfo = ref<SystemInfo | null>(null)
 const logInfo = ref<LogInfo | null>(null)
 const fileServerStatus = ref<FileServerStatus | null>(null)
-// 密码类配置不回显；记录「恢复默认」后待清空的密钥字段，保存时传 null 清除
+// 记录「恢复默认」后待清空的密钥字段，保存时传 null 清除
 const clearedSecrets = reactive<Record<string, boolean>>({})
-// 密码类配置默认用 * 掩码展示，点击眼睛图标切换明文查看
+// 密码类配置默认用 * 掩码展示，点击眼睛图标切换明文查看；留空保存时保持原密码
 const passwordVisible = reactive<Record<string, boolean>>({})
 type PasswordInputExpose = { input?: HTMLInputElement | null; focus?: () => void }
 const passwordInputRefs = new Map<string, PasswordInputExpose>()
@@ -257,8 +257,8 @@ function onPasswordInput(item: SystemSettingItem, value: string) {
 }
 
 function settingToFormValue(item: SystemSettingItem, value: unknown): unknown {
-  // 密码类配置接口不回显，输入框始终从空值开始，占位符提示是否已配置
-  if (item.type === 'password') return ''
+  // 密码类配置由管理员设置接口返回明文，页面默认以 * 掩码展示，点击眼睛图标查看明文
+  if (item.type === 'password') return value == null ? '' : String(value)
   if (item.type !== 'multi_select') return value
   const allowed = new Set(item.options || [])
   // 历史配置中若包含非审批角色账号，下拉框不展示也不保留
@@ -468,7 +468,7 @@ onMounted(load)
                   "
                   type="text"
                   autocomplete="new-password"
-                  :placeholder="item.has_value ? '已配置，留空保持原密码' : '未配置，请输入密码'"
+                  :placeholder="item.has_value ? '留空保持原密码' : '请输入密码'"
                   style="width: 260px"
                   @update:model-value="onPasswordInput(item, $event)"
                 >

@@ -443,12 +443,31 @@ export async function validateCollectorTextfsm(
   return data
 }
 
-/** 解析 TextFSM 模板表头字段，用于「中英映射表」自动生成映射行。 */
+/** 解析 TextFSM 模板表头字段。 */
 export async function extractTextfsmHeaders(
   textfsm_template: string
 ): Promise<{ headers: string[] }> {
   const { data } = await client.post('/automation/collectors/extract-textfsm-headers', {
     textfsm_template
+  })
+  return data
+}
+
+/** 读取所有采集模板的 TextFSM 表头字段与已保存的中文映射（「中英映射表」）。 */
+export async function getCollectorHeaderMapping(): Promise<{
+  headers: string[]
+  textfsm_header_cn: Record<string, string>
+}> {
+  const { data } = await client.get('/automation/collectors/header-mapping')
+  return data
+}
+
+/** 保存中英映射，后端同步写入所有包含对应表头字段的厂商变体。 */
+export async function updateCollectorHeaderMapping(
+  textfsm_header_cn: Record<string, string>
+): Promise<{ headers: string[]; textfsm_header_cn: Record<string, string> }> {
+  const { data } = await client.put('/automation/collectors/header-mapping', {
+    textfsm_header_cn
   })
   return data
 }

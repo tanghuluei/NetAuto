@@ -28,6 +28,7 @@ from app.schemas import (
     CollectorIn,
     CollectorRunIn,
     CollectorUpdate,
+    HeaderMappingIn,
     TextFSMValidateIn,
 )
 from app.services.collector_service import create_runs
@@ -81,6 +82,33 @@ def _normalize_header_cn(raw_mapping, headers: list[str]) -> dict[str, str]:
         if label:
             header_cn[header] = label
     return header_cn
+
+
+def _merge_header_mapping(db: Session) -> dict:
+    """汇总所有采集模板变体的 TextFSM 表头字段与已保存的中文映射。"""
+    variants = db.query(CollectorVariant).order_by(CollectorVariant.id).all()
+    headers: list[str] = []
+    seen: set[str] = set()
+    saved: dict[str, str] = {}
+    for variant in variants:
+        template = (variant.textfsm_template or "").strip()
+        if template:
+            try:
+                variant_headers = _extract_textfsm_headers(template)
+            except HTTPException:
+                variant_headers = []
+            for header in variant_headers:
+                if header not in seen:
+                    seen.add(header)
+                    headers.append(header)
+        for key, value in (variant.textfsm_header_cn or {}).items():
+            label = str(value or "").strip()
+            if label and str(key) not in saved:
+                saved[str(key)] = label
+    return {
+        "headers": headers,
+        "textfsm_header_cn": {h: saved[h] for h in headers if h in saved},
+    }
 
 
 def _apply_variants(
@@ -150,6 +178,46 @@ def extract_textfsm_headers(
     if not template:
         return {"headers": []}
     return {"headers": _validate_textfsm_template(template)}
+
+
+@router.get("/header-mapping")
+def get_collector_header_mapping(
+    _: User = Depends(require_admin), db: Session = Depends(get_db)
+):
+    """读取所有采集模板的 TextFSM 表头字段及已配置的中文映射。"""
+    return _merge_header_mapping(db)
+
+
+@router.put("/header-mapping")
+def update_collector_header_mapping(
+    payload: HeaderMappingIn,
+    request: Request,
+    user: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    """保存全局中英映射，并同步写入所有包含对应表头字段的厂商变体。"""
+    mapping = {
+        str(key): str(value).strip()
+        for key, value in (payload.textfsm_header_cn or {}).items()
+        if value is not None and str(value).strip()
+    }
+    for variant in db.query(CollectorVariant).all():
+        try:
+            headers = _extract_textfsm_headers(variant.textfsm_template or "")
+        except HTTPException:
+            headers = []
+        variant.textfsm_header_cn = {
+            header: mapping[header] for header in headers if header in mapping
+        }
+    db.commit()
+    write_system_log(
+        user,
+        "collector.header_mapping",
+        "collector",
+        {"count": len(mapping)},
+        request,
+    )
+    return _merge_header_mapping(db)
 
 
 @router.post("")

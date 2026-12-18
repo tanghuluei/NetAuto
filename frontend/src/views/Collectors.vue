@@ -8,14 +8,15 @@ import {
   createCollector,
   deleteCollector,
   exportCollectionTask,
-  extractTextfsmHeaders,
   getCollectionTask,
   getCollectionTasks,
+  getCollectorHeaderMapping,
   getCollectors,
   getErrorMessage,
   getVendors,
   retryCollectionTask,
   updateCollector,
+  updateCollectorHeaderMapping,
   validateCollectorTextfsm
 } from '../api'
 import {
@@ -347,39 +348,20 @@ async function handleDelete(row: Collector) {
 }
 
 // ---------- 中英映射表 ----------
-// 表头字段由所选采集模板 / 厂商的 TextFSM 模板自动解析生成，用户只需填写对应的中文名称
-const mappingCollectorId = ref<number | null>(null)
-const mappingVendor = ref('')
+// 自动汇总所有采集模板的 TextFSM 表头字段，用户只需填写对应的中文名称，不绑定具体模板 / 厂商
 const mappingRows = ref<Array<{ header: string; cn: string }>>([])
 const mappingLoading = ref(false)
 const mappingSaving = ref(false)
 let mappingRequestId = 0
 
-const mappingCollector = computed(
-  () => collectors.value.find((item) => item.id === mappingCollectorId.value) || null
-)
-const mappingVendors = computed(() => mappingCollector.value?.vendors || [])
-const mappingVariant = computed(
-  () =>
-    (mappingCollector.value?.variants || []).find(
-      (item) => item.vendor === mappingVendor.value
-    ) || null
-)
-
-/** 调用后端解析 TextFSM 表头，并按已保存的中文映射回填输入框 */
-async function loadMappingHeaders() {
+/** 读取所有采集模板表头字段及已保存的中文映射，并回填输入框 */
+async function loadMappingRows() {
   const requestId = ++mappingRequestId
-  const variant = mappingVariant.value
-  if (!variant) {
-    mappingRows.value = []
-    mappingLoading.value = false
-    return
-  }
   mappingLoading.value = true
   try {
-    const result = await extractTextfsmHeaders(variant.textfsm_template || '')
+    const result = await getCollectorHeaderMapping()
     if (requestId !== mappingRequestId) return
-    const saved = variant.textfsm_header_cn || {}
+    const saved = result.textfsm_header_cn || {}
     mappingRows.value = (result.headers || []).map((header) => ({
       header,
       cn: saved[header] || ''
@@ -393,49 +375,8 @@ async function loadMappingHeaders() {
   }
 }
 
-async function handleMappingCollectorChange() {
-  mappingVendor.value = mappingVendors.value[0] || ''
-  await loadMappingHeaders()
-}
-
-async function handleMappingVendorChange() {
-  await loadMappingHeaders()
-}
-
-function resetMappingSelection() {
-  mappingRequestId += 1
-  mappingRows.value = []
-  mappingLoading.value = false
-}
-
-/** 进入中英映射表标签页或刷新后，保持当前选择并重新生成表头；未选择时默认第一个模板 */
-async function ensureMappingSelection(reload = false) {
-  if (!collectors.value.length) {
-    mappingCollectorId.value = null
-    mappingVendor.value = ''
-    resetMappingSelection()
-    return
-  }
-  const collector = mappingCollector.value
-  if (!collector) {
-    const first = collectors.value[0]
-    mappingCollectorId.value = first.id
-    mappingVendor.value = first.vendors?.[0] || ''
-    await loadMappingHeaders()
-    return
-  }
-  if (!mappingVendors.value.includes(mappingVendor.value)) {
-    mappingVendor.value = mappingVendors.value[0] || ''
-    await loadMappingHeaders()
-    return
-  }
-  if (reload) await loadMappingHeaders()
-}
-
 async function saveMapping() {
-  const collector = mappingCollector.value
-  const variant = mappingVariant.value
-  if (!collector || !variant || mappingSaving.value) return
+  if (mappingSaving.value) return
   mappingSaving.value = true
   try {
     const headerCn: Record<string, string> = {}
@@ -443,24 +384,14 @@ async function saveMapping() {
       const cn = row.cn.trim()
       if (cn) headerCn[row.header] = cn
     }
-    // 仅更新当前厂商的中文映射，其余厂商原样提交，避免覆盖其他配置
-    const variants = (collector.variants || []).map((item) => ({
-      vendor: item.vendor,
-      command: item.command || '',
-      textfsm_template: item.textfsm_template || '',
-      textfsm_header_cn:
-        item.vendor === variant.vendor
-          ? headerCn
-          : { ...(item.textfsm_header_cn || {}) }
+    const result = await updateCollectorHeaderMapping(headerCn)
+    const saved = result.textfsm_header_cn || {}
+    mappingRows.value = (result.headers || []).map((header) => ({
+      header,
+      cn: saved[header] || ''
     }))
-    await updateCollector(collector.id, {
-      name: collector.name,
-      description: collector.description || '',
-      variants
-    })
     ElMessage.success('中英映射保存成功')
     await loadCollectors()
-    await loadMappingHeaders()
   } catch (error) {
     ElMessage.error(getErrorMessage(error))
   } finally {
@@ -699,7 +630,7 @@ function collectorNames(ids: number[]): string {
 async function refreshCurrent() {
   await loadCollectors()
   if (activeTab.value === 'tasks') loadCollTasks()
-  if (activeTab.value === 'mapping') await ensureMappingSelection(true)
+  if (activeTab.value === 'mapping') await loadMappingRows()
 }
 
 watch(activeTab, (tab) => {
@@ -708,8 +639,8 @@ watch(activeTab, (tab) => {
     scheduleCollTimer()
   } else {
     clearCollTimer()
-    // 进入中英映射表时按当前 TextFSM 模板重新生成表头，确保模板编辑后映射行同步更新
-    if (tab === 'mapping') ensureMappingSelection(true)
+    // 进入中英映射表时自动读取所有采集模板的表头字段
+    if (tab === 'mapping') loadMappingRows()
   }
 })
 
@@ -719,7 +650,7 @@ onMounted(async () => {
   await loadCollectors()
   runMaxConcurrency.value = DEFAULT_RUN_MAX_CONCURRENCY
   loadCollTasks()
-  if (activeTab.value === 'mapping') await ensureMappingSelection(true)
+  if (activeTab.value === 'mapping') await loadMappingRows()
 })
 
 onUnmounted(clearCollTimer)
@@ -758,10 +689,19 @@ onUnmounted(clearCollTimer)
         <el-button :icon="Refresh" @click="resetCollKeyword">重置</el-button>
       </div>
       <div v-else class="header-filters">
-        <span class="mapping-header-tip">表头字段根据 TextFSM 模板自动生成，只需填写对应的中文名称</span>
+        <span class="mapping-header-tip">自动读取所有采集模板的 TextFSM 表头字段，只需填写对应的中文名称</span>
       </div>
       <div class="header-actions">
         <el-button :icon="Refresh" @click="refreshCurrent">刷新</el-button>
+        <el-button
+          v-if="activeTab === 'mapping'"
+          type="primary"
+          :loading="mappingSaving"
+          :disabled="!mappingRows.length"
+          @click="saveMapping"
+        >
+          保存映射
+        </el-button>
         <el-button v-if="activeTab === 'tasks'" type="primary" :icon="Plus" @click="openRunDialog">
           新建采集
         </el-button>
@@ -965,86 +905,26 @@ onUnmounted(clearCollTimer)
 
       <el-tab-pane label="中英映射表" name="mapping">
         <el-card shadow="never">
-          <div class="mapping-toolbar">
-            <div class="mapping-control">
-              <span class="mapping-label">采集模板</span>
-              <el-select
-                v-model="mappingCollectorId"
-                filterable
-                placeholder="请选择采集模板"
-                class="mapping-collector-select"
-                @change="handleMappingCollectorChange"
-              >
-                <el-option
-                  v-for="item in collectors"
-                  :key="item.id"
-                  :label="item.name"
-                  :value="item.id"
-                />
-              </el-select>
-            </div>
-            <div class="mapping-control">
-              <span class="mapping-label">厂商</span>
-              <el-select
-                v-model="mappingVendor"
-                placeholder="请选择厂商"
-                class="mapping-vendor-select"
-                :disabled="!mappingCollectorId"
-                @change="handleMappingVendorChange"
-              >
-                <el-option
-                  v-for="vendor in mappingVendors"
-                  :key="vendor"
-                  :label="vendorLabel(vendor)"
-                  :value="vendor"
-                />
-              </el-select>
-            </div>
-            <div class="mapping-actions">
-              <el-button
-                type="primary"
-                :loading="mappingSaving"
-                :disabled="!mappingVariant || !mappingRows.length"
-                @click="saveMapping"
-              >
-                保存映射
-              </el-button>
-            </div>
-          </div>
           <div class="form-tip mapping-tip">
-            表头字段由所选厂商的 TextFSM 模板自动生成，只需填写对应的中文名称；留空时采集结果与导出保留原英文字段。
+            自动读取所有采集模板的 TextFSM 表头字段，只需填写对应的中文名称；留空时采集结果与导出保留原英文字段。
           </div>
-          <div class="table-wrap mapping-table">
-            <el-table
-              v-loading="mappingLoading"
-              :data="mappingRows"
-              height="100%"
-              border
-              stripe
-              :empty-text="
-                !collectors.length
-                  ? '暂无采集模板，请先创建采集模板'
-                  : mappingVariant
-                    ? '当前 TextFSM 模板未定义表头字段'
-                    : '请选择采集模板与厂商'
-              "
-            >
-              <el-table-column type="index" label="序号" width="70" />
-              <el-table-column prop="header" label="TextFSM 表头字段" min-width="220" />
-              <el-table-column label="中文名称" min-width="260">
-                <template #default="{ row }">
-                  <el-input
-                    v-model="row.cn"
-                    :placeholder="`请输入 ${row.header} 对应的中文名称`"
-                    maxlength="64"
-                    clearable
-                  />
-                </template>
-              </el-table-column>
-              <el-table-column label="展示 / 导出列名" min-width="200">
-                <template #default="{ row }">{{ (row.cn || '').trim() || row.header }}</template>
-              </el-table-column>
-            </el-table>
+          <div v-loading="mappingLoading" class="mapping-panel">
+            <div v-if="mappingRows.length" class="mapping-grid">
+              <div v-for="row in mappingRows" :key="row.header" class="mapping-item">
+                <span class="mapping-field-name" :title="row.header">{{ row.header }}</span>
+                <el-input
+                  v-model="row.cn"
+                  :placeholder="`请输入 ${row.header} 对应的中文名称`"
+                  maxlength="64"
+                  clearable
+                />
+              </div>
+            </div>
+            <el-empty
+              v-else-if="!mappingLoading"
+              description="暂无 TextFSM 表头字段，请先创建采集模板"
+              :image-size="60"
+            />
           </div>
         </el-card>
       </el-tab-pane>
@@ -1282,48 +1162,46 @@ onUnmounted(clearCollTimer)
   color: #909399;
 }
 
-.mapping-toolbar {
-  display: flex;
+.mapping-tip {
   flex-shrink: 0;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 12px 16px;
-  padding: 12px 14px 0;
+  margin: 10px 14px 0;
+  padding: 0;
 }
 
-.mapping-control {
+.mapping-panel {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 12px 14px 14px;
+}
+
+/* 一行三组：表头字段 + 中文名称，自动换行 */
+.mapping-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px 18px;
+}
+
+.mapping-item {
   display: flex;
   align-items: center;
   gap: 8px;
+  min-width: 0;
 }
 
-.mapping-label {
+.mapping-field-name {
+  flex: 0 0 130px;
+  overflow: hidden;
+  font-family: Consolas, Monaco, 'Courier New', monospace;
   font-size: 13px;
   color: #606266;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.mapping-collector-select {
-  width: 240px;
-}
-
-.mapping-vendor-select {
-  width: 180px;
-}
-
-.mapping-actions {
-  margin-left: auto;
-}
-
-.mapping-tip {
-  flex-shrink: 0;
-  margin: 8px 0 10px;
-  padding: 0 14px;
-}
-
-.mapping-table {
+.mapping-item .el-input {
   flex: 1;
-  min-height: 0;
+  min-width: 0;
 }
 
 .detail-body {

@@ -9,7 +9,7 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings, get_settings
-from app.core.crypto import encrypt_value
+from app.core.crypto import decrypt_value, encrypt_value
 from app.core.db import SessionLocal
 from app.models import SystemSetting, User
 
@@ -316,7 +316,7 @@ SETTING_DEFINITIONS: list[dict[str, Any]] = [
         "label": "FTP 密码",
         "type": "password",
         "default": "",
-        "description": "启用 FTP 前必须设置；加密保存且接口不回显，留空保存表示保持原密码，恢复默认并保存表示清空密码。",
+        "description": "启用 FTP 前必须设置；加密保存，页面默认以 * 掩码展示并可点击眼睛查看，留空保存表示保持原密码，恢复默认并保存表示清空密码。",
     },
     {
         "key": "file_server.ftp_passive_ports",
@@ -397,9 +397,15 @@ def get_settings_items(db: Session) -> list[dict[str, Any]]:
     for definition in SETTING_DEFINITIONS:
         item = dict(definition)
         if definition.get("type") == "password":
-            # 加密凭据只回传是否已配置，不向前端或日志暴露密文 / 明文
+            # 仅管理员设置接口返回明文供页面掩码展示与点击眼睛查看，日志中不记录
+            raw_value = stored.get(definition["key"])
+            item["has_value"] = bool(raw_value)
             item["value"] = ""
-            item["has_value"] = bool(stored.get(definition["key"]))
+            if raw_value:
+                try:
+                    item["value"] = decrypt_value(str(raw_value))
+                except Exception:
+                    logger.exception("解密系统设置密码失败: %s", definition["key"])
             items.append(item)
             continue
         options = definition.get("options") or []

@@ -463,7 +463,7 @@ export interface SystemSettingItem {
   max?: number
   options?: string[]
   description?: string
-  /** 密码类配置：是否已保存凭据，接口不回显明文 / 密文 */
+  /** 密码类配置：是否已保存凭据；value 为管理员设置接口返回的明文，前端默认掩码展示 */
   has_value?: boolean
 }
 

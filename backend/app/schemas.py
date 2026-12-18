@@ -160,6 +160,11 @@ class TextFSMValidateIn(BaseModel):
     textfsm_template: str = ""
 
 
+class HeaderMappingIn(BaseModel):
+    # 表头字段中文映射：键为 TextFSM 表头字段，值为中文名称
+    textfsm_header_cn: dict = Field(default_factory=dict)
+
+
 class CollectorRunIn(BaseModel):
     device_ids: list[int] = Field(default_factory=list)
 
