@@ -21,6 +21,14 @@ from app.models.automation import (
     TransferTarget,
 )
 from app.models.device import Device
+from app.models.enterprise import (
+    NotificationChannel,
+    NotificationLog,
+    RadiusAuditLog,
+    RadiusPolicy,
+    RadiusServer,
+    ReportRecord,
+)
 from app.models.network_mgmt import (
     CommandTemplate,
     DhcpServer,
@@ -49,11 +57,17 @@ __all__ = [
     "ConfigCheckStep",
     "ConfigTemplate",
     "Device",
+    "NotificationChannel",
+    "NotificationLog",
     "DhcpServer",
     "InternationalRequest",
     "IpBinding",
     "MacWhitelist",
     "NetworkDevice",
+    "RadiusAuditLog",
+    "RadiusPolicy",
+    "RadiusServer",
+    "ReportRecord",
     "ROLES",
     "ScheduledTask",
     "ScheduledTaskRun",

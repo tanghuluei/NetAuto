@@ -32,8 +32,14 @@ import type {
   NetworkRequest,
   NetworkStats,
   NetworkTaskItem,
+  NotificationChannel,
+  NotificationLog,
   Paginated,
   PublicSettings,
+  RadiusAuditLog,
+  RadiusPolicy,
+  RadiusServer,
+  ReportRecord,
   Role,
   ScheduledTask,
   ScheduledTaskRun,
@@ -1151,4 +1157,147 @@ export async function updateConfigCheckRun(
 ): Promise<ConfigCheckRun> {
   const { data } = await client.put('/automation/config-check/runs/' + id, payload)
   return data
+}
+
+
+// ---------- 3A 认证 ----------
+export async function getRadiusServers(): Promise<{ items: RadiusServer[] }> {
+  const { data } = await client.get('/aaa/servers')
+  return data
+}
+
+export async function createRadiusServer(payload: Record<string, any>): Promise<RadiusServer> {
+  const { data } = await client.post('/aaa/servers', payload)
+  return data
+}
+
+export async function updateRadiusServer(id: number, payload: Record<string, any>): Promise<RadiusServer> {
+  const { data } = await client.put(`/aaa/servers/${id}`, payload)
+  return data
+}
+
+export async function deleteRadiusServer(id: number): Promise<void> {
+  await client.delete(`/aaa/servers/${id}`)
+}
+
+export async function testRadiusAuth(payload: {
+  server_id: number
+  username: string
+  password: string
+  nas_ip?: string
+  nas_identifier?: string
+  calling_station_id?: string
+  called_station_id?: string
+  groups?: string
+}): Promise<{ ok: boolean; pending: boolean; log_id: number; message: string }> {
+  const { data } = await client.post('/aaa/auth-test', payload)
+  return data
+}
+
+export async function getRadiusPolicies(): Promise<{ items: RadiusPolicy[] }> {
+  const { data } = await client.get('/aaa/policies')
+  return data
+}
+
+export async function createRadiusPolicy(payload: Record<string, any>): Promise<RadiusPolicy> {
+  const { data } = await client.post('/aaa/policies', payload)
+  return data
+}
+
+export async function updateRadiusPolicy(id: number, payload: Record<string, any>): Promise<RadiusPolicy> {
+  const { data } = await client.put(`/aaa/policies/${id}`, payload)
+  return data
+}
+
+export async function deleteRadiusPolicy(id: number): Promise<void> {
+  await client.delete(`/aaa/policies/${id}`)
+}
+
+export async function recordRadiusAccounting(payload: Record<string, any>): Promise<RadiusAuditLog> {
+  const { data } = await client.post('/aaa/accounting', payload)
+  return data
+}
+
+export async function getRadiusAuditLogs(params: {
+  page?: number
+  page_size?: number
+  q?: string
+  event_type?: string
+  status?: string
+} = {}): Promise<Paginated<RadiusAuditLog>> {
+  const { data } = await client.get('/aaa/audit-logs', { params })
+  return toPage<RadiusAuditLog>(data)
+}
+
+// ---------- 外部通知 ----------
+export async function getNotificationChannels(): Promise<{ items: NotificationChannel[] }> {
+  const { data } = await client.get('/notifications/channels')
+  return data
+}
+
+export async function createNotificationChannel(payload: Record<string, any>): Promise<NotificationChannel> {
+  const { data } = await client.post('/notifications/channels', payload)
+  return data
+}
+
+export async function updateNotificationChannel(id: number, payload: Record<string, any>): Promise<NotificationChannel> {
+  const { data } = await client.put(`/notifications/channels/${id}`, payload)
+  return data
+}
+
+export async function deleteNotificationChannel(id: number): Promise<void> {
+  await client.delete(`/notifications/channels/${id}`)
+}
+
+export async function sendNotificationChannel(
+  id: number,
+  payload: { title: string; content: string }
+): Promise<{ ok: boolean; pending: boolean; log_id: number; message: string }> {
+  const { data } = await client.post(`/notifications/channels/${id}/send`, payload)
+  return data
+}
+
+export async function getNotificationLogs(params: {
+  page?: number
+  page_size?: number
+  q?: string
+  channel_id?: number
+  status?: string
+} = {}): Promise<Paginated<NotificationLog>> {
+  const { data } = await client.get('/notifications/logs', { params })
+  return toPage<NotificationLog>(data)
+}
+
+// ---------- 报表中心 ----------
+export async function getReports(params: {
+  page?: number
+  page_size?: number
+  q?: string
+  report_type?: string
+  status?: string
+} = {}): Promise<Paginated<ReportRecord>> {
+  const { data } = await client.get('/reports', { params })
+  return toPage<ReportRecord>(data)
+}
+
+export async function createReport(payload: {
+  name?: string
+  report_type: 'config' | 'compliance' | 'audit' | 'inspection'
+  params?: Record<string, any>
+}): Promise<ReportRecord> {
+  const { data } = await client.post('/reports', payload)
+  return data
+}
+
+export async function getReport(id: number): Promise<ReportRecord> {
+  const { data } = await client.get(`/reports/${id}`)
+  return data
+}
+
+export async function deleteReport(id: number): Promise<void> {
+  await client.delete(`/reports/${id}`)
+}
+
+export async function exportReport(id: number, fallbackName = 'report.xlsx'): Promise<void> {
+  return downloadBlob(`/reports/${id}/export`, fallbackName)
 }

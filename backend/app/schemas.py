@@ -63,7 +63,7 @@ class LdapConfigUpdate(BaseModel):
     display_name_attribute: str = Field(default="displayName", max_length=128)
     email_attribute: str = Field(default="mail", max_length=128)
     default_role: RoleLiteral = "viewer"
-    connect_timeout: int = Field(default=3, ge=1, le=60)
+    connect_timeout: int = Field(default=1, ge=1, le=60)
     # 同步范围：可多选 OU / 容器、AD 组与指定用户，全部留空表示同步 Base DN 下全部用户
     sync_ous: list[str] = Field(default_factory=list, max_length=200)
     sync_groups: list[str] = Field(default_factory=list, max_length=200)
@@ -352,3 +352,74 @@ class ConfigCheckRunIn(BaseModel):
     rule_id: int
     device_ids: list[int] = Field(default_factory=list)
     source: Literal["live", "backup"] = "live"
+
+
+# ---------- 3A 认证 ----------
+class RadiusServerIn(BaseModel):
+    name: str = Field(min_length=1, max_length=128)
+    host: str = Field(min_length=1, max_length=255)
+    auth_port: int = Field(default=1812, ge=1, le=65535)
+    acct_port: int = Field(default=1813, ge=1, le=65535)
+    # 新建时必填共享密钥；编辑时留空表示保持原密钥
+    shared_secret: str | None = Field(default=None, max_length=256)
+    timeout: int = Field(default=3, ge=1, le=60)
+    retries: int = Field(default=2, ge=0, le=10)
+    enabled: bool = True
+    description: str = Field(default="", max_length=1000)
+
+
+class RadiusAuthTestIn(BaseModel):
+    server_id: int
+    username: str = Field(min_length=1, max_length=128)
+    password: str = Field(min_length=1, max_length=256)
+    nas_ip: str = Field(default="", max_length=64)
+    nas_identifier: str = Field(default="netauto", max_length=128)
+    calling_station_id: str = Field(default="", max_length=128)
+    called_station_id: str = Field(default="", max_length=128)
+    # 分权策略按组匹配时使用的 AD 组名或 DN，多个用英文逗号分隔
+    groups: str = Field(default="", max_length=1000)
+
+
+class RadiusPolicyIn(BaseModel):
+    name: str = Field(min_length=1, max_length=128)
+    priority: int = Field(default=100, ge=1, le=9999)
+    match_type: Literal["all", "user", "group"] = "all"
+    match_value: str = Field(default="", max_length=255)
+    action: Literal["allow", "deny"] = "allow"
+    role: RoleLiteral = "viewer"
+    scope: str = Field(default="", max_length=255)
+    enabled: bool = True
+    remark: str = Field(default="", max_length=1000)
+
+
+class RadiusAccountingIn(BaseModel):
+    server_id: int | None = None
+    username: str = Field(min_length=1, max_length=128)
+    # start / interim / stop 对应计费开始 / 更新 / 停止
+    status: Literal["start", "interim", "stop"] = "start"
+    nas_ip: str = Field(default="", max_length=64)
+    session_id: str = Field(default="", max_length=128)
+    calling_station_id: str = Field(default="", max_length=128)
+    called_station_id: str = Field(default="", max_length=128)
+    detail: dict[str, Any] = Field(default_factory=dict)
+
+
+# ---------- 外部通知 ----------
+class NotificationChannelIn(BaseModel):
+    name: str = Field(min_length=1, max_length=128)
+    channel_type: Literal["email", "webhook", "wecom", "dingtalk", "feishu"] = "webhook"
+    enabled: bool = True
+    config: dict[str, Any] = Field(default_factory=dict)
+    description: str = Field(default="", max_length=1000)
+
+
+class NotificationSendIn(BaseModel):
+    title: str = Field(min_length=1, max_length=255)
+    content: str = Field(min_length=1, max_length=20000)
+
+
+# ---------- 报表中心 ----------
+class ReportIn(BaseModel):
+    name: str = Field(default="", max_length=255)
+    report_type: Literal["config", "compliance", "audit", "inspection"] = "config"
+    params: dict[str, Any] = Field(default_factory=dict)

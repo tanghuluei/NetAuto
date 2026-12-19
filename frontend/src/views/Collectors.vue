@@ -941,8 +941,8 @@ useAutoRefresh(async () => {
                 <template #default="{ row }">
                   <el-button link type="primary" @click="openCollDetail(row)">详情</el-button>
                   <el-button link type="primary" @click="openEditTask(row)">编辑</el-button>
-                  <el-button link type="danger" @click="handleDeleteTask(row)">删除</el-button>
                   <el-button link type="primary" @click="handleExport(row)">Excel</el-button>
+                  <el-button link type="danger" @click="handleDeleteTask(row)">删除</el-button>
                 </template>
               </el-table-column>
             </el-table>

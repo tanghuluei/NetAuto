@@ -43,6 +43,16 @@ def _find_login_user(db: Session, raw_username: str) -> User | None:
     return None
 
 
+def _audit_login(db: Session, username: str, success: bool, message: str = "") -> None:
+    """平台登录结果同步写入 AAA 审计日志，写入失败不影响登录主流程。"""
+    try:
+        from app.services.aaa_service import record_platform_login_audit
+
+        record_platform_login_audit(db, username, success, message)
+    except Exception:
+        db.rollback()
+
+
 @router.post("/login")
 def login(
     form: OAuth2PasswordRequestForm = Depends(),
@@ -50,19 +60,25 @@ def login(
 ):
     user = _find_login_user(db, form.username)
     if user is None:
+        _audit_login(db, form.username, False, "用户名或密码错误")
         raise HTTPException(status_code=401, detail="用户名或密码错误")
     if (getattr(user, "source", "local") or "local") == "ldap":
         # AD 域同步用户由域控校验密码，本地随机密码不参与登录
         try:
             ok, reason = authenticate_ldap_user(db, user.username, form.password)
         except LdapSyncError as exc:
+            _audit_login(db, user.username, False, str(exc))
             raise HTTPException(status_code=503, detail=str(exc)) from exc
         if not ok:
+            _audit_login(db, user.username, False, reason or "AD 域账号或密码错误")
             raise HTTPException(status_code=401, detail=reason or "AD 域账号或密码错误")
     elif not verify_password(form.password, user.hashed_password):
+        _audit_login(db, form.username, False, "用户名或密码错误")
         raise HTTPException(status_code=401, detail="用户名或密码错误")
     if not user.is_active:
+        _audit_login(db, user.username, False, "账号已被禁用")
         raise HTTPException(status_code=403, detail="账号已被禁用")
+    _audit_login(db, user.username, True, "登录成功")
     token = create_access_token(user.username, user.role, user.token_version or 0)
     return {"access_token": token, "token_type": "bearer", "user": user_dict(user)}
 

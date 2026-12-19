@@ -49,7 +49,7 @@ const configForm = reactive({
   display_name_attribute: 'displayName',
   email_attribute: 'mail',
   default_role: 'viewer' as Role,
-  connect_timeout: 3,
+  connect_timeout: 1,
   // 同步范围：多选 OU / 容器、AD 组与指定用户，全部为空表示同步 Base DN 下全部用户
   sync_ous: [] as string[],
   sync_groups: [] as string[],
@@ -75,7 +75,7 @@ const LDAP_DEFAULT_FORM = {
   display_name_attribute: 'displayName',
   email_attribute: 'mail',
   default_role: 'viewer' as Role,
-  connect_timeout: 3,
+  connect_timeout: 1,
   sync_ous: [] as string[],
   sync_groups: [] as string[],
   sync_users: [] as string[],
@@ -159,13 +159,13 @@ function applyConfig(config: LdapConfig) {
   configForm.server_url = config.server_url || ''
   configForm.base_dn = config.base_dn || ''
   configForm.bind_dn = config.bind_dn || ''
-  configForm.bind_password = ''
+  configForm.bind_password = config.bind_password || ''
   configForm.user_filter = config.user_filter || ''
   configForm.username_attribute = config.username_attribute || 'sAMAccountName'
   configForm.display_name_attribute = config.display_name_attribute || 'displayName'
   configForm.email_attribute = config.email_attribute || 'mail'
   configForm.default_role = (config.default_role || 'viewer') as Role
-  configForm.connect_timeout = config.connect_timeout || 3
+  configForm.connect_timeout = config.connect_timeout || 1
   configForm.sync_ous = Array.isArray(config.sync_ous) ? [...config.sync_ous] : []
   configForm.sync_groups = Array.isArray(config.sync_groups) ? [...config.sync_groups] : []
   configForm.sync_users = Array.isArray(config.sync_users) ? [...config.sync_users] : []
@@ -406,13 +406,14 @@ function scopeTypeLabel(type: string) {
   if (type === 'ou') return 'OU'
   if (type === 'container') return '容器'
   if (type === 'user') return '用户'
+  if (type === 'user_count') return '统计'
   return '组'
 }
 
 function scopeTagType(type: string) {
   if (type === 'group') return 'warning'
   if (type === 'user') return 'success'
-  if (type === 'root' || type === 'container') return 'info'
+  if (type === 'root' || type === 'container' || type === 'user_count') return 'info'
   return 'primary'
 }
 
@@ -539,6 +540,8 @@ function isScopeSelected(data: LdapBrowseNode) {
 }
 
 function toggleScope(data: LdapBrowseNode) {
+  // 用户数量统计节点仅用于展示，不参与同步范围勾选
+  if (data.type === 'user_count' || data.type === 'root') return
   const list = scopeDraftList(data.type)
   const key = scopeRoleKey(data.dn)
   const index = list.findIndex((item) => scopeRoleKey(item) === key)
@@ -746,7 +749,7 @@ useAutoRefresh(() => refreshCurrent(false))
                     <MaskedPasswordInput
                       v-model="configForm.bind_password"
                       hold-reveal
-                      :placeholder="hasBindPassword ? '********' : '请输入绑定密码'"
+                      placeholder="请输入绑定密码"
                       autocomplete="new-password"
                       @update:model-value="handleBindPasswordInput"
                     />
@@ -909,7 +912,7 @@ useAutoRefresh(() => refreshCurrent(false))
       :close-on-click-modal="false"
     >
       <div class="scope-dialog-tip">
-        目录树从 AD 实时只读读取，列出 OU、容器、组与用户明细（账号 / 姓名 / 邮箱 / 状态），不读取密码等敏感属性；不会新增、修改或删除 AD 中的任何对象。勾选 OU / 容器同步该目录下用户，勾选组同步组成员（含嵌套子组），勾选用户仅同步该指定用户；勾选后可在条目旁为该范围单独指定同步用户的平台角色。
+        目录树从 AD 实时只读读取，列出 OU、容器与组；每个目录下的用户仅显示数量统计，不逐条展示用户明细，不读取密码等敏感属性；不会新增、修改或删除 AD 中的任何对象。勾选 OU / 容器同步该目录下用户，勾选组同步组成员（含嵌套子组）；关键词搜索可定位指定用户并仅同步该用户；勾选后可在条目旁为该范围单独指定同步用户的平台角色。
       </div>
       <div class="scope-default-role-bar">
         <span class="scope-default-role-label">新用户默认角色</span>
@@ -1013,8 +1016,13 @@ useAutoRefresh(() => refreshCurrent(false))
           :expand-on-click-node="false"
         >
           <template #default="{ data }">
-            <span class="scope-node" @click="toggleScope(data)">
+            <span
+              class="scope-node"
+              :class="{ 'scope-node-static': data.type === 'root' || data.type === 'user_count' }"
+              @click="toggleScope(data)"
+            >
               <el-checkbox
+                v-if="data.type !== 'root' && data.type !== 'user_count'"
                 :model-value="isScopeSelected(data)"
                 @click.stop
                 @change="toggleScope(data)"
@@ -1023,7 +1031,10 @@ useAutoRefresh(() => refreshCurrent(false))
               <span class="scope-name" :title="data.dn">
                 {{ data.type === 'root' ? data.dn : data.name }}
               </span>
-              <template v-if="data.type === 'user'">
+              <template v-if="data.type === 'user_count'">
+                <span class="scope-detail">仅统计数量，不逐条展示用户</span>
+              </template>
+              <template v-else-if="data.type === 'user'">
                 <span v-if="data.username" class="scope-detail">账号：{{ data.username }}</span>
                 <span v-if="data.email" class="scope-detail">{{ data.email }}</span>
                 <el-tag v-if="data.disabled" size="small" type="danger" effect="plain">已禁用</el-tag>
@@ -1196,6 +1207,10 @@ useAutoRefresh(() => refreshCurrent(false))
   color: #909399;
   font-size: 12px;
   word-break: break-all;
+}
+
+.scope-node-static {
+  cursor: default;
 }
 
 .scope-node {

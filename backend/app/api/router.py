@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Depends
 
 from app.api import (
+    aaa,
     auth,
     backups,
     batch_deploy,
@@ -13,6 +14,8 @@ from app.api import (
     network_devices,
     network_import_export,
     network_requests,
+    notifications,
+    reports,
     scheduled_tasks,
     settings,
     system_logs,
@@ -45,6 +48,11 @@ api_router.include_router(automation_router)
 
 # 用户管理：独立一级模块，/api/users/local 本地用户、/api/users/sync AD 域同步用户
 api_router.include_router(users.router)
+
+# 3A 认证、外部通知与报表中心：独立一级模块，仅管理员可访问
+api_router.include_router(aaa.router)
+api_router.include_router(notifications.router)
+api_router.include_router(reports.router)
 
 # 系统管理：统一收拢到 /api/system 下
 api_router.include_router(settings.router, prefix="/system")

@@ -41,7 +41,7 @@ export interface LdapConfig {
 export interface LdapBrowseNode {
   dn: string
   name: string
-  type: 'ou' | 'container' | 'group' | 'user' | 'root'
+  type: 'ou' | 'container' | 'group' | 'user' | 'root' | 'user_count'
   is_leaf: boolean
   description?: string
   /** 用户节点明细：登录账号 / 姓名 / 邮箱 / AD 账号状态 */
@@ -49,11 +49,15 @@ export interface LdapBrowseNode {
   full_name?: string
   email?: string
   disabled?: boolean
+  /** 用户数量统计节点：当前目录下直接包含的有效用户数 */
+  user_count?: number
 }
 
 export interface LdapBrowseResult {
   parent_dn: string
   items: LdapBrowseNode[]
+  /** 当前目录下直接包含的有效用户数量 */
+  user_count?: number
   /** 关键词搜索结果时回显的关键词 */
   keyword?: string
   /** 关键词搜索命中数量达到上限时为 true */
@@ -903,4 +907,106 @@ export function formatJson(value: any): string {
   } catch {
     return String(value)
   }
+}
+
+
+// ---------- 3A 认证 ----------
+export interface RadiusServer {
+  id: number
+  name: string
+  host: string
+  auth_port: number
+  acct_port: number
+  has_shared_secret: boolean
+  timeout: number
+  retries: number
+  enabled: boolean
+  description?: string
+  created_at?: string
+  updated_at?: string
+}
+
+export interface RadiusPolicy {
+  id: number
+  name: string
+  priority: number
+  match_type: 'all' | 'user' | 'group'
+  match_value?: string
+  action: 'allow' | 'deny'
+  role: Role
+  scope?: string
+  enabled: boolean
+  remark?: string
+  created_at?: string
+  updated_at?: string
+}
+
+export interface RadiusAuditLog {
+  id: number
+  server_id?: number | null
+  server_name?: string
+  username?: string
+  event_type: string
+  status: string
+  reply_code?: number | null
+  reply_message?: string
+  nas_ip?: string
+  nas_identifier?: string
+  calling_station_id?: string
+  called_station_id?: string
+  session_id?: string
+  detail?: Record<string, any>
+  created_by?: string
+  created_at?: string
+}
+
+// ---------- 外部通知 ----------
+export interface NotificationChannel {
+  id: number
+  name: string
+  channel_type: 'email' | 'webhook' | 'wecom' | 'dingtalk' | 'feishu'
+  enabled: boolean
+  config: Record<string, any>
+  secret_flags: Record<string, boolean>
+  description?: string
+  created_at?: string
+  updated_at?: string
+}
+
+export interface NotificationLog {
+  id: number
+  channel_id?: number | null
+  channel_name?: string
+  channel_type?: string
+  title: string
+  content: string
+  status: string
+  error?: string
+  response?: string
+  created_by?: string
+  created_at?: string
+  finished_at?: string | null
+}
+
+// ---------- 报表中心 ----------
+export interface ReportSection {
+  title: string
+  headers: string[]
+  rows: any[][]
+}
+
+export interface ReportRecord {
+  id: number
+  name: string
+  report_type: 'config' | 'compliance' | 'audit' | 'inspection'
+  report_type_label?: string
+  status: string
+  params: Record<string, any>
+  summary: Record<string, any>
+  error?: string
+  created_by?: string
+  created_at?: string
+  started_at?: string | null
+  finished_at?: string | null
+  content?: { sections?: ReportSection[] }
 }

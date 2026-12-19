@@ -274,8 +274,8 @@ def get_sync_config(
     _: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
-    # 管理员页面只接收是否已设置密码，不返回明文绑定密码
-    return get_ldap_config(db, include_password=False)
+    # 管理员页面返回解密后的绑定密码供 * 掩码展示与按住眼睛查看明文（仅管理员接口）
+    return get_ldap_config(db, include_password=True)
 
 
 @router.put("/sync/config")
@@ -311,7 +311,7 @@ def update_sync_config(
     }
     detail["bind_password_changed"] = password_provided
     write_system_log(admin, "ldap.config_update", "user", detail, request)
-    return get_ldap_config(db, include_password=False)
+    return get_ldap_config(db, include_password=True)
 
 
 @router.post("/sync/run")

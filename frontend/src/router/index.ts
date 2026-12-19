@@ -145,6 +145,24 @@ const routes: RouteRecordRaw[] = [
         }
       },
       {
+        path: 'aaa',
+        name: 'aaa-auth',
+        component: () => import('../views/AaaAuth.vue'),
+        meta: { title: '3A 认证', roles: ['admin'], description: '管理 RADIUS 服务器、认证分权策略与认证 / 计费审计' }
+      },
+      {
+        path: 'notifications',
+        name: 'notifications',
+        component: () => import('../views/Notifications.vue'),
+        meta: { title: '外部通知', roles: ['admin'], description: '配置邮件、Webhook、企业微信、钉钉、飞书通知渠道并查看发送记录' }
+      },
+      {
+        path: 'reports',
+        name: 'reports',
+        component: () => import('../views/Reports.vue'),
+        meta: { title: '报表中心', roles: ['admin'], description: '生成配置、合规、审计、巡检报表并导出 Excel' }
+      },
+      {
         path: 'system/settings',
         name: 'settings',
         component: () => import('../views/Settings.vue'),

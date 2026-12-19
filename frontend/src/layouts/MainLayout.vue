@@ -3,11 +3,14 @@ import { computed, ref, watch, type Component } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   ArrowDown,
+  Bell,
   Connection,
+  DataAnalysis,
   DataLine,
   Document,
   DocumentChecked,
   Download,
+  Lock,
   Menu,
   Monitor,
   Odometer,
@@ -54,6 +57,17 @@ function canAccess(roles?: Role[]) {
 }
 
 const dashboardItem: MenuItem = { path: '/', title: '仪表盘', icon: Odometer }
+
+// 独立一级菜单：3A 认证 / 外部通知 / 报表中心，不折叠到二级分组中
+const standaloneItems: MenuItem[] = [
+  { path: '/aaa', title: '3A 认证', icon: Lock, roles: ['admin'] },
+  { path: '/notifications', title: '外部通知', icon: Bell, roles: ['admin'] },
+  { path: '/reports', title: '报表中心', icon: DataAnalysis, roles: ['admin'] }
+]
+
+const visibleStandaloneItems = computed(() =>
+  standaloneItems.filter((item) => canAccess(item.roles))
+)
 
 // 页面可通过 pageHeader 覆盖路由 meta 中的说明，用于展示实时统计
 const pageDescription = computed(() => {
@@ -199,6 +213,14 @@ function handleCommand(command: string) {
         <el-menu-item v-if="auth.isAdmin" :index="dashboardItem.path">
           <el-icon><component :is="dashboardItem.icon" /></el-icon>
           <span>{{ dashboardItem.title }}</span>
+        </el-menu-item>
+        <el-menu-item
+          v-for="item in visibleStandaloneItems"
+          :key="item.path"
+          :index="item.path"
+        >
+          <el-icon><component :is="item.icon" /></el-icon>
+          <span>{{ item.title }}</span>
         </el-menu-item>
         <el-sub-menu
           v-for="group in visibleGroups"

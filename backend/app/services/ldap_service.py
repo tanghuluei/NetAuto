@@ -38,7 +38,7 @@ LDAP_DEFAULTS: dict[str, Any] = {
     "display_name_attribute": "displayName",
     "email_attribute": "mail",
     "default_role": "viewer",
-    "connect_timeout": 3,
+    "connect_timeout": 1,
     # 同步范围：多选 OU / 容器、AD 组与指定用户，全部留空表示同步 Base DN 下全部用户
     "sync_ous": [],
     "sync_groups": [],
@@ -225,9 +225,9 @@ def get_ldap_config(db: Session, *, include_password: bool = True) -> dict[str, 
         config[key] = default if value is None else value
     config["enabled"] = bool(config["enabled"])
     try:
-        config["connect_timeout"] = max(1, min(int(config["connect_timeout"] or 3), 60))
+        config["connect_timeout"] = max(1, min(int(config["connect_timeout"] or 1), 60))
     except (TypeError, ValueError):
-        config["connect_timeout"] = 3
+        config["connect_timeout"] = 1
     base_dn = str(config.get("base_dn") or "").strip()
     scope_dns = [
         *config.get("sync_ous", []),
@@ -249,7 +249,7 @@ def get_ldap_config(db: Session, *, include_password: bool = True) -> dict[str, 
 
 
 def validate_ldap_config(config: dict[str, Any]) -> None:
-    timeout = config.get("connect_timeout", 3)
+    timeout = config.get("connect_timeout", 1)
     try:
         timeout_int = int(timeout)
     except (TypeError, ValueError) as exc:
@@ -362,7 +362,7 @@ def save_ldap_config(
         if not next_config.get(key):
             next_config[key] = default
     try:
-        next_config["connect_timeout"] = int(next_config.get("connect_timeout") or 3)
+        next_config["connect_timeout"] = int(next_config.get("connect_timeout") or 1)
     except (TypeError, ValueError) as exc:
         raise LdapSyncError("连接超时必须是整数") from exc
     validate_ldap_config(next_config)
@@ -417,7 +417,7 @@ def _parse_server(server_url: str) -> dict[str, Any]:
 
 def _build_server(ldap3, config: dict[str, Any]):
     server_info = _parse_server(str(config.get("server_url") or ""))
-    timeout = int(config.get("connect_timeout") or 3)
+    timeout = int(config.get("connect_timeout") or 1)
     return ldap3.Server(
         server_info["host"],
         port=server_info["port"],
@@ -429,7 +429,7 @@ def _build_server(ldap3, config: dict[str, Any]):
 
 def _connect(ldap3, config: dict[str, Any], *, user: str | None, password: str):
     server = _build_server(ldap3, config)
-    timeout = int(config.get("connect_timeout") or 3)
+    timeout = int(config.get("connect_timeout") or 1)
     conn = ldap3.Connection(
         server,
         user=user or None,
@@ -680,6 +680,9 @@ def browse_ldap_directory(
         except Exception:
             pass
     items: list[dict[str, Any]] = []
+    # 目录浏览不逐条展示用户，只统计当前节点直接包含的有效用户数量；
+    # 关键词搜索结果仍返回匹配用户明细，便于按用户姓名 / 账号精准搜索同步范围。
+    direct_user_count = 0
     for entry in entries:
         dn = _first_value(entry, "distinguishedName") or str(
             getattr(entry, "entry_dn", "") or ""
@@ -694,7 +697,7 @@ def browse_ldap_directory(
         if "group" in object_classes:
             node_type = "group"
         elif "user" in object_classes:
-            # AD 计算机对象也继承 user，按对象类排除，避免出现在用户列表中
+            # AD 计算机对象也继承 user，按对象类排除，避免出现在用户列表与统计中
             if "computer" in object_classes:
                 continue
             node_type = "user"
@@ -706,8 +709,11 @@ def browse_ldap_directory(
             continue
         if node_type == "user":
             username = _first_value(entry, username_attr)
-            # 无用户名或超出平台字段长度的用户无法同步，不展示为可选节点
+            # 无用户名或超出平台字段长度的用户无法同步，不展示且不计入统计
             if not username or len(username) > 64:
+                continue
+            if not keyword:
+                direct_user_count += 1
                 continue
             full_name = _first_value(entry, display_attr)
             items.append(
@@ -739,12 +745,25 @@ def browse_ldap_directory(
                 "description": _first_value(entry, "description"),
             }
         )
-    type_rank = {"ou": 0, "container": 0, "group": 1, "user": 2}
+    if not keyword and direct_user_count > 0:
+        # 用统计信息节点代替逐个用户条目，仅展示数量且不可勾选
+        items.append(
+            {
+                "dn": f"user-count:{_dn_key(parent)}",
+                "name": f"用户数量：{direct_user_count}",
+                "type": "user_count",
+                "is_leaf": True,
+                "description": f"当前目录下共 {direct_user_count} 个用户",
+                "user_count": direct_user_count,
+            }
+        )
+    type_rank = {"ou": 0, "container": 0, "group": 1, "user": 2, "user_count": 3}
     items.sort(key=lambda item: (type_rank.get(item["type"], 9), item["name"].casefold()))
     return {
         "parent_dn": parent,
         "items": items,
         "keyword": keyword,
+        "user_count": direct_user_count,
         "truncated": bool(max_entries and len(entries) >= max_entries),
     }
 
@@ -1129,7 +1148,7 @@ def authenticate_ldap_user(db: Session, username: str, password: str) -> tuple[b
             pass
     # 使用搜索到的用户 DN 与用户输入的密码单独建立连接绑定，由 AD 域真正校验账号密码
     server = _build_server(ldap3, config)
-    timeout = int(config.get("connect_timeout") or 3)
+    timeout = int(config.get("connect_timeout") or 1)
     verify_conn = ldap3.Connection(
         server,
         user=user_dn,

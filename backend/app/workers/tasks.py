@@ -83,3 +83,30 @@ def cleanup_logs_task() -> None:
     from app.core.log_setup import cleanup_old_logs
 
     cleanup_old_logs(runtime=True)
+
+
+
+@celery_app.task(name="aaa.radius_auth_test")
+def run_radius_auth_test_task(
+    log_id: int, server_id: int, payload: dict, created_by: str = ""
+) -> None:
+    """后台执行 RADIUS 认证测试，结果回写 AAA 审计日志。"""
+    from app.services.aaa_service import run_radius_auth_test
+
+    run_radius_auth_test(log_id, server_id, payload, created_by)
+
+
+@celery_app.task(name="notification.send")
+def send_notification_task(log_id: int) -> None:
+    """后台发送外部通知并回写发送记录。"""
+    from app.services.notification_service import execute_send_log
+
+    execute_send_log(log_id)
+
+
+@celery_app.task(name="report.generate")
+def generate_report_task(report_id: int) -> None:
+    """后台生成报表并回写汇总与明细。"""
+    from app.services.report_service import execute_report
+
+    execute_report(report_id)

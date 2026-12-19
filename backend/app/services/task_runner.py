@@ -111,3 +111,57 @@ def dispatch_transfer(job_id: int) -> str:
 
     _run_in_thread(run_transfer_job, job_id)
     return "eager"
+
+
+
+def dispatch_radius_auth_test(
+    log_id: int, server_id: int, payload: dict, created_by: str = ""
+) -> str:
+    """派发 RADIUS 认证测试到后台执行（Celery 或本地线程）。"""
+    settings = get_settings()
+    if settings.task_mode == "celery":
+        try:
+            from app.workers.tasks import run_radius_auth_test_task
+
+            run_radius_auth_test_task.delay(log_id, server_id, payload, created_by)
+            return "celery"
+        except Exception:
+            logger.exception("Celery 任务分发失败，回退到本地线程")
+    from app.services.aaa_service import run_radius_auth_test
+
+    _run_in_thread(run_radius_auth_test, log_id, server_id, payload, created_by)
+    return "eager"
+
+
+def dispatch_notification_send(log_id: int) -> str:
+    """派发外部通知发送到后台执行（Celery 或本地线程）。"""
+    settings = get_settings()
+    if settings.task_mode == "celery":
+        try:
+            from app.workers.tasks import send_notification_task
+
+            send_notification_task.delay(log_id)
+            return "celery"
+        except Exception:
+            logger.exception("Celery 任务分发失败，回退到本地线程")
+    from app.services.notification_service import execute_send_log
+
+    _run_in_thread(execute_send_log, log_id)
+    return "eager"
+
+
+def dispatch_report_generation(report_id: int) -> str:
+    """派发报表生成任务到后台执行（Celery 或本地线程）。"""
+    settings = get_settings()
+    if settings.task_mode == "celery":
+        try:
+            from app.workers.tasks import generate_report_task
+
+            generate_report_task.delay(report_id)
+            return "celery"
+        except Exception:
+            logger.exception("Celery 任务分发失败，回退到本地线程")
+    from app.services.report_service import execute_report
+
+    _run_in_thread(execute_report, report_id)
+    return "eager"
