@@ -656,7 +656,7 @@ async function runCommands() {
       const detail = result.error ? `（${result.error}）` : ''
       ElMessage.warning(
         result.failed_command
-          ? `命令报错，已停止执行后续命令：${result.failed_command}${detail}`
+          ? `命令报错，错误命令：${result.failed_command}${detail}`
           : '命令执行完成，但存在失败命令'
       )
     }

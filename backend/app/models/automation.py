@@ -99,7 +99,6 @@ class BatchDeployTarget(Base, TimestampMixin):
     device_name: Mapped[str] = mapped_column(String(128), default="")
     status: Mapped[str] = mapped_column(String(16), default="pending", index=True)
     message: Mapped[str] = mapped_column(Text, default="")
-    rendered_config: Mapped[str] = mapped_column(Text, default="")
     log: Mapped[str] = mapped_column(Text, default="")
     log_path: Mapped[str] = mapped_column(String(512), default="")
     backup_id: Mapped[int | None] = mapped_column(Integer, nullable=True)

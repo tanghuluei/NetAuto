@@ -72,6 +72,21 @@ function statusInfo(status: string) {
   return statusMap[status] || { label: status || '未知', type: 'info' as TagType }
 }
 
+// 兼容旧日志：去掉 ------ 分隔线及以上的任务头信息
+function logLines(log?: string) {
+  const lines = (log || '').replace(/\r\n/g, '\n').split('\n')
+  const separatorIndex = lines.findIndex((line) => /^-{3,}\s*$/.test(line))
+  const content = separatorIndex >= 0 ? lines.slice(separatorIndex + 1) : lines
+  while (content.length && !content[0].trim()) content.shift()
+  while (content.length && !content[content.length - 1].trim()) content.pop()
+  return content
+}
+
+function isLogCommand(line: string) {
+  // 新日志命令以 "> " 开头；兼容旧日志带时间戳前缀的命令行
+  return /^(?:\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\]\s*)?> /.test(line.trimStart())
+}
+
 function taskPercent(task: BatchDeployTask) {
   if (!task.total) return 0
   return Math.min(
@@ -515,10 +530,6 @@ onMounted(async () => {
                     <h4>消息</h4>
                     <pre class="pre-block">{{ row.message }}</pre>
                   </div>
-                  <div v-if="row.rendered_config" class="expand-section">
-                    <h4>下发配置</h4>
-                    <pre class="pre-block">{{ row.rendered_config }}</pre>
-                  </div>
                   <div v-if="row.log" class="expand-section">
                     <div class="expand-head">
                       <h4>执行日志</h4>
@@ -526,10 +537,18 @@ onMounted(async () => {
                         下载日志
                       </el-button>
                     </div>
-                    <pre class="pre-block">{{ row.log }}</pre>
+                    <div class="pre-block log-view">
+                      <div
+                        v-for="(line, index) in logLines(row.log)"
+                        :key="index"
+                        :class="['log-line', { 'log-command': isLogCommand(line) }]"
+                      >
+                        {{ line || ' ' }}
+                      </div>
+                    </div>
                   </div>
                   <el-empty
-                    v-if="!row.message && !row.rendered_config && !row.log"
+                    v-if="!row.message && !row.log"
                     description="暂无更多信息"
                     :image-size="50"
                   />
@@ -624,5 +643,21 @@ onMounted(async () => {
   margin: 0 0 6px;
   font-size: 13px;
   color: #606266;
+}
+
+.log-view {
+  padding-top: 8px;
+  padding-bottom: 8px;
+}
+
+.log-line {
+  min-height: 1.6em;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.log-command {
+  color: #38bdf8;
+  font-weight: 600;
 }
 </style>

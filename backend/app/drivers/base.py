@@ -61,10 +61,11 @@ class ConfigCommandError(DriverError):
         stopped: bool,
         error_count: int = 1,
     ) -> None:
-        action = "已停止后续命令" if stopped else "已按设置继续执行后续命令"
         summary = f"；共 {error_count} 条命令报错" if error_count > 1 else ""
+        suffix = "" if stopped else "（已继续执行后续命令）"
         super().__init__(
-            f"第 {index}/{total} 条命令报错（{detail}）{summary}，{action}：{command}\n"
+            f"第 {index}/{total} 条命令报错（{detail}）{summary}，"
+            f"错误命令：{command}{suffix}\n"
             f"{(output or '').strip()}"
         )
 

@@ -5,8 +5,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.core.db import SessionLocal
-from app.core.log_setup import append_log, task_log_relpath, write_log
-from app.core.timeutil import now_local
+from app.core.log_setup import append_log, append_raw_log, task_log_relpath, write_log
 from app.drivers import DriverError
 from app.models import BatchDeployTarget, BatchDeployTask, Device
 from app.models.base import utcnow
@@ -128,21 +127,11 @@ def execute_target(target_id: int) -> None:
         target.started_at = utcnow()
         target.log = ""
         target.log_path = task_log_relpath(task.id, target.id)
-        write_log(
-            target.log_path,
-            (
-                f"任务: {task.name} (#{task.id})\n"
-                f"设备: {target.device_name} (#{target.device_id})\n"
-                f"开始时间: {now_local():%Y-%m-%d %H:%M:%S}\n"
-                f"{'-' * 60}\n"
-            ),
-            append=False,
-        )
+        # 执行日志只保留执行过程（不再写任务 / 设备 / 开始时间等头部信息）
+        write_log(target.log_path, "", append=False)
         db.commit()
 
         rendered = task.raw_config or ""
-        target.rendered_config = rendered
-        db.commit()
 
         with device_lock(device.id):
             try:
@@ -188,9 +177,10 @@ def execute_target(target_id: int) -> None:
                 )
 
                 def _log_command(_index, _total, command, output):
-                    append_log(
+                    # 命令与设备回显原样写入，不添加时间戳；前端按 "> " 前缀高亮命令
+                    append_raw_log(
                         target.log_path,
-                        f"> {command}\n{(output or '').strip() or '(无输出)'}",
+                        f"> {command}\n{(output or '').strip() or '(无输出)'}\n",
                     )
 
                 _, failures = run_commands(
@@ -204,7 +194,7 @@ def execute_target(target_id: int) -> None:
                     if task.stop_on_error:
                         message = (
                             f"第 {first['index']}/{first['total']} 条命令报错或超时"
-                            f"（{first['error']}），已停止后续命令：{first['command']}"
+                            f"（{first['error']}），错误命令：{first['command']}"
                         )
                     else:
                         message = (
@@ -342,7 +332,6 @@ def retry_failed(db: Session, task: BatchDeployTask) -> BatchDeployTask:
         target.status = "pending"
         target.message = ""
         target.log = ""
-        target.rendered_config = ""
         target.log_path = ""
         target.backup_id = None
         target.started_at = None

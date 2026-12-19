@@ -242,7 +242,7 @@ def append_log(relpath: str, text: str) -> str:
 
 
 def append_raw_log(relpath: str, text: str) -> str:
-    """追加设备原始输出，不添加时间戳，便于按 ### 命令分段。"""
+    """追加设备原始输出（命令与回显），不添加时间戳。"""
     return write_log(relpath, text, append=True)
 
 
