@@ -63,6 +63,23 @@ def dispatch_config_check(run_id: int) -> str:
     return "eager"
 
 
+def dispatch_scheduled_task(run_id: int) -> str:
+    """派发定时任务运行记录到后台执行（Celery 或本地线程）。"""
+    settings = get_settings()
+    if settings.task_mode == "celery":
+        try:
+            from app.workers.tasks import run_scheduled_task_task
+
+            run_scheduled_task_task.delay(run_id)
+            return "celery"
+        except Exception:
+            logger.exception("Celery 任务分发失败，回退到本地线程")
+    from app.services.scheduler_service import execute_scheduled_task_run
+
+    _run_in_thread(execute_scheduled_task_run, run_id)
+    return "eager"
+
+
 def dispatch_transfer(job_id: int) -> str:
     settings = get_settings()
     if settings.task_mode == "celery":

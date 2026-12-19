@@ -376,7 +376,8 @@ class ScheduledTaskRun(Base, TimestampMixin):
     scheduled_task_name: Mapped[str] = mapped_column(String(128), default="")
     kind: Mapped[str] = mapped_column(String(32), default="backup")
     trigger: Mapped[str] = mapped_column(String(16), default="cron")  # cron | manual
-    status: Mapped[str] = mapped_column(String(16), default="running", index=True)
+    # queued | running | success | partial | failed
+    status: Mapped[str] = mapped_column(String(16), default="queued", index=True)
     total: Mapped[int] = mapped_column(Integer, default=0)
     succeeded: Mapped[int] = mapped_column(Integer, default=0)
     failed: Mapped[int] = mapped_column(Integer, default=0)

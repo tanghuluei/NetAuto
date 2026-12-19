@@ -13,7 +13,7 @@ from app.services.collector_service import create_runs
 from app.services.device_service import open_driver
 from app.services.discovery_service import run_discover_task
 from app.services.locks import device_lock
-from app.services.task_runner import dispatch_collector_runs
+from app.services.task_runner import dispatch_collector_runs, dispatch_scheduled_task
 from app.services.transfer_service import (
     TRANSFER_FILE_RETENTION_DAYS,
     cleanup_expired_transfer_files,
@@ -66,141 +66,252 @@ def _finish_run(
     return run
 
 
+def _new_scheduled_run(
+    scheduled_task: ScheduledTask,
+    trigger: str,
+    username: str,
+) -> ScheduledTaskRun:
+    """构造排队中的运行记录；实际执行由后台任务（Celery / 本地线程）完成。"""
+    return ScheduledTaskRun(
+        scheduled_task_id=scheduled_task.id,
+        scheduled_task_name=scheduled_task.name,
+        kind=scheduled_task.kind,
+        trigger=trigger,
+        status="queued",
+        created_by=username or ("scheduler" if trigger == "cron" else ""),
+        started_at=None,
+    )
+
+
+def create_scheduled_task_run(
+    db,
+    scheduled_task: ScheduledTask,
+    trigger: str = "cron",
+    username: str = "",
+) -> ScheduledTaskRun:
+    run = _new_scheduled_run(scheduled_task, trigger, username)
+    db.add(run)
+    db.commit()
+    db.refresh(run)
+    return run
+
+
+def _execute_scheduled_task_body(
+    db, scheduled_task: ScheduledTask, run: ScheduledTaskRun
+) -> ScheduledTaskRun:
+    """在后台线程 / Celery worker 中执行具体定时任务逻辑并回写运行记录。"""
+    username = run.created_by or "scheduler"
+    # 传输文件清理只处理服务端中转文件，不依赖设备；
+    # 没有对应的定时任务时后端不会执行任何清理
+    if scheduled_task.kind == "transfer_cleanup":
+        retention_days = scheduled_task.retention_days or TRANSFER_FILE_RETENTION_DAYS
+        cleaned = cleanup_expired_transfer_files(retention_days=retention_days)
+        return _finish_run(
+            db,
+            run,
+            "success",
+            1,
+            1,
+            0,
+            f"已清理 {cleaned} 个任务的中转文件（保留 {retention_days} 天）",
+        )
+
+    if scheduled_task.kind == "discover":
+        # 设备自动发现按任务配置的 IP / 网段扫描，不依赖已登记的本地设备
+        result = run_discover_task(db, scheduled_task)
+        return _finish_run(
+            db,
+            run,
+            result["status"],
+            result["total"],
+            result["succeeded"],
+            result["failed"],
+            result["message"],
+        )
+
+    devices = resolve_scheduled_task_devices(db, scheduled_task)
+    run.total = len(devices)
+    db.commit()
+
+    kind = scheduled_task.kind
+    if kind in ("collector", "inspect"):
+        collector_ids = [int(item) for item in (scheduled_task.collector_ids or []) if item]
+        collectors = [
+            db.get(Collector, collector_id) for collector_id in collector_ids
+        ]
+        valid_collectors = [item for item in collectors if item is not None]
+        if not valid_collectors:
+            return _finish_run(
+                db, run, "failed", len(devices), 0, 0, "采集模板不存在"
+            )
+        collector_runs = []
+        for collector in valid_collectors:
+            collector_runs.extend(
+                create_runs(
+                    db,
+                    collector,
+                    [device.id for device in devices],
+                    username or "scheduler",
+                )
+            )
+        if not collector_runs:
+            return _finish_run(
+                db, run, "failed", len(devices), 0, 0, "没有匹配采集模板厂商的目标设备"
+            )
+        dispatch_collector_runs([item.id for item in collector_runs])
+        return _finish_run(
+            db,
+            run,
+            "success",
+            len(collector_runs),
+            len(collector_runs),
+            0,
+            f"已按 {len(valid_collectors)} 个采集模板提交 {len(collector_runs)} 个采集任务",
+        )
+
+    if kind == "save":
+        succeeded = 0
+        failed = 0
+        errors: list[str] = []
+        for device in devices:
+            driver = None
+            try:
+                with device_lock(device.id):
+                    driver = open_driver(device)
+                    driver.connect()
+                    # 定时保存使用 Netmiko 官方 save_config()，由 Netmiko 处理厂商确认交互
+                    driver.save_config_official()
+                succeeded += 1
+            except Exception as exc:
+                failed += 1
+                errors.append(f"{device.name}: {exc}")
+            finally:
+                if driver is not None:
+                    try:
+                        driver.disconnect()
+                    except Exception:
+                        pass
+        status = "success" if failed == 0 else ("partial" if succeeded else "failed")
+        message = f"成功 {succeeded} 台，失败 {failed} 台"
+        if errors:
+            message += "；" + "；".join(errors[:5])
+        return _finish_run(db, run, status, len(devices), succeeded, failed, message)
+
+    # 默认按自动备份处理
+    succeeded = 0
+    failed = 0
+    errors = []
+    for device in devices:
+        try:
+            create_backup(db, device, "scheduled", username or "scheduler")
+            succeeded += 1
+        except Exception as exc:
+            failed += 1
+            errors.append(f"{device.name}: {exc}")
+    status = "success" if failed == 0 else ("partial" if succeeded else "failed")
+    message = f"成功 {succeeded} 台，失败 {failed} 台"
+    if errors:
+        message += "；" + "；".join(errors[:5])
+    return _finish_run(db, run, status, len(devices), succeeded, failed, message)
+
+
+def execute_scheduled_task_run(run_id: int) -> None:
+    """后台执行指定运行记录：独立数据库会话加载任务，完成或失败后回写状态。"""
+    db = SessionLocal()
+    try:
+        run = db.get(ScheduledTaskRun, run_id)
+        if run is None:
+            logger.warning("定时任务运行记录不存在或已删除: run=%s", run_id)
+            return
+        # 原子将 queued 更新为 running，避免 Celery 重投 / 重复派发并发执行同一记录
+        claimed = (
+            db.query(ScheduledTaskRun)
+            .filter(
+                ScheduledTaskRun.id == run_id,
+                ScheduledTaskRun.status == "queued",
+            )
+            .update(
+                {
+                    ScheduledTaskRun.status: "running",
+                    ScheduledTaskRun.started_at: utcnow(),
+                },
+                synchronize_session=False,
+            )
+        )
+        if claimed != 1:
+            db.rollback()
+            return
+        db.commit()
+        db.refresh(run)
+        scheduled_task = (
+            db.get(ScheduledTask, run.scheduled_task_id)
+            if run.scheduled_task_id
+            else None
+        )
+        if scheduled_task is None:
+            _finish_run(db, run, "failed", 0, 0, 0, "定时任务不存在或已删除")
+            return
+        try:
+            _execute_scheduled_task_body(db, scheduled_task, run)
+        except Exception as exc:
+            logger.exception("执行定时任务 %s 失败", scheduled_task.name)
+            db.rollback()
+            failed_run = db.get(ScheduledTaskRun, run_id)
+            if failed_run is not None and failed_run.status in ("queued", "running"):
+                _finish_run(
+                    db, failed_run, "failed", failed_run.total, 0, 0, str(exc)
+                )
+    except Exception:
+        logger.exception("处理定时任务运行记录 %s 失败", run_id)
+    finally:
+        db.close()
+
+
 def execute_scheduled_task(
     db,
     scheduled_task: ScheduledTask,
     trigger: str = "cron",
     username: str = "",
 ) -> ScheduledTaskRun:
-    run = ScheduledTaskRun(
-        scheduled_task_id=scheduled_task.id,
-        scheduled_task_name=scheduled_task.name,
-        kind=scheduled_task.kind,
-        trigger=trigger,
-        status="running",
-        created_by=username or ("scheduler" if trigger == "cron" else ""),
-        started_at=utcnow(),
+    """创建运行记录并派发到后台执行，立即返回排队中的运行记录。"""
+    run = create_scheduled_task_run(db, scheduled_task, trigger, username)
+    try:
+        dispatch_scheduled_task(run.id)
+    except Exception as exc:
+        logger.exception("派发定时任务 %s 失败", scheduled_task.name)
+        run = _finish_run(db, run, "failed", 0, 0, 0, f"任务派发失败: {exc}")
+    return run
+
+
+def _claim_due_scheduled_task(
+    db, scheduled_task: ScheduledTask, now: datetime
+) -> ScheduledTaskRun | None:
+    """原子抢占一次到期触发并创建排队记录，避免并发检查重复派发同一任务。"""
+    next_run = next_cron_run(scheduled_task.cron, now)
+    # 以原 next_run_at 作为条件更新，只有成功抢占的检查者才创建运行记录
+    updated = (
+        db.query(ScheduledTask)
+        .filter(
+            ScheduledTask.id == scheduled_task.id,
+            ScheduledTask.enabled.is_(True),
+            ScheduledTask.next_run_at == scheduled_task.next_run_at,
+        )
+        .update(
+            {
+                ScheduledTask.last_run_at: now,
+                ScheduledTask.next_run_at: next_run,
+            },
+            synchronize_session=False,
+        )
     )
+    if updated != 1:
+        db.rollback()
+        return None
+    run = _new_scheduled_run(scheduled_task, "cron", "scheduler")
     db.add(run)
     db.commit()
     db.refresh(run)
-
-    try:
-        # 传输文件清理只处理服务端中转文件，不依赖设备；
-        # 没有对应的定时任务时后端不会执行任何清理
-        if scheduled_task.kind == "transfer_cleanup":
-            retention_days = scheduled_task.retention_days or TRANSFER_FILE_RETENTION_DAYS
-            cleaned = cleanup_expired_transfer_files(retention_days=retention_days)
-            return _finish_run(
-                db,
-                run,
-                "success",
-                1,
-                1,
-                0,
-                f"已清理 {cleaned} 个任务的中转文件（保留 {retention_days} 天）",
-            )
-
-        if scheduled_task.kind == "discover":
-            # 设备自动发现按任务配置的 IP / 网段扫描，不依赖已登记的本地设备
-            result = run_discover_task(db, scheduled_task)
-            return _finish_run(
-                db,
-                run,
-                result["status"],
-                result["total"],
-                result["succeeded"],
-                result["failed"],
-                result["message"],
-            )
-
-        devices = resolve_scheduled_task_devices(db, scheduled_task)
-        run.total = len(devices)
-        db.commit()
-
-        kind = scheduled_task.kind
-        if kind in ("collector", "inspect"):
-            collector_ids = [int(item) for item in (scheduled_task.collector_ids or []) if item]
-            collectors = [
-                db.get(Collector, collector_id) for collector_id in collector_ids
-            ]
-            valid_collectors = [item for item in collectors if item is not None]
-            if not valid_collectors:
-                return _finish_run(
-                    db, run, "failed", len(devices), 0, 0, "采集模板不存在"
-                )
-            collector_runs = []
-            for collector in valid_collectors:
-                collector_runs.extend(
-                    create_runs(
-                        db,
-                        collector,
-                        [device.id for device in devices],
-                        username or "scheduler",
-                    )
-                )
-            if not collector_runs:
-                return _finish_run(
-                    db, run, "failed", len(devices), 0, 0, "没有匹配采集模板厂商的目标设备"
-                )
-            dispatch_collector_runs([item.id for item in collector_runs])
-            return _finish_run(
-                db,
-                run,
-                "success",
-                len(collector_runs),
-                len(collector_runs),
-                0,
-                f"已按 {len(valid_collectors)} 个采集模板提交 {len(collector_runs)} 个采集任务",
-            )
-
-        if kind == "save":
-            succeeded = 0
-            failed = 0
-            errors: list[str] = []
-            for device in devices:
-                driver = None
-                try:
-                    with device_lock(device.id):
-                        driver = open_driver(device)
-                        driver.connect()
-                        # 定时保存使用 Netmiko 官方 save_config()，由 Netmiko 处理厂商确认交互
-                        driver.save_config_official()
-                    succeeded += 1
-                except Exception as exc:
-                    failed += 1
-                    errors.append(f"{device.name}: {exc}")
-                finally:
-                    if driver is not None:
-                        try:
-                            driver.disconnect()
-                        except Exception:
-                            pass
-            status = "success" if failed == 0 else ("partial" if succeeded else "failed")
-            message = f"成功 {succeeded} 台，失败 {failed} 台"
-            if errors:
-                message += "；" + "；".join(errors[:5])
-            return _finish_run(db, run, status, len(devices), succeeded, failed, message)
-
-        # 默认按自动备份处理
-        succeeded = 0
-        failed = 0
-        errors = []
-        for device in devices:
-            try:
-                create_backup(db, device, "scheduled", username or "scheduler")
-                succeeded += 1
-            except Exception as exc:
-                failed += 1
-                errors.append(f"{device.name}: {exc}")
-        status = "success" if failed == 0 else ("partial" if succeeded else "failed")
-        message = f"成功 {succeeded} 台，失败 {failed} 台"
-        if errors:
-            message += "；" + "；".join(errors[:5])
-        return _finish_run(db, run, status, len(devices), succeeded, failed, message)
-    except Exception as exc:
-        logger.exception("执行定时任务 %s 失败", scheduled_task.name)
-        return _finish_run(db, run, "failed", run.total, 0, 0, str(exc))
+    return run
 
 
 def check_due_scheduled_tasks() -> None:
@@ -217,12 +328,18 @@ def check_due_scheduled_tasks() -> None:
             if next_run > now:
                 continue
             try:
-                execute_scheduled_task(db, scheduled_task, trigger="cron")
+                run = _claim_due_scheduled_task(db, scheduled_task, now)
+                if run is None:
+                    continue
+                try:
+                    dispatch_scheduled_task(run.id)
+                except Exception as exc:
+                    logger.exception("派发定时任务 %s 失败", scheduled_task.name)
+                    _finish_run(
+                        db, run, "failed", 0, 0, 0, f"任务派发失败: {exc}"
+                    )
             except Exception:
-                logger.exception("执行定时任务 %s 失败", scheduled_task.name)
-            scheduled_task.last_run_at = now
-            scheduled_task.next_run_at = next_cron_run(scheduled_task.cron, now)
-            db.commit()
+                logger.exception("检查到期定时任务 %s 失败", scheduled_task.name)
     finally:
         db.close()
 

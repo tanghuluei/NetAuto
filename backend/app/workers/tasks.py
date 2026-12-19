@@ -5,7 +5,10 @@ from app.services.backup_service import create_backup
 from app.services.batch_deploy_service import run_batch_deploy
 from app.services.collector_service import execute_runs
 from app.services.config_check_service import execute_run
-from app.services.scheduler_service import check_due_scheduled_tasks
+from app.services.scheduler_service import (
+    check_due_scheduled_tasks,
+    execute_scheduled_task_run,
+)
 from app.services.transfer_service import run_transfer_job
 from app.workers.celery_app import celery_app
 
@@ -33,6 +36,12 @@ def run_transfer_task(job_id: int) -> None:
 @celery_app.task(name="scheduled_tasks.check")
 def check_scheduled_tasks_task() -> None:
     check_due_scheduled_tasks()
+
+
+@celery_app.task(name="scheduled_task.run")
+def run_scheduled_task_task(run_id: int) -> None:
+    """执行定时任务运行记录；调度检查只负责派发，不等待任务完成。"""
+    execute_scheduled_task_run(run_id)
 
 
 @celery_app.task(name="logs.cleanup")

@@ -133,6 +133,7 @@ const kindMap: Record<string, { label: string; type: TagType }> = {
 }
 
 const statusMap: Record<string, { label: string; type: TagType }> = {
+  queued: { label: '排队中', type: 'info' },
   running: { label: '执行中', type: 'warning' },
   success: { label: '成功', type: 'success' },
   partial: { label: '部分成功', type: 'warning' },
@@ -577,10 +578,10 @@ async function runNow(row: ScheduledTask) {
   runningId.value = row.id
   try {
     const result = await runScheduledTask(row.id)
-    if (result.run.status === 'success') {
-      ElMessage.success(result.run.message || '执行完成')
+    if (result.run.status === 'failed' && result.run.message?.includes('任务派发失败')) {
+      ElMessage.error(result.run.message)
     } else {
-      ElMessage.warning(result.run.message || '执行完成，存在失败设备')
+      ElMessage.success('已提交后台执行，可在运行记录查看进度和结果')
     }
     loadAll()
     if (runsVisible.value && runsTarget.value?.id === row.id) {
