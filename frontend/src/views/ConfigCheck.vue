@@ -26,7 +26,6 @@ import DevicePicker from '../components/DevicePicker.vue'
 import { readPageSize, savePageSize } from '../utils/pageSize'
 import { useSingleExpand } from '../utils/singleExpand'
 import { useTabQuery } from '../utils/tabQuery'
-import { useAutoRefresh } from '../utils/useAutoRefresh'
 
 type TagType = 'primary' | 'success' | 'info' | 'warning' | 'danger'
 type ItemMode = 'contains' | 'regex'
@@ -622,20 +621,6 @@ onMounted(() => {
   loadRuns()
   loadRules()
 })
-
-// 仅当前页面可见时每 5 秒静默刷新当前标签页；检查记录详情打开时同步刷新详情进度
-useAutoRefresh(async () => {
-  if (activeTab.value === 'runs') {
-    if (runLoading.value) return
-    await loadRuns(false)
-    if (detailVisible.value && detailId.value != null) {
-      await loadDetail(detailId.value, false)
-    }
-  } else {
-    if (rulesLoading.value) return
-    await loadRules(false)
-  }
-})
 </script>
 
 <template>
@@ -1094,7 +1079,7 @@ useAutoRefresh(async () => {
             type="info"
             :closable="false"
             show-icon
-            title="检查正在后台执行，结果会自动刷新。"
+            title="检查正在后台执行，可点击刷新查看最新结果。"
           />
 
           <el-table

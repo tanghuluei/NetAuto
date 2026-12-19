@@ -17,7 +17,6 @@ import {
   updateRadiusServer
 } from '../api'
 import { formatJson, formatTime, type RadiusAuditLog, type RadiusPolicy, type RadiusServer } from '../types'
-import { useAutoRefresh } from '../utils/useAutoRefresh'
 
 type TagType = 'primary' | 'success' | 'info' | 'warning' | 'danger'
 
@@ -452,12 +451,6 @@ watch(activeTab, (tab) => {
 
 onMounted(() => {
   loadServers()
-})
-
-// 后台认证测试完成后自动刷新审计日志
-useAutoRefresh(() => loadAuditLogs(false), {
-  interval: 5000,
-  enabled: () => activeTab.value === 'audit'
 })
 </script>
 

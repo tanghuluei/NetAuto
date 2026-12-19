@@ -15,7 +15,6 @@ import type { TransferDetail, TransferJob, TransferTarget } from '../types'
 import DevicePicker from '../components/DevicePicker.vue'
 import MaskedPasswordInput from '../components/MaskedPasswordInput.vue'
 import { readPageSize, savePageSize } from '../utils/pageSize'
-import { useAutoRefresh } from '../utils/useAutoRefresh'
 
 type TagType = 'primary' | 'success' | 'info' | 'warning' | 'danger'
 
@@ -363,16 +362,6 @@ async function handleDownloadTarget(target: TransferTarget) {
 onMounted(() => {
   loadJobs()
 })
-
-// 仅当前页面可见时每 5 秒静默刷新列表，详情抽屉打开时同步刷新详情
-useAutoRefresh(async () => {
-  if (loading.value) return
-  await loadJobs(false)
-  if (detailVisible.value && detail.value?.id) {
-    await refreshDetail(detail.value.id)
-  }
-})
-
 </script>
 
 <template>

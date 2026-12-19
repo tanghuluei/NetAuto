@@ -21,7 +21,6 @@ import {
 } from '../types'
 import { readPageSize, savePageSize } from '../utils/pageSize'
 import MaskedPasswordInput from '../components/MaskedPasswordInput.vue'
-import { useAutoRefresh } from '../utils/useAutoRefresh'
 
 type TagType = 'primary' | 'success' | 'info' | 'warning' | 'danger'
 
@@ -107,7 +106,7 @@ const scopeSearching = ref(false)
 const scopeSearchActive = ref(false)
 const scopeSearchResults = ref<LdapBrowseNode[]>([])
 const scopeSearchTruncated = ref(false)
-// 记录最近一次读取 / 保存后的配置快照，用户正在编辑时暂停自动刷新配置，避免覆盖输入
+// 记录最近一次读取 / 保存后的配置快照，用于判断配置是否有未保存修改
 let configSnapshot = ''
 function configFormSnapshot() {
   return JSON.stringify(Object.keys(configForm).sort().map((key) => [key, (configForm as Record<string, any>)[key]]))
@@ -217,25 +216,11 @@ function handleSizeChange(value: number) {
   loadUsers()
 }
 
-async function refreshCurrent(showLoading = true) {
+async function refreshCurrent() {
   if (activeTab.value === 'config') {
-    // 自动刷新时若用户正在编辑配置或选择同步范围，不覆盖未保存输入
-    if (
-      !showLoading &&
-      (configLoading.value || savingConfig.value || isConfigDirty() || scopeDialogVisible.value)
-    ) {
-      return
-    }
-    await loadConfig(showLoading)
+    await loadConfig()
   } else {
-    // 勾选用户或批量编辑时暂停自动刷新，避免勾选状态被覆盖
-    if (
-      !showLoading &&
-      (loading.value || syncing.value || selectedUsers.value.length || batchEditVisible.value)
-    ) {
-      return
-    }
-    await loadUsers(showLoading)
+    await loadUsers()
   }
 }
 
@@ -606,9 +591,6 @@ function clearScopes() {
 onMounted(async () => {
   await Promise.all([loadUsers(), loadConfig()])
 })
-
-// 仅当前页面可见时每 5 秒静默刷新当前标签页：同步用户列表 / AD 域配置
-useAutoRefresh(() => refreshCurrent(false))
 </script>
 
 <template>

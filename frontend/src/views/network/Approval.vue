@@ -9,7 +9,6 @@ import {
 } from '../../api'
 import { useAppSettingsStore } from '../../stores/appSettings'
 import { useTabQuery } from '../../utils/tabQuery'
-import { useAutoRefresh } from '../../utils/useAutoRefresh'
 import { formatTime, type NetworkModule, type NetworkRequest } from '../../types'
 
 const appSettings = useAppSettingsStore()
@@ -80,9 +79,6 @@ async function loadAll(showLoading = true) {
     results.forEach((result, index) => {
       if (result.status === 'fulfilled') {
         next[modules[index]] = result.value
-      } else if (!showLoading) {
-        // 自动刷新部分模块失败时保留上一次数据，避免列表被清空
-        next[modules[index]] = pending.value[modules[index]] || []
       }
     })
     pending.value = next
@@ -147,15 +143,6 @@ onMounted(async () => {
   }
   loadAll()
 })
-
-// 仅当前页面可见时每 5 秒静默刷新待审批列表；审批弹窗打开 / 提交期间暂停
-useAutoRefresh(
-  async () => {
-    if (loading.value || approving.value) return
-    await loadAll(false)
-  },
-  { enabled: () => !dialogVisible.value }
-)
 </script>
 
 <template>

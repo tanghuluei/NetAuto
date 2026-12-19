@@ -22,7 +22,6 @@ import DevicePicker from '../components/DevicePicker.vue'
 import { useAppSettingsStore } from '../stores/appSettings'
 import { readPageSize, savePageSize } from '../utils/pageSize'
 import { useSingleExpand } from '../utils/singleExpand'
-import { useAutoRefresh } from '../utils/useAutoRefresh'
 
 type TagType = 'primary' | 'success' | 'info' | 'warning' | 'danger'
 
@@ -332,16 +331,6 @@ onMounted(async () => {
   resetForm()
   loadTasks()
 })
-
-// 仅当前页面可见时每 5 秒静默刷新列表，详情抽屉打开时同步刷新详情
-useAutoRefresh(async () => {
-  if (loading.value) return
-  await loadTasks(false)
-  if (detailVisible.value && detail.value?.id) {
-    await refreshDetail(detail.value.id)
-  }
-})
-
 </script>
 
 <template>

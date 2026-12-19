@@ -24,7 +24,6 @@ import DevicePicker from '../components/DevicePicker.vue'
 import MaskedPasswordInput from '../components/MaskedPasswordInput.vue'
 import { readPageSize, savePageSize } from '../utils/pageSize'
 import { useSingleExpand } from '../utils/singleExpand'
-import { useAutoRefresh } from '../utils/useAutoRefresh'
 
 type TagType = 'primary' | 'success' | 'info' | 'warning' | 'danger'
 
@@ -665,15 +664,6 @@ async function handleDelete(row: ScheduledTask) {
 onMounted(() => {
   loadAll()
   loadDeviceOptions()
-})
-
-// 仅当前页面可见时每 5 秒静默刷新任务列表；运行记录抽屉打开时同步刷新运行记录
-useAutoRefresh(async () => {
-  if (loading.value) return
-  await loadAll(false)
-  if (runsVisible.value && runsTarget.value) {
-    await loadRuns(runsTarget.value, false)
-  }
 })
 </script>
 

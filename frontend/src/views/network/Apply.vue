@@ -5,7 +5,6 @@ import IpBinding from './IpBinding.vue'
 import MacWhitelist from './MacWhitelist.vue'
 import { getNetworkStats } from '../../api'
 import { useTabQuery } from '../../utils/tabQuery'
-import { useAutoRefresh } from '../../utils/useAutoRefresh'
 
 type ApplyTab = 'mac_whitelist' | 'ip_binding' | 'international'
 
@@ -35,9 +34,6 @@ async function loadCounts() {
 }
 
 onMounted(loadCounts)
-
-// 仅当前页面可见时每 5 秒刷新标签页数量统计
-useAutoRefresh(loadCounts)
 </script>
 
 <template>

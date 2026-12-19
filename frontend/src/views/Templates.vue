@@ -17,7 +17,6 @@ import {
   type TemplateItem
 } from '../types'
 import { readPageSize, savePageSize } from '../utils/pageSize'
-import { useAutoRefresh } from '../utils/useAutoRefresh'
 
 const loading = ref(false)
 const templates = ref<TemplateItem[]>([])
@@ -304,9 +303,6 @@ async function handleDelete(row: TemplateItem) {
 onMounted(() => {
   loadTemplates()
 })
-
-// 仅当前页面可见时每 5 秒静默刷新列表，不打断弹窗中的编辑
-useAutoRefresh(() => loadTemplates(false))
 </script>
 
 <template>

@@ -45,7 +45,6 @@ import {
 } from '../types'
 import { useAppSettingsStore } from '../stores/appSettings'
 import { usePageHeaderStore } from '../stores/pageHeader'
-import { useAutoRefresh } from '../utils/useAutoRefresh'
 
 interface DeviceForm {
   id: number | null
@@ -818,25 +817,6 @@ onMounted(async () => {
   loadDevices()
   loadAllTotal()
 })
-
-// 仅当前页面可见时每 5 秒静默刷新；有勾选或弹窗（编辑/导入/备份/比对/执行命令）时暂停，避免打断操作
-useAutoRefresh(
-  async () => {
-    if (loading.value) return
-    await Promise.all([loadDevices(false), loadAllTotal(false)])
-  },
-  {
-    enabled: () =>
-      !selectedDevices.value.length &&
-      !dialogVisible.value &&
-      !batchEditVisible.value &&
-      !importVisible.value &&
-      !backupDialogVisible.value &&
-      !compareVisible.value &&
-      !configVisible.value &&
-      !execVisible.value
-  }
-)
 </script>
 
 <template>

@@ -20,7 +20,6 @@ import { useAuthStore } from '../../stores/auth'
 import { formatTime, type NetworkRequest } from '../../types'
 import { networkStatusLabel, networkStatusType } from '../../utils/network'
 import { readPageSize, savePageSize } from '../../utils/pageSize'
-import { useAutoRefresh } from '../../utils/useAutoRefresh'
 
 interface MacForm {
   mac_address: string
@@ -264,11 +263,6 @@ onMounted(() => {
   loadList()
   loadMeta()
   appSettings.load()
-})
-
-// 仅工单申请页当前激活标签对应的子页面每 5 秒静默刷新；有勾选时暂停，避免打断批量操作
-useAutoRefresh(() => loadList(false), {
-  enabled: () => props.active && !selection.value.length
 })
 </script>
 

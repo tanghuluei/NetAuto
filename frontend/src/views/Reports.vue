@@ -11,7 +11,6 @@ import {
   getReports
 } from '../api'
 import { formatTime, type ReportRecord, type ReportSection } from '../types'
-import { useAutoRefresh } from '../utils/useAutoRefresh'
 
 type TagType = 'primary' | 'success' | 'info' | 'warning' | 'danger'
 type ReportType = 'config' | 'compliance' | 'audit' | 'inspection'
@@ -97,10 +96,6 @@ function handleSizeChange(value: number) {
   page.value = 1
   loadReports()
 }
-
-const hasPendingReports = computed(() =>
-  reports.value.some((item) => item.status === 'pending' || item.status === 'running')
-)
 
 // ---------- 新建报表 ----------
 const createVisible = ref(false)
@@ -213,12 +208,6 @@ async function handleDelete(row: ReportRecord) {
 
 onMounted(() => {
   loadReports()
-})
-
-// 后台生成期间自动刷新状态
-useAutoRefresh(() => loadReports(false), {
-  interval: 4000,
-  enabled: () => hasPendingReports.value
 })
 </script>
 

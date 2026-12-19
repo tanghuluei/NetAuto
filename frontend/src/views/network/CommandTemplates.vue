@@ -12,7 +12,6 @@ import {
   updateCommandTemplate
 } from '../../api'
 import type { CommandTemplateItem, NetworkModule } from '../../types'
-import { useAutoRefresh } from '../../utils/useAutoRefresh'
 
 interface TemplateForm {
   name: string
@@ -190,9 +189,6 @@ onMounted(() => {
   loadTemplates()
   loadDeviceModels()
 })
-
-// 仅当前页面可见时每 5 秒静默刷新命令模板列表
-useAutoRefresh(() => loadTemplates(false))
 </script>
 
 <template>

@@ -15,7 +15,6 @@ import { useAppSettingsStore } from '../stores/appSettings'
 import { readPageSize, savePageSize } from '../utils/pageSize'
 import MaskedPasswordInput from '../components/MaskedPasswordInput.vue'
 import { validatePasswordPolicy } from '../utils/password'
-import { useAutoRefresh } from '../utils/useAutoRefresh'
 
 type TagType = 'primary' | 'success' | 'info' | 'warning' | 'danger'
 
@@ -211,8 +210,6 @@ onMounted(() => {
   loadUsers()
   appSettings.load()
 })
-
-useAutoRefresh(() => loadUsers(false))
 </script>
 
 <template>

@@ -24,7 +24,7 @@ def _system_log_files() -> list[Path]:
     return sorted(files)
 
 
-# 系统日志按文件 mtime/size 缓存，页面每 5 秒自动刷新时避免反复读取解析全部历史日志
+# 系统日志按文件 mtime/size 缓存，避免页面手动刷新时反复读取解析全部历史日志
 def _file_signature(path: Path) -> tuple[int, int] | None:
     try:
         stat = path.stat()

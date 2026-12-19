@@ -22,7 +22,6 @@ import {
 import MaskedPasswordInput from '../../components/MaskedPasswordInput.vue'
 import type { DhcpServer, NetworkDevice, NetworkImportResult } from '../../types'
 import { useTabQuery } from '../../utils/tabQuery'
-import { useAutoRefresh } from '../../utils/useAutoRefresh'
 
 interface DeviceForm {
   id: number | null
@@ -428,13 +427,6 @@ onMounted(() => {
   loadDhcpServers()
   loadMeta()
   loadCounts()
-})
-
-// 仅当前页面可见时每 5 秒静默刷新当前标签页清单及标签页总数
-useAutoRefresh(async () => {
-  if (activeTab.value === 'device' ? devLoading.value : dhcpLoading.value) return
-  await refreshActive(false)
-  await loadCounts()
 })
 </script>
 

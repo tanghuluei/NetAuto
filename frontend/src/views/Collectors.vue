@@ -33,7 +33,6 @@ import ResizableMappingTable, { type MappingCell } from '../components/Resizable
 import { readPageSize, savePageSize } from '../utils/pageSize'
 import { useSingleExpand } from '../utils/singleExpand'
 import { useTabQuery } from '../utils/tabQuery'
-import { useAutoRefresh } from '../utils/useAutoRefresh'
 
 type TagType = 'primary' | 'success' | 'info' | 'warning' | 'danger'
 
@@ -376,14 +375,6 @@ async function handleDelete(row: Collector) {
 const mappingPage = ref(1)
 const mappingPageSize = ref(readPageSize('collectors.mapping', 30))
 const mappingRows = ref<MappingCell[]>([])
-// 记录最近一次加载 / 保存后的映射内容，用户正在编辑时暂停自动刷新，避免覆盖未保存输入
-let mappingSnapshot = ''
-function mappingRowsSnapshot() {
-  return JSON.stringify(mappingRows.value.map((row) => [row.header, row.cn]))
-}
-function isMappingDirty() {
-  return mappingRowsSnapshot() !== mappingSnapshot
-}
 const mappingTotal = computed(() => mappingRows.value.length)
 // 当前页字段交给无表头可拖拽表格渲染，每行 5 组字段
 const mappingPageItems = computed(() => {
@@ -422,12 +413,10 @@ async function loadMappingRows(showLoading = true, resetPage = true) {
       cn: saved[header] || ''
     }))
     if (resetPage) mappingPage.value = 1
-    mappingSnapshot = mappingRowsSnapshot()
   } catch (error) {
     if (requestId !== mappingRequestId) return
     if (showLoading) {
       mappingRows.value = []
-      mappingSnapshot = ''
       ElMessage.error(getErrorMessage(error))
     }
   } finally {
@@ -450,7 +439,6 @@ async function saveMapping() {
       header,
       cn: saved[header] || ''
     }))
-    mappingSnapshot = mappingRowsSnapshot()
     const maxPage = Math.max(1, Math.ceil(mappingRows.value.length / mappingPageSize.value))
     if (mappingPage.value > maxPage) mappingPage.value = maxPage
     ElMessage.success('中英映射保存成功')
@@ -675,18 +663,6 @@ async function openCollDetail(row: CollectionTask) {
   }
 }
 
-// 详情弹窗打开期间静默刷新采集进度，失败时保留上一次详情
-async function refreshCollDetail() {
-  const id = collDetailId.value
-  if (id == null) return
-  try {
-    const result = await getCollectionTask(id)
-    if (collDetailId.value === id) collDetail.value = result
-  } catch {
-    // 静默失败不打断页面
-  }
-}
-
 async function handleDeleteTask(row: CollectionTask) {
   if (['pending', 'running', 'queued'].includes(row.status)) {
     ElMessage.warning('正在执行中的记录不允许删除，请等待执行结束')
@@ -755,21 +731,6 @@ onMounted(async () => {
   runMaxConcurrency.value = DEFAULT_RUN_MAX_CONCURRENCY
   loadCollTasks()
   if (activeTab.value === 'mapping') await loadMappingRows()
-})
-
-// 仅当前页面可见时每 5 秒静默刷新当前标签页：采集记录+详情 / 采集模板 / 中英映射表
-useAutoRefresh(async () => {
-  if (activeTab.value === 'tasks') {
-    if (collLoading.value) return
-    await loadCollTasks(false)
-    if (detailVisible.value) await refreshCollDetail()
-  } else if (activeTab.value === 'templates') {
-    if (loading.value) return
-    await loadCollectors(false)
-  } else if (activeTab.value === 'mapping') {
-    if (mappingLoading.value || mappingSaving.value || isMappingDirty()) return
-    await loadMappingRows(false, false)
-  }
 })
 </script>
 

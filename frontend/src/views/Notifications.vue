@@ -12,7 +12,6 @@ import {
   updateNotificationChannel
 } from '../api'
 import { formatTime, type NotificationChannel, type NotificationLog } from '../types'
-import { useAutoRefresh } from '../utils/useAutoRefresh'
 
 type TagType = 'primary' | 'success' | 'info' | 'warning' | 'danger'
 type ChannelType = 'email' | 'webhook' | 'wecom' | 'dingtalk' | 'feishu'
@@ -315,13 +314,6 @@ watch(activeTab, (tab) => {
 onMounted(() => {
   loadChannels()
   loadLogs()
-})
-
-useAutoRefresh(() => loadLogs(false), {
-  interval: 5000,
-  enabled: () => activeTab.value === 'logs',
-  // 后台发送完成后刷新列表
-  refreshOnVisible: true
 })
 </script>
 
