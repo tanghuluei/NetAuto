@@ -162,7 +162,7 @@ echo ""
 
 (
     cd backend
-    exec "../.venv/bin/python" -m uvicorn app.main:app --reload --host 0.0.0.0 --port "$BACKEND_PORT" --timeout-graceful-shutdown 5
+    exec "../.venv/bin/python" -m uvicorn app.main:app --reload --reload-dir app --host 0.0.0.0 --port "$BACKEND_PORT" --timeout-graceful-shutdown 5
 ) &
 BACKEND_PID=$!
 
