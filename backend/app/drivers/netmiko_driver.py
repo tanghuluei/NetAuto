@@ -12,7 +12,7 @@ from app.drivers.ssh_compat import enable_legacy_ssh_algorithms
 
 # 修改主机名的命令：执行后提示符会变化，需要重新识别 base_prompt
 _HOSTNAME_COMMAND_PATTERN = re.compile(
-    r"^\s*(?:hostname|sysname|switchname)(?:\s|$)",
+    r"^\s*(?:(?:no|undo)\s+)?(?:hostname|sysname|switchname)(?:\s|$)",
     re.IGNORECASE,
 )
 # 保存配置时设备可能出现的确认提示（确认后还需要再等提示符）
@@ -166,7 +166,7 @@ class NetmikoDriver(BaseDriver):
 
     def get_config(self) -> str:
         meta = get_vendor_meta(self.device.vendor)
-        return self.send_command(meta["show_config"], timeout=self.settings.config_timeout)
+        return self.send_command(meta["show_config"], timeout=self.settings.command_timeout)
 
     def send_config(self, config_text: str, stop_on_error: bool = True) -> str:
         if not self.conn:
@@ -192,12 +192,12 @@ class NetmikoDriver(BaseDriver):
                     # 修改主机名后提示符会变化：本次用宽松提示符收尾，再刷新 base_prompt
                     chunk = self._send(
                         command,
-                        self.settings.config_timeout,
+                        self.settings.command_timeout,
                         expect_string=self._generic_prompt_pattern(),
                     )
                     self._refresh_base_prompt()
                 else:
-                    chunk = self._send(command, self.settings.config_timeout)
+                    chunk = self._send(command, self.settings.command_timeout)
                 output += chunk
                 detail = detect_command_error(chunk)
                 if detail:
@@ -207,7 +207,7 @@ class NetmikoDriver(BaseDriver):
             # 命令报错且失败即停时不再执行提交，避免把半截配置提交生效
             if not (stop_on_error and errors):
                 for commit_cmd in meta["commit_commands"]:
-                    chunk = self._send(commit_cmd, self.settings.config_timeout)
+                    chunk = self._send(commit_cmd, self.settings.command_timeout)
                     output += chunk
                     detail = detect_command_error(chunk)
                     if detail:

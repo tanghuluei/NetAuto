@@ -65,7 +65,6 @@ _RUNTIME_MANAGED_FIELDS = frozenset(
         "ssh_connect_timeout",
         "telnet_connect_timeout",
         "command_timeout",
-        "config_timeout",
     }
 )
 
@@ -143,7 +142,6 @@ class Settings(BaseSettings):
     ssh_connect_timeout: int = 16
     telnet_connect_timeout: int = 2
     command_timeout: int = 60
-    config_timeout: int = 180
     log_max_chars: int = 20000
     # 备份保留默认 90 天、每台设备 20 份
     backup_retention_days: int = 90

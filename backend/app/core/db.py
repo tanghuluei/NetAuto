@@ -566,6 +566,7 @@ def _migrate_system_settings(connection) -> None:
                 "DELETE FROM system_settings "
                 "WHERE key IN ("
                 "'device.ssh_legacy_algorithms', "
+                "'device.config_timeout', "
                 "'task.default_max_concurrency', "
                 "'task.default_stop_on_error', "
                 "'task.backup_before_deploy'"
