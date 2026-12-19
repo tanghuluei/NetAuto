@@ -3,9 +3,9 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'element-plus'
 import { Plus, Refresh, Search, VideoPlay } from '@element-plus/icons-vue'
 import {
-  cancelCollectionTask,
   createCollectionTask,
   createCollector,
+  deleteCollectionTask,
   deleteCollector,
   exportCollectionTask,
   getCollectionTask,
@@ -14,7 +14,7 @@ import {
   getCollectors,
   getErrorMessage,
   getVendors,
-  retryCollectionTask,
+  updateCollectionTask,
   updateCollector,
   updateCollectorHeaderMapping,
   validateCollectorTextfsm
@@ -31,6 +31,7 @@ import {
 import DevicePicker from '../components/DevicePicker.vue'
 import ResizableMappingTable, { type MappingCell } from '../components/ResizableMappingTable.vue'
 import { readPageSize, savePageSize } from '../utils/pageSize'
+import { useSingleExpand } from '../utils/singleExpand'
 import { useTabQuery } from '../utils/tabQuery'
 import { useAutoRefresh } from '../utils/useAutoRefresh'
 
@@ -475,11 +476,27 @@ const runDeviceIds = ref<number[]>([])
 const runMaxConcurrency = ref(20)
 const runSaving = ref(false)
 const runVisible = ref(false)
+const editTaskId = ref<number | null>(null)
 
 const detailVisible = ref(false)
 const detailLoading = ref(false)
 const collDetail = ref<CollectionTaskDetail | null>(null)
 const collDetailId = ref<number | null>(null)
+const detailRunPage = ref(1)
+const detailRunPageSize = ref(readPageSize('collectors.runs', 20))
+const detailRunTotal = computed(() => collDetail.value?.runs?.length || 0)
+const pagedDetailRuns = computed(() => {
+  const runs = collDetail.value?.runs || []
+  const start = (detailRunPage.value - 1) * detailRunPageSize.value
+  return runs.slice(start, start + detailRunPageSize.value)
+})
+function handleDetailRunSizeChange(value: number) {
+  detailRunPageSize.value = value
+  savePageSize('collectors.runs', value)
+  detailRunPage.value = 1
+}
+const detailTableRef = ref()
+const handleDetailExpandChange = useSingleExpand(detailTableRef)
 
 const statusMap: Record<string, { label: string; type: TagType }> = {
   pending: { label: '等待中', type: 'info' },
@@ -572,6 +589,7 @@ function handleCollSizeChange(value: number) {
 }
 
 function resetRunForm() {
+  editTaskId.value = null
   runName.value = ''
   runCollectorIds.value = []
   runDeviceIds.value = []
@@ -580,6 +598,28 @@ function resetRunForm() {
 
 function openRunDialog() {
   resetRunForm()
+  runVisible.value = true
+}
+
+async function openEditTask(row: CollectionTask) {
+  if (['pending', 'running', 'queued'].includes(row.status)) {
+    ElMessage.warning('正在执行中的记录不允许编辑，请等待执行结束')
+    return
+  }
+  let record = row
+  if (!record.collector_ids || !record.device_ids) {
+    try {
+      record = await getCollectionTask(row.id)
+    } catch (error) {
+      ElMessage.error(getErrorMessage(error))
+      return
+    }
+  }
+  editTaskId.value = record.id
+  runName.value = record.name || ''
+  runCollectorIds.value = [...(record.collector_ids || [])]
+  runDeviceIds.value = [...(record.device_ids || [])]
+  runMaxConcurrency.value = record.max_concurrency || DEFAULT_RUN_MAX_CONCURRENCY
   runVisible.value = true
 }
 
@@ -595,13 +635,19 @@ async function submitRun() {
   }
   runSaving.value = true
   try {
-    await createCollectionTask({
+    const payload = {
       name: runName.value.trim(),
       collector_ids: runCollectorIds.value,
       device_ids: runDeviceIds.value,
       max_concurrency: runMaxConcurrency.value
-    })
-    ElMessage.success('采集已开始')
+    }
+    if (editTaskId.value != null) {
+      await updateCollectionTask(editTaskId.value, payload)
+      ElMessage.success('已保存并重新开始采集')
+    } else {
+      await createCollectionTask(payload)
+      ElMessage.success('采集已开始')
+    }
     resetRunForm()
     runVisible.value = false
     collPage.value = 1
@@ -618,6 +664,7 @@ async function openCollDetail(row: CollectionTask) {
   detailVisible.value = true
   detailLoading.value = true
   collDetail.value = null
+  detailRunPage.value = 1
   try {
     const result = await getCollectionTask(row.id)
     if (collDetailId.value === row.id) collDetail.value = result
@@ -640,26 +687,24 @@ async function refreshCollDetail() {
   }
 }
 
-async function handleRetry(row: CollectionTask) {
-  try {
-    await retryCollectionTask(row.id)
-    ElMessage.success('已重新开始采集')
-    loadCollTasks(false)
-  } catch (error) {
-    ElMessage.error(getErrorMessage(error))
+async function handleDeleteTask(row: CollectionTask) {
+  if (['pending', 'running', 'queued'].includes(row.status)) {
+    ElMessage.warning('正在执行中的记录不允许删除，请等待执行结束')
+    return
   }
-}
-
-async function handleCancelTask(row: CollectionTask) {
   try {
     await ElMessageBox.confirm(
-      `确定取消采集「${row.name}」吗？`,
-      '取消确认',
-      { type: 'warning', confirmButtonText: '取消采集', cancelButtonText: '返回' }
+      `确定删除采集记录「${row.name}」吗？关联的采集结果会一并删除。`,
+      '删除确认',
+      { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' }
     )
-    await cancelCollectionTask(row.id)
-    ElMessage.success('采集已取消')
-    loadCollTasks(false)
+    await deleteCollectionTask(row.id)
+    ElMessage.success('采集记录已删除')
+    if (collDetail.value?.id === row.id) {
+      detailVisible.value = false
+      collDetail.value = null
+    }
+    await loadCollTasks()
   } catch (error: any) {
     if (error !== 'cancel' && error !== 'close') {
       ElMessage.error(getErrorMessage(error))
@@ -667,10 +712,10 @@ async function handleCancelTask(row: CollectionTask) {
   }
 }
 
-async function handleExport(row: CollectionTask, format: 'xlsx' | 'csv') {
+async function handleExport(row: CollectionTask) {
   try {
-    await exportCollectionTask(row.id, format)
-    ElMessage.success(`正在导出 ${format === 'csv' ? 'CSV' : 'Excel'} 文件`)
+    await exportCollectionTask(row.id)
+    ElMessage.success('正在导出 Excel 文件')
   } catch (error) {
     ElMessage.error(getErrorMessage(error))
   }
@@ -686,6 +731,14 @@ async function refreshCurrent() {
   if (activeTab.value === 'tasks') loadCollTasks()
   if (activeTab.value === 'mapping') await loadMappingRows()
 }
+
+watch(
+  () => detailRunTotal.value,
+  (total) => {
+    const maxPage = Math.max(1, Math.ceil(total / detailRunPageSize.value))
+    if (detailRunPage.value > maxPage) detailRunPage.value = maxPage
+  }
+)
 
 watch(activeTab, (tab) => {
   if (tab === 'tasks') {
@@ -777,7 +830,7 @@ useAutoRefresh(async () => {
       <el-tab-pane label="信息采集" name="tasks">
                 <el-dialog
           v-model="runVisible"
-          title="新建信息采集"
+          :title="editTaskId != null ? `编辑并重新采集 #${editTaskId}` : '新建信息采集'"
           width="780px"
           top="6vh"
           destroy-on-close
@@ -838,7 +891,7 @@ useAutoRefresh(async () => {
               :loading="runSaving"
               @click="submitRun"
             >
-              开始采集
+              {{ editTaskId != null ? '保存并重新采集' : '开始采集' }}
             </el-button>
           </template>
         </el-dialog>
@@ -884,27 +937,12 @@ useAutoRefresh(async () => {
               <el-table-column label="创建人" width="110">
                 <template #default="{ row }">{{ row.created_by || '-' }}</template>
               </el-table-column>
-              <el-table-column label="操作" width="300">
+              <el-table-column label="操作" width="240">
                 <template #default="{ row }">
                   <el-button link type="primary" @click="openCollDetail(row)">详情</el-button>
-                  <el-button link type="primary" @click="handleExport(row, 'xlsx')">Excel</el-button>
-                  <el-button link type="primary" @click="handleExport(row, 'csv')">CSV</el-button>
-                  <el-button
-                    v-if="['running', 'pending', 'queued'].includes(row.status)"
-                    link
-                    type="warning"
-                    @click="handleCancelTask(row)"
-                  >
-                    取消
-                  </el-button>
-                  <el-button
-                    v-if="['failed', 'partial', 'cancelled'].includes(row.status)"
-                    link
-                    type="success"
-                    @click="handleRetry(row)"
-                  >
-                    重试
-                  </el-button>
+                  <el-button link type="primary" @click="openEditTask(row)">编辑</el-button>
+                  <el-button link type="danger" @click="handleDeleteTask(row)">删除</el-button>
+                  <el-button link type="primary" @click="handleExport(row)">Excel</el-button>
                 </template>
               </el-table-column>
             </el-table>
@@ -1103,11 +1141,18 @@ useAutoRefresh(async () => {
           <div class="section-title">
             <span>采集结果</span>
             <span class="header-actions">
-              <el-button size="small" @click="handleExport(collDetail, 'xlsx')">导出 Excel</el-button>
-              <el-button size="small" @click="handleExport(collDetail, 'csv')">导出 CSV</el-button>
+              <el-button size="small" @click="handleExport(collDetail)">导出 Excel</el-button>
             </span>
           </div>
-          <el-table :data="collDetail.runs || []" row-key="id" border size="small" empty-text="暂无采集记录">
+          <el-table
+            ref="detailTableRef"
+            :data="pagedDetailRuns"
+            row-key="id"
+            border
+            size="small"
+            empty-text="暂无采集记录"
+            @expand-change="handleDetailExpandChange"
+          >
             <el-table-column type="expand">
               <template #default="{ row }">
                 <div class="target-expand">
@@ -1151,6 +1196,16 @@ useAutoRefresh(async () => {
               <template #default="{ row }">{{ row.created_by || '-' }}</template>
             </el-table-column>
           </el-table>
+          <div class="pagination detail-pagination">
+            <el-pagination
+              v-model:current-page="detailRunPage"
+              v-model:page-size="detailRunPageSize"
+              :page-sizes="[10, 20, 50, 100]"
+              :total="detailRunTotal"
+              layout="total, sizes, prev, pager, next, jumper"
+              @size-change="handleDetailRunSizeChange"
+            />
+          </div>
         </template>
         <el-empty v-else-if="!detailLoading" description="未获取到采集详情" />
       </div>
@@ -1161,6 +1216,10 @@ useAutoRefresh(async () => {
 <style scoped>
 .page-tabs {
   margin-top: -4px;
+}
+
+.detail-pagination {
+  margin-top: 10px;
 }
 
 .mb-16 {

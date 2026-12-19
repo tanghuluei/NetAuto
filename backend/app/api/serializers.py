@@ -445,6 +445,7 @@ def config_check_run_dict(run, with_results: bool = False) -> dict[str, Any]:
         "id": run.id,
         "rule_id": run.rule_id,
         "rule_name": run.rule_name,
+        "device_ids": getattr(run, "device_ids", None) or [],
         "source": run.source,
         "status": run.status,
         "total": run.total,

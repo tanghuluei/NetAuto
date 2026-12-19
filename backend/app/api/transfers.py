@@ -24,10 +24,9 @@ from app.models import TransferJob, TransferTarget, User
 from app.schemas import TransferIn
 from app.services.task_runner import dispatch_transfer
 from app.services.transfer_service import (
-    cancel_job,
     create_transfer_job,
-    retry_failed,
     transfer_root,
+    update_transfer_job,
 )
 
 router = APIRouter(prefix="/transfers", tags=["网络自动化-文件传输"])
@@ -53,6 +52,33 @@ def _parse_device_ids(raw: str) -> list[int]:
         if part:
             result.append(int(part))
     return result
+
+
+def _collect_upload_paths(files: list[UploadFile]) -> tuple[object, list[str]]:
+    """把浏览器上传的临时文件写入 _incoming，返回临时目录与文件路径列表。"""
+    incoming_dir = transfer_root() / "_incoming" / uuid.uuid4().hex
+    incoming_dir.mkdir(parents=True, exist_ok=True)
+    used_names: set[str] = set()
+    upload_paths: list[str] = []
+    for upload in files:
+        original = os.path.basename(upload.filename or "")
+        if not original:
+            continue
+        stem, ext = os.path.splitext(original)
+        candidate = original
+        index = 2
+        while candidate in used_names:
+            candidate = f"{stem} ({index}){ext}"
+            index += 1
+        used_names.add(candidate)
+        destination = incoming_dir / candidate
+        with destination.open("wb") as handle:
+            shutil.copyfileobj(upload.file, handle)
+        upload_paths.append(str(destination))
+    if not upload_paths:
+        shutil.rmtree(incoming_dir, ignore_errors=True)
+        return None, []
+    return incoming_dir, upload_paths
 
 
 @router.get("")
@@ -118,26 +144,8 @@ async def create_transfer(
         if not files:
             raise HTTPException(status_code=400, detail="请选择要上传的文件")
         # 浏览器上传的文件先落入临时目录，创建作业后由服务移动到作业目录
-        incoming_dir = transfer_root() / "_incoming" / uuid.uuid4().hex
-        incoming_dir.mkdir(parents=True, exist_ok=True)
-        used_names: set[str] = set()
-        for upload in files:
-            original = os.path.basename(upload.filename or "")
-            if not original:
-                continue
-            stem, ext = os.path.splitext(original)
-            candidate = original
-            index = 2
-            while candidate in used_names:
-                candidate = f"{stem} ({index}){ext}"
-                index += 1
-            used_names.add(candidate)
-            destination = incoming_dir / candidate
-            with destination.open("wb") as handle:
-                shutil.copyfileobj(upload.file, handle)
-            upload_paths.append(str(destination))
+        incoming_dir, upload_paths = _collect_upload_paths(files)
         if not upload_paths:
-            shutil.rmtree(incoming_dir, ignore_errors=True)
             raise HTTPException(status_code=400, detail="上传文件为空")
 
     payload = TransferIn(
@@ -191,34 +199,104 @@ def get_transfer(
     return transfer_job_dict(job, with_targets=True)
 
 
-@router.post("/{job_id}/cancel")
-def cancel_transfer(
+@router.put("/{job_id}")
+async def update_transfer(
     job_id: int,
     request: Request,
+    name: str = Form(""),
+    protocol: str = Form("sftp"),
+    direction: str = Form("upload"),
+    device_ids: str = Form(""),
+    remote_path: str = Form(""),
+    port: str = Form(""),
+    concurrency: int = Form(5),
+    username: str = Form(""),
+    password: str = Form(""),
+    files: list[UploadFile] | None = File(default=None),
     user: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
+    """编辑传输作业并重新执行；上传作业未重新选择文件时沿用原文件。"""
     job = get_or_404(db, TransferJob, job_id, "传输记录不存在")
-    cancel_job(db, job)
-    write_system_log(user, "transfer.cancel", "transfer", {}, request)
-    return transfer_job_dict(job, with_targets=True)
-
-
-@router.post("/{job_id}/retry")
-def retry_transfer(
-    job_id: int,
-    request: Request,
-    user: User = Depends(require_admin),
-    db: Session = Depends(get_db),
-):
-    job = get_or_404(db, TransferJob, job_id, "传输记录不存在")
+    if job.status in ("pending", "running"):
+        raise HTTPException(
+            status_code=400,
+            detail="任务正在执行中，不允许编辑；请等待执行结束。",
+        )
+    if protocol not in PROTOCOLS:
+        raise HTTPException(status_code=400, detail="不支持的传输协议")
+    if direction not in DIRECTIONS:
+        raise HTTPException(status_code=400, detail="不支持的传输方向")
     try:
-        job = retry_failed(db, job)
+        ids = _parse_device_ids(device_ids)
+        port_value = int(port) if str(port).strip() else None
+    except (ValueError, TypeError):
+        raise HTTPException(status_code=400, detail="设备或端口参数格式错误") from None
+
+    files = files or []
+    incoming_dir = None
+    upload_paths: list[str] = []
+    if direction == "upload" and files:
+        incoming_dir, upload_paths = _collect_upload_paths(files)
+        if not upload_paths:
+            raise HTTPException(status_code=400, detail="上传文件为空")
+
+    payload = TransferIn(
+        name=name,
+        protocol=protocol,
+        direction=direction,
+        device_ids=ids,
+        remote_path=remote_path,
+        port=port_value,
+        concurrency=concurrency,
+        username=username,
+        password=password,
+    )
+    try:
+        job = update_transfer_job(
+            db, job, payload, user.username, upload_paths=upload_paths or None
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    write_system_log(user, "transfer.retry", "transfer", {}, request)
+    finally:
+        if incoming_dir is not None:
+            shutil.rmtree(incoming_dir, ignore_errors=True)
+
+    write_system_log(
+        user,
+        "transfer.edit",
+        "transfer",
+        {
+            "protocol": job.protocol,
+            "direction": job.direction,
+            "remote_path": job.remote_path,
+            "devices": len(payload.device_ids),
+            "files": len(upload_paths),
+        },
+        request,
+    )
     dispatch_transfer(job.id)
     return transfer_job_dict(job, with_targets=True)
+
+
+@router.delete("/{job_id}")
+def delete_transfer(
+    job_id: int,
+    request: Request,
+    user: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    job = get_or_404(db, TransferJob, job_id, "传输记录不存在")
+    if job.status in ("pending", "running"):
+        raise HTTPException(status_code=400, detail="正在传输中的记录暂不能删除")
+    name = job.name
+    root = transfer_root() / str(job.id)
+    db.delete(job)
+    db.commit()
+    if root.exists():
+        shutil.rmtree(root, ignore_errors=True)
+    write_system_log(user, "transfer.delete", "transfer", {"name": name}, request)
+    return {"message": "已删除传输记录"}
 
 
 @router.get("/{job_id}/targets/{target_id}/download")

@@ -924,6 +924,7 @@ def create_config_check_run(
     run = ConfigCheckRun(
         rule_id=rule.id,
         rule_name=rule.name,
+        device_ids=list(device_ids),
         source=source,
         status="pending",
         total=len(devices),

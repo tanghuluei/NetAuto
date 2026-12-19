@@ -3,14 +3,13 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'element-plus'
 import { Plus, Refresh, Search, VideoPlay } from '@element-plus/icons-vue'
 import {
-  cancelBatchDeploy,
   checkBatchDeploy,
   createBatchDeploy,
+  deleteBatchDeploy,
   downloadBatchDeployTargetLog,
   getBatchDeploy,
   getBatchDeploys,
   getErrorMessage,
-  retryBatchDeploy,
   updateBatchDeploy
 } from '../api'
 import {
@@ -22,6 +21,7 @@ import {
 import DevicePicker from '../components/DevicePicker.vue'
 import { useAppSettingsStore } from '../stores/appSettings'
 import { readPageSize, savePageSize } from '../utils/pageSize'
+import { useSingleExpand } from '../utils/singleExpand'
 import { useAutoRefresh } from '../utils/useAutoRefresh'
 
 type TagType = 'primary' | 'success' | 'info' | 'warning' | 'danger'
@@ -65,6 +65,8 @@ const pagedTargets = computed(() => {
   const start = (targetPage.value - 1) * targetPageSize.value
   return targets.slice(start, start + targetPageSize.value)
 })
+const targetTableRef = ref()
+const handleTargetExpandChange = useSingleExpand(targetTableRef)
 
 const statusMap: Record<string, { label: string; type: TagType }> = {
   pending: { label: '等待中', type: 'info' },
@@ -291,35 +293,24 @@ async function refreshDetail(id: number) {
   }
 }
 
-async function handleCancel(row: BatchDeployTask) {
-  try {
-    await ElMessageBox.confirm(
-      `确定取消下发「${row.name}」吗？正在执行的目标可能无法立即停止。`,
-      '取消下发',
-      { type: 'warning', confirmButtonText: '取消下发', cancelButtonText: '返回' }
-    )
-    await cancelBatchDeploy(row.id)
-    ElMessage.success('已发送取消请求')
-    loadTasks(false)
-    if (detail.value?.id === row.id) refreshDetail(row.id)
-  } catch (error: any) {
-    if (error !== 'cancel' && error !== 'close') {
-      ElMessage.error(getErrorMessage(error))
-    }
+async function handleDelete(row: BatchDeployTask) {
+  if (['pending', 'running', 'queued'].includes(row.status)) {
+    ElMessage.warning('正在执行中的记录不允许删除，请等待执行结束')
+    return
   }
-}
-
-async function handleRetry(row: BatchDeployTask) {
   try {
     await ElMessageBox.confirm(
-      `确定重试「${row.name}」吗？将重新下发到失败或跳过的目标设备。`,
-      '重试下发',
-      { type: 'warning', confirmButtonText: '重试', cancelButtonText: '取消' }
+      `确定删除下发记录「${row.name}」吗？执行明细与日志会一并删除。`,
+      '删除确认',
+      { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' }
     )
-    await retryBatchDeploy(row.id)
-    ElMessage.success('已提交重试')
-    loadTasks(false)
-    if (detail.value?.id === row.id) refreshDetail(row.id)
+    await deleteBatchDeploy(row.id)
+    ElMessage.success('下发记录已删除')
+    if (detail.value?.id === row.id) {
+      detailVisible.value = false
+      detail.value = null
+    }
+    await loadTasks()
   } catch (error: any) {
     if (error !== 'cancel' && error !== 'close') {
       ElMessage.error(getErrorMessage(error))
@@ -494,26 +485,11 @@ useAutoRefresh(async () => {
           <el-table-column label="创建时间" min-width="165">
             <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
           </el-table-column>
-          <el-table-column label="操作" width="230">
+          <el-table-column label="操作" width="160">
             <template #default="{ row }">
               <el-button link type="primary" @click="openDetail(row)">详情</el-button>
               <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
-              <el-button
-                v-if="['running', 'pending', 'queued'].includes(row.status)"
-                link
-                type="warning"
-                @click="handleCancel(row)"
-              >
-                取消
-              </el-button>
-              <el-button
-                v-if="['failed', 'partial', 'cancelled'].includes(row.status)"
-                link
-                type="primary"
-                @click="handleRetry(row)"
-              >
-                重试
-              </el-button>
+              <el-button link type="danger" @click="handleDelete(row)">删除</el-button>
             </template>
           </el-table-column>
         </el-table>
@@ -563,12 +539,14 @@ useAutoRefresh(async () => {
           <div class="section-title">目标设备</div>
           <div class="target-table-wrap">
             <el-table
+              ref="targetTableRef"
               :data="pagedTargets"
               row-key="id"
               height="100%"
               border
               size="small"
               empty-text="暂无目标设备"
+              @expand-change="handleTargetExpandChange"
             >
               <el-table-column type="expand">
                 <template #default="{ row }">

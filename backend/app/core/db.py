@@ -191,6 +191,14 @@ def _ensure_columns() -> None:
                 "backup_before_deploy",
                 "backup_before_deploy BOOLEAN NOT NULL DEFAULT TRUE",
             )
+        if "config_check_runs" in tables:
+            # 配置检查记录保存目标设备 ID，编辑回显与重新执行使用
+            _add_column(
+                connection,
+                "config_check_runs",
+                "device_ids",
+                "device_ids JSON NOT NULL DEFAULT '[]'",
+            )
         if "devices" in tables:
             # 设备管理新增设备区域 / 设备类型，旧设备默认空串，后续编辑时补选
             _add_column(

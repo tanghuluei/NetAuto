@@ -11,10 +11,8 @@ from app.core.system_log import write_system_log
 from app.models import BatchDeployTarget, BatchDeployTask, User
 from app.schemas import BatchDeployIn, ConfigCheckIn
 from app.services.batch_deploy_service import (
-    cancel_task,
     create_batch_deploy,
     resolve_devices,
-    retry_failed,
 )
 from app.services.settings_service import get_runtime_settings
 from app.services.task_runner import dispatch_batch_deploy
@@ -131,7 +129,7 @@ def update_batch_deploy(
     if task.status in ("running", "queued"):
         raise HTTPException(
             status_code=400,
-            detail="任务正在执行中，不允许编辑；请等待执行结束或先取消任务。",
+            detail="任务正在执行中，不允许编辑；请等待执行结束。",
         )
     raw_config = (payload.raw_config or "").strip()
     if not raw_config:
@@ -180,31 +178,18 @@ def update_batch_deploy(
     return batch_deploy_dict(task, with_targets=True)
 
 
-@router.post("/{task_id}/cancel")
-def cancel_batch_deploy(
+@router.delete("/{task_id}")
+def delete_batch_deploy(
     task_id: int,
     request: Request,
     user: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
     task = _get_task(db, task_id)
-    task = cancel_task(db, task)
-    write_system_log(user, "batch_deploy.cancel", "batch_deploy", {}, request)
-    return batch_deploy_dict(task, with_targets=True)
-
-
-@router.post("/{task_id}/retry")
-def retry_batch_deploy(
-    task_id: int,
-    request: Request,
-    user: User = Depends(require_admin),
-    db: Session = Depends(get_db),
-):
-    task = _get_task(db, task_id)
-    try:
-        task = retry_failed(db, task)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    dispatch_batch_deploy(task.id)
-    write_system_log(user, "batch_deploy.retry", "batch_deploy", {}, request)
-    return batch_deploy_dict(task)
+    if task.status in ("pending", "running", "queued"):
+        raise HTTPException(status_code=400, detail="任务正在执行中，暂不能删除")
+    name = task.name
+    db.delete(task)
+    db.commit()
+    write_system_log(user, "batch_deploy.delete", "batch_deploy", {"name": name}, request)
+    return {"message": "已删除下发记录"}

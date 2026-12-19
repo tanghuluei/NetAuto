@@ -20,6 +20,7 @@ import {
 } from '../types'
 import DevicePicker from '../components/DevicePicker.vue'
 import { readPageSize, savePageSize } from '../utils/pageSize'
+import { useSingleExpand } from '../utils/singleExpand'
 import { useAutoRefresh } from '../utils/useAutoRefresh'
 
 type TagType = 'primary' | 'success' | 'info' | 'warning' | 'danger'
@@ -107,6 +108,8 @@ const runs = ref<ScheduleRun[]>([])
 const runsTotal = ref(0)
 const runsPage = ref(1)
 const runsPageSize = ref(readPageSize('automations.runs', 10))
+const runsTableRef = ref()
+const handleRunsExpandChange = useSingleExpand(runsTableRef)
 const runningId = ref<number | null>(null)
 
 function kindInfo(kind: string) {
@@ -539,7 +542,16 @@ useAutoRefresh(async () => {
       :title="`运行记录 - ${runsTarget?.name || ''}`"
       size="900px"
     >
-      <el-table v-loading="runsLoading" :data="runs" row-key="id" border size="small" empty-text="暂无运行记录">
+      <el-table
+        ref="runsTableRef"
+        v-loading="runsLoading"
+        :data="runs"
+        row-key="id"
+        border
+        size="small"
+        empty-text="暂无运行记录"
+        @expand-change="handleRunsExpandChange"
+      >
         <el-table-column type="expand" width="48">
           <template #default="{ row }">
             <div class="run-message-detail">

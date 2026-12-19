@@ -159,12 +159,28 @@ const backupTargetId = ref<number | null>(null)
 const backupRows = ref<Backup[]>([])
 const selectedBackups = ref<Backup[]>([])
 const backupLoading = ref(false)
+const backupTableRef = ref()
+const backupPage = ref(1)
+const backupPageSize = ref(readPageSize('devices.backups', 20))
+const backupTotal = computed(() => backupRows.value.length)
+const pagedBackupRows = computed(() => {
+  const start = (backupPage.value - 1) * backupPageSize.value
+  return backupRows.value.slice(start, start + backupPageSize.value)
+})
+function handleBackupSizeChange(value: number) {
+  backupPageSize.value = value
+  savePageSize('devices.backups', value)
+  backupPage.value = 1
+}
 // 配置比对：跨设备列出全部备份，可任选两份比较
 const compareVisible = ref(false)
 const compareRows = ref<Backup[]>([])
 const compareSelected = ref<Backup[]>([])
 const compareLoading = ref(false)
 const compareKeyword = ref('')
+const compareTableRef = ref()
+const comparePage = ref(1)
+const comparePageSize = ref(readPageSize('devices.compare', 20))
 const filteredCompareRows = computed(() => {
   const keyword = compareKeyword.value.trim().toLowerCase()
   if (!keyword) return compareRows.value
@@ -173,6 +189,19 @@ const filteredCompareRows = computed(() => {
       (row.device_name || '').toLowerCase().includes(keyword) ||
       String(row.id).includes(keyword)
   )
+})
+const compareTotal = computed(() => filteredCompareRows.value.length)
+const pagedCompareRows = computed(() => {
+  const start = (comparePage.value - 1) * comparePageSize.value
+  return filteredCompareRows.value.slice(start, start + comparePageSize.value)
+})
+function handleCompareSizeChange(value: number) {
+  comparePageSize.value = value
+  savePageSize('devices.compare', value)
+  comparePage.value = 1
+}
+watch(compareKeyword, () => {
+  comparePage.value = 1
 })
 const diffVisible = ref(false)
 const diffLoading = ref(false)
@@ -454,7 +483,9 @@ async function openBackupDialog(row: Device) {
   backupTargetId.value = row.id
   backupRows.value = []
   selectedBackups.value = []
+  backupPage.value = 1
   backupDialogVisible.value = true
+  backupTableRef.value?.clearSelection?.()
   await loadBackupRows()
 }
 
@@ -468,6 +499,8 @@ async function loadBackupRows() {
       page_size: 200
     })
     backupRows.value = result.items
+    const maxPage = Math.max(1, Math.ceil(backupRows.value.length / backupPageSize.value))
+    if (backupPage.value > maxPage) backupPage.value = maxPage
   } catch (error) {
     ElMessage.error(getErrorMessage(error))
   } finally {
@@ -544,6 +577,8 @@ async function openCompareDialog() {
   compareKeyword.value = ''
   compareRows.value = []
   compareSelected.value = []
+  comparePage.value = 1
+  compareTableRef.value?.clearSelection?.()
   await loadCompareRows()
 }
 
@@ -566,6 +601,8 @@ async function loadCompareRows() {
           device ? `${device.host}:${device.port}` : '-'
       }
     })
+    const maxPage = Math.max(1, Math.ceil(compareTotal.value / comparePageSize.value))
+    if (comparePage.value > maxPage) comparePage.value = maxPage
   } catch (error) {
     ElMessage.error(getErrorMessage(error))
   } finally {
@@ -1258,14 +1295,16 @@ show running-config"
         </el-button>
       </div>
       <el-table
+        ref="backupTableRef"
         v-loading="backupLoading"
-        :data="backupRows"
+        :data="pagedBackupRows"
+        row-key="id"
         border
         stripe
         empty-text="暂无备份记录"
         @selection-change="handleBackupSelectionChange"
       >
-        <el-table-column type="selection" width="46" :selectable="canSelectBackup" />
+        <el-table-column type="selection" width="46" :selectable="canSelectBackup" :reserve-selection="true" />
         <el-table-column prop="id" label="ID" width="70" />
         <el-table-column prop="source" label="来源" width="120">
           <template #default="{ row }">
@@ -1292,6 +1331,16 @@ show running-config"
           </template>
         </el-table-column>
       </el-table>
+      <div class="pagination dialog-pagination">
+        <el-pagination
+          v-model:current-page="backupPage"
+          v-model:page-size="backupPageSize"
+          :page-sizes="[10, 20, 50, 100]"
+          :total="backupTotal"
+          layout="total, sizes, prev, pager, next, jumper"
+          @size-change="handleBackupSizeChange"
+        />
+      </div>
     </el-dialog>
 
     <el-dialog
@@ -1321,15 +1370,17 @@ show running-config"
         </el-button>
       </div>
       <el-table
+        ref="compareTableRef"
         v-loading="compareLoading"
-        :data="filteredCompareRows"
+        :data="pagedCompareRows"
+        row-key="id"
         border
         stripe
         height="58vh"
         empty-text="暂无备份记录"
         @selection-change="handleCompareSelectionChange"
       >
-        <el-table-column type="selection" width="46" :selectable="canSelectCompare" />
+        <el-table-column type="selection" width="46" :selectable="canSelectCompare" :reserve-selection="true" />
         <el-table-column prop="id" label="ID" width="70" />
         <el-table-column label="设备" min-width="160" show-overflow-tooltip>
           <template #default="{ row }">{{ row.device_name || row.device_id }}</template>
@@ -1356,6 +1407,16 @@ show running-config"
           <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
         </el-table-column>
       </el-table>
+      <div class="pagination dialog-pagination">
+        <el-pagination
+          v-model:current-page="comparePage"
+          v-model:page-size="comparePageSize"
+          :page-sizes="[10, 20, 50, 100]"
+          :total="compareTotal"
+          layout="total, sizes, prev, pager, next, jumper"
+          @size-change="handleCompareSizeChange"
+        />
+      </div>
     </el-dialog>
 
     <el-dialog
@@ -1410,6 +1471,9 @@ show running-config"
 </template>
 
 <style scoped>
+.dialog-pagination {
+  margin-top: 10px;
+}
 .header-actions {
   display: flex;
   align-items: center;

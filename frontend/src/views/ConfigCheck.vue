@@ -11,7 +11,8 @@ import {
   getConfigCheckRun,
   getConfigCheckRuns,
   getErrorMessage,
-  updateConfigCheckRule
+  updateConfigCheckRule,
+  updateConfigCheckRun
 } from '../api'
 import {
   formatTime,
@@ -23,6 +24,7 @@ import {
 } from '../types'
 import DevicePicker from '../components/DevicePicker.vue'
 import { readPageSize, savePageSize } from '../utils/pageSize'
+import { useSingleExpand } from '../utils/singleExpand'
 import { useTabQuery } from '../utils/tabQuery'
 import { useAutoRefresh } from '../utils/useAutoRefresh'
 
@@ -67,6 +69,30 @@ const detailVisible = ref(false)
 const detailLoading = ref(false)
 const detail = ref<ConfigCheckRunDetail | null>(null)
 const detailId = ref<number | null>(null)
+const resultPage = ref(1)
+const resultPageSize = ref(readPageSize('config_check_results', 20))
+const resultTotal = computed(() => detail.value?.results?.length || 0)
+const pagedResults = computed(() => {
+  const results = detail.value?.results || []
+  const start = (resultPage.value - 1) * resultPageSize.value
+  return results.slice(start, start + resultPageSize.value)
+})
+const resultTableRef = ref()
+const handleResultExpandChange = useSingleExpand(resultTableRef)
+
+function handleResultSizeChange(value: number) {
+  resultPageSize.value = value
+  savePageSize('config_check_results', value)
+  resultPage.value = 1
+}
+
+watch(
+  () => resultTotal.value,
+  (total) => {
+    const maxPage = Math.max(1, Math.ceil(total / resultPageSize.value))
+    if (resultPage.value > maxPage) resultPage.value = maxPage
+  }
+)
 
 const runStatusMap: Record<string, { label: string; type: TagType }> = {
   pending: { label: '等待中', type: 'info' },
@@ -176,10 +202,15 @@ function openDetail(row: ConfigCheckRun) {
   detailId.value = row.id
   detailVisible.value = true
   detail.value = null
+  resultPage.value = 1
   loadDetail(row.id)
 }
 
 async function handleDeleteRun(row: ConfigCheckRun) {
+  if (['pending', 'running'].includes(row.status)) {
+    ElMessage.warning('检查正在执行中，暂不能删除')
+    return
+  }
   try {
     await ElMessageBox.confirm(
       `确定删除检查记录「${row.rule_name}」吗？删除后明细不可恢复。`,
@@ -494,16 +525,49 @@ async function handleDeleteRule(row: ConfigCheckRule) {
 // ---------- 发起检查 ----------
 const runVisible = ref(false)
 const runSaving = ref(false)
+const editRunId = ref<number | null>(null)
 const runRuleId = ref<number | null>(null)
 const runSource = ref<'live' | 'backup'>('live')
 const runDeviceIds = ref<number[]>([])
 
 function openRunDialog(rule?: ConfigCheckRule) {
+  editRunId.value = null
   runRuleId.value = rule?.id ?? rules.value[0]?.id ?? null
   runSource.value = 'live'
   runDeviceIds.value = []
   runVisible.value = true
   if (!rules.value.length) loadRules()
+}
+
+async function openEditRun(row: ConfigCheckRun) {
+  if (['pending', 'running'].includes(row.status)) {
+    ElMessage.warning('检查正在执行中，不允许编辑；请等待执行结束')
+    return
+  }
+  try {
+    // 旧记录可能未保存 device_ids，通过详情从检查结果中推导目标设备
+    let deviceIds = row.device_ids || []
+    if (!deviceIds.length) {
+      const record = await getConfigCheckRun(row.id)
+      deviceIds = (record.device_ids || []).length
+        ? record.device_ids || []
+        : Array.from(
+            new Set(
+              (record.results || [])
+                .map((item) => item.device_id)
+                .filter((value): value is number => value != null)
+            )
+          )
+    }
+    editRunId.value = row.id
+    runRuleId.value = row.rule_id ?? null
+    runSource.value = row.source === 'backup' ? 'backup' : 'live'
+    runDeviceIds.value = [...deviceIds]
+    runVisible.value = true
+    if (!rules.value.length) loadRules()
+  } catch (error) {
+    ElMessage.error(getErrorMessage(error))
+  }
 }
 
 async function submitRun() {
@@ -515,22 +579,28 @@ async function submitRun() {
     ElMessage.warning('请选择至少一台目标设备')
     return
   }
+  const payload = {
+    rule_id: runRuleId.value,
+    device_ids: runDeviceIds.value,
+    source: runSource.value
+  }
+  const isEdit = editRunId.value != null
   runSaving.value = true
   try {
-    const created = await createConfigCheckRun({
-      rule_id: runRuleId.value,
-      device_ids: runDeviceIds.value,
-      source: runSource.value
-    })
-    ElMessage.success('配置检查已开始')
+    const saved = isEdit
+      ? await updateConfigCheckRun(editRunId.value as number, payload)
+      : await createConfigCheckRun(payload)
+    ElMessage.success(isEdit ? '已保存并重新开始检查' : '配置检查已开始')
+    editRunId.value = null
     runVisible.value = false
-    runPage.value = 1
+    if (!isEdit) runPage.value = 1
     await loadRuns()
     // 直接打开详情，便于查看每台设备的实时检查进度
-    detailId.value = created.id
+    detailId.value = saved.id
     detailVisible.value = true
     detail.value = null
-    loadDetail(created.id)
+    resultPage.value = 1
+    loadDetail(saved.id)
   } catch (error) {
     ElMessage.error(getErrorMessage(error))
   } finally {
@@ -664,17 +734,11 @@ useAutoRefresh(async () => {
               <el-table-column label="创建人" width="110">
                 <template #default="{ row }">{{ row.created_by || '-' }}</template>
               </el-table-column>
-              <el-table-column label="操作" width="130">
+              <el-table-column label="操作" width="170">
                 <template #default="{ row }">
                   <el-button link type="primary" @click="openDetail(row)">详情</el-button>
-                  <el-button
-                    v-if="!['pending', 'running'].includes(row.status)"
-                    link
-                    type="danger"
-                    @click="handleDeleteRun(row)"
-                  >
-                    删除
-                  </el-button>
+                  <el-button link type="primary" @click="openEditRun(row)">编辑</el-button>
+                  <el-button link type="danger" @click="handleDeleteRun(row)">删除</el-button>
                 </template>
               </el-table-column>
             </el-table>
@@ -742,7 +806,7 @@ useAutoRefresh(async () => {
 
     <el-dialog
       v-model="runVisible"
-      title="新建配置检查"
+      :title="editRunId != null ? `编辑并重新检查 #${editRunId}` : '新建配置检查'"
       width="720px"
       top="8vh"
       destroy-on-close
@@ -779,7 +843,7 @@ useAutoRefresh(async () => {
       <template #footer>
         <el-button @click="runVisible = false">取消</el-button>
         <el-button type="primary" :icon="VideoPlay" :loading="runSaving" @click="submitRun">
-          开始检查
+          {{ editRunId != null ? '保存并重新检查' : '开始检查' }}
         </el-button>
       </template>
     </el-dialog>
@@ -1033,7 +1097,15 @@ useAutoRefresh(async () => {
             title="检查正在后台执行，结果会自动刷新。"
           />
 
-          <el-table :data="detail.results" row-key="id" border stripe class="detail-table">
+          <el-table
+            ref="resultTableRef"
+            :data="pagedResults"
+            row-key="id"
+            border
+            stripe
+            class="detail-table"
+            @expand-change="handleResultExpandChange"
+          >
             <el-table-column type="expand">
               <template #default="{ row }">
                 <el-alert
@@ -1267,6 +1339,16 @@ useAutoRefresh(async () => {
             </el-table-column>
             <el-table-column prop="message" label="说明" min-width="320" show-overflow-tooltip />
           </el-table>
+          <div class="pagination detail-pagination">
+            <el-pagination
+              v-model:current-page="resultPage"
+              v-model:page-size="resultPageSize"
+              :page-sizes="[10, 20, 50, 100]"
+              :total="resultTotal"
+              layout="total, sizes, prev, pager, next, jumper"
+              @size-change="handleResultSizeChange"
+            />
+          </div>
         </template>
       </div>
     </el-drawer>

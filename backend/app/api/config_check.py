@@ -11,6 +11,7 @@ from app.core.system_log import write_system_log
 from app.models import (
     ConfigCheckBranch,
     ConfigCheckItem,
+    ConfigCheckResult,
     ConfigCheckRule,
     ConfigCheckRun,
     ConfigCheckStep,
@@ -303,13 +304,10 @@ def delete_rule(
     return {"message": "已删除检查规则"}
 
 
-@router.post("/runs")
-def create_run(
-    payload: ConfigCheckRunIn,
-    request: Request,
-    user: User = Depends(require_admin),
-    db: Session = Depends(get_db),
-):
+def _validate_run_payload(
+    db: Session, payload: ConfigCheckRunIn
+) -> tuple[ConfigCheckRule, list[int], list[Device]]:
+    """校验检查规则可执行与目标设备存在，创建 / 编辑重新执行共用。"""
     rule = _get_rule(db, payload.rule_id)
     if (rule.check_type or "text") == "block":
         if not (rule.block_start_content or "").strip():
@@ -325,14 +323,27 @@ def create_run(
     device_ids = list(dict.fromkeys(payload.device_ids or []))
     if not device_ids:
         raise HTTPException(status_code=400, detail="请选择至少一台目标设备")
-    existing = {row[0] for row in db.query(Device.id).filter(Device.id.in_(device_ids)).all()}
+    devices = (
+        db.query(Device).filter(Device.id.in_(device_ids)).order_by(Device.id).all()
+    )
+    existing = {device.id for device in devices}
     missing = [device_id for device_id in device_ids if device_id not in existing]
     if missing:
         raise HTTPException(
             status_code=400,
             detail=f"以下设备不存在或已被删除: {', '.join(str(i) for i in missing)}",
         )
+    return rule, device_ids, devices
 
+
+@router.post("/runs")
+def create_run(
+    payload: ConfigCheckRunIn,
+    request: Request,
+    user: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    rule, device_ids, _ = _validate_run_payload(db, payload)
     run = create_config_check_run(db, rule, device_ids, payload.source, user.username)
     dispatch = dispatch_config_check(run.id)
     write_system_log(
@@ -345,6 +356,59 @@ def create_run(
     data = config_check_run_dict(run)
     data["dispatch"] = dispatch
     return data
+
+
+@router.put("/runs/{run_id}")
+def update_run(
+    run_id: int,
+    payload: ConfigCheckRunIn,
+    request: Request,
+    user: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    """编辑检查记录并重新执行：覆盖规则、设备与来源后重置结果重新派发。"""
+    run = get_or_404(db, ConfigCheckRun, run_id, "检查记录不存在")
+    if run.status in ("pending", "running"):
+        raise HTTPException(
+            status_code=400, detail="任务正在执行中，不允许编辑；请等待执行结束。"
+        )
+    rule, device_ids, devices = _validate_run_payload(db, payload)
+    db.query(ConfigCheckResult).filter(ConfigCheckResult.run_id == run.id).delete(
+        synchronize_session=False
+    )
+    db.flush()
+    db.expire(run, ["results"])
+    run.rule_id = rule.id
+    run.rule_name = rule.name
+    run.device_ids = device_ids
+    run.source = payload.source
+    run.status = "pending"
+    run.total = len(devices)
+    run.passed = 0
+    run.failed = 0
+    run.message = ""
+    run.started_at = None
+    run.finished_at = None
+    for device in devices:
+        db.add(
+            ConfigCheckResult(
+                run_id=run.id,
+                device_id=device.id,
+                device_name=device.name,
+                status="pending",
+            )
+        )
+    db.commit()
+    db.refresh(run)
+    write_system_log(
+        user,
+        "config_check.run_edit",
+        "config_check_run",
+        {"rule": rule.name, "devices": len(device_ids), "source": payload.source},
+        request,
+    )
+    dispatch_config_check(run.id)
+    return config_check_run_dict(run, with_results=True)
 
 
 @router.get("/runs")

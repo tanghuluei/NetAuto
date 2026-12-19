@@ -3,13 +3,13 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox, type UploadUserFile } from 'element-plus'
 import { Download, Plus, Refresh, Search, UploadFilled, VideoPlay } from '@element-plus/icons-vue'
 import {
-  cancelTransfer,
   createTransfer,
+  deleteTransfer,
   downloadTransferTarget,
   getErrorMessage,
   getTransfer,
   getTransfers,
-  retryTransfer
+  updateTransfer
 } from '../api'
 import type { TransferDetail, TransferJob, TransferTarget } from '../types'
 import DevicePicker from '../components/DevicePicker.vue'
@@ -36,6 +36,10 @@ const loading = ref(false)
 
 const submitting = ref(false)
 const formVisible = ref(false)
+const editJobId = ref<number | null>(null)
+// 编辑时记录原作业方向与账号，用于判断能否沿用原上传文件 / 原加密密码
+const editOriginalDirection = ref<'upload' | 'download' | null>(null)
+const editUsername = ref('')
 const fileList = ref<UploadUserFile[]>([])
 const form = reactive({
   name: '',
@@ -50,9 +54,25 @@ const form = reactive({
   concurrency: 5
 })
 
+// 编辑时账号未变化且密码留空，后端会沿用原作业加密密码
+const canReuseEditPassword = computed(
+  () =>
+    editJobId.value != null &&
+    !!form.username.trim() &&
+    form.username.trim() === editUsername.value
+)
+
 const detailVisible = ref(false)
 const detailLoading = ref(false)
 const detail = ref<TransferDetail | null>(null)
+const targetPage = ref(1)
+const targetPageSize = ref(readPageSize('transfers.targets', 20))
+const targetTotal = computed(() => detail.value?.targets?.length || 0)
+const pagedTargets = computed(() => {
+  const targets = detail.value?.targets || []
+  const start = (targetPage.value - 1) * targetPageSize.value
+  return targets.slice(start, start + targetPageSize.value)
+})
 
 const statusMap: Record<string, { label: string; type: TagType }> = {
   pending: { label: '等待中', type: 'info' },
@@ -155,6 +175,12 @@ function handleSizeChange(value: number) {
   loadJobs()
 }
 
+function handleTargetSizeChange(value: number) {
+  targetPageSize.value = value
+  savePageSize('transfers.targets', value)
+  targetPage.value = 1
+}
+
 function defaultPort(protocol: string): number {
   return PROTOCOLS.find((item) => item.value === protocol)?.port || 22
 }
@@ -165,6 +191,9 @@ function handleProtocolChange(value: string) {
 }
 
 function resetForm() {
+  editJobId.value = null
+  editOriginalDirection.value = null
+  editUsername.value = ''
   form.name = ''
   form.protocol = 'sftp'
   form.direction = 'upload'
@@ -182,6 +211,41 @@ function openCreate() {
   formVisible.value = true
 }
 
+async function openEdit(row: TransferJob) {
+  if (['pending', 'running'].includes(row.status)) {
+    ElMessage.warning('正在执行中的记录不允许编辑，请等待执行结束')
+    return
+  }
+  try {
+    const record = await getTransfer(row.id)
+    editJobId.value = record.id
+    editOriginalDirection.value = record.direction === 'upload' ? 'upload' : 'download'
+    editUsername.value = (record.username || '').trim()
+    // 设备从目标明细去重推导；作业级密码留空表示沿用原密码
+    const deviceIds: number[] = []
+    for (const target of record.targets || []) {
+      if (target.device_id != null && !deviceIds.includes(target.device_id)) {
+        deviceIds.push(target.device_id)
+      }
+    }
+    Object.assign(form, {
+      name: record.name || '',
+      protocol: record.protocol,
+      direction: record.direction,
+      device_ids: deviceIds,
+      remote_path: record.remote_path || '',
+      port: record.port ?? defaultPort(record.protocol),
+      username: record.username || '',
+      password: '',
+      concurrency: record.concurrency || 5
+    })
+    fileList.value = []
+    formVisible.value = true
+  } catch (error) {
+    ElMessage.error(getErrorMessage(error))
+  }
+}
+
 async function submit() {
   if (submitting.value) return
   if (!form.device_ids.length) {
@@ -192,10 +256,11 @@ async function submit() {
     ElMessage.warning(form.direction === 'upload' ? '请填写远程目录' : '请填写远程文件路径')
     return
   }
-  // 登录凭据可选：填写账号时必须同时填写密码，均留空则沿用设备管理中保存的凭据
+  // 登录凭据可选：填写账号时必须同时填写密码，均留空则沿用设备管理中保存的凭据；
+  // 编辑时账号未改变可留空密码，由后端沿用原作业加密密码
   if (form.protocol !== 'tftp') {
     const loginUsername = form.username.trim()
-    if (loginUsername && !form.password) {
+    if (loginUsername && !form.password && !canReuseEditPassword.value) {
       ElMessage.warning('请填写登录密码')
       return
     }
@@ -208,14 +273,16 @@ async function submit() {
   for (const item of fileList.value) {
     if (item.raw) files.push(item.raw)
   }
-  if (form.direction === 'upload' && !files.length) {
+  const canReuseUpload =
+    editJobId.value != null && editOriginalDirection.value === 'upload'
+  if (form.direction === 'upload' && !files.length && !canReuseUpload) {
     ElMessage.warning('请选择要上传的文件')
     return
   }
 
   submitting.value = true
   try {
-    await createTransfer({
+    const payload = {
       name: form.name.trim(),
       protocol: form.protocol as 'ftp' | 'scp' | 'sftp' | 'tftp',
       direction: form.direction,
@@ -226,8 +293,14 @@ async function submit() {
       username: form.protocol === 'tftp' ? '' : form.username.trim(),
       password: form.protocol === 'tftp' ? '' : form.password,
       files: form.direction === 'upload' ? files : []
-    })
-    ElMessage.success('传输已开始')
+    }
+    if (editJobId.value != null) {
+      await updateTransfer(editJobId.value, payload)
+      ElMessage.success('已保存并重新开始传输')
+    } else {
+      await createTransfer(payload)
+      ElMessage.success('传输已开始')
+    }
     resetForm()
     formVisible.value = false
     page.value = 1
@@ -243,6 +316,7 @@ async function openDetail(row: TransferJob) {
   detailVisible.value = true
   detailLoading.value = true
   detail.value = null
+  targetPage.value = 1
   try {
     detail.value = await getTransfer(row.id)
   } catch (error) {
@@ -252,34 +326,24 @@ async function openDetail(row: TransferJob) {
   }
 }
 
-async function handleCancel(row: TransferJob) {
-  try {
-    await ElMessageBox.confirm(
-      `确定取消传输「${row.name}」吗？已开始的文件可能无法立即停止。`,
-      '取消传输',
-      { type: 'warning', confirmButtonText: '取消传输', cancelButtonText: '返回' }
-    )
-    await cancelTransfer(row.id)
-    ElMessage.success('已发送取消请求')
-    loadJobs(false)
-  } catch (error: any) {
-    if (error !== 'cancel' && error !== 'close') {
-      ElMessage.error(getErrorMessage(error))
-    }
+async function handleDelete(row: TransferJob) {
+  if (['pending', 'running'].includes(row.status)) {
+    ElMessage.warning('正在传输中的记录不允许删除，请等待传输结束')
+    return
   }
-}
-
-async function handleRetry(row: TransferJob) {
   try {
     await ElMessageBox.confirm(
-      `确定重试传输「${row.name}」吗？将仅重试失败或跳过的文件，SFTP / FTP 会从断点继续传输。`,
-      '重试传输',
-      { type: 'warning', confirmButtonText: '重试', cancelButtonText: '取消' }
+      `确定删除传输记录「${row.name}」吗？已保存的下载文件和中转文件会一并清理。`,
+      '删除确认',
+      { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' }
     )
-    await retryTransfer(row.id)
-    ElMessage.success('已提交重试')
-    loadJobs(false)
-    if (detail.value?.id === row.id) refreshDetail(row.id)
+    await deleteTransfer(row.id)
+    ElMessage.success('传输记录已删除')
+    if (detail.value?.id === row.id) {
+      detailVisible.value = false
+      detail.value = null
+    }
+    await loadJobs()
   } catch (error: any) {
     if (error !== 'cancel' && error !== 'close') {
       ElMessage.error(getErrorMessage(error))
@@ -350,7 +414,7 @@ useAutoRefresh(async () => {
 
         <el-dialog
       v-model="formVisible"
-      title="新建传输"
+      :title="editJobId != null ? `编辑并重新传输 #${editJobId}` : '新建传输'"
       width="820px"
       top="6vh"
       destroy-on-close
@@ -392,7 +456,11 @@ useAutoRefresh(async () => {
             <el-form-item label="登录密码">
               <MaskedPasswordInput
                 v-model="form.password"
-                placeholder="留空使用设备管理中保存的密码"
+                :placeholder="
+                  canReuseEditPassword
+                    ? '留空沿用原作业密码'
+                    : '留空使用设备管理中保存的密码'
+                "
                 maxlength="128"
                 autocomplete="new-password"
               />
@@ -462,6 +530,12 @@ useAutoRefresh(async () => {
             <el-icon class="el-icon--upload"><UploadFilled /></el-icon>
             <div class="el-upload__text">拖拽文件到此处，或<em>点击选择</em></div>
           </el-upload>
+          <div
+            v-if="editJobId != null && editOriginalDirection === 'upload'"
+            class="form-tip edit-upload-tip"
+          >
+            编辑时未重新选择文件将沿用原上传文件。
+          </div>
         </el-form-item>
       </el-form>
       <div class="form-tip">
@@ -470,7 +544,7 @@ useAutoRefresh(async () => {
       <template #footer>
         <el-button @click="formVisible = false">取消</el-button>
         <el-button type="primary" :icon="VideoPlay" :loading="submitting" @click="submit">
-          开始传输
+          {{ editJobId != null ? '保存并重新传输' : '开始传输' }}
         </el-button>
       </template>
     </el-dialog>
@@ -527,25 +601,11 @@ useAutoRefresh(async () => {
           <el-table-column label="创建人" width="110">
             <template #default="{ row }">{{ row.created_by || '-' }}</template>
           </el-table-column>
-          <el-table-column label="操作" width="190">
+          <el-table-column label="操作" width="160">
             <template #default="{ row }">
               <el-button link type="primary" @click="openDetail(row)">详情</el-button>
-              <el-button
-                v-if="['pending', 'running'].includes(row.status)"
-                link
-                type="warning"
-                @click="handleCancel(row)"
-              >
-                取消
-              </el-button>
-              <el-button
-                v-if="['failed', 'partial', 'incomplete', 'cancelled'].includes(row.status)"
-                link
-                type="primary"
-                @click="handleRetry(row)"
-              >
-                重试
-              </el-button>
+              <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
+              <el-button link type="danger" @click="handleDelete(row)">删除</el-button>
             </template>
           </el-table-column>
         </el-table>
@@ -600,7 +660,7 @@ useAutoRefresh(async () => {
           </el-descriptions>
 
           <div class="section-title">设备与文件进度</div>
-          <el-table :data="detail.targets" border size="small" empty-text="暂无传输明细">
+          <el-table :data="pagedTargets" row-key="id" border size="small" empty-text="暂无传输明细">
             <el-table-column label="设备" min-width="150">
               <template #default="{ row }">
                 <div>{{ row.device_name || row.device_id }}</div>
@@ -659,6 +719,16 @@ useAutoRefresh(async () => {
               </template>
             </el-table-column>
           </el-table>
+          <div class="pagination target-pagination">
+            <el-pagination
+              v-model:current-page="targetPage"
+              v-model:page-size="targetPageSize"
+              :page-sizes="[10, 20, 50, 100]"
+              :total="targetTotal"
+              layout="total, sizes, prev, pager, next, jumper"
+              @size-change="handleTargetSizeChange"
+            />
+          </div>
         </template>
         <el-empty v-else-if="!detailLoading" description="未获取到传输详情" />
       </div>
@@ -701,5 +771,14 @@ useAutoRefresh(async () => {
 .section-title {
   margin: 12px 0 8px;
   font-weight: 600;
+}
+
+.edit-upload-tip {
+  margin-left: 0;
+  margin-top: 4px;
+}
+
+.target-pagination {
+  margin-top: 10px;
 }
 </style>

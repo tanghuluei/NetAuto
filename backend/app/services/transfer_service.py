@@ -42,6 +42,18 @@ TRANSFER_FINISHED_STATUSES = ("success", "partial", "incomplete", "failed", "can
 logger = logging.getLogger(__name__)
 
 
+def _format_exception(exc: BaseException) -> str:
+    """把异常转为可展示的中文/英文错误文本，避免空消息导致前端看不到失败原因。"""
+    message = str(exc).strip()
+    if message:
+        return message
+    if isinstance(exc, EOFError):
+        return "设备关闭了 SSH 连接（EOFError，可能不支持当前传输命令或会话被拒绝）"
+    if isinstance(exc, socket.timeout):
+        return "连接超时（设备在规定时间内无响应）"
+    return f"{exc.__class__.__name__}（设备未返回详细错误信息）"
+
+
 def transfer_root() -> Path:
     root = get_settings().data_path / "transfers"
     root.mkdir(parents=True, exist_ok=True)
@@ -249,6 +261,7 @@ def _open_transfer_ssh_client(
     port = override_port or _port_for(device, protocol)
     client = paramiko.SSHClient()
     client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+    endpoint = f"{device.host}:{port}"
     try:
         client.connect(
             hostname=device.host,
@@ -261,9 +274,16 @@ def _open_transfer_ssh_client(
             allow_agent=False,
             look_for_keys=False,
         )
-    except Exception:
+    except socket.timeout as exc:
         _close_ssh_connection(client)
-        raise
+        raise RuntimeError(
+            f"SSH 连接 {endpoint} 超时（20 秒无响应，请检查网络、防火墙或端口）"
+        ) from exc
+    except Exception as exc:
+        _close_ssh_connection(client)
+        raise RuntimeError(
+            f"SSH 连接 {endpoint} 失败: {_format_exception(exc)}"
+        ) from exc
     return client
 
 
@@ -286,11 +306,26 @@ def _ruijie_remote_paths(device: Device, remote: str) -> list[str]:
     rest = posixpath.normpath(rest) if rest else ""
     if rest == ".":
         rest = ""
-    # 绝对真实路径优先，其次为相对 /data 的路径，最后保留原始写法
-    normalized = f"/data/{drive}/{rest}" if rest else f"/data/{drive}/"
-    relative = f"{drive}/{rest}" if rest else f"{drive}/"
+    # 不同 RGOS 版本的 flash 可能挂载在 /data/flash 或直接就是 /data，
+    # 因此依次尝试 /data/flash/...、/data/...、flash/...、...（相对 cwd）与原始写法。
+    if rest:
+        raw_candidates = (
+            f"/data/{drive}/{rest}",
+            f"/data/{rest}",
+            f"{drive}/{rest}",
+            rest,
+            raw,
+        )
+    else:
+        raw_candidates = (
+            f"/data/{drive}/",
+            "/data/",
+            f"{drive}/",
+            "./",
+            raw,
+        )
     candidates: list[str] = []
-    for candidate in (normalized, relative, raw):
+    for candidate in raw_candidates:
         if candidate not in candidates:
             candidates.append(candidate)
     return candidates
@@ -309,7 +344,7 @@ def _sftp_client(
         sftp.get_channel().settimeout(_transfer_io_timeout())
     except Exception as exc:
         _close_ssh_connection(connection)
-        detail = str(exc) or exc.__class__.__name__
+        detail = _format_exception(exc)
         raise RuntimeError(
             f"SFTP 通道打开失败: {detail}（请确认设备已开启 SFTP 服务且账号有 SFTP 权限；"
             "若设备不支持 SFTP 可改用 SCP）"
@@ -333,7 +368,9 @@ def _sftp_resolve_existing(sftp, device: Device, remote: str):
             f"远端文件不存在或无法访问: {remote}（已尝试: {', '.join(candidates)}）"
         ) from last_exc
     if last_exc is not None:
-        raise last_exc
+        raise RuntimeError(
+            f"无法访问远端文件: {remote}（{_format_exception(last_exc)}）"
+        ) from last_exc
     raise RuntimeError(f"无法访问远端文件: {remote}")
 
 
@@ -494,40 +531,54 @@ def _scp_put(
     device, local, remote, progress, resume=False, override_port=None, credential=None
 ) -> None:
     size = os.path.getsize(local)
-    remote = _ruijie_remote_paths(device, remote)[0]
-    remote_target = remote.rstrip("/")
-    name = posixpath.basename(remote_target) or os.path.basename(local)
-    if "/" in remote_target:
-        remote_dir = remote_target.rsplit("/", 1)[0] + "/"
-    else:
-        remote_dir = "."
-    connection = _scp_transport(device, override_port, credential)
-    try:
-        chan = _scp_session(connection)
-        chan.exec_command("scp -t " + shlex.quote(remote_dir))
-        _scp_expect_ok(chan)
-        chan.sendall(f"C0644 {size} {name}\n".encode())
-        _scp_expect_ok(chan)
-        sent = 0
-        with open(local, "rb") as handle:
-            while True:
-                chunk = handle.read(CHUNK)
-                if not chunk:
-                    break
-                chan.sendall(chunk)
-                sent += len(chunk)
-                progress(sent)
-        if sent != size:
-            raise FileIncompleteError(f"文件不完整：已发送 {sent} 字节，预期 {size} 字节")
-        chan.sendall(b"\x00")
-        _scp_expect_ok(chan)
-        chan.close()
-    except socket.timeout as exc:
+    candidates = _ruijie_remote_paths(device, remote)
+    errors: list[str] = []
+    for candidate in candidates:
+        # 每个候选路径使用独立连接：部分设备在 SCP 命令报错后会直接关闭当前 SSH 连接，
+        # 复用连接重试会导致后续候选路径收到空错误（EOFError）
+        connection = _scp_transport(device, override_port, credential)
+        try:
+            remote_target = candidate.rstrip("/")
+            name = posixpath.basename(remote_target) or os.path.basename(local)
+            if "/" in remote_target:
+                remote_dir = remote_target.rsplit("/", 1)[0] + "/"
+            else:
+                remote_dir = "."
+            chan = _scp_session(connection)
+            chan.exec_command("scp -t " + shlex.quote(remote_dir))
+            _scp_expect_ok(chan)
+            chan.sendall(f"C0644 {size} {name}\n".encode())
+            _scp_expect_ok(chan)
+            sent = 0
+            with open(local, "rb") as handle:
+                while True:
+                    chunk = handle.read(CHUNK)
+                    if not chunk:
+                        break
+                    chan.sendall(chunk)
+                    sent += len(chunk)
+                    progress(sent)
+            if sent != size:
+                raise FileIncompleteError(
+                    f"文件不完整：已发送 {sent} 字节，预期 {size} 字节"
+                )
+            chan.sendall(b"\x00")
+            _scp_expect_ok(chan)
+            chan.close()
+            return
+        except socket.timeout as exc:
+            raise RuntimeError(
+                f"SCP 传输超时：{_transfer_io_timeout()} 秒内设备无响应，可能已中途掉线"
+            ) from exc
+        except Exception as exc:
+            errors.append(f"{candidate}: {_format_exception(exc)}")
+        finally:
+            _close_ssh_connection(connection)
+    if len(candidates) > 1:
         raise RuntimeError(
-            f"SCP 传输超时：{_transfer_io_timeout()} 秒内设备无响应，可能已中途掉线"
-        ) from exc
-    finally:
-        _close_ssh_connection(connection)
+            f"SCP 上传失败（已尝试: {', '.join(candidates)}）：" + "；".join(errors)
+        )
+    raise RuntimeError(errors[0] if errors else f"SCP 上传失败: {remote}")
 
 
 def _scp_get_once(connection, remote: str, local: str, progress) -> None:
@@ -579,28 +630,27 @@ def _scp_get_once(connection, remote: str, local: str, progress) -> None:
 def _scp_get(
     device, remote, local, progress, resume=False, override_port=None, credential=None
 ) -> None:
-    connection = _scp_transport(device, override_port, credential)
     candidates = _ruijie_remote_paths(device, remote)
-    last_exc: _ScpRemotePathError | None = None
-    try:
-        for candidate in candidates:
-            try:
-                _scp_get_once(connection, candidate, local, progress)
-                return
-            except _ScpRemotePathError as exc:
-                last_exc = exc
-        if len(candidates) > 1:
+    errors: list[str] = []
+    for candidate in candidates:
+        # 每个候选路径独立建链，避免设备在首个路径报错后关闭连接导致后续重试无错误信息
+        connection = _scp_transport(device, override_port, credential)
+        try:
+            _scp_get_once(connection, candidate, local, progress)
+            return
+        except socket.timeout as exc:
             raise RuntimeError(
-                f"{last_exc}（已尝试: {', '.join(candidates)}）"
-            ) from last_exc
-        if last_exc is not None:
-            raise last_exc
-    except socket.timeout as exc:
+                f"SCP 传输超时：{_transfer_io_timeout()} 秒内设备无响应，可能已中途掉线"
+            ) from exc
+        except Exception as exc:
+            errors.append(f"{candidate}: {_format_exception(exc)}")
+        finally:
+            _close_ssh_connection(connection)
+    if len(candidates) > 1:
         raise RuntimeError(
-            f"SCP 传输超时：{_transfer_io_timeout()} 秒内设备无响应，可能已中途掉线"
-        ) from exc
-    finally:
-        _close_ssh_connection(connection)
+            f"SCP 下载失败（已尝试: {', '.join(candidates)}）：" + "；".join(errors)
+        )
+    raise RuntimeError(errors[0] if errors else f"SCP 下载失败: {remote}")
 
 
 # ---------------------------------------------------------------- FTP
@@ -933,13 +983,21 @@ def _run_target(target_id: int) -> None:
         target.message = f"传输完成（{_fmt_size(target.transferred)}，文件大小校验通过）"
         db.commit()
     except Exception as exc:
+        message = _format_exception(exc)
+        # 记录完整堆栈到应用日志，便于设备/协议异常时排查；数据库保存可读的错误信息
+        logger.exception(
+            "传输目标执行失败: target=%s device_host=%s message=%s",
+            target_id,
+            getattr(target, "device_host", "") if target is not None else "",
+            message,
+        )
         if target is not None:
             try:
                 # 大小校验不一致单独标记文件不完整，其他传输异常保持失败
                 target.status = (
                     "incomplete" if isinstance(exc, FileIncompleteError) else "failed"
                 )
-                target.message = str(exc)
+                target.message = message
                 if progress is not None:
                     target.transferred = progress.current
                 target.finished_at = utcnow()
@@ -1059,11 +1117,18 @@ def run_transfer_job(job_id: int) -> None:
         db.close()
 
 
-def create_transfer_job(
-    db: Session, payload, username: str, upload_paths: list[str] | None = None
-) -> TransferJob:
+def _prepare_transfer_inputs(
+    db: Session,
+    payload,
+    upload_paths: list[str] | None,
+    existing_job: TransferJob | None = None,
+) -> dict:
+    """校验并归一化传输作业配置；编辑时允许沿用旧作业已保存的上传文件与密码。"""
     devices = (
-        db.query(Device).filter(Device.id.in_(payload.device_ids or [])).order_by(Device.id).all()
+        db.query(Device)
+        .filter(Device.id.in_(payload.device_ids or []))
+        .order_by(Device.id)
+        .all()
     )
     if not devices:
         raise ValueError("请至少选择一台目标设备")
@@ -1074,62 +1139,94 @@ def create_transfer_job(
     if not remote_path:
         raise ValueError("请填写远程路径")
 
+    source_mode = "none"
+    local_paths: list[str] = []
     if direction == "upload":
-        local_paths = [p for p in (upload_paths or []) if p and os.path.isfile(p)]
-        if not local_paths:
+        if upload_paths:
+            local_paths = [p for p in upload_paths if p and os.path.isfile(p)]
+            if not local_paths:
+                raise ValueError("上传文件为空")
+            source_mode = "incoming"
+        elif existing_job is not None and existing_job.direction == "upload":
+            # 编辑上传作业但未重新选择文件：沿用旧作业目录中仍存在的文件
+            seen: set[str] = set()
+            for target in existing_job.targets or []:
+                path = target.local_path
+                if path and os.path.isfile(path) and path not in seen:
+                    seen.add(path)
+                    local_paths.append(path)
+            if not local_paths:
+                raise ValueError("请选择要上传的文件（原上传文件已不存在）")
+            source_mode = "reuse"
+        else:
             raise ValueError("请选择要上传的文件")
-    else:
-        local_paths = []
 
     # 作业级登录凭据：SFTP/SCP/FTP 可填写，留空时执行阶段回退设备管理中的凭据
     login_username = (getattr(payload, "username", "") or "").strip()
     login_password = getattr(payload, "password", "") or ""
     if protocol == "tftp":
-        login_username, login_password = "", ""
+        login_username = ""
+        password_enc = ""
     else:
-        if login_username and not login_password:
-            raise ValueError("请填写登录密码")
-        if login_password and not login_username:
-            raise ValueError("请填写登录账号")
+        same_username = (
+            existing_job is not None
+            and login_username == (existing_job.username or "")
+            and bool(login_username)
+        )
+        if same_username and not login_password and existing_job.password_enc:
+            # 编辑时未修改账号且密码留空：保留原加密密码
+            password_enc = existing_job.password_enc
+        else:
+            if login_username and not login_password:
+                raise ValueError("请填写登录密码")
+            if login_password and not login_username:
+                raise ValueError("请填写登录账号")
+            password_enc = encrypt_value(login_password)
 
-    job = TransferJob(
-        name=(payload.name or "").strip()
-        or f"{'上传' if direction == 'upload' else '下载'} {protocol.upper()}",
-        protocol=protocol,
-        direction=direction,
-        remote_path=remote_path,
-        local_dir="",
-        port=getattr(payload, "port", None),
-        concurrency=payload.concurrency,
-        username=login_username,
-        password_enc=encrypt_value(login_password),
-        status="pending",
-        created_by=username,
-    )
-    db.add(job)
-    db.flush()
+    return {
+        "devices": devices,
+        "direction": direction,
+        "protocol": protocol,
+        "remote_path": remote_path,
+        "source_mode": source_mode,
+        "local_paths": local_paths,
+        "login_username": login_username,
+        "login_password": login_password,
+        "password_enc": password_enc,
+    }
 
-    root = transfer_root() / str(job.id)
+
+def _store_upload_files(source_paths: list[str], root: Path) -> list[str]:
+    """把浏览器上传的临时文件移动到作业目录，返回作业目录内的文件路径。"""
     root.mkdir(parents=True, exist_ok=True)
-    job.local_dir = str(root)
-    if direction == "upload":
-        # 浏览器上传的临时文件移动到作业目录，避免临时目录被清理后传输失败
-        stored_paths: list[str] = []
-        used_names: set[str] = set()
-        for source in local_paths:
-            name = os.path.basename(source)
-            stem, ext = os.path.splitext(name)
-            candidate = name
-            index = 2
-            while candidate in used_names:
-                candidate = f"{stem} ({index}){ext}"
-                index += 1
-            used_names.add(candidate)
-            destination = root / candidate
-            if os.path.abspath(source) != os.path.abspath(destination):
-                shutil.move(source, destination)
-            stored_paths.append(str(destination))
+    stored_paths: list[str] = []
+    used_names: set[str] = set()
+    for source in source_paths:
+        name = os.path.basename(source)
+        stem, ext = os.path.splitext(name)
+        candidate = name
+        index = 2
+        while candidate in used_names:
+            candidate = f"{stem} ({index}){ext}"
+            index += 1
+        used_names.add(candidate)
+        destination = root / candidate
+        if os.path.abspath(source) != os.path.abspath(destination):
+            shutil.move(source, destination)
+        stored_paths.append(str(destination))
+    return stored_paths
 
+
+def _add_transfer_targets(
+    db: Session,
+    job: TransferJob,
+    devices: list[Device],
+    direction: str,
+    remote_path: str,
+    stored_paths: list[str],
+    root: Path,
+) -> None:
+    if direction == "upload":
         for device in devices:
             for path in stored_paths:
                 remote = posixpath.join(remote_path, os.path.basename(path))
@@ -1146,22 +1243,65 @@ def create_transfer_job(
                         status="pending",
                     )
                 )
-    else:
-        for device in devices:
-            local_dir = root / f"device-{device.id}"
-            db.add(
-                TransferTarget(
-                    job_id=job.id,
-                    device_id=device.id,
-                    device_name=device.name,
-                    device_host=device.host,
-                    file_name=posixpath.basename(remote_path.rstrip("/")),
-                    local_path=str(local_dir / posixpath.basename(remote_path.rstrip("/"))),
-                    remote_path=remote_path,
-                    file_size=0,
-                    status="pending",
-                )
+        return
+    for device in devices:
+        local_dir = root / f"device-{device.id}"
+        file_name = posixpath.basename(remote_path.rstrip("/"))
+        db.add(
+            TransferTarget(
+                job_id=job.id,
+                device_id=device.id,
+                device_name=device.name,
+                device_host=device.host,
+                file_name=file_name,
+                local_path=str(local_dir / file_name),
+                remote_path=remote_path,
+                file_size=0,
+                status="pending",
             )
+        )
+
+
+def create_transfer_job(
+    db: Session, payload, username: str, upload_paths: list[str] | None = None
+) -> TransferJob:
+    prepared = _prepare_transfer_inputs(db, payload, upload_paths)
+    direction = prepared["direction"]
+    protocol = prepared["protocol"]
+    job = TransferJob(
+        name=(payload.name or "").strip()
+        or f"{'上传' if direction == 'upload' else '下载'} {protocol.upper()}",
+        protocol=protocol,
+        direction=direction,
+        remote_path=prepared["remote_path"],
+        local_dir="",
+        port=getattr(payload, "port", None),
+        concurrency=payload.concurrency,
+        username=prepared["login_username"],
+        password_enc=prepared["password_enc"],
+        status="pending",
+        created_by=username,
+    )
+    db.add(job)
+    db.flush()
+
+    root = transfer_root() / str(job.id)
+    root.mkdir(parents=True, exist_ok=True)
+    job.local_dir = str(root)
+    stored_paths = (
+        _store_upload_files(prepared["local_paths"], root)
+        if direction == "upload"
+        else []
+    )
+    _add_transfer_targets(
+        db,
+        job,
+        prepared["devices"],
+        direction,
+        prepared["remote_path"],
+        stored_paths,
+        root,
+    )
     db.commit()
     db.refresh(job)
     _refresh_job(db, job.id)
@@ -1169,67 +1309,71 @@ def create_transfer_job(
     return job
 
 
-def cancel_job(db: Session, job: TransferJob) -> TransferJob:
-    if job.status in ("success", "failed", "partial", "incomplete", "cancelled"):
-        return job
-    job.status = "cancelled"
-    job.message = "作业已被手动取消"
-    job.finished_at = utcnow()
-    db.query(TransferTarget).filter(
-        TransferTarget.job_id == job.id, TransferTarget.status == "pending"
-    ).update(
-        {"status": "skipped", "message": "作业已取消", "finished_at": utcnow()},
-        synchronize_session=False,
+def update_transfer_job(
+    db: Session,
+    job: TransferJob,
+    payload,
+    username: str,
+    upload_paths: list[str] | None = None,
+) -> TransferJob:
+    """编辑传输作业并重置目标，保存后由调用方重新派发执行。"""
+    prepared = _prepare_transfer_inputs(db, payload, upload_paths, existing_job=job)
+    direction = prepared["direction"]
+    protocol = prepared["protocol"]
+    root = transfer_root() / str(job.id)
+
+    if direction == "upload" and prepared["source_mode"] == "incoming":
+        if root.exists():
+            shutil.rmtree(root)
+        stored_paths = _store_upload_files(prepared["local_paths"], root)
+    elif direction == "upload":
+        # 沿用旧文件时保留原作业目录
+        root.mkdir(parents=True, exist_ok=True)
+        stored_paths = prepared["local_paths"]
+    else:
+        if root.exists():
+            shutil.rmtree(root)
+        root.mkdir(parents=True, exist_ok=True)
+        stored_paths = []
+
+    db.query(TransferTarget).filter(TransferTarget.job_id == job.id).delete(
+        synchronize_session=False
+    )
+    db.flush()
+    db.expire(job, ["targets"])
+
+    job.name = (
+        (payload.name or "").strip()
+        or f"{'上传' if direction == 'upload' else '下载'} {protocol.upper()}"
+    )
+    job.protocol = protocol
+    job.direction = direction
+    job.remote_path = prepared["remote_path"]
+    job.local_dir = str(root)
+    job.port = getattr(payload, "port", None)
+    job.concurrency = payload.concurrency
+    job.username = prepared["login_username"]
+    job.password_enc = prepared["password_enc"]
+    job.status = "pending"
+    job.total_files = 0
+    job.total_bytes = 0
+    job.transferred_bytes = 0
+    job.started_at = None
+    job.finished_at = None
+    job.message = ""
+
+    _add_transfer_targets(
+        db,
+        job,
+        prepared["devices"],
+        direction,
+        prepared["remote_path"],
+        stored_paths,
+        root,
     )
     db.commit()
     db.refresh(job)
-    return job
-
-
-def retry_failed(db: Session, job: TransferJob) -> TransferJob:
-    """重试失败、不完整或取消时未执行的传输目标。
-
-    保留成功目标与失败 / 不完整目标的中转文件 / 已写入偏移；SFTP、FTP 会从断点续传，
-    SCP、TFTP 无偏移续传能力，执行阶段会从头重新传输并校验大小。
-    """
-    if job.status in ("pending", "running"):
-        raise ValueError("传输作业尚在执行中，无法重试")
-    active = (
-        db.query(TransferTarget.id)
-        .filter(
-            TransferTarget.job_id == job.id,
-            TransferTarget.status.in_(["pending", "running"]),
-        )
-        .first()
-    )
-    if active is not None:
-        raise ValueError("传输作业尚在执行中，无法重试")
-    targets = (
-        db.query(TransferTarget)
-        .filter(
-            TransferTarget.job_id == job.id,
-            TransferTarget.status.in_(["failed", "incomplete", "skipped"]),
-        )
-        .all()
-    )
-    if not targets:
-        raise ValueError("没有失败、不完整或跳过的文件需要重试")
-    for target in targets:
-        target.status = "pending"
-        target.message = ""
-        target.speed = 0.0
-        target.transferred = 0
-        target.finished_at = None
-        # 保留 target.started_at 作为允许断点续传的标记，首次执行会刷新为本次开始时间
-    job.status = "pending"
-    job.message = ""
-    job.started_at = None
-    job.finished_at = None
-    all_targets = db.query(TransferTarget).filter(TransferTarget.job_id == job.id).all()
-    job.transferred_bytes = sum(
-        (t.file_size if t.status == "success" and t.file_size else t.transferred) or 0
-        for t in all_targets
-    )
-    db.commit()
+    _refresh_job(db, job.id)
+    db.expire(job, ["targets"])
     db.refresh(job)
     return job

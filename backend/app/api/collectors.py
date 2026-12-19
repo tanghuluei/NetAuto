@@ -661,52 +661,38 @@ def _export_rows(db: Session, task: CollectionTask) -> tuple[list[str], list[lis
 def export_collection_task(
     task_id: int,
     request: Request,
-    fmt: str = Query("xlsx", alias="format"),
     user: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
+    """导出采集结果为 Excel（xlsx）。"""
     task = _get_collection_task(db, task_id)
     headers, rows = _export_rows(db, task)
     stamp = now_local().strftime("%Y%m%d_%H%M%S")
     safe_name = "".join(
         ch if ch.isalnum() or ch in "-_" else "_" for ch in (task.name or "collect")
     )[:40]
-    if fmt.lower() == "csv":
-        buffer = io.StringIO()
-        buffer.write(",".join('"' + str(h).replace('"', '""') + '"' for h in headers) + "\n")
-        for row in rows:
-            buffer.write(
-                ",".join('"' + str(v).replace('"', '""') + '"' for v in row) + "\n"
-            )
-        content = buffer.getvalue().encode("utf-8-sig")
-        media_type = "text/csv; charset=utf-8"
-        filename = f"{safe_name}_{stamp}.csv"
-    else:
-        from openpyxl import Workbook
+    from openpyxl import Workbook
 
-        workbook = Workbook()
-        sheet = workbook.active
-        sheet.title = "采集结果"
-        sheet.append(headers)
-        for row in rows:
-            sheet.append(["" if v is None else v for v in row])
-        stream = io.BytesIO()
-        workbook.save(stream)
-        content = stream.getvalue()
-        media_type = (
-            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-        )
-        filename = f"{safe_name}_{stamp}.xlsx"
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "采集结果"
+    sheet.append(headers)
+    for row in rows:
+        sheet.append(["" if v is None else v for v in row])
+    stream = io.BytesIO()
+    workbook.save(stream)
+    content = stream.getvalue()
+    media_type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    filename = f"{safe_name}_{stamp}.xlsx"
     write_system_log(
         user,
         "collection.export",
         "collection_task",
-        {"format": fmt, "rows": len(rows)},
+        {"format": "xlsx", "rows": len(rows)},
         request,
     )
-    ascii_fallback = f"collect_{task.id}.{ 'csv' if fmt.lower() == 'csv' else 'xlsx'}"
     disposition = (
-        f'attachment; filename="{ascii_fallback}"; '
+        f'attachment; filename="collect_{task.id}.xlsx"; '
         f"filename*=UTF-8''{quote(filename)}"
     )
     return Response(
@@ -726,7 +712,7 @@ def update_collection_task(
     if task.status in ("running", "queued"):
         raise HTTPException(
             status_code=400,
-            detail="任务正在执行中，不允许编辑；请等待执行结束或先取消任务。",
+            detail="任务正在执行中，不允许编辑；请等待执行结束。",
         )
     if not payload.collector_ids:
         raise HTTPException(status_code=400, detail="请至少选择一个采集模板")
@@ -777,69 +763,24 @@ def update_collection_task(
     )
 
 
-@router.post("/tasks/{task_id}/retry")
-def retry_collection_task(
+@router.delete("/tasks/{task_id}")
+def delete_collection_task(
     task_id: int,
     request: Request,
     user: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
-    """重试：把失败记录重置后立即重新执行。"""
+    """删除采集任务记录，关联的采集结果随任务一并清理。"""
     task = _get_collection_task(db, task_id)
-    if task.status not in ("failed", "partial", "cancelled"):
-        raise HTTPException(status_code=400, detail="只有失败或已取消的记录可以重试")
-    db.query(CollectorRun).filter(
-        CollectorRun.collection_task_id == task_id
-    ).delete(synchronize_session=False)
-    task.status = "running"
-    task.started_at = utcnow()
-    task.finished_at = None
+    if task.status in ("pending", "running", "queued"):
+        raise HTTPException(status_code=400, detail="任务正在执行中，暂不能删除")
+    name = task.name
+    db.delete(task)
     db.commit()
-    db.refresh(task)
-    runs = _launch_task(db, task, user.username)
     write_system_log(
-        user, "collection.retry", "collection_task", {"name": task.name}, request
+        user, "collection.delete", "collection_task", {"name": name}, request
     )
-    if runs:
-        dispatch_collector_runs([r.id for r in runs])
-    task_runs = (
-        db.query(CollectorRun)
-        .filter(CollectorRun.collection_task_id == task_id)
-        .order_by(CollectorRun.id.desc())
-        .all()
-    )
-    stats = _collection_task_stats(db, [task.id])
-    return collection_task_dict(
-        task, runs=task_runs, with_runs=True, stats=stats.get(task.id)
-    )
-
-
-@router.post("/tasks/{task_id}/cancel")
-def cancel_collection_task(
-    task_id: int,
-    request: Request,
-    user: User = Depends(require_admin),
-    db: Session = Depends(get_db),
-):
-    """取消：把未完成的运行记录标记为已取消。"""
-    task = _get_collection_task(db, task_id)
-    if task.status not in ("pending", "running", "queued"):
-        raise HTTPException(status_code=400, detail="只有等待中或采集中记录可以取消")
-    runs = (
-        db.query(CollectorRun)
-        .filter(
-            CollectorRun.collection_task_id == task_id,
-            CollectorRun.status.in_(("pending", "queued", "running")),
-        )
-        .all()
-    )
-    for run in runs:
-        run.status = "cancelled"
-    task.status = "cancelled"
-    db.commit()
-    db.refresh(task)
-    write_system_log(user, "collection.cancel", "collection_task", {"name": task.name}, request)
-    return collection_task_dict(task)
+    return {"message": "已删除采集记录"}
 
 
 @router.get("/{collector_id}/runs/{run_id}/log")

@@ -49,13 +49,26 @@ const SYSTEM_LOG_WHITELIST = [
   'collector.update',
   'collector.delete',
   'collection.create',
+  'collection.edit',
+  'collection.delete',
+  'collection.export',
   'batch_deploy.create',
   'batch_deploy.edit',
+  'batch_deploy.delete',
   'batch_deploy.cancel',
   'batch_deploy.retry',
   'transfer.create',
-  'transfer.cancel',
+  'transfer.edit',
+  'transfer.delete',
   'transfer.download',
+  'transfer.cancel',
+  'transfer.retry',
+  'config_check.run',
+  'config_check.run_edit',
+  'config_check.run_delete',
+  'config_check.rule_create',
+  'config_check.rule_update',
+  'config_check.rule_delete',
   'scheduled_task.create',
   'scheduled_task.update',
   'scheduled_task.delete',
@@ -245,10 +258,18 @@ function formatSystemLogDetail(action: string, detail: any): string {
       return detail.name ? `删除采集模板 ${detail.name}` : '删除采集模板'
     case 'collection.create':
       return detail.name ? `创建信息采集 ${detail.name}` : '创建信息采集'
+    case 'collection.edit':
+      return detail.name ? `编辑信息采集 ${detail.name}` : '编辑信息采集'
+    case 'collection.delete':
+      return detail.name ? `删除信息采集 ${detail.name}` : '删除信息采集'
+    case 'collection.export':
+      return `导出采集结果（${detail.rows ?? 0} 行）`
     case 'batch_deploy.create':
       return detail.name ? `创建批量下发 ${detail.name}` : '创建批量下发'
     case 'batch_deploy.edit':
       return detail.name ? `编辑批量下发 ${detail.name}` : '编辑批量下发'
+    case 'batch_deploy.delete':
+      return detail.name ? `删除批量下发 ${detail.name}` : '删除批量下发'
     case 'batch_deploy.cancel':
       return '取消批量下发'
     case 'batch_deploy.retry':
@@ -257,10 +278,30 @@ function formatSystemLogDetail(action: string, detail: any): string {
       return detail.remote_path
         ? `创建文件传输 ${detail.protocol?.toUpperCase?.() || ''} → ${detail.remote_path}`
         : '创建文件传输'
+    case 'transfer.edit':
+      return detail.remote_path
+        ? `编辑文件传输 ${detail.protocol?.toUpperCase?.() || ''} → ${detail.remote_path}`
+        : '编辑文件传输'
+    case 'transfer.delete':
+      return detail.name ? `删除文件传输 ${detail.name}` : '删除文件传输'
     case 'transfer.cancel':
       return '取消文件传输'
+    case 'transfer.retry':
+      return '重试文件传输'
     case 'transfer.download':
       return detail.file ? `下载文件 ${detail.file}` : '下载传输文件'
+    case 'config_check.run':
+      return detail.rule ? `发起配置检查 ${detail.rule}` : '发起配置检查'
+    case 'config_check.run_edit':
+      return detail.rule ? `编辑配置检查 ${detail.rule}` : '编辑配置检查'
+    case 'config_check.run_delete':
+      return detail.rule ? `删除检查记录 ${detail.rule}` : '删除检查记录'
+    case 'config_check.rule_create':
+      return detail.name ? `创建检查规则 ${detail.name}` : '创建检查规则'
+    case 'config_check.rule_update':
+      return detail.name ? `编辑检查规则 ${detail.name}` : '编辑检查规则'
+    case 'config_check.rule_delete':
+      return detail.name ? `删除检查规则 ${detail.name}` : '删除检查规则'
     case 'scheduled_task.create':
       return detail.name ? `创建定时任务 ${detail.name}` : '创建定时任务'
     case 'scheduled_task.update':

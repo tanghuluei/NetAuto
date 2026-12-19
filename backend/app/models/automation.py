@@ -520,6 +520,8 @@ class ConfigCheckRun(Base, TimestampMixin):
         ForeignKey("config_check_rules.id", ondelete="SET NULL"), nullable=True, index=True
     )
     rule_name: Mapped[str] = mapped_column(String(128), default="")
+    # 本次检查的目标设备 ID 列表，供详情展示与编辑重新执行时回显
+    device_ids: Mapped[list] = mapped_column(JSON, default=list)
     # live=实时抓取运行配置 / backup=使用最近一次备份
     source: Mapped[str] = mapped_column(String(16), default="live")
     status: Mapped[str] = mapped_column(String(16), default="pending", index=True)

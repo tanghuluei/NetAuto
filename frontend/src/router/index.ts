@@ -49,7 +49,7 @@ const routes: RouteRecordRaw[] = [
         path: 'automation/collectors',
         name: 'collectors',
         component: () => import('../views/Collectors.vue'),
-        meta: { title: '信息采集', roles: ['admin'], description: '选择采集模板与设备后直接执行，结果可导出 Excel / CSV' }
+        meta: { title: '信息采集', roles: ['admin'], description: '选择采集模板与设备后直接执行，结果可导出 Excel' }
       },
       {
         path: 'automation/scheduled-tasks',

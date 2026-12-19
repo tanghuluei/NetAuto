@@ -415,6 +415,7 @@ export interface ConfigCheckRun {
   id: number
   rule_id?: number | null
   rule_name: string
+  device_ids?: number[]
   source: 'live' | 'backup' | string
   status: string
   total: number

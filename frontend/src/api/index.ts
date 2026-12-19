@@ -335,14 +335,8 @@ export async function getBatchDeploy(id: number): Promise<BatchDeployDetail> {
   return data
 }
 
-export async function cancelBatchDeploy(id: number): Promise<BatchDeployTask> {
-  const { data } = await client.post(`/automation/batch-deploy/${id}/cancel`)
-  return data
-}
-
-export async function retryBatchDeploy(id: number): Promise<BatchDeployTask> {
-  const { data } = await client.post(`/automation/batch-deploy/${id}/retry`)
-  return data
+export async function deleteBatchDeploy(id: number): Promise<void> {
+  await client.delete(`/automation/batch-deploy/${id}`)
 }
 
 export async function updateBatchDeploy(
@@ -354,7 +348,7 @@ export async function updateBatchDeploy(
 }
 
 // ---------- 文件传输 ----------
-export async function createTransfer(payload: {
+interface TransferPayload {
   name?: string
   protocol: 'ftp' | 'scp' | 'sftp' | 'tftp'
   direction: 'upload' | 'download'
@@ -365,7 +359,9 @@ export async function createTransfer(payload: {
   username?: string
   password?: string
   files?: File[]
-}): Promise<TransferJob> {
+}
+
+function buildTransferForm(payload: TransferPayload): FormData {
   // 上传文件必须走 multipart/form-data，浏览器会自动带 boundary
   const form = new FormData()
   form.append('name', payload.name || '')
@@ -380,8 +376,23 @@ export async function createTransfer(payload: {
   for (const file of payload.files || []) {
     form.append('files', file, file.name)
   }
+  return form
+}
+
+export async function createTransfer(payload: TransferPayload): Promise<TransferJob> {
+  const form = buildTransferForm(payload)
   const { data } = await client.post('/automation/transfers', form, { timeout: 190000 })
   return data
+}
+
+export async function updateTransfer(id: number, payload: TransferPayload): Promise<TransferJob> {
+  const form = buildTransferForm(payload)
+  const { data } = await client.put(`/automation/transfers/${id}`, form, { timeout: 190000 })
+  return data
+}
+
+export async function deleteTransfer(id: number): Promise<void> {
+  await client.delete(`/automation/transfers/${id}`)
 }
 
 export async function getTransfers(params: {
@@ -396,16 +407,6 @@ export async function getTransfers(params: {
 
 export async function getTransfer(id: number): Promise<TransferDetail> {
   const { data } = await client.get(`/automation/transfers/${id}`)
-  return data
-}
-
-export async function cancelTransfer(id: number): Promise<TransferJob> {
-  const { data } = await client.post(`/automation/transfers/${id}/cancel`)
-  return data
-}
-
-export async function retryTransfer(id: number): Promise<TransferJob> {
-  const { data } = await client.post(`/automation/transfers/${id}/retry`)
   return data
 }
 
@@ -499,13 +500,8 @@ export async function getCollectorVendors(): Promise<string[]> {
   return Array.isArray(data?.items) ? data.items : []
 }
 
-export async function exportCollectionTask(
-  id: number,
-  format: 'xlsx' | 'csv' = 'xlsx'
-): Promise<void> {
-  return downloadBlob(`/automation/collectors/tasks/${id}/export`, `collect_${id}.${format}`, {
-    format
-  })
+export async function exportCollectionTask(id: number): Promise<void> {
+  return downloadBlob(`/automation/collectors/tasks/${id}/export`, `collect_${id}.xlsx`)
 }
 
 export async function getCollectorRuns(
@@ -553,14 +549,8 @@ export async function updateCollectionTask(
   return data
 }
 
-export async function retryCollectionTask(id: number): Promise<CollectionTask> {
-  const { data } = await client.post(`/automation/collectors/tasks/${id}/retry`)
-  return data
-}
-
-export async function cancelCollectionTask(id: number): Promise<CollectionTask> {
-  const { data } = await client.post(`/automation/collectors/tasks/${id}/cancel`)
-  return data
+export async function deleteCollectionTask(id: number): Promise<void> {
+  await client.delete(`/automation/collectors/tasks/${id}`)
 }
 
 export async function getAllCollectorRuns(params: {
@@ -1125,4 +1115,16 @@ export async function getConfigCheckRun(id: number): Promise<ConfigCheckRunDetai
 
 export async function deleteConfigCheckRun(id: number): Promise<void> {
   await client.delete('/automation/config-check/runs/' + id)
+}
+
+export async function updateConfigCheckRun(
+  id: number,
+  payload: {
+    rule_id: number
+    device_ids: number[]
+    source: 'live' | 'backup'
+  }
+): Promise<ConfigCheckRun> {
+  const { data } = await client.put('/automation/config-check/runs/' + id, payload)
+  return data
 }
