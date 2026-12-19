@@ -97,6 +97,7 @@ class BatchDeployTarget(Base, TimestampMixin):
         ForeignKey("devices.id", ondelete="SET NULL"), nullable=True
     )
     device_name: Mapped[str] = mapped_column(String(128), default="")
+    device_ip: Mapped[str] = mapped_column(String(128), default="")
     status: Mapped[str] = mapped_column(String(16), default="pending", index=True)
     message: Mapped[str] = mapped_column(Text, default="")
     log: Mapped[str] = mapped_column(Text, default="")

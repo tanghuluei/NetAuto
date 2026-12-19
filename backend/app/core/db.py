@@ -133,6 +133,21 @@ def _ensure_columns() -> None:
                     "log_path",
                     "log_path VARCHAR(512) NOT NULL DEFAULT ''",
                 )
+        if "batch_deploy_targets" in tables:
+            # 目标设备快照增加设备 IP，旧记录从设备表回填
+            _add_column(
+                connection,
+                "batch_deploy_targets",
+                "device_ip",
+                "device_ip VARCHAR(128) NOT NULL DEFAULT ''",
+            )
+            connection.execute(
+                text(
+                    "UPDATE batch_deploy_targets SET device_ip = COALESCE("
+                    "(SELECT host FROM devices WHERE devices.id = batch_deploy_targets.device_id), '')"
+                    " WHERE (device_ip IS NULL OR device_ip = '') AND device_id IS NOT NULL"
+                )
+            )
         if "collector_runs" in tables:
             _add_column(
                 connection,

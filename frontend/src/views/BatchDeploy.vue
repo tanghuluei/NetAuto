@@ -56,6 +56,14 @@ const rules = computed<FormRules>(() => ({
 const detailVisible = ref(false)
 const detailLoading = ref(false)
 const detail = ref<BatchDeployDetail | null>(null)
+const targetPage = ref(1)
+const targetPageSize = ref(readPageSize('batch-deploy-target', 20))
+const targetTotal = computed(() => detail.value?.targets?.length || 0)
+const pagedTargets = computed(() => {
+  const targets = detail.value?.targets || []
+  const start = (targetPage.value - 1) * targetPageSize.value
+  return targets.slice(start, start + targetPageSize.value)
+})
 
 const statusMap: Record<string, { label: string; type: TagType }> = {
   pending: { label: '等待中', type: 'info' },
@@ -85,6 +93,14 @@ function logLines(log?: string) {
 function isLogCommand(line: string) {
   // 新日志命令以 "> " 开头；兼容旧日志带时间戳前缀的命令行
   return /^(?:\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\]\s*)?> /.test(line.trimStart())
+}
+
+// 带时间戳且不是命令的行视为状态 / 错误日志，红色高亮
+function isLogStatus(line: string) {
+  return (
+    /^\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\]/.test(line.trimStart()) &&
+    !isLogCommand(line)
+  )
 }
 
 function taskPercent(task: BatchDeployTask) {
@@ -132,6 +148,12 @@ function handleSizeChange(value: number) {
   savePageSize('batch-deploy', value)
   page.value = 1
   loadTasks()
+}
+
+function handleTargetSizeChange(value: number) {
+  targetPageSize.value = value
+  savePageSize('batch-deploy-target', value)
+  targetPage.value = 1
 }
 
 function resetForm() {
@@ -251,6 +273,7 @@ async function openDetail(row: BatchDeployTask) {
   detailVisible.value = true
   detailLoading.value = true
   detail.value = null
+  targetPage.value = 1
   try {
     detail.value = await getBatchDeploy(row.id)
   } catch (error) {
@@ -498,10 +521,15 @@ onMounted(async () => {
       </div>
     </el-card>
 
-    <el-drawer v-model="detailVisible" title="下发详情" size="960px">
+    <el-drawer
+      v-model="detailVisible"
+      title="下发详情"
+      size="960px"
+      class="batch-detail-drawer"
+    >
       <div v-loading="detailLoading" class="detail-body">
         <template v-if="detail">
-          <el-descriptions :column="3" border size="small">
+          <el-descriptions :column="3" border size="small" class="detail-summary">
             <el-descriptions-item label="名称" :span="2">{{ detail.name }}</el-descriptions-item>
             <el-descriptions-item label="状态">
               <el-tag :type="statusInfo(detail.status).type" size="small">
@@ -522,59 +550,82 @@ onMounted(async () => {
           </el-descriptions>
 
           <div class="section-title">目标设备</div>
-          <el-table :data="detail.targets" border size="small" empty-text="暂无目标设备">
-            <el-table-column type="expand">
-              <template #default="{ row }">
-                <div class="target-expand">
-                  <div v-if="row.message" class="expand-section">
-                    <h4>消息</h4>
-                    <pre class="pre-block">{{ row.message }}</pre>
-                  </div>
-                  <div v-if="row.log" class="expand-section">
-                    <div class="expand-head">
-                      <h4>执行日志</h4>
-                      <el-button link type="primary" @click="downloadTargetLog(row)">
-                        下载日志
-                      </el-button>
-                    </div>
-                    <div class="pre-block log-view">
-                      <div
-                        v-for="(line, index) in logLines(row.log)"
-                        :key="index"
-                        :class="['log-line', { 'log-command': isLogCommand(line) }]"
-                      >
-                        {{ line || ' ' }}
+          <div class="target-table-wrap">
+            <el-table
+              :data="pagedTargets"
+              height="100%"
+              border
+              size="small"
+              empty-text="暂无目标设备"
+            >
+              <el-table-column type="expand">
+                <template #default="{ row }">
+                  <div class="target-expand">
+                    <div v-if="row.log" class="expand-section">
+                      <div class="expand-head">
+                        <h4>执行日志</h4>
+                        <el-button link type="primary" @click="downloadTargetLog(row)">
+                          下载日志
+                        </el-button>
+                      </div>
+                      <div class="pre-block log-view">
+                        <div
+                          v-for="(line, index) in logLines(row.log)"
+                          :key="index"
+                          :class="[
+                            'log-line',
+                            {
+                              'log-command': isLogCommand(line),
+                              'log-status': isLogStatus(line)
+                            }
+                          ]"
+                        >
+                          {{ line || ' ' }}
+                        </div>
                       </div>
                     </div>
+                    <el-empty
+                      v-if="!row.log"
+                      description="暂无执行日志"
+                      :image-size="50"
+                    />
                   </div>
-                  <el-empty
-                    v-if="!row.message && !row.log"
-                    description="暂无更多信息"
-                    :image-size="50"
-                  />
-                </div>
-              </template>
-            </el-table-column>
-            <el-table-column label="设备" min-width="150">
-              <template #default="{ row }">{{ row.device_name || row.device_id }}</template>
-            </el-table-column>
-            <el-table-column label="状态" width="100">
-              <template #default="{ row }">
-                <el-tag :type="statusInfo(row.status).type" size="small">
-                  {{ statusInfo(row.status).label }}
-                </el-tag>
-              </template>
-            </el-table-column>
-            <el-table-column prop="message" label="消息" min-width="220" show-overflow-tooltip>
-              <template #default="{ row }">{{ row.message || '-' }}</template>
-            </el-table-column>
-            <el-table-column label="开始时间" min-width="160">
-              <template #default="{ row }">{{ formatTime(row.started_at) }}</template>
-            </el-table-column>
-            <el-table-column label="结束时间" min-width="160">
-              <template #default="{ row }">{{ formatTime(row.finished_at) }}</template>
-            </el-table-column>
-          </el-table>
+                </template>
+              </el-table-column>
+              <el-table-column label="设备" min-width="150">
+                <template #default="{ row }">{{ row.device_name || row.device_id }}</template>
+              </el-table-column>
+              <el-table-column label="设备IP" min-width="130">
+                <template #default="{ row }">{{ row.device_ip || '-' }}</template>
+              </el-table-column>
+              <el-table-column label="状态" width="100">
+                <template #default="{ row }">
+                  <el-tag :type="statusInfo(row.status).type" size="small">
+                    {{ statusInfo(row.status).label }}
+                  </el-tag>
+                </template>
+              </el-table-column>
+              <el-table-column prop="message" label="消息" min-width="220" show-overflow-tooltip>
+                <template #default="{ row }">{{ row.message || '-' }}</template>
+              </el-table-column>
+              <el-table-column label="开始时间" min-width="160">
+                <template #default="{ row }">{{ formatTime(row.started_at) }}</template>
+              </el-table-column>
+              <el-table-column label="结束时间" min-width="160">
+                <template #default="{ row }">{{ formatTime(row.finished_at) }}</template>
+              </el-table-column>
+            </el-table>
+          </div>
+          <div class="pagination target-pagination">
+            <el-pagination
+              v-model:current-page="targetPage"
+              v-model:page-size="targetPageSize"
+              :page-sizes="[10, 20, 50, 100]"
+              :total="targetTotal"
+              layout="total, sizes, prev, pager, next, jumper"
+              @size-change="handleTargetSizeChange"
+            />
+          </div>
         </template>
         <el-empty v-else-if="!detailLoading" description="未获取到下发详情" />
       </div>
@@ -615,14 +666,45 @@ onMounted(async () => {
   color: #909399;
 }
 
+.batch-detail-drawer :deep(.el-drawer__body) {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
 .detail-body {
-  min-height: 200px;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.detail-summary {
+  flex-shrink: 0;
 }
 
 .section-title {
+  flex-shrink: 0;
   margin: 12px 0 8px;
   font-size: 15px;
   font-weight: 600;
+}
+
+/* 目标设备表格占满剩余高度，分页固定在最底部 */
+.target-table-wrap {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.target-table-wrap > .el-table {
+  height: 100%;
+}
+
+.target-pagination {
+  flex-shrink: 0;
+  margin-top: 10px;
 }
 
 .target-expand {
@@ -646,10 +728,10 @@ onMounted(async () => {
 }
 
 .log-view {
-  /* 日志区域上下高度铺满详情抽屉剩余空间，内容超出时内部滚动 */
-  height: calc(100vh - 400px);
-  min-height: 320px;
+  /* 与设备管理执行命令一致：黑框随内容自适应高度，不出现内部滚动 */
+  height: auto;
   max-height: none;
+  overflow: visible;
   padding-top: 8px;
   padding-bottom: 8px;
 }
@@ -662,6 +744,11 @@ onMounted(async () => {
 
 .log-command {
   color: #38bdf8;
+  font-weight: 600;
+}
+
+.log-status {
+  color: #f87171;
   font-weight: 600;
 }
 </style>

@@ -164,6 +164,7 @@ export interface BatchDeployTarget {
   id: number
   device_id: number
   device_name: string
+  device_ip?: string
   status: string
   message?: string
   log?: string

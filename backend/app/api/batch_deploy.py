@@ -158,6 +158,7 @@ def update_batch_deploy(
                 task_id=task.id,
                 device_id=device.id,
                 device_name=device.name,
+                device_ip=device.host,
                 status="pending",
             )
         )

@@ -124,6 +124,7 @@ def batch_deploy_target_dict(target) -> dict[str, Any]:
         "id": target.id,
         "device_id": target.device_id,
         "device_name": target.device_name,
+        "device_ip": getattr(target, "device_ip", ""),
         "status": target.status,
         "message": target.message,
         "log": log,
