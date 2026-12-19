@@ -322,8 +322,47 @@ def _extract_prompt_name(prompt: str) -> str:
     return value[:128]
 
 
+def _is_model_candidate(value: str) -> bool:
+    """型号候选必须包含数字，过滤纯单词、占位符等非型号值。"""
+    text = (value or "").strip()
+    if len(text) < 3 or len(text) > 128:
+        return False
+    return bool(re.search(r"\d", text))
+
+
+def _collect_model_candidates(
+    patterns: list[tuple[int, str, bool]], text: str
+) -> list[tuple[int, str]]:
+    """按模式收集型号候选；优先级越高代表来源越可信。
+
+    第三个元素为 True 时只取首个匹配，避免 show inventory 等输出中的
+    光模块、电源、风扇等子部件型号干扰整机型号。
+    """
+    candidates: list[tuple[int, str]] = []
+    for priority, pattern, first_only in patterns:
+        for match in re.finditer(pattern, text, re.IGNORECASE | re.MULTILINE):
+            value = _clean_model(match.group(1) or "")
+            if _is_model_candidate(value):
+                candidates.append((priority, value))
+                if first_only:
+                    break
+    return candidates
+
+
+def _select_best_model(candidates: list[tuple[int, str]]) -> str:
+    """优先取高可信来源，同来源下取更长的完整型号（避免只取到系列）。"""
+    best = ""
+    best_key: tuple[int, int, int] | None = None
+    for index, (priority, value) in enumerate(candidates):
+        key = (priority, len(value), -index)
+        if best_key is None or key > best_key:
+            best_key = key
+            best = value
+    return best
+
+
 def parse_device_info(vendor: str, output: str, prompt: str = "") -> dict[str, str]:
-    """从 show version 输出解析名称与型号，无法解析的字段保持空串。"""
+    """从设备回显解析名称与型号，无法解析的字段保持空串。"""
     text = output or ""
     name = _first_match(
         [
@@ -340,83 +379,108 @@ def parse_device_info(vendor: str, output: str, prompt: str = "") -> dict[str, s
     # 自动发现新设备名称只去掉末尾 .test 后缀，避免带出测试域名
     name = _strip_test_suffix(name)
 
-    model_patterns: list[str] = []
+    # 型号候选模式：(优先级, 正则, 是否只取首个匹配)
+    # 优先级：显式字段 > 厂商硬件行 > 通用整行 > 版本串系列兜底。
+    model_patterns: list[tuple[int, str, bool]] = []
     if vendor == "huawei_vrp":
         model_patterns.extend(
             [
+                # display device manuinfo / display device 的显式字段最可靠
+                (100, r"^\s*DEVICE_NAME\s*[:：]\s*(\S+)", True),
+                (100, r"^\s*Board\s+Type\s*[:：]\s*(\S+)", True),
+                (90, r"^\s*(?:Slot|MPU|LPU|Board)\s*\d*\s*[:：]\s*([A-Za-z0-9][A-Za-z0-9\-/]*)", True),
                 # 华为云引擎 YunShan OS：末行 "HUAWEI CloudEngine S8700-6" 给出完整型号
-                r"HUAWEI\s+CloudEngine\s+([A-Za-z0-9][A-Za-z0-9\-/]*)",
+                (80, r"HUAWEI\s+CloudEngine\s+([A-Za-z0-9][A-Za-z0-9\-/]*)", False),
+                # 带空格的产品线型号，如 "HUAWEI AirEngine 5760-10" / "HUAWEI NetEngine 8000 M1A"
+                (80, r"HUAWEI\s+((?:AirEngine|NetEngine)\s+[A-Za-z0-9][A-Za-z0-9\-/]*)", False),
                 # sysDescr 首行直接给完整型号，如 "S5735-L48T4X-A2 \r\nHuawei Versatile..."
-                r"^[ \t]*((?:S|AR|NE|CE|USG|AC|AP|ME|CX|ATN)[A-Za-z0-9\-/]+)[ \t]*\r?$",
-                r"HUAWEI\s+((?:S|AR|NE|CE|USG|AC|AP|ME|CX|ATN)[A-Za-z0-9\-/]+)\s",
-                r"VRP.*?\(([A-Za-z0-9\-/]+)\s+V\d",
-                # 兼容 YunShan OS 的 "Version 1.24.1.1 (S8700 V600R024C10SPC500)" 系列兜底
-                r"Version\s+\S+\s+\(([A-Za-z0-9\-/]+)\s+V\d",
+                (70, r"^[ \t]*((?:S|AR|NE|CE|USG|AC|AP|ME|CX|ATN)[A-Za-z0-9\-/]*\d[A-Za-z0-9\-/]*)[ \t]*\r?$", False),
+                (80, r"HUAWEI\s+((?:S|AR|NE|CE|USG|AC|AP|ME|CX|ATN)[A-Za-z0-9\-/]*\d[A-Za-z0-9\-/]*)\s", False),
+                # 版本串里的系列名只作兜底，避免把 S5735 当成完整型号
+                (20, r"VRP.*?\(([A-Za-z0-9\-/]+)\s+V\d", False),
+                (20, r"Version\s+\S+\s+\(([A-Za-z0-9\-/]+)\s+V\d", False),
             ]
         )
     elif vendor == "h3c_comware":
         model_patterns.extend(
             [
+                # display device manuinfo / display device 的显式字段最可靠
+                (100, r"^\s*DEVICE_NAME\s*[:：]\s*(\S+)", True),
+                (100, r"^\s*Board\s+Type\s*[:：]\s*(\S+)", True),
+                (90, r"^\s*(?:Slot|MPU|LPU|Board)\s*\d*\s*[:：]\s*([A-Za-z0-9][A-Za-z0-9\-/]*)", True),
                 # sysDescr 首行直接给完整型号时优先提取
-                r"^[ \t]*((?:S|MSR|SR|CR|ER|WA|WX|LS|SecPath|CE)[A-Za-z0-9\-/]+)[ \t]*\r?$",
-                r"H3C\s+((?:S|MSR|SR|CR|ER|WA|WX|LS|SecPath|CE)[A-Za-z0-9\-/]+)",
+                (70, r"^[ \t]*((?:S|MSR|SR|CR|ER|WA|WX|LS|SecPath|CE)[A-Za-z0-9\-/]*\d[A-Za-z0-9\-/]*)[ \t]*\r?$", False),
+                (80, r"H3C\s+((?:S|MSR|SR|CR|ER|WA|WX|LS|SecPath|CE)[A-Za-z0-9\-/]*\d[A-Za-z0-9\-/]*)", False),
                 # 兼容 "H3C MSR 36-20" / "H3C SecPath F1000-AK..." 中间带空格的部分型号
-                r"H3C\s+((?:MSR|SecPath)\s+[A-Za-z0-9\-/]+)",
-                r"Comware.*?\s+([A-Z]\d[A-Za-z0-9\-/]+)\s",
+                (80, r"H3C\s+((?:MSR|SecPath)\s+[A-Za-z0-9\-/]+)", False),
+                (60, r"Comware.*?\s+([A-Z]\d[A-Za-z0-9\-/]+)\s", False),
             ]
         )
     elif vendor in ("ruijie_os",):
         model_patterns.extend(
             [
+                # 锐捷 show version 常用 "System description : S5750C-..."，部分型号不带 RG- 前缀
+                (100, r"^\s*System\s+description\s*[:：]\s*(\S+)", True),
+                (100, r"^\s*Device\s+Type\s*[:：]\s*(\S+)", True),
+                (90, r"^\s*Model\s*[:：]\s*([A-Za-z0-9\-/]+)", True),
                 # Ruijie 型号通常以 RG- 开头，可能出现在 "Ruijie Networks ..." 之后或实体描述中
-                r"\b(RG-[A-Za-z0-9\-/]+)",
-                r"Ruijie\s+(RG-[A-Za-z0-9\-/]+|[A-Za-z]*\d[A-Za-z0-9\-/]+)",
-                r"Model\s+([A-Za-z0-9\-/]+)",
+                (80, r"\b(RG-[A-Za-z0-9\-/]+)", False),
+                (80, r"Ruijie\s+(RG-[A-Za-z0-9\-/]+|[A-Za-z]*\d[A-Za-z0-9\-/]+)", False),
+                # 兜底：整行型号，兼容不带 RG- 前缀的 S5750C-28GT4XS-H
+                (60, r"^[ \t]*((?:RG-)?[A-Z]\d[A-Za-z0-9\-/]+)[ \t]*\r?$", False),
+                (60, r"Model\s+([A-Za-z0-9\-/]+)", False),
             ]
         )
     elif vendor in ("zte_zxros",):
         model_patterns.extend(
             [
-                r"ZXR10\s+([A-Za-z0-9\-/]+)",
-                r"ZTE\s+(?:ZXR10\s+)?([A-Za-z0-9][A-Za-z0-9\-/]+)",
-                r"Model\s*[:：]\s*([A-Za-z0-9\-/]+)",
+                (100, r"^\s*Model\s*[:：]\s*([A-Za-z0-9\-/]+)", True),
+                (100, r"^\s*Device\s+Model\s*[:：]\s*([A-Za-z0-9\-/]+)", True),
+                (90, r"^\s*(?:Slot|Board|Card)\s*\d*\s*[:：]\s*([A-Za-z0-9][A-Za-z0-9\-/]*)", True),
+                (80, r"ZXR10\s+([A-Za-z0-9\-/]+)", False),
+                (80, r"ZTE\s+(?:ZXR10\s+)?([A-Za-z0-9][A-Za-z0-9\-/]+)", False),
+                (60, r"^[ \t]*((?:ZXR10\s+)?[A-Z]\d[A-Za-z0-9\-/]+)[ \t]*\r?$", False),
             ]
         )
     elif vendor in ("cisco_ios", "cisco_nxos"):
         model_patterns.extend(
             [
-                r"cisco\s+([A-Za-z0-9][A-Za-z0-9\-/]+)\s+\([^)]*\)\s+processor",
+                # show inventory 的机框 PID 最可靠，避免取到光模块/电源 PID
+                (100, r'NAME:\s*"[^"]*(?:Chassis|Switch)[^"]*"[^\n]*\n\s*PID:\s*([^,\s]+)', True),
+                (100, r"Model\s+[Nn]umber\s*[:：]\s*([A-Za-z0-9\-/]+)", True),
+                (90, r"^\s*PID\s*[:：]\s*([A-Za-z0-9\-/]+)", True),
+                # "cisco C9300-48P (X86) processor ..." 是 IOS-XE 整机型号，优先于 Catalyst 平台名
+                (90, r"cisco\s+([A-Za-z0-9][A-Za-z0-9\-/]+)\s+\([^)]*\)\s+processor", False),
                 # NX-OS 机框行如 "cisco Nexus9000 C9504 (4 Slot) Chassis"
-                r"cisco\s+Nexus\d*\s+([A-Za-z0-9][A-Za-z0-9\-/]*\d[A-Za-z0-9\-/]*)(?:\s+\([^)]*\))?\s+[Cc]hassis",
-                r"cisco\s+Nexus\d*\s+([A-Za-z0-9][A-Za-z0-9\-/]*\d[A-Za-z0-9\-/]*)",
+                (90, r"cisco\s+Nexus\d*\s+([A-Za-z0-9][A-Za-z0-9\-/]*\d[A-Za-z0-9\-/]*)(?:\s+\([^)]*\))?\s+[Cc]hassis", False),
+                (90, r"cisco\s+Nexus\d*\s+([A-Za-z0-9][A-Za-z0-9\-/]*\d[A-Za-z0-9\-/]*)", False),
                 # ENTITY-MIB 机框描述常含完整型号，如 "Cisco Systems, Inc. WS-C4500X-16 2 slot switch"
-                r"Cisco\s+Systems,?\s+Inc\.?\s+(?=[A-Za-z0-9\-/]*\d)([A-Za-z0-9][A-Za-z0-9\-/]+)",
-                # IOS-XE sysDescr 中的平台名称，如 "Catalyst 4500 L3 Switch Software"
-                r"\b(Catalyst\s+[A-Za-z0-9][A-Za-z0-9\-/]*)",
+                (80, r"Cisco\s+Systems,?\s+Inc\.?\s+(?=[A-Za-z0-9\-/]*\d)([A-Za-z0-9][A-Za-z0-9\-/]+)", False),
                 # 经典 IOS sysDescr 如 "Cisco IOS Software, C2960X Software ..."，跳过 IOS-XE/XR 等软件平台名
-                r"Cisco\s+IOS(?:\s+XT|\s+XE|\s+XR)?\s+Software\s*,\s*(?!IOS[- ](?:XE|XR|XT)\b)([A-Za-z0-9\-/]+)\s+Software",
-                r"Model\s+[Nn]umber\s*[:：]\s*([A-Za-z0-9\-/]+)",
-                r"PID\s*[:：]\s*([A-Za-z0-9\-/]+)",
+                (80, r"Cisco\s+IOS(?:\s+XT|\s+XE|\s+XR)?\s+Software\s*,\s*(?!IOS[- ](?:XE|XR|XT)\b)([A-Za-z0-9\-/]+)\s+Software", False),
+                # IOS-XE sysDescr 中的平台名称，如 "Catalyst 4500 L3 Switch Software"，仅作系列兜底
+                (60, r"\b(Catalyst\s+[A-Za-z0-9][A-Za-z0-9\-/]*)", False),
             ]
         )
     elif vendor == "juniper_junos":
         model_patterns.extend(
             [
-                r"Model\s*[:：]\s*([A-Za-z0-9\-/]+)",
-                r"Chassis\s+([A-Za-z0-9\-/]+)",
-                r"Juniper\s+Networks[^,]*,\s*(?:Inc\.?\s*)?([A-Za-z0-9][A-Za-z0-9\-/]+)",
+                (100, r"^\s*Model\s*[:：]\s*([A-Za-z0-9\-/]+)", True),
+                # show chassis hardware 的 Chassis 行给出整机型号
+                (90, r"^\s*Chassis\s+([A-Za-z0-9][A-Za-z0-9\-/]*)", True),
+                (80, r"Juniper\s+Networks[^,]*,\s*(?:Inc\.?\s*)?([A-Za-z0-9][A-Za-z0-9\-/]+)", False),
                 # 兼容实体描述无逗号/Inc 的格式，如 "Juniper Networks EX4300-48T chassis"
-                r"Juniper\s+Networks(?:,?\s*Inc\.?)?\s+((?:EX|MX|QFX|PTX|SRX|ACX|NFX|VMX)[A-Za-z0-9\-/]+)",
+                (80, r"Juniper\s+Networks(?:,?\s*Inc\.?)?\s+((?:EX|MX|QFX|PTX|SRX|ACX|NFX|VMX)[A-Za-z0-9\-/]+)", False),
             ]
         )
     model_patterns.extend(
         [
-            r"Model\s+[Nn]umber\s*[:：]\s*([A-Za-z0-9\-/]+)",
-            r"Product\s+[Mm]odel\s*[:：]\s*([A-Za-z0-9\-/]+)",
-            r"Device\s+[Mm]odel\s*[:：]\s*([A-Za-z0-9\-/]+)",
+            (100, r"Model\s+[Nn]umber\s*[:：]\s*([A-Za-z0-9\-/]+)", True),
+            (100, r"Product\s+[Mm]odel\s*[:：]\s*([A-Za-z0-9\-/]+)", True),
+            (100, r"Device\s+[Mm]odel\s*[:：]\s*([A-Za-z0-9\-/]+)", True),
         ]
     )
-    model = _first_match(model_patterns, text)
+    model = _select_best_model(_collect_model_candidates(model_patterns, text))
 
     return {
         "name": name[:128],
@@ -447,10 +511,45 @@ TELNET_SB = 250
 TELNET_SE = 240
 # 华为 / 华三使用 display version，其余厂商使用 show version；banner 无法识别厂商时依次探测
 _CLI_VERSION_PROBES = ("display version", "show version")
-# 分页提示（Cisco / 华为 / 华三 / 锐捷 / 中兴等）；遇到时自动发送空格翻页，避免长输出停在分页处等待超时
+# 分页提示（Cisco / 华为 / 华三 / 锐捷 / 中兴 / Juniper 等）；遇到时自动发送空格翻页
 _CLI_PAGER_PATTERN = re.compile(
-    r"(-{2,}\s*More\s*-{2,}|<---\s*More\s*--->|--More--)", re.I
+    r"(-{2,}\s*More\s*-{2,}|<---\s*More\s*--->|--More--|"
+    r"---\(more(?:\s+\d+%)?\)---|Press any key)",
+    re.I,
 )
+# 登录后关闭分页并设置终端宽度，避免长输出被截断或型号行折行；命令不支持时设备报错可忽略
+_CLI_SESSION_COMMANDS: dict[str, tuple[str, ...]] = {
+    "huawei_vrp": ("screen-length 0 temporary", "screen-width 512"),
+    "h3c_comware": ("screen-length disable", "screen-width 512"),
+    "cisco_ios": ("terminal length 0", "terminal width 512"),
+    "cisco_nxos": ("terminal length 0", "terminal width 512"),
+    "ruijie_os": ("terminal length 0", "terminal width 512"),
+    "zte_zxros": ("terminal length 0",),
+    "juniper_junos": ("set cli screen-length 0", "set cli screen-width 512"),
+}
+# 型号探测命令链：version 输出取不到型号时继续执行后续命令，拿到型号即停止
+_CLI_MODEL_COMMANDS: dict[str, tuple[str, ...]] = {
+    "huawei_vrp": ("display version", "display device", "display device manuinfo"),
+    "h3c_comware": ("display version", "display device", "display device manuinfo"),
+    "cisco_ios": ("show version", "show inventory", "show module"),
+    "cisco_nxos": ("show version", "show inventory", "show module"),
+    "ruijie_os": ("show version", "show version slots", "show inventory"),
+    "zte_zxros": ("show version", "show card", "show inventory"),
+    "juniper_junos": ("show version", "show chassis hardware"),
+}
+# ANSI 转义序列 / 终端控制字符：解析型号和匹配提示符前统一清理
+_ANSI_ESCAPE_PATTERN = re.compile(
+    r"\x1b\[[0-9;?]*[ -/]*[@-~]"  # CSI 序列
+    r"|\x1b\][^\x07]*(?:\x07|\x1b\\)"  # OSC 序列
+)
+_CLI_CONTROL_PATTERN = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
+
+def _clean_cli_text(text: str) -> str:
+    """清理 ANSI 转义与终端控制字符，统一换行，避免干扰提示符和型号解析。"""
+    value = _ANSI_ESCAPE_PATTERN.sub("", text or "")
+    value = _CLI_CONTROL_PATTERN.sub("", value)
+    return value.replace("\r\n", "\n").replace("\r", "\n")
 
 
 class _TelnetSession:
@@ -519,17 +618,21 @@ class _TelnetSession:
                 break
             text += self._parse(chunk)
             last_data = time.time()
-        return text
+        return _clean_cli_text(text)
 
     def read_until(self, patterns: tuple[str, ...], timeout: float) -> str:
         deadline = time.time() + timeout
         text = ""
+        pager_mark = 0
         while time.time() < deadline:
             chunk = self.read(min(0.4, max(0.05, deadline - time.time())), idle=0.25)
             text += chunk
-            if _CLI_PAGER_PATTERN.search(chunk):
-                # 自动翻页，避免版本查询等长输出停在分页提示等待超时
+            # 在累计文本中查找新分页提示，兼容分页符被拆到多个 recv 的情况；
+            # 同一分页提示只发送一次空格，避免连续翻页跳过输出内容
+            pager = _CLI_PAGER_PATTERN.search(text, pager_mark)
+            if pager:
                 self.send_raw(" ")
+                pager_mark = pager.end()
             if any(re.search(pattern, text, re.I | re.M) for pattern in patterns):
                 break
         return text
@@ -578,17 +681,21 @@ class _ParamikoShellSession:
                 if text and time.time() - last_data >= idle:
                     break
                 time.sleep(0.02)
-        return text
+        return _clean_cli_text(text)
 
     def read_until(self, patterns: tuple[str, ...], timeout: float) -> str:
         deadline = time.time() + timeout
         text = ""
+        pager_mark = 0
         while time.time() < deadline:
             chunk = self.read(min(0.4, max(0.05, deadline - time.time())), idle=0.25)
             text += chunk
-            if _CLI_PAGER_PATTERN.search(chunk):
-                # 自动翻页，避免版本查询等长输出停在分页提示等待超时
+            # 在累计文本中查找新分页提示，兼容分页符被拆到多个 recv 的情况；
+            # 同一分页提示只发送一次空格，避免连续翻页跳过输出内容
+            pager = _CLI_PAGER_PATTERN.search(text, pager_mark)
+            if pager:
                 self.send_raw(" ")
+                pager_mark = pager.end()
             if any(re.search(pattern, text, re.I | re.M) for pattern in patterns):
                 break
         return text
@@ -613,11 +720,35 @@ class _ParamikoShellSession:
 
 def _extract_cli_prompt(text: str) -> str:
     """取回显中最后一个命令提示符行（如 HUAWEI# / <H3C> / Ruijie>）。"""
-    lines = [line.strip() for line in (text or "").splitlines() if line.strip()]
+    lines = [
+        line.strip() for line in _clean_cli_text(text or "").splitlines() if line.strip()
+    ]
     for line in reversed(lines):
         if re.search(r"[>#\$]\s*$", line):
             return line
     return lines[-1] if lines else ""
+
+
+def _build_prompt_patterns(prompt: str) -> tuple[str, ...]:
+    """按登录后实际提示符生成精确匹配，宽松匹配仅作兜底，避免输出中途误判。"""
+    line = (prompt or "").strip().splitlines()[-1].strip() if prompt else ""
+    if not line:
+        return _CLI_PROMPT_PATTERNS
+    # 华为 / 华三风格：<HUAWEI>、[HUAWEI]、[~HUAWEI]
+    bracket = re.fullmatch(r"[<\[]\s*[*~]?([^>\]]+?)\s*[>\]]", line)
+    if bracket:
+        base = re.escape(bracket.group(1).strip())
+        return (
+            rf"(?m)^\s*[<\[]\s*[*~]?{base}\s*[>\]]\s*$",
+        ) + _CLI_PROMPT_PATTERNS
+    # Cisco / 锐捷 / 中兴等风格：R1#、R1(config)#、R1>
+    base = re.sub(r"\([^)]*\)\s*[>#\$]\s*$", "", line)
+    base = re.sub(r"[>#\$]+\s*$", "", base).strip()
+    if base:
+        return (
+            rf"(?m)^\s*{re.escape(base)}(?:\([^)]*\))?\s*[>#\$]\s*$",
+        ) + _CLI_PROMPT_PATTERNS
+    return _CLI_PROMPT_PATTERNS
 
 
 def _open_ssh_cli_session(
@@ -639,7 +770,8 @@ def _open_ssh_cli_session(
             allow_agent=False,
             look_for_keys=False,
         )
-        channel = client.invoke_shell(width=511, height=200)
+        # 固定终端类型与宽屏尺寸，减少长型号行折行；分页在识别厂商后还会主动关闭
+        channel = client.invoke_shell(term="vt100", width=512, height=1000)
     except Exception:
         try:
             client.close()
@@ -693,17 +825,21 @@ def _telnet_login(
     return text
 
 
-def _cli_enter_enable(session, enable_password: str, timeout: int) -> str:
+def _cli_enter_enable(
+    session,
+    enable_password: str,
+    timeout: int,
+    prompt_patterns: tuple[str, ...] | None = None,
+) -> str:
     """配置了特权密码时进入 enable 模式；返回交互回显。"""
     if not enable_password:
         return ""
+    patterns = prompt_patterns or _CLI_PROMPT_PATTERNS
     session.send("enable")
-    resp = session.read_until(
-        _CLI_PASSWORD_PROMPTS + _CLI_PROMPT_PATTERNS, timeout
-    )
+    resp = session.read_until(_CLI_PASSWORD_PROMPTS + patterns, timeout)
     if any(re.search(pattern, resp, re.I) for pattern in _CLI_PASSWORD_PROMPTS):
         session.send(enable_password)
-        resp += session.read_until(_CLI_PROMPT_PATTERNS, timeout)
+        resp += session.read_until(patterns, timeout)
     return resp
 
 
@@ -712,23 +848,44 @@ def _detect_vendor_from_text(text: str) -> str:
     return _vendor_from_snmp(text, "")
 
 
+def _cli_prepare_session(
+    session, vendor: str, prompt_patterns: tuple[str, ...], timeout: int
+) -> None:
+    """识别厂商后关闭分页并设置终端宽度；设备不支持的命令报错忽略。"""
+    for command in _CLI_SESSION_COMMANDS.get(vendor, ()):
+        session.send(command)
+        session.read_until(prompt_patterns, min(timeout, 5))
+
+
 def _discover_vendor_and_output(
-    session, initial_text: str, command_timeout: int
+    session,
+    initial_text: str,
+    command_timeout: int,
+    prompt_patterns: tuple[str, ...] | None = None,
 ) -> tuple[str, str, str]:
-    """自动探测厂商并执行对应版本查询命令，返回厂商、命令回显与提示符。"""
+    """自动探测厂商并按厂商型号命令链采集回显，返回厂商、全部回显与提示符。
+
+    先根据登录 banner 识别厂商；banner 无法识别时依次探测 display / show version。
+    识别厂商后关闭分页，再执行该厂商型号命令链，命中型号即停止，回显全程累积参与解析。
+    """
+    patterns = prompt_patterns or _CLI_PROMPT_PATTERNS
     combined = initial_text or ""
     vendor = _detect_vendor_from_text(combined)
-    if vendor:
-        commands = (get_vendor_meta(vendor)["show_version"],)
-    else:
-        commands = _CLI_VERSION_PROBES
+    executed: set[str] = set()
     responses: list[str] = []
-    for command in commands:
+
+    def run(command: str) -> str:
+        if command in executed:
+            return ""
+        executed.add(command)
         session.send(command)
-        response = session.read_until(_CLI_PROMPT_PATTERNS, command_timeout)
+        response = session.read_until(patterns, command_timeout)
         responses.append(response)
-        combined += "\n" + response
-        if not vendor:
+        return response
+
+    if not vendor:
+        for command in _CLI_VERSION_PROBES:
+            combined += "\n" + run(command)
             vendor = _detect_vendor_from_text(combined)
             if vendor:
                 break
@@ -737,9 +894,24 @@ def _discover_vendor_and_output(
             "未能从设备回显识别厂商（支持华为 VRP、华三 Comware、思科 IOS / NX-OS、"
             "锐捷 RGOS、中兴 ZXROS、Juniper Junos）"
         )
-    output = next((item for item in reversed(responses) if item.strip()), combined)
+
+    # 识别厂商后主动关闭分页并设置宽度，避免长输出截断或型号行折行
+    _cli_prepare_session(session, vendor, patterns, command_timeout)
+    commands = _CLI_MODEL_COMMANDS.get(
+        vendor, (get_vendor_meta(vendor)["show_version"],)
+    )
+    for command in commands:
+        if command in executed:
+            # 探测阶段已执行过该命令：先检查是否已拿到型号，拿到则不再补发后续命令
+            if parse_device_info(vendor, combined)["model"]:
+                break
+            continue
+        combined += "\n" + run(command)
+        if parse_device_info(vendor, combined)["model"]:
+            break
+
     prompt = _extract_cli_prompt(responses[-1] if responses else combined)
-    return vendor, output, prompt
+    return vendor, combined, prompt
 
 
 def _scan_device_cli(
@@ -766,11 +938,15 @@ def _scan_device_cli(
             session, initial_text = _open_ssh_cli_session(
                 host, port, username, password, connect_timeout
             )
-        enable_output = _cli_enter_enable(session, enable_password, command_timeout)
+        # 以登录后的实际提示符生成精确匹配，后续命令避免在输出中途误判结束
+        prompt_patterns = _build_prompt_patterns(_extract_cli_prompt(initial_text))
+        enable_output = _cli_enter_enable(
+            session, enable_password, command_timeout, prompt_patterns
+        )
         if enable_output.strip():
             initial_text += "\n" + enable_output
         vendor, output, prompt = _discover_vendor_and_output(
-            session, initial_text, command_timeout
+            session, initial_text, command_timeout, prompt_patterns
         )
         info = parse_device_info(vendor, output, prompt)
         return ScanResult(
