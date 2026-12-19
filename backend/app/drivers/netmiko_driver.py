@@ -21,6 +21,11 @@ _CONFIRM_PROMPT_PATTERN = (
 )
 # 主机名变更后提示符已变化，不依赖厂商类型统一匹配常见提示符结尾
 _GENERIC_PROMPT_SUFFIX = r"[>#$\]]"
+# 可能触发交互确认（如保存配置 y/n）的命令，命中确认提示即返回给上层继续应答
+_INTERACTIVE_COMMAND_PATTERN = re.compile(
+    r"^\s*(?:save|sa|write|wr|copy|delete|del|remove|format|reset|reboot|reload)(?:\s|$)",
+    re.IGNORECASE,
+)
 
 
 class NetmikoDriver(BaseDriver):
@@ -179,20 +184,46 @@ class NetmikoDriver(BaseDriver):
             raise DriverError("设备尚未连接")
         from netmiko.exceptions import ReadTimeout
 
-        pattern = expect_string or self._prompt_pattern()
+        is_hostname_change = bool(_HOSTNAME_COMMAND_PATTERN.match(command))
+        if expect_string:
+            pattern = expect_string
+        elif is_hostname_change:
+            # 主机名变更后提示符随之变化，用不依赖 base_prompt 的宽松提示符收尾
+            pattern = self._generic_prompt_pattern()
+        elif _INTERACTIVE_COMMAND_PATTERN.match(command):
+            # 保存等命令可能停在 y/n 等确认提示；命中确认提示即返回，由上层继续下发应答
+            pattern = rf"(?i:{_CONFIRM_PROMPT_PATTERN})|{self._prompt_pattern()}"
+        else:
+            pattern = self._prompt_pattern()
+        # 主机名命令需要保留原始提示符行用于刷新 base_prompt，刷新后再按调用方要求剥离
+        need_raw_output = is_hostname_change and (strip_prompt or strip_command)
+        send_strip_prompt = False if need_raw_output else strip_prompt
+        send_strip_command = False if need_raw_output else strip_command
         try:
-            return self.conn.send_command(
+            output = self.conn.send_command(
                 command,
                 expect_string=pattern,
                 read_timeout=timeout,
                 cmd_verify=cmd_verify,
-                strip_prompt=strip_prompt,
-                strip_command=strip_command,
+                strip_prompt=send_strip_prompt,
+                strip_command=send_strip_command,
             ) or ""
         except ReadTimeout as exc:
             raise DriverError(
                 f"命令执行超时（{timeout} 秒，未识别到设备提示符）：{command}"
             ) from exc
+        if is_hostname_change:
+            self._refresh_base_prompt(output)
+            if need_raw_output:
+                sanitize = getattr(self.conn, "_sanitize_output", None)
+                if sanitize:
+                    output = sanitize(
+                        output,
+                        strip_command=strip_command,
+                        command_string=command,
+                        strip_prompt=strip_prompt,
+                    )
+        return output
 
     def send_command(self, command: str, timeout: int | None = None) -> str:
         # 查看类命令保持剥离提示符与命令回显，输出供业务解析
@@ -228,16 +259,7 @@ class NetmikoDriver(BaseDriver):
         try:
             # 逐条下发并检查输出：失败即停只影响本设备剩余命令，不跳过其他设备
             for index, command in enumerate(commands, start=1):
-                if _HOSTNAME_COMMAND_PATTERN.match(command):
-                    # 修改主机名后提示符会变化：本次用宽松提示符收尾，再刷新 base_prompt
-                    chunk = self._send(
-                        command,
-                        self.settings.command_timeout,
-                        expect_string=self._generic_prompt_pattern(),
-                    )
-                    self._refresh_base_prompt(chunk)
-                else:
-                    chunk = self._send(command, self.settings.command_timeout)
+                chunk = self._send(command, self.settings.command_timeout)
                 output += chunk
                 detail = detect_command_error(chunk)
                 if detail:
