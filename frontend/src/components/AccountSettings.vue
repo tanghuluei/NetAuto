@@ -39,12 +39,13 @@ const dialogVisible = computed({
   set: (value: boolean) => emit('update:modelValue', value)
 })
 
-const title = computed(() =>
-  props.force ? '请先修改初始密码' : '账号设置'
-)
-
-// AD 域同步用户在域控修改密码，账号设置中不显示修改密码页签
+// AD 域同步用户在域控修改密码，账号设置中不显示修改密码页签，也不允许强制改密
 const isLdapUser = computed(() => auth.user?.source === 'ldap')
+const effectiveForce = computed(() => !!props.force && !isLdapUser.value)
+
+const title = computed(() =>
+  effectiveForce.value ? '请先修改初始密码' : '账号设置'
+)
 
 function resetForms() {
   void appSettings.load()
@@ -53,7 +54,7 @@ function resetForms() {
   passwordForm.old_password = ''
   passwordForm.new_password = ''
   passwordForm.confirm_password = ''
-  activeTab.value = props.force ? 'password' : 'profile'
+  activeTab.value = effectiveForce.value ? 'password' : 'profile'
 }
 
 watch(
@@ -63,12 +64,9 @@ watch(
   }
 )
 
-watch(
-  () => props.force,
-  (force) => {
-    if (force && props.modelValue) activeTab.value = 'password'
-  }
-)
+watch(effectiveForce, (force) => {
+  if (force && props.modelValue) activeTab.value = 'password'
+})
 
 async function saveProfile() {
   if (savingProfile.value) return
@@ -89,6 +87,10 @@ async function saveProfile() {
 
 async function savePassword() {
   if (savingPassword.value) return
+  if (isLdapUser.value) {
+    ElMessage.warning('AD 域同步用户请在 AD 域中修改密码')
+    return
+  }
   if (!passwordForm.old_password) {
     ElMessage.warning('请输入原密码')
     return
@@ -125,13 +127,13 @@ async function savePassword() {
     v-model="dialogVisible"
     :title="title"
     width="520px"
-    :show-close="!force"
-    :close-on-click-modal="!force"
-    :close-on-press-escape="!force"
+    :show-close="!effectiveForce"
+    :close-on-click-modal="!effectiveForce"
+    :close-on-press-escape="!effectiveForce"
     destroy-on-close
   >
     <el-alert
-      v-if="force"
+      v-if="effectiveForce"
       title="当前账号使用的是初始密码或被管理员重置过密码，请先设置新密码。"
       type="warning"
       :closable="false"
@@ -145,7 +147,7 @@ async function savePassword() {
       class="mb-16"
     />
 
-    <el-tabs v-if="!force" v-model="activeTab">
+    <el-tabs v-if="!effectiveForce" v-model="activeTab">
       <el-tab-pane label="基本资料" name="profile">
         <el-form label-width="86px">
           <el-form-item label="用户名">
@@ -221,7 +223,7 @@ async function savePassword() {
       </div>
     </el-form>
 
-    <template v-if="force" #footer>
+    <template v-if="effectiveForce" #footer>
       <el-button type="primary" :loading="savingPassword" @click="savePassword">
         设置新密码
       </el-button>

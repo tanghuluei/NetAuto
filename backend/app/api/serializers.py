@@ -12,6 +12,7 @@ def iso(value: datetime | None) -> str | None:
 
 
 def user_dict(user) -> dict[str, Any]:
+    source = getattr(user, "source", "local") or "local"
     return {
         "id": user.id,
         "username": user.username,
@@ -19,9 +20,11 @@ def user_dict(user) -> dict[str, Any]:
         "email": user.email,
         "role": user.role,
         "is_active": user.is_active,
-        "source": getattr(user, "source", "local") or "local",
+        "source": source,
         "ldap_dn": getattr(user, "ldap_dn", "") or "",
-        "must_change_password": bool(getattr(user, "must_change_password", False)),
+        # AD 域同步用户密码由域控管理，永远不触发平台首次登录强制改密
+        "must_change_password": bool(getattr(user, "must_change_password", False))
+        and source != "ldap",
         "created_at": iso(user.created_at),
     }
 

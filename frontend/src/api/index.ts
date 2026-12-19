@@ -760,8 +760,8 @@ export async function runLdapSync(): Promise<LdapSyncRunResult> {
 }
 
 // 只读浏览 AD 目录（OU / 容器 / 组 / 用户明细），用于选择同步范围
-export async function browseLdapDirectory(dn = ''): Promise<LdapBrowseResult> {
-  const { data } = await client.get('/users/sync/browse', { params: { dn } })
+export async function browseLdapDirectory(dn = '', q = ''): Promise<LdapBrowseResult> {
+  const { data } = await client.get('/users/sync/browse', { params: { dn, q } })
   return data
 }
 

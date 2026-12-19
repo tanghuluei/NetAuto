@@ -132,8 +132,9 @@ const openedGroups = computed(() =>
 const accountVisible = ref(false)
 // 小屏幕下侧边菜单默认隐藏，通过页头按钮以浮层方式展开
 const mobileMenuOpen = ref(false)
+// AD 域同步用户密码由域控管理，不允许触发平台强制改密
 const forceChangePassword = computed(
-  () => !!auth.user?.must_change_password
+  () => !!auth.user?.must_change_password && auth.user?.source !== 'ldap'
 )
 
 watch(

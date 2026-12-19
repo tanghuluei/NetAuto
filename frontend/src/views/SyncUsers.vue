@@ -71,6 +71,12 @@ const scopeDraftOus = ref<string[]>([])
 const scopeDraftGroups = ref<string[]>([])
 const scopeDraftUsers = ref<string[]>([])
 const scopeTreeProps = { label: 'name', children: 'children', isLeaf: 'is_leaf' }
+// 目录弹框关键词搜索（在整个 Base DN 下按名称 / 账号 / 邮箱只读搜索）
+const scopeKeyword = ref('')
+const scopeSearching = ref(false)
+const scopeSearchActive = ref(false)
+const scopeSearchResults = ref<LdapBrowseNode[]>([])
+const scopeSearchTruncated = ref(false)
 // 记录最近一次读取 / 保存后的配置快照，用户正在编辑时暂停自动刷新配置，避免覆盖输入
 let configSnapshot = ''
 function configFormSnapshot() {
@@ -351,7 +357,39 @@ function openScopeDialog() {
   scopeDraftOus.value = [...configForm.sync_ous]
   scopeDraftGroups.value = [...configForm.sync_groups]
   scopeDraftUsers.value = [...configForm.sync_users]
+  resetScopeSearch()
   scopeDialogVisible.value = true
+}
+
+function resetScopeSearch() {
+  scopeKeyword.value = ''
+  scopeSearchResults.value = []
+  scopeSearchActive.value = false
+  scopeSearchTruncated.value = false
+  scopeSearching.value = false
+}
+
+async function searchScopeDirectory() {
+  const keyword = scopeKeyword.value.trim()
+  if (!keyword) {
+    resetScopeSearch()
+    return
+  }
+  if (scopeSearching.value) return
+  scopeSearching.value = true
+  try {
+    const result = await browseLdapDirectory('', keyword)
+    scopeSearchResults.value = result.items || []
+    scopeSearchTruncated.value = !!result.truncated
+    scopeSearchActive.value = true
+  } catch (error) {
+    scopeSearchResults.value = []
+    scopeSearchTruncated.value = false
+    scopeSearchActive.value = true
+    ElMessage.error(getErrorMessage(error))
+  } finally {
+    scopeSearching.value = false
+  }
 }
 
 async function loadScopeNode(node: any, resolve: (data: LdapBrowseNode[]) => void) {
@@ -729,16 +767,34 @@ useAutoRefresh(() => refreshCurrent(false))
     <el-dialog
       v-model="scopeDialogVisible"
       title="选择同步范围（只读浏览 AD）"
-      width="760px"
+      width="min(1200px, 94vw)"
+      top="5vh"
       destroy-on-close
       :close-on-click-modal="false"
     >
       <div class="scope-dialog-tip">
         目录树从 AD 实时只读读取，列出 OU、容器、组与用户明细（账号 / 姓名 / 邮箱 / 状态），不读取密码等敏感属性；不会新增、修改或删除 AD 中的任何对象。勾选 OU / 容器同步该目录下用户，勾选组同步组成员（含嵌套子组），勾选用户仅同步该指定用户。
       </div>
+      <div class="scope-search-bar">
+        <el-input
+          v-model="scopeKeyword"
+          placeholder="搜索 OU / 容器 / 组 / 用户（名称 / 账号 / 邮箱）"
+          clearable
+          :prefix-icon="Search"
+          @keyup.enter="searchScopeDirectory"
+          @clear="resetScopeSearch"
+        />
+        <el-button type="primary" :icon="Search" :loading="scopeSearching" @click="searchScopeDirectory">
+          查询
+        </el-button>
+        <el-button :icon="Refresh" @click="resetScopeSearch">重置</el-button>
+      </div>
       <div class="scope-dialog-selected">
         <span class="muted">
           已选：OU / 容器 {{ scopeDraftOus.length }} 个，组 {{ scopeDraftGroups.length }} 个，用户 {{ scopeDraftUsers.length }} 个
+          <template v-if="scopeSearchActive">
+            ，搜索结果 {{ scopeSearchResults.length }} 条{{ scopeSearchTruncated ? '（仅显示前 300 条，请细化关键词）' : '' }}
+          </template>
         </span>
         <el-button
           v-if="scopeDraftOus.length || scopeDraftGroups.length || scopeDraftUsers.length"
@@ -749,8 +805,37 @@ useAutoRefresh(() => refreshCurrent(false))
           清空
         </el-button>
       </div>
-      <div class="scope-tree-wrap">
+      <div v-loading="scopeSearching" class="scope-tree-wrap">
+        <template v-if="scopeSearchActive">
+          <div v-if="!scopeSearchResults.length" class="scope-search-empty">
+            未找到匹配的 OU / 容器 / 组 / 用户，请调整关键词后重试
+          </div>
+          <div
+            v-for="data in scopeSearchResults"
+            :key="'search:' + data.dn"
+            class="scope-search-item"
+            @click="toggleScope(data)"
+          >
+            <div class="scope-node">
+              <el-checkbox
+                :model-value="isScopeSelected(data)"
+                @click.stop
+                @change="toggleScope(data)"
+              />
+              <el-tag size="small" :type="scopeTagType(data.type)">{{ scopeTypeLabel(data.type) }}</el-tag>
+              <span class="scope-name" :title="data.dn">{{ data.name }}</span>
+              <template v-if="data.type === 'user'">
+                <span v-if="data.username" class="scope-detail">账号：{{ data.username }}</span>
+                <span v-if="data.email" class="scope-detail">{{ data.email }}</span>
+                <el-tag v-if="data.disabled" size="small" type="danger" effect="plain">已禁用</el-tag>
+              </template>
+              <span v-else-if="data.description" class="scope-desc">{{ data.description }}</span>
+            </div>
+            <div class="scope-search-dn" :title="data.dn">{{ data.dn }}</div>
+          </div>
+        </template>
         <el-tree
+          v-else
           :props="scopeTreeProps"
           lazy
           node-key="dn"
@@ -847,6 +932,17 @@ useAutoRefresh(() => refreshCurrent(false))
   line-height: 1.6;
 }
 
+.scope-search-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.scope-search-bar :deep(.el-input) {
+  flex: 1;
+}
+
 .scope-dialog-selected {
   display: flex;
   align-items: center;
@@ -855,11 +951,37 @@ useAutoRefresh(() => refreshCurrent(false))
 }
 
 .scope-tree-wrap {
-  height: 380px;
+  height: 58vh;
+  min-height: 420px;
+  max-height: 720px;
   overflow: auto;
   border: 1px solid #ebeef5;
   border-radius: 4px;
   padding: 6px;
+}
+
+.scope-search-empty {
+  padding: 60px 0;
+  text-align: center;
+  color: #909399;
+  font-size: 13px;
+}
+
+.scope-search-item {
+  padding: 7px 8px;
+  border-bottom: 1px solid #f2f3f5;
+  cursor: pointer;
+}
+
+.scope-search-item:hover {
+  background: #f5f9ff;
+}
+
+.scope-search-dn {
+  margin: 2px 0 0 26px;
+  color: #909399;
+  font-size: 12px;
+  word-break: break-all;
 }
 
 .scope-node {

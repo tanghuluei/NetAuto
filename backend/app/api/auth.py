@@ -1,5 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.security import OAuth2PasswordRequestForm
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.api.serializers import user_dict
@@ -14,10 +15,32 @@ from app.core.security import (
 )
 from app.models import User
 from app.schemas import ChangePasswordIn, ProfileUpdate
-from app.services.ldap_service import verify_ldap_user
+from app.services.ldap_service import LdapSyncError, authenticate_ldap_user
 from app.services.settings_service import get_runtime_settings
 
 router = APIRouter(prefix="/auth", tags=["认证"])
+
+
+def _find_login_user(db: Session, raw_username: str) -> User | None:
+    """按用户名查找账号：兼容 AD 域常见的 DOMAIN\\user、user@domain 写法，并忽略大小写。"""
+    name = raw_username.strip()
+    if not name:
+        return None
+    candidates = [name]
+    if "\\" in name:
+        # 去掉 NetBIOS 域名前缀
+        candidates.insert(0, name.split("\\", 1)[1].strip())
+    if "@" in name:
+        candidates.append(name.split("@", 1)[0].strip())
+    for candidate in dict.fromkeys(item for item in candidates if item):
+        user = db.query(User).filter(User.username == candidate).first()
+        if user is not None:
+            return user
+    for candidate in dict.fromkeys(item for item in candidates if item):
+        user = db.query(User).filter(func.lower(User.username) == candidate.lower()).first()
+        if user is not None:
+            return user
+    return None
 
 
 @router.post("/login")
@@ -25,13 +48,17 @@ def login(
     form: OAuth2PasswordRequestForm = Depends(),
     db: Session = Depends(get_db),
 ):
-    user = db.query(User).filter(User.username == form.username.strip()).first()
+    user = _find_login_user(db, form.username)
     if user is None:
         raise HTTPException(status_code=401, detail="用户名或密码错误")
     if (getattr(user, "source", "local") or "local") == "ldap":
         # AD 域同步用户由域控校验密码，本地随机密码不参与登录
-        if not verify_ldap_user(db, user.username, form.password):
-            raise HTTPException(status_code=401, detail="用户名或密码错误")
+        try:
+            ok, reason = authenticate_ldap_user(db, user.username, form.password)
+        except LdapSyncError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        if not ok:
+            raise HTTPException(status_code=401, detail=reason or "AD 域账号或密码错误")
     elif not verify_password(form.password, user.hashed_password):
         raise HTTPException(status_code=401, detail="用户名或密码错误")
     if not user.is_active:

@@ -50,6 +50,10 @@ export interface LdapBrowseNode {
 export interface LdapBrowseResult {
   parent_dn: string
   items: LdapBrowseNode[]
+  /** 关键词搜索结果时回显的关键词 */
+  keyword?: string
+  /** 关键词搜索命中数量达到上限时为 true */
+  truncated?: boolean
 }
 
 export interface LdapSyncStats {

@@ -172,12 +172,13 @@ def list_synced_users(
 @router.get("/sync/browse")
 def browse_sync_directory(
     dn: str = "",
+    q: str = "",
     _: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
-    """只读浏览 AD 目录（OU / 容器 / 组 / 用户明细），用于选择同步范围。"""
+    """只读浏览 / 搜索 AD 目录（OU / 容器 / 组 / 用户明细），用于选择同步范围。"""
     try:
-        return browse_ldap_directory(db, dn)
+        return browse_ldap_directory(db, dn, q)
     except LdapSyncError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

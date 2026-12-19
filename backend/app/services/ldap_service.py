@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import secrets
 from typing import Any
 from urllib.parse import urlparse
@@ -395,6 +396,7 @@ def _ldap_search(
     attributes: list[str],
     search_scope: str = "SUBTREE",
     error_prefix: str,
+    max_entries: int | None = None,
 ):
     """统一的分页只读查询：AD 域所有查询都走这里，不执行任何写操作。"""
     cookie = None
@@ -419,6 +421,10 @@ def _ldap_search(
                 f"{error_prefix}：{result.get('description') or result.get('message') or '未知错误'}"
             )
         entries.extend(list(conn.entries))
+        if max_entries is not None and len(entries) >= max_entries:
+            # 关键词搜索限制返回数量，避免通配关键词匹配过多对象导致卡顿
+            entries = entries[:max_entries]
+            break
         controls = result.get("controls", {}) or {}
         paged = controls.get("1.2.840.113556.1.4.319") or {}
         value = paged.get("value") if isinstance(paged, dict) else None
@@ -482,9 +488,14 @@ def _rdn_name(dn: str) -> str:
     return first
 
 
-def browse_ldap_directory(db: Session, parent_dn: str = "") -> dict[str, Any]:
-    """只读浏览 Base DN 下的 OU / 容器 / 组 / 用户明细，供前端目录树选择同步范围。"""
-    ldap3, _ = _import_ldap3()
+def browse_ldap_directory(
+    db: Session, parent_dn: str = "", keyword: str = ""
+) -> dict[str, Any]:
+    """只读浏览 Base DN 下的 OU / 容器 / 组 / 用户明细，供前端目录树选择同步范围。
+
+    传入 keyword 时忽略 parent_dn，在整个 Base DN 下按名称 / 账号 / 邮箱模糊搜索，返回扁平的匹配结果。
+    """
+    ldap3, escape_filter_chars = _import_ldap3()
     config = get_ldap_config(db, include_password=True)
     base_dn = str(config.get("base_dn") or "").strip()
     if not base_dn:
@@ -517,6 +528,36 @@ def browse_ldap_directory(db: Session, parent_dn: str = "") -> dict[str, Any]:
         )
     )
     attributes = [attr for attr in attributes if attr]
+    keyword = str(keyword or "").strip()
+    node_filter = (
+        "(|(objectClass=organizationalUnit)(objectClass=container)"
+        f"(objectClass=group){user_filter})"
+    )
+    search_base = parent
+    search_scope = "LEVEL"
+    search_filter = node_filter
+    error_prefix = "读取 AD 目录失败"
+    max_entries: int | None = None
+    if keyword:
+        # 关键词搜索：在整个 Base DN 下匹配 OU / 容器 / 组 / 用户，限制返回数量
+        escaped_keyword = escape_filter_chars(keyword)
+        search_attrs = [
+            "ou",
+            "name",
+            display_attr,
+            username_attr,
+            email_attr,
+            "description",
+        ]
+        keyword_filter = "(|" + "".join(
+            f"({attr}=*{escaped_keyword}*)"
+            for attr in dict.fromkeys(attr for attr in search_attrs if attr)
+        ) + ")"
+        search_base = base_dn
+        search_scope = "SUBTREE"
+        search_filter = f"(&{node_filter}{keyword_filter})"
+        error_prefix = "搜索 AD 目录失败"
+        max_entries = 300
     conn = _connect(
         ldap3,
         config,
@@ -526,15 +567,13 @@ def browse_ldap_directory(db: Session, parent_dn: str = "") -> dict[str, Any]:
     try:
         entries = _ldap_search(
             conn,
-            search_base=parent,
+            search_base=search_base,
             # 列出目录节点、组与用户（使用配置的用户过滤条件），不读取密码等敏感属性
-            search_filter=(
-                "(|(objectClass=organizationalUnit)(objectClass=container)"
-                f"(objectClass=group){user_filter})"
-            ),
+            search_filter=search_filter,
             attributes=attributes,
-            search_scope="LEVEL",
-            error_prefix="读取 AD 目录失败",
+            search_scope=search_scope,
+            error_prefix=error_prefix,
+            max_entries=max_entries,
         )
     finally:
         try:
@@ -603,7 +642,12 @@ def browse_ldap_directory(db: Session, parent_dn: str = "") -> dict[str, Any]:
         )
     type_rank = {"ou": 0, "container": 0, "group": 1, "user": 2}
     items.sort(key=lambda item: (type_rank.get(item["type"], 9), item["name"].casefold()))
-    return {"parent_dn": parent, "items": items}
+    return {
+        "parent_dn": parent,
+        "items": items,
+        "keyword": keyword,
+        "truncated": bool(max_entries and len(entries) >= max_entries),
+    }
 
 
 def _prune_scope_dns(dns: list[str]) -> list[str]:
@@ -779,6 +823,10 @@ def sync_ldap_users(db: Session) -> dict[str, int]:
             if (existing.ldap_dn or "") != info["ldap_dn"]:
                 existing.ldap_dn = info["ldap_dn"]
                 changed = True
+            if existing.must_change_password:
+                # 同步用户由 AD 域管理密码，不允许走平台强制改密流程
+                existing.must_change_password = False
+                changed = True
             if changed:
                 updated += 1
     for key, user in existing_ldap_by_username.items():
@@ -805,52 +853,137 @@ def sync_ldap_users(db: Session) -> dict[str, int]:
     }
 
 
-def verify_ldap_user(db: Session, username: str, password: str) -> bool:
-    """AD 同步用户登录时使用 AD 简单绑定校验密码。"""
+# AD 认证失败时扩展错误诊断码（data xxx）对应的提示，便于区分密码错误、锁定、过期等情况
+_AD_AUTH_REASON_HINTS = {
+    "52e": "AD 域账号或密码错误",
+    "533": "账号在 AD 域中已禁用",
+    "775": "账号在 AD 域中已锁定，请稍后重试或联系域管理员",
+    "532": "AD 域密码已过期，请在 AD 域中修改密码",
+    "773": "AD 域要求修改密码，请先在 AD 域中修改密码",
+    "701": "AD 域账号已过期",
+    "530": "当前时间不允许该账号登录 AD 域",
+    "531": "该账号不允许从当前设备登录 AD 域",
+}
+
+
+def _ad_auth_failure_reason(result: dict[str, Any]) -> str:
+    message = str(result.get("message") or "")
+    match = re.search(r"data\s+([0-9a-fA-F]{3,4})", message)
+    if match:
+        hint = _AD_AUTH_REASON_HINTS.get(match.group(1).lower())
+        if hint:
+            return hint
+    if result.get("result") == 49:
+        return "AD 域账号或密码错误"
+    description = result.get("description") or message or "认证失败"
+    return f"AD 域认证失败：{description}"
+
+
+def authenticate_ldap_user(db: Session, username: str, password: str) -> tuple[bool, str]:
+    """AD 同步用户登录认证：查询用户 DN 后用该 DN 与用户输入的密码向 AD 发起简单绑定。
+
+    返回 (是否通过, 失败原因)；AD 服务器不可达 / 配置缺失等环境问题抛出 LdapSyncError。
+    """
     if not username or not password:
-        return False
+        return False, "请输入用户名和密码"
     config = get_ldap_config(db, include_password=True)
     if not config.get("enabled"):
-        return False
+        raise LdapSyncError("AD 域同步未启用，请先在「AD 域配置」中启用并保存")
     if not str(config.get("server_url") or "").strip() or not str(config.get("base_dn") or "").strip():
-        return False
+        raise LdapSyncError("AD 域配置不完整，请先在「AD 域配置」中填写服务器地址与 Base DN")
     ldap3, escape_filter_chars = _import_ldap3()
+    conn = _connect(
+        ldap3,
+        config,
+        user=str(config.get("bind_dn") or "").strip(),
+        password=str(config.get("bind_password") or ""),
+    )
     try:
-        conn = _connect(
-            ldap3,
-            config,
-            user=str(config.get("bind_dn") or "").strip(),
-            password=str(config.get("bind_password") or ""),
-        )
+        username_attr = str(config.get("username_attribute") or "sAMAccountName").strip()
+        base_filter = str(config.get("user_filter") or "").strip() or "(objectClass=*)"
+        escaped = escape_filter_chars(username)
+        combined_filter = f"(&{base_filter}({username_attr}={escaped}))"
         try:
-            username_attr = str(config.get("username_attribute") or "sAMAccountName").strip()
-            base_filter = str(config.get("user_filter") or "").strip() or "(objectClass=*)"
-            escaped = escape_filter_chars(username)
-            combined_filter = f"(&{base_filter}({username_attr}={escaped}))"
             ok = conn.search(
                 search_base=str(config.get("base_dn") or "").strip(),
                 search_filter=combined_filter,
                 search_scope="SUBTREE",
-                attributes=[username_attr],
+                attributes=[username_attr, "userAccountControl"],
                 size_limit=2,
             )
-            if not ok or not conn.entries:
-                return False
-            user_dn = str(getattr(conn.entries[0], "entry_dn", "") or "")
-            if not user_dn:
-                return False
-        finally:
-            try:
-                conn.unbind()
-            except Exception:
-                pass
-        # 使用搜索到的用户 DN 与用户输入的密码再次绑定，验证 AD 密码
-        verify_conn = _connect(ldap3, config, user=user_dn, password=password)
+        except Exception as exc:
+            raise LdapSyncError(f"查询 AD 域用户失败：{exc}") from exc
+        result = getattr(conn, "result", None) or {}
+        result_code = result.get("result")
+        if not ok and result_code != 0:
+            raise LdapSyncError(
+                f"查询 AD 域用户失败：{result.get('description') or result.get('message') or '未知错误'}"
+            )
+        if not conn.entries:
+            return False, "AD 域中未找到该账号"
+        # 优先选择用户名完全匹配（忽略大小写）的条目
+        entry = None
+        for item in conn.entries:
+            if _first_value(item, username_attr).casefold() == username.casefold():
+                entry = item
+                break
+        if entry is None:
+            entry = conn.entries[0]
+        user_dn = str(getattr(entry, "entry_dn", "") or "").strip()
+        if not user_dn:
+            raise LdapSyncError("查询 AD 域用户失败：未获取到用户 DN")
+        if _is_disabled_account(entry):
+            logger.warning("AD 域用户 %s 认证失败：账号已在 AD 域中禁用", username)
+            return False, "账号在 AD 域中已禁用"
+    finally:
+        try:
+            conn.unbind()
+        except Exception:
+            pass
+    # 使用搜索到的用户 DN 与用户输入的密码单独建立连接绑定，由 AD 域真正校验账号密码
+    server = _build_server(ldap3, config)
+    timeout = int(config.get("connect_timeout") or 5)
+    verify_conn = ldap3.Connection(
+        server,
+        user=user_dn,
+        password=password,
+        auto_bind=False,
+        receive_timeout=max(timeout * 2, 10),
+        raise_exceptions=False,
+        read_only=True,
+    )
+    try:
+        ok = verify_conn.bind()
+    except Exception as exc:
         try:
             verify_conn.unbind()
         except Exception:
             pass
-        return True
+        raise LdapSyncError(f"连接 AD 域服务器失败：{exc}") from exc
+    result = getattr(verify_conn, "result", None) or {}
+    try:
+        verify_conn.unbind()
+    except Exception:
+        pass
+    if ok:
+        return True, ""
+    # 日志记录 AD 返回码与诊断信息，便于排查密码错误 / 账号锁定 / 过期等原因
+    logger.warning(
+        "AD 域用户 %s (DN=%s) 认证失败: result=%s description=%s message=%s",
+        username,
+        user_dn,
+        result.get("result"),
+        result.get("description"),
+        result.get("message"),
+    )
+    return False, _ad_auth_failure_reason(result)
+
+
+def verify_ldap_user(db: Session, username: str, password: str) -> bool:
+    """兼容旧调用的布尔包装：任何异常都视为认证失败。"""
+    try:
+        ok, _ = authenticate_ldap_user(db, username, password)
+        return ok
     except Exception as exc:
         logger.warning("AD 域用户 %s 认证失败: %s", username, exc)
         return False
