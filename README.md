@@ -116,7 +116,7 @@ NetAuto/
 2. 检查 Python 3.11+ 和 Node.js / npm。
 3. 创建 `.venv` 并安装后端依赖；当 `backend/requirements.txt` 更新时间晚于 `.venv/.requirements.stamp` 时自动重新安装，避免新增依赖（例如 AD 域同步的 `ldap3`）漏装。
 4. 安装前端依赖。
-5. 同时启动后端 `uvicorn --reload` 和前端 `vite`。
+5. 同时启动后端 `uvicorn --reload --reload-dir app` 和前端 `vite`；后端仅监听 `app` 代码目录变更，不会因 `data` 下的 SQLite 数据库文件写入触发无谓重启。
 
 不会生成任何演示数据。
 
@@ -239,7 +239,7 @@ source .venv/bin/activate
 pip install -r backend/requirements.txt
 cd backend
 # 配置统一放在项目根目录 .env；确保已从根目录 .env.example 复制
-uvicorn app.main:app --reload --port 8000
+uvicorn app.main:app --reload --reload-dir app --port 8000
 ```
 
 前端另开终端：
