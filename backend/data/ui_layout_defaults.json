@@ -1,14 +1,17 @@
 {
-  "version": 1797517087190,
+  "version": 1797653013238,
   "page_sizes": {
+    "collectors.mapping": 200,
     "collectors.tasks": 200,
     "templates": 200,
     "devices": 100,
+    "scheduled-tasks.runs": 200,
     "config_check_runs": 200,
     "transfers": 200,
     "business-logs": 500,
     "system-logs": 500,
     "batch-deploy": 200,
+    "batch-deploy-target": 100,
     "scheduled-tasks": 200
   },
   "table_widths": {
@@ -22,6 +25,15 @@
       "default:description": 308,
       "default:操作": 110
     },
+    "config-check::default:name|default:description|default:检查类型|default:分支 / 步骤 / 检查项|default:更新时间|default:创建人|default:操作": {
+      "default:name": 329,
+      "default:description": 295,
+      "default:检查类型": 104,
+      "default:分支 / 步骤 / 检查项": 442,
+      "default:更新时间": 174,
+      "default:创建人": 136,
+      "default:操作": 190
+    },
     "scheduled-tasks::default:name|default:类型|default:目标范围|default:采集模板|default:cron|default:启用|default:上次执行|default:下次执行|default:操作": {
       "default:name": 243,
       "default:类型": 115,
@@ -34,13 +46,25 @@
       "default:操作": 280
     },
     "config-check::default:rule_name|default:配置来源|default:状态|default:进度|default:创建时间|default:创建人|default:操作": {
-      "default:rule_name": 359,
-      "default:配置来源": 110,
-      "default:状态": 110,
-      "default:进度": 678,
-      "default:创建时间": 141,
+      "default:rule_name": 490,
+      "default:配置来源": 114,
+      "default:状态": 130,
+      "default:进度": 523,
+      "default:创建时间": 173,
       "default:创建人": 110,
       "default:操作": 130
+    },
+    "collectors::mapping-grid": {
+      "field_1": 134,
+      "cn_1": 153,
+      "field_2": 166,
+      "cn_2": 166,
+      "field_3": 160,
+      "cn_3": 179,
+      "field_4": 160,
+      "cn_4": 171,
+      "field_5": 239,
+      "cn_5": 140
     },
     "scheduled-tasks::default:id|default:触发方式|default:创建人|default:状态|default:结果|default:message|default:开始时间|default:结束时间": {
       "expand:column": 48,
@@ -53,14 +77,26 @@
       "default:开始时间": 160,
       "default:结束时间": 160
     },
+    "collectors::default:field_1|default:cn_1|default:field_2|default:cn_2|default:field_3|default:cn_3|default:field_4|default:cn_4|default:field_5|default:cn_5": {
+      "default:field_1": 133,
+      "default:cn_1": 154,
+      "default:field_2": 156,
+      "default:cn_2": 171,
+      "default:field_3": 144,
+      "default:cn_3": 164,
+      "default:field_4": 131,
+      "default:cn_4": 152,
+      "default:field_5": 320,
+      "default:cn_5": 145
+    },
     "system-logs::default:id|default:username|default:action|default:对象类型|default:详情|default:客户端 IP|default:时间": {
       "default:id": 80,
       "default:username": 130,
-      "default:action": 278,
-      "default:对象类型": 148,
+      "default:action": 219,
+      "default:对象类型": 207,
       "default:详情": 739,
       "default:客户端 IP": 105,
-      "default:时间": 158
+      "default:时间": 190
     },
     "transfers::default:name|default:协议|default:方向|default:remote_path|default:文件数|default:总大小|default:进度|default:状态|default:创建时间|default:创建人|default:操作": {
       "default:name": 227,
@@ -75,16 +111,23 @@
       "default:创建人": 110,
       "default:操作": 190
     },
+    "collectors::default:name|default:支持厂商|default:description|default:创建时间|default:操作": {
+      "default:name": 498,
+      "default:支持厂商": 472,
+      "default:description": 384,
+      "default:创建时间": 176,
+      "default:操作": 140
+    },
     "collectors::default:name|default:采集模板|default:状态|default:进度|default:创建时间|default:创建人|default:操作": {
-      "default:name": 240,
-      "default:采集模板": 598,
-      "default:状态": 71,
-      "default:进度": 265,
-      "default:创建时间": 143,
-      "default:创建人": 127,
-      "default:操作": 194
+      "default:name": 220,
+      "default:采集模板": 567,
+      "default:状态": 82,
+      "default:进度": 262,
+      "default:创建时间": 173,
+      "default:创建人": 129,
+      "default:操作": 237
     }
   },
   "updated_by": "admin",
-  "updated_at": "2026-12-17T14:18:07.190237+00:00"
+  "updated_at": "2026-12-19T04:03:33.238221+00:00"
 }

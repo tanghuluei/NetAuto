@@ -125,6 +125,15 @@ function collectorNames(ids: number[] | undefined) {
     .join('、')
 }
 
+// 运行记录完成百分比：以已处理（成功 + 失败）数占比计算，无目标且成功的任务视为 100%
+function runPercent(run: { total?: number; succeeded?: number; failed?: number; status?: string }) {
+  if (!run.total) return run.status === 'success' ? 100 : 0
+  return Math.min(
+    100,
+    Math.round((((run.succeeded || 0) + (run.failed || 0)) / run.total) * 100)
+  )
+}
+
 function targetText(row: Schedule) {
   // 传输文件清理面向全部传输任务，不选择目标设备
   if (row.kind === 'transfer_cleanup') return '全部传输任务'
@@ -555,7 +564,7 @@ useAutoRefresh(async () => {
         </el-table-column>
         <el-table-column label="结果" min-width="220">
           <template #default="{ row }">
-            成功 {{ row.succeeded }} / 失败 {{ row.failed }} / 共 {{ row.total }}
+            成功 {{ row.succeeded }} / 失败 {{ row.failed }} / 共 {{ row.total }}（{{ runPercent(row) }}%）
           </template>
         </el-table-column>
         <el-table-column prop="message" label="消息" min-width="220" show-overflow-tooltip>

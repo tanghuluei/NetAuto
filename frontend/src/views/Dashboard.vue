@@ -368,7 +368,9 @@ useAutoRefresh(() => load(false))
         </el-table-column>
         <el-table-column label="进度" width="200">
           <template #default="{ row }">
-            <el-progress :percentage="taskPercent(row)" :stroke-width="8" />
+            <el-progress :percentage="taskPercent(row)" :stroke-width="8">
+              <template #default>{{ taskPercent(row) }}%</template>
+            </el-progress>
           </template>
         </el-table-column>
         <el-table-column label="目标数" width="80">

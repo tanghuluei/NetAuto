@@ -480,7 +480,9 @@ useAutoRefresh(async () => {
                 :percentage="taskPercent(row)"
                 :stroke-width="8"
                 :status="row.failed ? 'exception' : undefined"
-              />
+              >
+                <template #default>{{ taskPercent(row) }}%</template>
+              </el-progress>
               <div class="muted progress-text">
                 成功 {{ row.succeeded }} · 失败 {{ row.failed }} · 跳过 {{ row.skipped }} / 共 {{ row.total }}
               </div>
@@ -546,7 +548,7 @@ useAutoRefresh(async () => {
               </el-tag>
             </el-descriptions-item>
             <el-descriptions-item label="进度">
-              {{ detail.succeeded + detail.failed }} / {{ detail.total }}
+              {{ detail.succeeded + detail.failed }} / {{ detail.total }}（{{ taskPercent(detail) }}%）
             </el-descriptions-item>
             <el-descriptions-item label="最大并发">{{ detail.max_concurrency }}</el-descriptions-item>
             <el-descriptions-item label="失败即停">{{ detail.stop_on_error ? '是' : '否' }}</el-descriptions-item>

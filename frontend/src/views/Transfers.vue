@@ -506,7 +506,9 @@ useAutoRefresh(async () => {
                       ? 'warning'
                       : undefined
                 "
-              />
+              >
+                <template #default>{{ jobPercent(row) }}%</template>
+              </el-progress>
               <div class="muted progress-text">
                 {{ formatBytes(row.transferred_bytes) }} / {{ formatBytes(row.total_bytes) }}
               </div>
@@ -586,7 +588,7 @@ useAutoRefresh(async () => {
             <el-descriptions-item label="文件数">{{ detail.total_files }}</el-descriptions-item>
             <el-descriptions-item label="总大小">{{ formatBytes(detail.total_bytes) }}</el-descriptions-item>
             <el-descriptions-item label="已传输">
-              {{ formatBytes(detail.transferred_bytes) }}
+              {{ formatBytes(detail.transferred_bytes) }}（{{ jobPercent(detail) }}%）
             </el-descriptions-item>
             <el-descriptions-item label="创建人">{{ detail.created_by || '-' }}</el-descriptions-item>
             <el-descriptions-item label="创建时间" :span="2">
@@ -625,7 +627,9 @@ useAutoRefresh(async () => {
                         ? 'warning'
                         : undefined
                   "
-                />
+                >
+                  <template #default>{{ targetPercent(row) }}%</template>
+                </el-progress>
                 <div class="muted progress-text">
                   {{ formatBytes(row.transferred) }} / {{ formatBytes(row.file_size) }} ·
                   {{ formatSpeed(row.speed) }}

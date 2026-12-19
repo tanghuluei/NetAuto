@@ -870,7 +870,9 @@ useAutoRefresh(async () => {
                     :percentage="collTaskPercent(row)"
                     :stroke-width="8"
                     :status="row.failed ? 'exception' : undefined"
-                  />
+                  >
+                    <template #default>{{ collTaskPercent(row) }}%</template>
+                  </el-progress>
                   <div class="muted progress-text">
                     成功 {{ row.succeeded || 0 }} · 失败 {{ row.failed || 0 }} · 跳过 {{ row.skipped || 0 }} / 共 {{ row.total || 0 }}
                   </div>
