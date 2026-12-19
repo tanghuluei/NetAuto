@@ -31,9 +31,10 @@ from app.models.base import utcnow
 
 CHUNK = 64 * 1024
 DEFAULT_PORTS = {"sftp": 22, "scp": 22, "ftp": 21, "tftp": 69}
-# SCP / SFTP 通道空闲超时（秒）：超过该时间无任何收发即判定设备无响应，
-# 避免传输途中设备掉线时 chan.recv / sendall 永久阻塞（paramiko 默认 timeout=None）
-TRANSFER_IO_TIMEOUT = 30
+# SCP / SFTP 通道空闲超时默认值（秒），实际值由系统设置 device.transfer_io_timeout 控制：
+# 超过该时间无任何收发即判定设备无响应，避免传输途中设备掉线时
+# chan.recv / sendall 永久阻塞（paramiko 默认 timeout=None）
+DEFAULT_TRANSFER_IO_TIMEOUT = 10
 # 上传 / 下载任务完成后，服务端作业目录中的中转文件保留天数
 TRANSFER_FILE_RETENTION_DAYS = 3
 TRANSFER_FINISHED_STATUSES = ("success", "partial", "incomplete", "failed", "cancelled")
@@ -45,6 +46,17 @@ def transfer_root() -> Path:
     root = get_settings().data_path / "transfers"
     root.mkdir(parents=True, exist_ok=True)
     return root
+
+
+def _transfer_io_timeout() -> int:
+    """读取系统设置中的 SCP / SFTP 通道空闲超时（秒），异常或未配置时回退默认值。"""
+    from app.services.settings_service import get_runtime_settings
+
+    try:
+        value = int(getattr(get_runtime_settings(), "transfer_io_timeout", 0) or 0)
+    except (TypeError, ValueError):
+        value = 0
+    return value if value > 0 else DEFAULT_TRANSFER_IO_TIMEOUT
 
 
 def _as_utc(value: datetime) -> datetime:
@@ -247,7 +259,7 @@ def _sftp_client(
             raise RuntimeError("SSH 连接未建立，无法创建 SFTP 通道")
         sftp = ssh_client.open_sftp()
         # paramiko 通道默认不设超时，断开后会一直阻塞，这里统一设置空闲超时
-        sftp.get_channel().settimeout(TRANSFER_IO_TIMEOUT)
+        sftp.get_channel().settimeout(_transfer_io_timeout())
     except Exception:
         _close_netmiko_connection(connection)
         raise
@@ -290,7 +302,7 @@ def _sftp_put(
         _verify_size(int(sftp.stat(remote).st_size or 0), local_size, "远端文件")
     except socket.timeout as exc:
         raise RuntimeError(
-            f"SFTP 传输超时：{TRANSFER_IO_TIMEOUT} 秒内设备无响应，可能已中途掉线"
+            f"SFTP 传输超时：{_transfer_io_timeout()} 秒内设备无响应，可能已中途掉线"
         ) from exc
     finally:
         try:
@@ -329,7 +341,7 @@ def _sftp_get(
         _verify_size(_local_size(local), remote_size, "本地文件")
     except socket.timeout as exc:
         raise RuntimeError(
-            f"SFTP 传输超时：{TRANSFER_IO_TIMEOUT} 秒内设备无响应，可能已中途掉线"
+            f"SFTP 传输超时：{_transfer_io_timeout()} 秒内设备无响应，可能已中途掉线"
         ) from exc
     finally:
         try:
@@ -367,7 +379,7 @@ def _scp_session(connection):
         raise RuntimeError("SSH 连接未建立，无法创建 SCP 会话")
     chan = transport.open_session()
     # 设置通道空闲超时，recv / sendall 超时抛出 socket.timeout，而不是永久阻塞
-    chan.settimeout(TRANSFER_IO_TIMEOUT)
+    chan.settimeout(_transfer_io_timeout())
     return chan
 
 
@@ -415,7 +427,7 @@ def _scp_put(
         chan.close()
     except socket.timeout as exc:
         raise RuntimeError(
-            f"SCP 传输超时：{TRANSFER_IO_TIMEOUT} 秒内设备无响应，可能已中途掉线"
+            f"SCP 传输超时：{_transfer_io_timeout()} 秒内设备无响应，可能已中途掉线"
         ) from exc
     finally:
         _close_netmiko_connection(connection)
@@ -458,7 +470,7 @@ def _scp_get(
         chan.close()
     except socket.timeout as exc:
         raise RuntimeError(
-            f"SCP 传输超时：{TRANSFER_IO_TIMEOUT} 秒内设备无响应，可能已中途掉线"
+            f"SCP 传输超时：{_transfer_io_timeout()} 秒内设备无响应，可能已中途掉线"
         ) from exc
     finally:
         _close_netmiko_connection(connection)
