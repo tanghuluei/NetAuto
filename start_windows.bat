@@ -72,7 +72,15 @@ if not exist ".venv\Scripts\python.exe" (
 
 set "VENV_PY=%CD%\.venv\Scripts\python.exe"
 
+rem 与 Linux 启动脚本一致：requirements.txt 有更新（如新增 ldap3）时自动重装依赖
+set "NEED_INSTALL=0"
 if not exist ".venv\.requirements.stamp" (
+    set "NEED_INSTALL=1"
+) else (
+    "%VENV_PY%" -c "import pathlib, sys; req = pathlib.Path('backend/requirements.txt'); stamp = pathlib.Path('.venv/.requirements.stamp'); sys.exit(0 if req.stat().st_mtime > stamp.stat().st_mtime else 1)"
+    if not errorlevel 1 set "NEED_INSTALL=1"
+)
+if "%NEED_INSTALL%"=="1" (
     echo [2/4] 正在安装后端依赖...
     "%VENV_PY%" -m pip install -r backend\requirements.txt
     if errorlevel 1 (

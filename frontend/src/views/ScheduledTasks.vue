@@ -944,7 +944,7 @@ useAutoRefresh(async () => {
                   autocomplete="new-password"
                   :placeholder="
                     form.id && form.has_discover_community
-                      ? '********（留空保持原值）'
+                      ? '********'
                       : 'SNMP 团体名（Community）'
                   "
                 />
@@ -984,7 +984,7 @@ useAutoRefresh(async () => {
                   autocomplete="new-password"
                   :placeholder="
                     form.id && form.has_discover_community
-                      ? '********（留空保持原值）'
+                      ? '********'
                       : 'SNMP 团体名（Community）'
                   "
                 />
@@ -1027,7 +1027,7 @@ useAutoRefresh(async () => {
                 <MaskedPasswordInput
                   v-model="form.discover_password"
                   autocomplete="new-password"
-                  :placeholder="form.id && form.has_discover_password ? '********（留空保持原值）' : '设备登录密码'"
+                  :placeholder="form.id && form.has_discover_password ? '********' : '设备登录密码'"
                 />
               </el-form-item>
             </el-col>
@@ -1038,7 +1038,7 @@ useAutoRefresh(async () => {
                   autocomplete="new-password"
                   :placeholder="
                     form.id && form.has_discover_enable_password
-                      ? '********（留空保持原值）'
+                      ? '********'
                       : '可选，enable 密码'
                   "
                 />
@@ -1068,7 +1068,7 @@ useAutoRefresh(async () => {
                     autocomplete="new-password"
                     :placeholder="
                       form.id && form.has_discover_login_password
-                        ? '********（留空保持原值）'
+                        ? '********'
                         : '扫描到的设备加入设备管理后使用的登录密码'
                     "
                   />
@@ -1081,7 +1081,7 @@ useAutoRefresh(async () => {
                     autocomplete="new-password"
                     :placeholder="
                       form.id && form.has_discover_login_enable_password
-                        ? '********（留空保持原值）'
+                        ? '********'
                         : '可选，enable 密码'
                     "
                   />

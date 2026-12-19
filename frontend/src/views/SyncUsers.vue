@@ -342,12 +342,9 @@ useAutoRefresh(() => refreshCurrent(false))
                   <el-form-item label="绑定密码">
                     <MaskedPasswordInput
                       v-model="configForm.bind_password"
-                      placeholder="留空表示保持原密码"
+                      :placeholder="hasBindPassword ? '********' : '请输入绑定密码'"
                       autocomplete="new-password"
                     />
-                    <div class="field-hint">
-                      {{ hasBindPassword ? '已设置绑定密码，留空保存表示保持不变。' : '尚未设置绑定密码。' }}
-                    </div>
                   </el-form-item>
                 </el-col>
                 <el-col :span="12">

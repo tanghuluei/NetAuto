@@ -14,7 +14,6 @@ from urllib.parse import urlparse
 from sqlalchemy.orm import Session
 
 from app.core.crypto import decrypt_value, encrypt_value
-from app.core.security import hash_password
 from app.models import SystemSetting, User
 from app.services.settings_service import invalidate_runtime_cache
 
@@ -50,6 +49,14 @@ def _import_ldap3():
     except ImportError as exc:  # pragma: no cover - 依赖缺失时给出明确提示
         raise LdapSyncError("未安装 ldap3 依赖，请先重新安装后端依赖") from exc
     return ldap3, escape_filter_chars
+
+
+def _ldap_password_placeholder() -> str:
+    """AD 同步用户只走 LDAP 绑定认证，本地密码哈希不参与校验。
+
+    使用不可解析的随机占位值，避免首次同步大量域账号时逐个执行 PBKDF2 哈希导致接口超时。
+    """
+    return f"!ldap!{secrets.token_urlsafe(24)}"
 
 
 def _full_key(key: str) -> str:
@@ -302,21 +309,26 @@ def _search_entries(conn, config: dict[str, Any]):
     cookie = None
     entries = []
     while True:
-        ok = conn.search(
-            search_base=base_dn,
-            search_filter=user_filter,
-            search_scope="SUBTREE",
-            attributes=attributes,
-            paged_size=500,
-            paged_cookie=cookie,
-        )
-        if not ok:
-            result = getattr(conn, "result", None) or {}
+        try:
+            ok = conn.search(
+                search_base=base_dn,
+                search_filter=user_filter,
+                search_scope="SUBTREE",
+                attributes=attributes,
+                paged_size=500,
+                paged_cookie=cookie,
+            )
+        except Exception as exc:
+            raise LdapSyncError(f"查询 AD 域用户失败：{exc}") from exc
+        result = getattr(conn, "result", None) or {}
+        # ldap3 在搜索成功但没有任何条目时返回 False，需结合 result=0 判断真正成功
+        result_code = result.get("result")
+        if not ok and result_code != 0:
             raise LdapSyncError(
                 f"查询 AD 域用户失败：{result.get('description') or result.get('message') or '未知错误'}"
             )
         entries.extend(list(conn.entries))
-        controls = (getattr(conn, "result", None) or {}).get("controls", {}) or {}
+        controls = result.get("controls", {}) or {}
         paged = controls.get("1.2.840.113556.1.4.319") or {}
         value = paged.get("value") if isinstance(paged, dict) else None
         cookie = value.get("cookie") if isinstance(value, dict) else None
@@ -401,7 +413,7 @@ def sync_ldap_users(db: Session) -> dict[str, int]:
                     username=username,
                     full_name=info["full_name"],
                     email=info["email"],
-                    hashed_password=hash_password(secrets.token_urlsafe(32)),
+                    hashed_password=_ldap_password_placeholder(),
                     role=default_role,
                     is_active=True,
                     must_change_password=False,
