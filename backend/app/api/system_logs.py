@@ -109,6 +109,10 @@ _SYSTEM_LOG_ACTION_LABELS = {
     "user.create": "创建用户",
     "user.update": "更新用户",
     "user.delete": "删除用户",
+    "ldap.config_update": "更新 AD 域同步配置",
+    "ldap.sync": "AD 域同步",
+    "ldap.batch_update": "批量修改同步用户",
+    "ldap.batch_delete": "批量删除同步用户",
     "settings.update": "更新设置",
 }
 

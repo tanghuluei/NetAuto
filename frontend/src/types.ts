@@ -29,6 +29,21 @@ export interface LdapConfig {
   email_attribute: string
   default_role: Role
   connect_timeout: number
+  sync_ous: string[]
+  sync_groups: string[]
+}
+
+export interface LdapBrowseNode {
+  dn: string
+  name: string
+  type: 'ou' | 'container' | 'group' | 'root'
+  is_leaf: boolean
+  description?: string
+}
+
+export interface LdapBrowseResult {
+  parent_dn: string
+  items: LdapBrowseNode[]
 }
 
 export interface LdapSyncStats {

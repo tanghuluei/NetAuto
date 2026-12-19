@@ -1,15 +1,24 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
-import { ElMessage } from 'element-plus'
-import { Connection, Refresh, Search } from '@element-plus/icons-vue'
+import { computed, onMounted, reactive, ref } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { Connection, FolderOpened, Refresh, Search } from '@element-plus/icons-vue'
 import {
+  batchDeleteSyncUsers,
+  batchUpdateSyncUsers,
+  browseLdapDirectory,
   getErrorMessage,
   getLdapConfig,
   getSyncUsers,
   runLdapSync,
   saveLdapConfig
 } from '../api'
-import { formatTime, type LdapConfig, type Role, type User } from '../types'
+import {
+  formatTime,
+  type LdapBrowseNode,
+  type LdapConfig,
+  type Role,
+  type User
+} from '../types'
 import { readPageSize, savePageSize } from '../utils/pageSize'
 import MaskedPasswordInput from '../components/MaskedPasswordInput.vue'
 import { useAutoRefresh } from '../utils/useAutoRefresh'
@@ -40,8 +49,26 @@ const configForm = reactive({
   display_name_attribute: 'displayName',
   email_attribute: 'mail',
   default_role: 'viewer' as Role,
-  connect_timeout: 5
+  connect_timeout: 5,
+  // 同步范围：多选 OU / 容器与 AD 组，空数组表示同步 Base DN 下全部用户
+  sync_ous: [] as string[],
+  sync_groups: [] as string[]
 })
+
+// 同步用户批量操作：仅操作平台本地同步账号记录，绝不修改 AD 域
+const selectedUsers = ref<User[]>([])
+const batchEditVisible = ref(false)
+const batchEditSubmitting = ref(false)
+const batchEditForm = reactive({
+  role: '' as Role | '',
+  is_active: '' as '' | 'active' | 'inactive'
+})
+
+// AD 目录树选择同步范围（只读浏览）
+const scopeDialogVisible = ref(false)
+const scopeDraftOus = ref<string[]>([])
+const scopeDraftGroups = ref<string[]>([])
+const scopeTreeProps = { label: 'name', children: 'children', isLeaf: 'is_leaf' }
 // 记录最近一次读取 / 保存后的配置快照，用户正在编辑时暂停自动刷新配置，避免覆盖输入
 let configSnapshot = ''
 function configFormSnapshot() {
@@ -76,10 +103,12 @@ async function loadUsers(showLoading = true) {
     })
     users.value = result.items
     total.value = result.total
+    selectedUsers.value = []
   } catch (error) {
     if (showLoading) {
       users.value = []
       total.value = 0
+      selectedUsers.value = []
       ElMessage.error(getErrorMessage(error))
     }
   } finally {
@@ -99,6 +128,8 @@ function applyConfig(config: LdapConfig) {
   configForm.email_attribute = config.email_attribute || 'mail'
   configForm.default_role = (config.default_role || 'viewer') as Role
   configForm.connect_timeout = config.connect_timeout || 5
+  configForm.sync_ous = Array.isArray(config.sync_ous) ? [...config.sync_ous] : []
+  configForm.sync_groups = Array.isArray(config.sync_groups) ? [...config.sync_groups] : []
   hasBindPassword.value = !!config.has_bind_password
   configSnapshot = configFormSnapshot()
 }
@@ -141,11 +172,22 @@ function handleSizeChange(value: number) {
 
 async function refreshCurrent(showLoading = true) {
   if (activeTab.value === 'config') {
-    // 自动刷新时若用户正在编辑配置，不覆盖未保存输入
-    if (!showLoading && (configLoading.value || savingConfig.value || isConfigDirty())) return
+    // 自动刷新时若用户正在编辑配置或选择同步范围，不覆盖未保存输入
+    if (
+      !showLoading &&
+      (configLoading.value || savingConfig.value || isConfigDirty() || scopeDialogVisible.value)
+    ) {
+      return
+    }
     await loadConfig(showLoading)
   } else {
-    if (!showLoading && (loading.value || syncing.value)) return
+    // 勾选用户或批量编辑时暂停自动刷新，避免勾选状态被覆盖
+    if (
+      !showLoading &&
+      (loading.value || syncing.value || selectedUsers.value.length || batchEditVisible.value)
+    ) {
+      return
+    }
     await loadUsers(showLoading)
   }
 }
@@ -168,7 +210,9 @@ async function saveConfig() {
       display_name_attribute: configForm.display_name_attribute.trim(),
       email_attribute: configForm.email_attribute.trim(),
       default_role: configForm.default_role,
-      connect_timeout: configForm.connect_timeout
+      connect_timeout: configForm.connect_timeout,
+      sync_ous: [...configForm.sync_ous],
+      sync_groups: [...configForm.sync_groups]
     }
     // 留空时不下发密码，后端保持原绑定密码
     if (configForm.bind_password) payload.bind_password = configForm.bind_password
@@ -201,6 +245,168 @@ async function handleSync() {
   }
 }
 
+function handleUserSelectionChange(rows: User[]) {
+  selectedUsers.value = rows
+}
+
+function openBatchEditDialog() {
+  if (!selectedUsers.value.length) {
+    ElMessage.warning('请先勾选需要修改的同步用户')
+    return
+  }
+  batchEditForm.role = ''
+  batchEditForm.is_active = ''
+  batchEditVisible.value = true
+}
+
+async function submitBatchEdit() {
+  if (batchEditSubmitting.value) return
+  if (!batchEditForm.role && !batchEditForm.is_active) {
+    ElMessage.warning('请至少选择一项要批量修改的内容（角色 / 启用状态）')
+    return
+  }
+  const payload: { ids: number[]; role?: Role; is_active?: boolean } = {
+    ids: selectedUsers.value.map((item) => item.id)
+  }
+  if (batchEditForm.role) payload.role = batchEditForm.role
+  if (batchEditForm.is_active) payload.is_active = batchEditForm.is_active === 'active'
+  batchEditSubmitting.value = true
+  try {
+    const result = await batchUpdateSyncUsers(payload)
+    batchEditVisible.value = false
+    ElMessage.success('已修改 ' + result.updated + ' 个同步用户的平台信息（不会修改 AD 域）')
+    await loadUsers()
+  } catch (error) {
+    ElMessage.error(getErrorMessage(error))
+  } finally {
+    batchEditSubmitting.value = false
+  }
+}
+
+async function handleBatchDelete() {
+  if (!selectedUsers.value.length) {
+    ElMessage.warning('请先勾选需要删除的同步用户')
+    return
+  }
+  const ids = selectedUsers.value.map((item) => item.id)
+  try {
+    await ElMessageBox.confirm(
+      '确定批量删除选中的 ' + ids.length + ' 个同步用户吗？仅删除平台中的同步账号记录，不会删除或修改 AD 域中的任何账号；若账号仍在同步范围内，下次同步会重新创建。',
+      '批量删除确认',
+      { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' }
+    )
+    const result = await batchDeleteSyncUsers(ids)
+    ElMessage.success('已删除 ' + result.deleted + ' 个平台同步账号（未修改 AD 域）')
+    if (users.value.length <= ids.length && page.value > 1) page.value -= 1
+    await loadUsers()
+  } catch (error: any) {
+    if (error !== 'cancel' && error !== 'close') {
+      ElMessage.error(getErrorMessage(error))
+    }
+  }
+}
+
+// ---------- 同步范围选择（只读浏览 AD 目录） ----------
+const hasScopes = computed(
+  () => configForm.sync_ous.length > 0 || configForm.sync_groups.length > 0
+)
+
+function dnShortName(dn: string) {
+  const first = String(dn || '').split(',')[0] || ''
+  const index = first.indexOf('=')
+  return index >= 0 ? first.slice(index + 1).trim() : first || dn
+}
+
+function scopeTypeLabel(type: string) {
+  if (type === 'root') return '根'
+  if (type === 'ou') return 'OU'
+  if (type === 'container') return '容器'
+  return '组'
+}
+
+function scopeTagType(type: string) {
+  if (type === 'group') return 'warning'
+  if (type === 'root' || type === 'container') return 'info'
+  return 'primary'
+}
+
+function openScopeDialog() {
+  if (isConfigDirty()) {
+    ElMessage.warning('请先保存 AD 域配置后再读取 AD 目录')
+    return
+  }
+  if (!configForm.server_url.trim() || !configForm.base_dn.trim()) {
+    ElMessage.warning('请先配置并保存服务器地址与 Base DN')
+    return
+  }
+  scopeDraftOus.value = [...configForm.sync_ous]
+  scopeDraftGroups.value = [...configForm.sync_groups]
+  scopeDialogVisible.value = true
+}
+
+async function loadScopeNode(node: any, resolve: (data: LdapBrowseNode[]) => void) {
+  if (node.level === 0) {
+    resolve([
+      {
+        dn: configForm.base_dn.trim(),
+        name: configForm.base_dn.trim(),
+        type: 'root',
+        is_leaf: false,
+        description: 'Base DN'
+      }
+    ])
+    return
+  }
+  const data = node.data as LdapBrowseNode
+  if (data.type === 'group' || data.is_leaf) {
+    resolve([])
+    return
+  }
+  try {
+    const result = await browseLdapDirectory(data.dn)
+    resolve(result.items)
+  } catch (error) {
+    ElMessage.error(getErrorMessage(error))
+    resolve([])
+  }
+}
+
+function isScopeSelected(data: LdapBrowseNode) {
+  const list = data.type === 'group' ? scopeDraftGroups.value : scopeDraftOus.value
+  const key = data.dn.toLowerCase()
+  return list.some((item) => item.toLowerCase() === key)
+}
+
+function toggleScope(data: LdapBrowseNode) {
+  const list = data.type === 'group' ? scopeDraftGroups.value : scopeDraftOus.value
+  const key = data.dn.toLowerCase()
+  const index = list.findIndex((item) => item.toLowerCase() === key)
+  if (index >= 0) list.splice(index, 1)
+  else list.push(data.dn)
+}
+
+function clearScopeDraft() {
+  scopeDraftOus.value = []
+  scopeDraftGroups.value = []
+}
+
+function confirmScopeDialog() {
+  configForm.sync_ous = [...scopeDraftOus.value]
+  configForm.sync_groups = [...scopeDraftGroups.value]
+  scopeDialogVisible.value = false
+}
+
+function removeScope(kind: 'ous' | 'groups', dn: string) {
+  const list = kind === 'ous' ? configForm.sync_ous : configForm.sync_groups
+  const index = list.indexOf(dn)
+  if (index >= 0) list.splice(index, 1)
+}
+
+function clearScopes() {
+  configForm.sync_ous = []
+  configForm.sync_groups = []
+}
+
 onMounted(async () => {
   await Promise.all([loadUsers(), loadConfig()])
 })
@@ -230,6 +436,22 @@ useAutoRefresh(() => refreshCurrent(false))
       </div>
       <div class="header-actions">
         <el-button :icon="Refresh" @click="refreshCurrent">刷新</el-button>
+        <el-button
+          v-if="activeTab === 'users'"
+          :disabled="!selectedUsers.length"
+          @click="openBatchEditDialog"
+        >
+          批量编辑（{{ selectedUsers.length }}）
+        </el-button>
+        <el-button
+          v-if="activeTab === 'users'"
+          type="danger"
+          plain
+          :disabled="!selectedUsers.length"
+          @click="handleBatchDelete"
+        >
+          批量删除（{{ selectedUsers.length }}）
+        </el-button>
         <el-button type="primary" :icon="Connection" :loading="syncing" @click="handleSync">
           立即同步
         </el-button>
@@ -247,7 +469,9 @@ useAutoRefresh(() => refreshCurrent(false))
               border
               stripe
               empty-text="暂无同步用户，请先配置 AD 域并点击「立即同步」"
+              @selection-change="handleUserSelectionChange"
             >
+              <el-table-column type="selection" width="46" />
               <el-table-column prop="username" label="用户名" min-width="140" show-overflow-tooltip />
               <el-table-column label="姓名" min-width="130" show-overflow-tooltip>
                 <template #default="{ row }">{{ row.full_name || '-' }}</template>
@@ -354,6 +578,43 @@ useAutoRefresh(() => refreshCurrent(false))
                 </el-col>
               </el-row>
 
+              <el-form-item label="同步范围（可选）">
+                <div class="scope-field">
+                  <div class="scope-toolbar">
+                    <el-button :icon="FolderOpened" @click="openScopeDialog">
+                      浏览 AD 目录选择 OU / 组
+                    </el-button>
+                    <el-button v-if="hasScopes" link type="danger" @click="clearScopes">
+                      清空范围
+                    </el-button>
+                  </div>
+                  <div v-if="!hasScopes" class="field-hint">
+                    未选择时同步 Base DN 下全部用户；可选择多个 OU / 容器和多个 AD 组（组包含嵌套子组）。目录树为只读浏览，不会修改 AD 域中的任何信息。
+                  </div>
+                  <div v-else class="scope-tags">
+                    <el-tag
+                      v-for="dn in configForm.sync_ous"
+                      :key="'ou:' + dn"
+                      :title="dn"
+                      closable
+                      @close="removeScope('ous', dn)"
+                    >
+                      OU / 容器：{{ dnShortName(dn) }}
+                    </el-tag>
+                    <el-tag
+                      v-for="dn in configForm.sync_groups"
+                      :key="'group:' + dn"
+                      type="warning"
+                      :title="dn"
+                      closable
+                      @close="removeScope('groups', dn)"
+                    >
+                      组：{{ dnShortName(dn) }}
+                    </el-tag>
+                  </div>
+                </div>
+              </el-form-item>
+
               <el-form-item label="用户过滤条件">
                 <el-input
                   v-model="configForm.user_filter"
@@ -391,6 +652,100 @@ useAutoRefresh(() => refreshCurrent(false))
         </el-card>
       </el-tab-pane>
     </el-tabs>
+
+    <el-dialog
+      v-model="batchEditVisible"
+      title="批量修改同步用户"
+      width="520px"
+      destroy-on-close
+      :close-on-click-modal="false"
+    >
+      <el-form label-width="90px">
+        <el-form-item label="已选用户">
+          <span>{{ selectedUsers.length }} 个</span>
+        </el-form-item>
+        <el-form-item label="角色">
+          <el-select v-model="batchEditForm.role" clearable placeholder="不修改请留空" style="width: 100%">
+            <el-option
+              v-for="item in roleOptions"
+              :key="item.value"
+              :label="item.label"
+              :value="item.value"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="状态">
+          <el-select v-model="batchEditForm.is_active" clearable placeholder="不修改请留空" style="width: 100%">
+            <el-option label="启用" value="active" />
+            <el-option label="停用" value="inactive" />
+          </el-select>
+        </el-form-item>
+        <div class="field-hint">
+          仅修改平台中同步账号的角色 / 启用状态，不会修改或删除 AD 域中的用户信息；停用只影响平台登录。
+        </div>
+      </el-form>
+      <template #footer>
+        <el-button @click="batchEditVisible = false">取消</el-button>
+        <el-button type="primary" :loading="batchEditSubmitting" @click="submitBatchEdit">
+          确认修改
+        </el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog
+      v-model="scopeDialogVisible"
+      title="选择同步范围（只读浏览 AD）"
+      width="760px"
+      destroy-on-close
+      :close-on-click-modal="false"
+    >
+      <div class="scope-dialog-tip">
+        目录树从 AD 实时只读读取，仅列出 OU、容器与组，不读取用户明细；不会新增、修改或删除 AD 中的任何对象。勾选 OU / 容器同步该目录下用户，勾选组同步组成员（含嵌套子组）。
+      </div>
+      <div class="scope-dialog-selected">
+        <span class="muted">
+          已选：OU / 容器 {{ scopeDraftOus.length }} 个，组 {{ scopeDraftGroups.length }} 个
+        </span>
+        <el-button
+          v-if="scopeDraftOus.length || scopeDraftGroups.length"
+          link
+          type="danger"
+          @click="clearScopeDraft"
+        >
+          清空
+        </el-button>
+      </div>
+      <div class="scope-tree-wrap">
+        <el-tree
+          :props="scopeTreeProps"
+          lazy
+          node-key="dn"
+          :load="loadScopeNode"
+          :expand-on-click-node="false"
+        >
+          <template #default="{ data }">
+            <span class="scope-node" @click="toggleScope(data)">
+              <el-checkbox
+                :model-value="isScopeSelected(data)"
+                @click.stop
+                @change="toggleScope(data)"
+              />
+              <el-tag size="small" :type="scopeTagType(data.type)">{{ scopeTypeLabel(data.type) }}</el-tag>
+              <span class="scope-name" :title="data.dn">
+                {{ data.type === 'root' ? data.dn : data.name }}
+              </span>
+              <span v-if="data.description && data.type !== 'root'" class="scope-desc">
+                {{ data.description }}
+              </span>
+            </span>
+          </template>
+        </el-tree>
+      </div>
+      <template #footer>
+        <el-button @click="scopeDialogVisible = false">取消</el-button>
+        <el-button type="primary" @click="confirmScopeDialog">确定</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -424,5 +779,69 @@ useAutoRefresh(() => refreshCurrent(false))
   gap: 8px;
   padding-top: 4px;
   padding-bottom: 8px;
+}
+
+.scope-field {
+  width: 100%;
+}
+
+.scope-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.scope-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.scope-dialog-tip {
+  margin-bottom: 10px;
+  padding: 8px 10px;
+  border-radius: 4px;
+  background: #f4f8ff;
+  color: #606266;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.scope-dialog-selected {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+
+.scope-tree-wrap {
+  height: 380px;
+  overflow: auto;
+  border: 1px solid #ebeef5;
+  border-radius: 4px;
+  padding: 6px;
+}
+
+.scope-node {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.scope-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.scope-desc {
+  color: #909399;
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 </style>

@@ -33,6 +33,9 @@ LDAP_DEFAULTS: dict[str, Any] = {
     "email_attribute": "mail",
     "default_role": "viewer",
     "connect_timeout": 5,
+    # 同步范围：多选 OU / 容器与 AD 组，留空表示同步 Base DN 下全部用户
+    "sync_ous": [],
+    "sync_groups": [],
 }
 # 不能通过通用系统设置接口修改的 LDAP 配置键，统一在同步用户页面维护
 LDAP_CONFIG_KEYS = tuple(LDAP_DEFAULTS.keys())
@@ -63,6 +66,68 @@ def _full_key(key: str) -> str:
     return key if key.startswith(LDAP_KEY_PREFIX) else LDAP_KEY_PREFIX + key
 
 
+def _dn_key(dn: Any) -> str:
+    """DN 比较键：忽略大小写与逗号两侧空白，用于范围校验与去重。"""
+    parts = [part.strip() for part in str(dn or "").split(",")]
+    return ",".join(part for part in parts if part).lower()
+
+
+def _dn_within(dn: str, base_dn: str) -> bool:
+    key = _dn_key(dn)
+    base = _dn_key(base_dn)
+    if not key or not base:
+        return False
+    return key == base or key.endswith("," + base)
+
+
+def _dedupe_dns(raw: Any) -> list[str]:
+    if not isinstance(raw, (list, tuple)):
+        return []
+    result: list[str] = []
+    seen: set[str] = set()
+    for item in raw:
+        if not isinstance(item, str):
+            continue
+        dn = item.strip()
+        if not dn:
+            continue
+        key = _dn_key(dn)
+        if key in seen:
+            continue
+        seen.add(key)
+        result.append(dn)
+    return result
+
+
+def _normalize_scope_list(raw: Any, label: str, base_dn: str) -> list[str]:
+    if raw is None:
+        return []
+    if not isinstance(raw, (list, tuple)):
+        raise LdapSyncError(f"{label}格式不正确")
+    result: list[str] = []
+    seen: set[str] = set()
+    for item in raw:
+        if not isinstance(item, str):
+            raise LdapSyncError(f"{label}格式不正确")
+        dn = item.strip()
+        if not dn:
+            continue
+        if len(dn) > 512:
+            raise LdapSyncError(f"{label}不能超过 512 个字符")
+        if "=" not in dn:
+            raise LdapSyncError(f"{label}不是合法的 DN：{dn}")
+        if base_dn and not _dn_within(dn, base_dn):
+            raise LdapSyncError(f"{label}必须在 Base DN 范围内：{dn}")
+        key = _dn_key(dn)
+        if key in seen:
+            continue
+        seen.add(key)
+        result.append(dn)
+    if len(result) > 200:
+        raise LdapSyncError(f"{label}最多选择 200 项")
+    return result
+
+
 def _read_rows(db: Session) -> dict[str, Any]:
     keys = [_full_key(key) for key in LDAP_CONFIG_KEYS]
     rows = db.query(SystemSetting).filter(SystemSetting.key.in_(keys)).all()
@@ -84,6 +149,10 @@ def get_ldap_config(db: Session, *, include_password: bool = True) -> dict[str, 
     config: dict[str, Any] = {}
     for key, default in LDAP_DEFAULTS.items():
         value = stored.get(_full_key(key), default)
+        if isinstance(default, list):
+            # 同步范围为 JSON 数组，兼容历史空值
+            config[key] = _dedupe_dns(value)
+            continue
         config[key] = default if value is None else value
     config["enabled"] = bool(config["enabled"])
     try:
@@ -133,6 +202,11 @@ def validate_ldap_config(config: dict[str, Any]) -> None:
     user_filter = str(config.get("user_filter") or "").strip()
     if user_filter and not (user_filter.startswith("(") and user_filter.endswith(")")):
         raise LdapSyncError("用户过滤条件必须是完整的 LDAP 过滤表达式，例如 (&(objectClass=user))")
+    base_dn = str(config.get("base_dn") or "").strip()
+    sync_ous = _normalize_scope_list(config.get("sync_ous") or [], "同步 OU/容器", base_dn)
+    sync_groups = _normalize_scope_list(config.get("sync_groups") or [], "同步组", base_dn)
+    if (sync_ous or sync_groups) and not base_dn:
+        raise LdapSyncError("配置同步范围前必须填写 Base DN")
 
 
 def save_ldap_config(
@@ -161,6 +235,13 @@ def save_ldap_config(
         "default_role",
     ):
         next_config[key] = str(next_config.get(key) or "").strip()
+    base_dn = next_config["base_dn"]
+    next_config["sync_ous"] = _normalize_scope_list(
+        next_config.get("sync_ous"), "同步 OU/容器", base_dn
+    )
+    next_config["sync_groups"] = _normalize_scope_list(
+        next_config.get("sync_groups"), "同步组", base_dn
+    )
     for key, default in (
         ("username_attribute", "sAMAccountName"),
         ("display_name_attribute", "displayName"),
@@ -246,6 +327,8 @@ def _connect(ldap3, config: dict[str, Any], *, user: str | None, password: str):
         auto_bind=False,
         receive_timeout=max(timeout * 2, 10),
         raise_exceptions=False,
+        # 强制只读：AD 域仅用于查询与绑定认证，任何 add/modify/delete 都会被 ldap3 拒绝
+        read_only=True,
     )
     try:
         ok = conn.bind()
@@ -294,38 +377,36 @@ def _is_disabled_account(entry) -> bool:
         return False
 
 
-def _search_entries(conn, config: dict[str, Any]):
-    base_dn = str(config.get("base_dn") or "").strip()
-    user_filter = str(config.get("user_filter") or "").strip()
-    username_attr = str(config.get("username_attribute") or "sAMAccountName").strip()
-    display_attr = str(config.get("display_name_attribute") or "displayName").strip()
-    email_attr = str(config.get("email_attribute") or "mail").strip()
-    attributes = list(dict.fromkeys([
-        username_attr,
-        display_attr,
-        email_attr,
-        "userAccountControl",
-    ]))
+def _ldap_search(
+    conn,
+    *,
+    search_base: str,
+    search_filter: str,
+    attributes: list[str],
+    search_scope: str = "SUBTREE",
+    error_prefix: str,
+):
+    """统一的分页只读查询：AD 域所有查询都走这里，不执行任何写操作。"""
     cookie = None
     entries = []
     while True:
         try:
             ok = conn.search(
-                search_base=base_dn,
-                search_filter=user_filter,
-                search_scope="SUBTREE",
+                search_base=search_base,
+                search_filter=search_filter,
+                search_scope=search_scope,
                 attributes=attributes,
                 paged_size=500,
                 paged_cookie=cookie,
             )
         except Exception as exc:
-            raise LdapSyncError(f"查询 AD 域用户失败：{exc}") from exc
+            raise LdapSyncError(f"{error_prefix}：{exc}") from exc
         result = getattr(conn, "result", None) or {}
         # ldap3 在搜索成功但没有任何条目时返回 False，需结合 result=0 判断真正成功
         result_code = result.get("result")
         if not ok and result_code != 0:
             raise LdapSyncError(
-                f"查询 AD 域用户失败：{result.get('description') or result.get('message') or '未知错误'}"
+                f"{error_prefix}：{result.get('description') or result.get('message') or '未知错误'}"
             )
         entries.extend(list(conn.entries))
         controls = result.get("controls", {}) or {}
@@ -337,9 +418,187 @@ def _search_entries(conn, config: dict[str, Any]):
     return entries
 
 
+def _search_entries(
+    conn,
+    config: dict[str, Any],
+    *,
+    search_base: str | None = None,
+    search_filter: str | None = None,
+    error_prefix: str = "查询 AD 域用户失败",
+):
+    base_dn = str(
+        config.get("base_dn") if search_base is None else search_base
+    ).strip()
+    user_filter = str(
+        config.get("user_filter") if search_filter is None else search_filter
+    ).strip()
+    username_attr = str(config.get("username_attribute") or "sAMAccountName").strip()
+    display_attr = str(config.get("display_name_attribute") or "displayName").strip()
+    email_attr = str(config.get("email_attribute") or "mail").strip()
+    attributes = [
+        attr
+        for attr in dict.fromkeys([username_attr, display_attr, email_attr, "userAccountControl"])
+        if attr
+    ]
+    return _ldap_search(
+        conn,
+        search_base=base_dn,
+        search_filter=user_filter,
+        attributes=attributes,
+        search_scope="SUBTREE",
+        error_prefix=error_prefix,
+    )
+
+
+def _all_values(entry, attribute: str) -> list[str]:
+    if not attribute:
+        return []
+    try:
+        raw = entry.entry_attributes_as_dict or {}
+    except Exception:
+        raw = {}
+    for key, value in raw.items():
+        if str(key).lower() != attribute.lower():
+            continue
+        values = value if isinstance(value, (list, tuple)) else [value]
+        return [str(item).strip() for item in values if item is not None and str(item).strip()]
+    return []
+
+
+def _rdn_name(dn: str) -> str:
+    first = str(dn or "").split(",", 1)[0].strip()
+    if "=" in first:
+        return first.split("=", 1)[1].strip()
+    return first
+
+
+def browse_ldap_directory(db: Session, parent_dn: str = "") -> dict[str, Any]:
+    """只读浏览 Base DN 下的 OU / 容器 / 组，供前端目录树选择同步范围。"""
+    ldap3, _ = _import_ldap3()
+    config = get_ldap_config(db, include_password=True)
+    base_dn = str(config.get("base_dn") or "").strip()
+    if not base_dn:
+        raise LdapSyncError("请先填写并保存 Base DN")
+    if not str(config.get("server_url") or "").strip():
+        raise LdapSyncError("请先填写并保存服务器地址")
+    parent = str(parent_dn or "").strip() or base_dn
+    if not _dn_within(parent, base_dn):
+        raise LdapSyncError("只能浏览 Base DN 范围内的目录")
+    conn = _connect(
+        ldap3,
+        config,
+        user=str(config.get("bind_dn") or "").strip(),
+        password=str(config.get("bind_password") or ""),
+    )
+    try:
+        entries = _ldap_search(
+            conn,
+            search_base=parent,
+            # 只列出目录节点与组，不读取用户明细
+            search_filter="(|(objectClass=organizationalUnit)(objectClass=container)(objectClass=group))",
+            attributes=["ou", "name", "distinguishedName", "objectClass", "description"],
+            search_scope="LEVEL",
+            error_prefix="读取 AD 目录失败",
+        )
+    finally:
+        try:
+            conn.unbind()
+        except Exception:
+            pass
+    items: list[dict[str, Any]] = []
+    for entry in entries:
+        dn = _first_value(entry, "distinguishedName") or str(
+            getattr(entry, "entry_dn", "") or ""
+        ).strip()
+        if not dn:
+            continue
+        object_classes = {item.lower() for item in _all_values(entry, "objectClass")}
+        if not object_classes:
+            object_classes = {
+                str(item).lower() for item in (getattr(entry, "object_class", None) or [])
+            }
+        if "group" in object_classes:
+            node_type = "group"
+        elif "organizationalunit" in object_classes:
+            node_type = "ou"
+        elif "container" in object_classes:
+            node_type = "container"
+        else:
+            continue
+        name = (
+            _first_value(entry, "ou")
+            or _first_value(entry, "name")
+            or _rdn_name(dn)
+        )
+        items.append(
+            {
+                "dn": dn,
+                "name": name,
+                "type": node_type,
+                # 组作为叶子节点，OU / 容器可继续展开子目录
+                "is_leaf": node_type == "group",
+                "description": _first_value(entry, "description"),
+            }
+        )
+    items.sort(key=lambda item: (1 if item["type"] == "group" else 0, item["name"].casefold()))
+    return {"parent_dn": parent, "items": items}
+
+
+def _prune_scope_dns(dns: list[str]) -> list[str]:
+    """去除被已选上级 OU / 容器包含的重复下级范围，减少重复查询。"""
+    kept: list[str] = []
+    for index, dn in enumerate(dns):
+        if any(
+            other_index != index and _dn_within(dn, other)
+            for other_index, other in enumerate(dns)
+        ):
+            continue
+        kept.append(dn)
+    return kept
+
+
+def _collect_scoped_entries(conn, config: dict[str, Any], escape_filter_chars) -> list:
+    """按同步范围收集 AD 用户条目：多 OU / 容器取并集，多组按嵌套成员取并集并去重。"""
+    sync_ous = _dedupe_dns(config.get("sync_ous") or [])
+    sync_groups = _dedupe_dns(config.get("sync_groups") or [])
+    if not sync_ous and not sync_groups:
+        return _search_entries(conn, config)
+    base_dn = str(config.get("base_dn") or "").strip()
+    user_filter = str(config.get("user_filter") or "").strip() or "(objectClass=*)"
+    username_attr = str(config.get("username_attribute") or "sAMAccountName").strip()
+    collected: dict[str, Any] = {}
+
+    def add_entries(found) -> None:
+        for entry in found:
+            dn = str(getattr(entry, "entry_dn", "") or "").strip()
+            key = _dn_key(dn) if dn else ""
+            if not key:
+                key = "user:" + _first_value(entry, username_attr).casefold()
+            if key not in collected:
+                collected[key] = entry
+
+    for dn in _prune_scope_dns(sync_ous):
+        add_entries(_search_entries(conn, config, search_base=dn, search_filter=user_filter))
+    for group_dn in sync_groups:
+        # AD 的 memberOf 链式匹配规则会递归包含嵌套子组，只读查询不修改组关系
+        escaped_group = escape_filter_chars(group_dn)
+        group_filter = (
+            f"(&{user_filter}(memberOf:1.2.840.113556.1.4.1941:={escaped_group}))"
+        )
+        add_entries(
+            _search_entries(
+                conn,
+                config,
+                search_base=base_dn,
+                search_filter=group_filter,
+            )
+        )
+    return list(collected.values())
+
+
 def sync_ldap_users(db: Session) -> dict[str, int]:
     """从 AD 域同步用户：新增/更新同步账号，未出现在域中的历史同步账号停用。"""
-    ldap3, _ = _import_ldap3()
+    ldap3, escape_filter_chars = _import_ldap3()
     config = get_ldap_config(db, include_password=True)
     if not config.get("enabled"):
         raise LdapSyncError("请先启用 AD 域同步并保存配置")
@@ -351,7 +610,7 @@ def sync_ldap_users(db: Session) -> dict[str, int]:
         password=str(config.get("bind_password") or ""),
     )
     try:
-        entries = _search_entries(conn, config)
+        entries = _collect_scoped_entries(conn, config, escape_filter_chars)
     finally:
         try:
             conn.unbind()

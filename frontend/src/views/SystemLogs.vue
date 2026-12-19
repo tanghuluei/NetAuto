@@ -80,6 +80,8 @@ const SYSTEM_LOG_WHITELIST = [
   'user.delete',
   'ldap.config_update',
   'ldap.sync',
+  'ldap.batch_update',
+  'ldap.batch_delete',
   'settings.update',
   // 业务工单审计（写入 network.<action>）
   'network.create',
@@ -324,6 +326,10 @@ function formatSystemLogDetail(action: string, detail: any): string {
       return '更新 AD 域同步配置'
     case 'ldap.sync':
       return `AD 域同步（新增 ${detail.created ?? 0}，更新 ${detail.updated ?? 0}，停用 ${detail.disabled ?? 0}）`
+    case 'ldap.batch_update':
+      return '批量修改同步用户（' + (detail.count ?? 0) + ' 个）'
+    case 'ldap.batch_delete':
+      return '批量删除同步用户（' + (detail.count ?? 0) + ' 个，仅平台记录）'
     case 'settings.update':
       return '更新设置'
     default:

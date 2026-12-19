@@ -64,6 +64,23 @@ class LdapConfigUpdate(BaseModel):
     email_attribute: str = Field(default="mail", max_length=128)
     default_role: RoleLiteral = "viewer"
     connect_timeout: int = Field(default=5, ge=1, le=60)
+    # 同步范围：可多选 OU / 容器与 AD 组，留空表示同步 Base DN 下全部用户
+    sync_ous: list[str] = Field(default_factory=list, max_length=200)
+    sync_groups: list[str] = Field(default_factory=list, max_length=200)
+
+
+class LdapBatchIdsIn(BaseModel):
+    """AD 同步用户批量操作的主键列表（仅平台本地记录，不影响 AD 域）。"""
+
+    ids: list[int] = Field(default_factory=list)
+
+
+class LdapBatchUpdateIn(BaseModel):
+    """批量修改同步用户的平台属性：角色 / 启用状态，留空表示不修改。"""
+
+    ids: list[int] = Field(default_factory=list)
+    role: RoleLiteral | None = None
+    is_active: bool | None = None
 
 
 class DeviceIn(BaseModel):

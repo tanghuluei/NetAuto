@@ -1,3 +1,5 @@
+from typing import Any
+
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.orm import Session
 
@@ -7,9 +9,16 @@ from app.core.db import get_db
 from app.core.deps import require_admin
 from app.core.security import hash_password, validate_password_policy
 from app.models import User
-from app.schemas import LdapConfigUpdate, UserCreate, UserUpdate
+from app.schemas import (
+    LdapBatchIdsIn,
+    LdapBatchUpdateIn,
+    LdapConfigUpdate,
+    UserCreate,
+    UserUpdate,
+)
 from app.services.ldap_service import (
     LdapSyncError,
+    browse_ldap_directory,
     get_ldap_config,
     save_ldap_config,
     sync_ldap_users,
@@ -158,6 +167,105 @@ def list_synced_users(
         .all()
     )
     return {"items": [user_dict(u) for u in users], "total": total}
+
+
+@router.get("/sync/browse")
+def browse_sync_directory(
+    dn: str = "",
+    _: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    """只读浏览 AD 目录（OU / 容器 / 组），用于选择同步范围。"""
+    try:
+        return browse_ldap_directory(db, dn)
+    except LdapSyncError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/sync/batch-update")
+def batch_update_synced_users(
+    payload: LdapBatchUpdateIn,
+    request: Request,
+    admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    """批量修改平台同步用户的角色 / 启用状态，不向 AD 域发送任何写操作。"""
+    if payload.role is None and payload.is_active is None:
+        raise HTTPException(status_code=400, detail="请至少选择一项要批量修改的内容（角色 / 启用状态）")
+    ids = sorted({int(item) for item in payload.ids})
+    if not ids:
+        raise HTTPException(status_code=400, detail="请至少选择一个同步用户")
+    users = (
+        db.query(User)
+        .filter(User.id.in_(ids), User.source == "ldap")
+        .all()
+    )
+    if not users:
+        raise HTTPException(status_code=404, detail="同步用户不存在")
+    if payload.is_active is False and any(user.id == admin.id for user in users):
+        raise HTTPException(status_code=400, detail="不能禁用当前登录账号")
+    for user in users:
+        if payload.role is not None:
+            user.role = payload.role
+        if payload.is_active is not None:
+            user.is_active = payload.is_active
+    db.commit()
+    changes: dict[str, Any] = {"count": len(users)}
+    if payload.role is not None:
+        changes["role"] = payload.role
+    if payload.is_active is not None:
+        changes["is_active"] = payload.is_active
+    write_system_log(
+        admin,
+        "ldap.batch_update",
+        "user",
+        {
+            "count": len(users),
+            "usernames": [user.username for user in users[:20]],
+            "truncated": len(users) > 20,
+            **{k: v for k, v in changes.items() if k != "count"},
+        },
+        request,
+    )
+    return {"updated": len(users)}
+
+
+@router.post("/sync/batch-delete")
+def batch_delete_synced_users(
+    payload: LdapBatchIdsIn,
+    request: Request,
+    admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    """批量删除平台同步账号记录：仅删除本地 users 表中的同步账号，绝不影响 AD 域。"""
+    ids = sorted({int(item) for item in payload.ids})
+    if not ids:
+        raise HTTPException(status_code=400, detail="请至少选择一个同步用户")
+    users = (
+        db.query(User)
+        .filter(User.id.in_(ids), User.source == "ldap")
+        .all()
+    )
+    if not users:
+        raise HTTPException(status_code=404, detail="同步用户不存在")
+    if any(user.id == admin.id for user in users):
+        raise HTTPException(status_code=400, detail="不能删除当前登录账号")
+    usernames = [user.username for user in users]
+    for user in users:
+        db.delete(user)
+    db.commit()
+    write_system_log(
+        admin,
+        "ldap.batch_delete",
+        "user",
+        {
+            "count": len(usernames),
+            "usernames": usernames[:20],
+            "truncated": len(usernames) > 20,
+        },
+        request,
+    )
+    return {"deleted": len(usernames)}
 
 
 @router.get("/sync/config")

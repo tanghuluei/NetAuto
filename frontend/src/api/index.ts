@@ -19,6 +19,7 @@ import type {
   DeviceImportResult,
   DeviceOptions,
   FileServerStatus,
+  LdapBrowseResult,
   LdapConfig,
   LdapSyncRunResult,
   LoginResponse,
@@ -33,6 +34,7 @@ import type {
   NetworkTaskItem,
   Paginated,
   PublicSettings,
+  Role,
   ScheduledTask,
   ScheduledTaskRun,
   SystemInfo,
@@ -754,6 +756,28 @@ export async function saveLdapConfig(payload: Record<string, any>): Promise<Ldap
 
 export async function runLdapSync(): Promise<LdapSyncRunResult> {
   const { data } = await client.post('/users/sync/run')
+  return data
+}
+
+// 只读浏览 AD 目录（OU / 容器 / 组），用于选择同步范围
+export async function browseLdapDirectory(dn = ''): Promise<LdapBrowseResult> {
+  const { data } = await client.get('/users/sync/browse', { params: { dn } })
+  return data
+}
+
+// 批量修改平台同步用户（仅本地平台记录，不修改 AD 域）
+export async function batchUpdateSyncUsers(payload: {
+  ids: number[]
+  role?: Role
+  is_active?: boolean
+}): Promise<{ updated: number }> {
+  const { data } = await client.post('/users/sync/batch-update', payload)
+  return data
+}
+
+// 批量删除平台同步用户记录（仅本地平台记录，不影响 AD 域账号）
+export async function batchDeleteSyncUsers(ids: number[]): Promise<{ deleted: number }> {
+  const { data } = await client.post('/users/sync/batch-delete', { ids })
   return data
 }
 
