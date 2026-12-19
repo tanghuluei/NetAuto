@@ -1,7 +1,7 @@
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from app.api.serializers import scheduled_task_dict, scheduled_task_run_dict
 from app.core.config import get_settings
@@ -263,7 +263,12 @@ def list_scheduled_tasks(
     _: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    query = db.query(ScheduledTask).order_by(ScheduledTask.id.desc())
+    # 预加载目标设备，避免定时任务数据增多后列表逐条查询产生 N+1
+    query = (
+        db.query(ScheduledTask)
+        .options(selectinload(ScheduledTask.targets))
+        .order_by(ScheduledTask.id.desc())
+    )
     total = query.count()
     items = (
         query.offset((page - 1) * page_size)

@@ -36,11 +36,6 @@ export interface LdapConfig {
   scope_roles?: Record<string, Role>
   /** 自动同步 Cron 表达式（按系统时区执行），留空表示不自动同步 */
   sync_cron?: string
-  /** 自动同步运行状态（只读） */
-  sync_next_run_at?: string
-  sync_last_run_at?: string
-  sync_last_status?: string
-  sync_last_message?: string
 }
 
 export interface LdapBrowseNode {

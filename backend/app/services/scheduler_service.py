@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 
 from app.core.db import SessionLocal
 from app.core.log_setup import cleanup_old_logs
-from app.core.timeutil import next_cron_run
+from app.core.timeutil import next_cron_run, prev_cron_run
 from app.models import Collector, Device, ScheduledTask, ScheduledTaskRun
 from app.models.base import utcnow
 from app.services.backup_service import create_backup
@@ -14,8 +14,6 @@ from app.services.device_service import open_driver
 from app.services.discovery_service import run_discover_task
 from app.services.ldap_service import (
     get_ldap_config,
-    get_ldap_sync_state,
-    set_ldap_sync_state,
 )
 from app.services.locks import device_lock
 from app.services.task_runner import (
@@ -32,6 +30,9 @@ logger = logging.getLogger(__name__)
 
 _local_stop = threading.Event()
 _local_thread: threading.Thread | None = None
+_ldap_sync_lock = threading.Lock()
+# 记录内存中最近一次已派发的 Cron 时间点，不持久化，避免同一次触发重复派发后台同步
+_last_ldap_sync_slot: datetime | None = None
 
 
 def _aware(value: datetime | None) -> datetime | None:
@@ -353,61 +354,39 @@ def check_due_scheduled_tasks() -> None:
         db.close()
 
 
-def _parse_state_time(value: str | None) -> datetime | None:
-    text = str(value or "").strip()
-    if not text:
-        return None
-    try:
-        return _aware(datetime.fromisoformat(text.replace("Z", "+00:00")))
-    except ValueError:
-        return None
+# Cron 表达式最小粒度为分钟，仅在其触发后的 60 秒窗口内派发，避免服务恢复后重复补跑
+_LDAP_CRON_WINDOW_SECONDS = 60
 
 
-def check_due_ldap_sync() -> None:
-    """检查 AD 域自动同步是否到期：到期只更新下次执行时间并派发后台任务，不在调度线程内串行同步。"""
+def check_due_ldap_sync(now: datetime | None = None) -> None:
+    """检查 AD 域自动同步 Cron 是否到达触发时间，到期仅派发后台任务（Celery / 本地线程）。"""
+    global _last_ldap_sync_slot
     db = SessionLocal()
     try:
         config = get_ldap_config(db, include_password=False)
         sync_cron = str(config.get("sync_cron") or "").strip()
         if not config.get("enabled") or not sync_cron:
             return
-        now = utcnow()
+        current = _aware(now) or utcnow()
         try:
-            next_run = next_cron_run(sync_cron, now)
+            slot = prev_cron_run(sync_cron, current)
         except Exception:
             logger.exception("AD 域自动同步 Cron 表达式不合法: %s", sync_cron)
             return
-        state = get_ldap_sync_state(db)
-        scheduled = _parse_state_time(state.get("sync_next_run_at"))
-        if scheduled is None:
-            # 首次开启或历史配置没有下次执行时间：只初始化计划，不立即执行
-            set_ldap_sync_state(
-                db, "scheduler", commit=True, sync_next_run_at=next_run.isoformat()
-            )
+        elapsed = (current - slot).total_seconds()
+        if elapsed < 0 or elapsed >= _LDAP_CRON_WINDOW_SECONDS:
             return
-        if scheduled > now:
-            return
-        # 先原子推进下次执行时间，避免调度线程 / Celery beat 下一次检查重复派发
-        set_ldap_sync_state(
-            db,
-            "scheduler",
-            commit=True,
-            sync_next_run_at=next_run.isoformat(),
-            sync_last_run_at=now.isoformat(),
-            sync_last_status="queued",
-            sync_last_message="自动同步已提交后台执行",
-        )
+        with _ldap_sync_lock:
+            if _last_ldap_sync_slot == slot:
+                return
+            _last_ldap_sync_slot = slot
         try:
             dispatch_ldap_sync("cron")
-        except Exception as exc:
+        except Exception:
+            with _ldap_sync_lock:
+                if _last_ldap_sync_slot == slot:
+                    _last_ldap_sync_slot = None
             logger.exception("派发 AD 域自动同步任务失败")
-            set_ldap_sync_state(
-                db,
-                "scheduler",
-                commit=True,
-                sync_last_status="failed",
-                sync_last_message=f"任务派发失败: {exc}",
-            )
     except Exception:
         logger.exception("检查 AD 域自动同步任务失败")
     finally:

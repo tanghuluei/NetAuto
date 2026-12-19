@@ -1,6 +1,6 @@
 """时间与时区工具：数据库统一按 UTC 存储，面向用户展示/导出时转换为配置时区。"""
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from croniter import croniter
@@ -37,3 +37,14 @@ def next_cron_run(cron: str, base: datetime | None = None) -> datetime:
     """按系统配置时区解释 cron 表达式，返回对应的 UTC 时间用于入库。"""
     start = to_local(base) if base is not None else now_local()
     return croniter(cron, start).get_next(datetime).astimezone(timezone.utc)
+
+
+def prev_cron_run(cron: str, base: datetime | None = None) -> datetime:
+    """按系统配置时区解释 cron 表达式，返回基准时间及之前最近一次触发对应的 UTC 时间。"""
+    start = to_local(base) if base is not None else now_local()
+    # croniter.get_prev 在基准时间恰好命中表达式时返回上一次，加 1 微秒以包含当前命中点
+    return (
+        croniter(cron, start + timedelta(microseconds=1))
+        .get_prev(datetime)
+        .astimezone(timezone.utc)
+    )

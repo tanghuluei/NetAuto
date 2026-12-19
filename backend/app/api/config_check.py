@@ -2,7 +2,7 @@
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import or_
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from app.api.serializers import config_check_rule_dict, config_check_run_dict
 from app.core.db import get_db
@@ -155,7 +155,18 @@ def _resolve_update_checks(
 
 @router.get("/rules")
 def list_rules(_: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    items = db.query(ConfigCheckRule).order_by(ConfigCheckRule.id.desc()).all()
+    # 预加载步骤、分支与检查项，避免规则增多后列表逐条查询产生 N+1
+    items = (
+        db.query(ConfigCheckRule)
+        .options(
+            selectinload(ConfigCheckRule.steps).selectinload(ConfigCheckStep.items),
+            selectinload(ConfigCheckRule.branches)
+            .selectinload(ConfigCheckBranch.steps)
+            .selectinload(ConfigCheckStep.items),
+        )
+        .order_by(ConfigCheckRule.id.desc())
+        .all()
+    )
     return {"items": [config_check_rule_dict(rule) for rule in items], "total": len(items)}
 
 

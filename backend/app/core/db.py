@@ -610,6 +610,17 @@ def _migrate_system_settings(connection) -> None:
         connection.execute(
             text("DELETE FROM system_settings WHERE key LIKE 'poll.%'")
         )
+        # AD 域自动同步不再保存下次/上次运行状态，清理历史状态键
+        connection.execute(
+            text(
+                "DELETE FROM system_settings WHERE key IN ("
+                "'ldap.sync_next_run_at', "
+                "'ldap.sync_last_run_at', "
+                "'ldap.sync_last_status', "
+                "'ldap.sync_last_message'"
+                ")"
+            )
+        )
         # SSH/Telnet 连接超时拆分配置，旧的通用连接超时迁移为 SSH 超时，Telnet 使用默认值
         has_ssh_timeout = connection.execute(
             text(

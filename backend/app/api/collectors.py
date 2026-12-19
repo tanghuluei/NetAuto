@@ -4,7 +4,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import Response
 from sqlalchemy import func
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from app.api.serializers import collection_task_dict, collector_dict, run_dict
 from app.core.db import get_db
@@ -148,7 +148,13 @@ def _apply_variants(
 def list_collectors(
     _: User = Depends(get_current_user), db: Session = Depends(get_db)
 ):
-    items = db.query(Collector).order_by(Collector.id.desc()).all()
+    # 预加载厂商变体，避免模板增多后列表逐条查询产生 N+1
+    items = (
+        db.query(Collector)
+        .options(selectinload(Collector.variants))
+        .order_by(Collector.id.desc())
+        .all()
+    )
     return {"items": [collector_dict(c) for c in items], "total": len(items)}
 
 

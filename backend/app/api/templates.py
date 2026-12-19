@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import func
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from app.api.serializers import template_dict, version_dict
 from app.core.system_log import write_system_log
@@ -28,7 +28,8 @@ def list_templates(
     _: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    query = db.query(ConfigTemplate)
+    # 列表一次预加载版本，避免数据增多后模板逐条懒加载产生 N+1 查询
+    query = db.query(ConfigTemplate).options(selectinload(ConfigTemplate.versions))
     if q:
         term = f"%{q}%"
         query = query.filter(ConfigTemplate.name.ilike(term))

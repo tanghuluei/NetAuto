@@ -27,13 +27,6 @@ LDAP_GROUP = "ldap"
 LDAP_KEY_PREFIX = "ldap."
 # AD 域同步范围可指定的角色，与平台 users.role 保持一致
 LDAP_ROLE_VALUES = ("admin", "approver", "viewer")
-# 自动同步运行状态单独存放，不随配置保存接口覆盖，也不属于可编辑配置
-LDAP_STATE_KEYS = (
-    "sync_next_run_at",
-    "sync_last_run_at",
-    "sync_last_status",
-    "sync_last_message",
-)
 LDAP_DEFAULTS: dict[str, Any] = {
     "enabled": False,
     "server_url": "ldap://localhost:389",
@@ -45,14 +38,14 @@ LDAP_DEFAULTS: dict[str, Any] = {
     "display_name_attribute": "displayName",
     "email_attribute": "mail",
     "default_role": "viewer",
-    "connect_timeout": 5,
+    "connect_timeout": 3,
     # 同步范围：多选 OU / 容器、AD 组与指定用户，全部留空表示同步 Base DN 下全部用户
     "sync_ous": [],
     "sync_groups": [],
     "sync_users": [],
     # 同步范围对应的角色：键为规范化后的 DN（与 _dn_key 一致），值为 admin / approver / viewer
     "scope_roles": {},
-    # 自动同步 Cron 表达式（按系统时区执行），留空表示不开启自动同步
+    # 自动同步 Cron 表达式（按系统时区执行），留空表示不自动同步
     "sync_cron": "",
 }
 # 不能通过通用系统设置接口修改的 LDAP 配置键，统一在同步用户页面维护
@@ -207,48 +200,6 @@ def _normalize_scope_roles(
     return result
 
 
-def get_ldap_sync_state(db: Session) -> dict[str, str]:
-    """读取自动同步运行状态（下次 / 上次执行时间与结果）。"""
-    keys = [_full_key(key) for key in LDAP_STATE_KEYS]
-    rows = db.query(SystemSetting).filter(SystemSetting.key.in_(keys)).all()
-    stored = {row.key: row.value for row in rows}
-    return {
-        key: str(stored.get(_full_key(key)) or "")
-        for key in LDAP_STATE_KEYS
-    }
-
-
-def set_ldap_sync_state(
-    db: Session,
-    username: str = "",
-    *,
-    commit: bool = False,
-    **fields: Any,
-) -> None:
-    """写入自动同步运行状态；随配置保存时由调用方统一提交事务。"""
-    for key, raw_value in fields.items():
-        if key not in LDAP_STATE_KEYS:
-            continue
-        full_key = _full_key(key)
-        value = "" if raw_value is None else str(raw_value)
-        row = db.get(SystemSetting, full_key)
-        if row is None:
-            db.add(
-                SystemSetting(
-                    key=full_key,
-                    value=value,
-                    group_name=LDAP_GROUP,
-                    updated_by=username,
-                )
-            )
-        else:
-            row.value = value
-            row.group_name = LDAP_GROUP
-            row.updated_by = username
-    if commit:
-        db.commit()
-
-
 def _decrypt_password(raw: Any) -> str:
     if not raw:
         return ""
@@ -274,9 +225,9 @@ def get_ldap_config(db: Session, *, include_password: bool = True) -> dict[str, 
         config[key] = default if value is None else value
     config["enabled"] = bool(config["enabled"])
     try:
-        config["connect_timeout"] = max(1, min(int(config["connect_timeout"] or 5), 60))
+        config["connect_timeout"] = max(1, min(int(config["connect_timeout"] or 3), 60))
     except (TypeError, ValueError):
-        config["connect_timeout"] = 5
+        config["connect_timeout"] = 3
     base_dn = str(config.get("base_dn") or "").strip()
     scope_dns = [
         *config.get("sync_ous", []),
@@ -294,15 +245,11 @@ def get_ldap_config(db: Session, *, include_password: bool = True) -> dict[str, 
     else:
         config["bind_password"] = ""
     config["has_bind_password"] = has_password
-    # 自动同步运行状态（只读展示），不参与配置保存
-    state = get_ldap_sync_state(db)
-    for key in LDAP_STATE_KEYS:
-        config[key] = state.get(key, "")
     return config
 
 
 def validate_ldap_config(config: dict[str, Any]) -> None:
-    timeout = config.get("connect_timeout", 5)
+    timeout = config.get("connect_timeout", 3)
     try:
         timeout_int = int(timeout)
     except (TypeError, ValueError) as exc:
@@ -415,7 +362,7 @@ def save_ldap_config(
         if not next_config.get(key):
             next_config[key] = default
     try:
-        next_config["connect_timeout"] = int(next_config.get("connect_timeout") or 5)
+        next_config["connect_timeout"] = int(next_config.get("connect_timeout") or 3)
     except (TypeError, ValueError) as exc:
         raise LdapSyncError("连接超时必须是整数") from exc
     validate_ldap_config(next_config)
@@ -446,13 +393,6 @@ def save_ldap_config(
             row.value = value
             row.group_name = LDAP_GROUP
             row.updated_by = username
-    # 配置保存后重置自动同步下次执行时间：停用或 Cron 留空时清空
-    next_run = ""
-    if next_config["enabled"] and next_config["sync_cron"]:
-        next_run = next_cron_run(next_config["sync_cron"]).isoformat()
-    set_ldap_sync_state(
-        db, username, commit=False, sync_next_run_at=next_run
-    )
     db.commit()
     invalidate_runtime_cache()
     return get_ldap_config(db, include_password=True)
@@ -477,7 +417,7 @@ def _parse_server(server_url: str) -> dict[str, Any]:
 
 def _build_server(ldap3, config: dict[str, Any]):
     server_info = _parse_server(str(config.get("server_url") or ""))
-    timeout = int(config.get("connect_timeout") or 5)
+    timeout = int(config.get("connect_timeout") or 3)
     return ldap3.Server(
         server_info["host"],
         port=server_info["port"],
@@ -489,7 +429,7 @@ def _build_server(ldap3, config: dict[str, Any]):
 
 def _connect(ldap3, config: dict[str, Any], *, user: str | None, password: str):
     server = _build_server(ldap3, config)
-    timeout = int(config.get("connect_timeout") or 5)
+    timeout = int(config.get("connect_timeout") or 3)
     conn = ldap3.Connection(
         server,
         user=user or None,
@@ -1060,7 +1000,7 @@ def sync_ldap_users(db: Session) -> dict[str, int]:
 
 
 def run_ldap_sync_job(trigger: str = "cron") -> dict[str, int] | None:
-    """后台执行一次 AD 域同步（Celery / 本地线程调用），并回写自动同步运行状态。"""
+    """后台执行一次 AD 域同步（Celery / 本地线程调用）。"""
     from app.core.db import SessionLocal
     from app.core.system_log import write_system_log
 
@@ -1071,14 +1011,6 @@ def run_ldap_sync_job(trigger: str = "cron") -> dict[str, int] | None:
         except Exception as exc:
             logger.exception("AD 域自动同步失败")
             db.rollback()
-            set_ldap_sync_state(
-                db,
-                "scheduler",
-                commit=True,
-                sync_last_run_at=utcnow().isoformat(),
-                sync_last_status="failed",
-                sync_last_message=str(exc),
-            )
             try:
                 write_system_log(
                     None,
@@ -1093,14 +1025,6 @@ def run_ldap_sync_job(trigger: str = "cron") -> dict[str, int] | None:
             f"新增 {stats['created']} 个，更新 {stats['updated']} 个，"
             f"删除 {stats['deleted']} 个，停用 {stats['disabled']} 个，"
             f"跳过同名本地账号 {stats['conflicts']} 个"
-        )
-        set_ldap_sync_state(
-            db,
-            "scheduler",
-            commit=True,
-            sync_last_run_at=utcnow().isoformat(),
-            sync_last_status="success",
-            sync_last_message=message,
         )
         try:
             write_system_log(
@@ -1205,7 +1129,7 @@ def authenticate_ldap_user(db: Session, username: str, password: str) -> tuple[b
             pass
     # 使用搜索到的用户 DN 与用户输入的密码单独建立连接绑定，由 AD 域真正校验账号密码
     server = _build_server(ldap3, config)
-    timeout = int(config.get("connect_timeout") or 5)
+    timeout = int(config.get("connect_timeout") or 3)
     verify_conn = ldap3.Connection(
         server,
         user=user_dn,

@@ -63,7 +63,7 @@ class LdapConfigUpdate(BaseModel):
     display_name_attribute: str = Field(default="displayName", max_length=128)
     email_attribute: str = Field(default="mail", max_length=128)
     default_role: RoleLiteral = "viewer"
-    connect_timeout: int = Field(default=5, ge=1, le=60)
+    connect_timeout: int = Field(default=3, ge=1, le=60)
     # 同步范围：可多选 OU / 容器、AD 组与指定用户，全部留空表示同步 Base DN 下全部用户
     sync_ous: list[str] = Field(default_factory=list, max_length=200)
     sync_groups: list[str] = Field(default_factory=list, max_length=200)

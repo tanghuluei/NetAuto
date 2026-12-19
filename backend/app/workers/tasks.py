@@ -48,7 +48,7 @@ def run_scheduled_task_task(run_id: int) -> None:
 
 @celery_app.task(name="ldap_sync.check")
 def check_ldap_sync_task() -> None:
-    """定时检查 AD 域自动同步是否到期，仅派发后台任务。"""
+    """检查 AD 域自动同步 Cron 是否到期，仅派发后台同步任务。"""
     check_due_ldap_sync()
 
 

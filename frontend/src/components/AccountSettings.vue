@@ -158,18 +158,21 @@ async function savePassword() {
             <el-input :model-value="auth.user?.username" disabled />
           </el-form-item>
           <el-form-item label="姓名">
+            <!-- AD 域同步用户资料只读，与用户名一样以禁用输入框展示 -->
             <el-input
-              v-model="profileForm.full_name"
-              :readonly="isLdapUser"
-              placeholder="真实姓名"
+              v-if="isLdapUser"
+              :model-value="auth.user?.full_name || ''"
+              disabled
             />
+            <el-input v-else v-model="profileForm.full_name" placeholder="真实姓名" />
           </el-form-item>
           <el-form-item label="邮箱">
             <el-input
-              v-model="profileForm.email"
-              :readonly="isLdapUser"
-              placeholder="name@example.com"
+              v-if="isLdapUser"
+              :model-value="auth.user?.email || ''"
+              disabled
             />
+            <el-input v-else v-model="profileForm.email" placeholder="name@example.com" />
           </el-form-item>
         </el-form>
         <div v-if="!isLdapUser" class="dialog-actions">
@@ -177,7 +180,6 @@ async function savePassword() {
             保存资料
           </el-button>
         </div>
-        <div v-else class="password-hint">AD 域同步用户的资料随同步任务自动更新，不支持在此修改。</div>
       </el-tab-pane>
 
       <el-tab-pane v-if="!isLdapUser" label="修改密码" name="password">

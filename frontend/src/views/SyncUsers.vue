@@ -49,7 +49,7 @@ const configForm = reactive({
   display_name_attribute: 'displayName',
   email_attribute: 'mail',
   default_role: 'viewer' as Role,
-  connect_timeout: 5,
+  connect_timeout: 3,
   // 同步范围：多选 OU / 容器、AD 组与指定用户，全部为空表示同步 Base DN 下全部用户
   sync_ous: [] as string[],
   sync_groups: [] as string[],
@@ -62,13 +62,6 @@ const configForm = reactive({
 
 // 恢复默认配置时清空已保存绑定密码（仅在用户确认恢复默认并保存时生效）
 const clearBindPassword = ref(false)
-// 自动同步运行状态（只读展示）
-const syncState = reactive({
-  next_run_at: '',
-  last_run_at: '',
-  last_status: '',
-  last_message: ''
-})
 
 // 与后端 LDAP_DEFAULTS 保持一致的默认配置
 const LDAP_DEFAULT_FORM = {
@@ -82,7 +75,7 @@ const LDAP_DEFAULT_FORM = {
   display_name_attribute: 'displayName',
   email_attribute: 'mail',
   default_role: 'viewer' as Role,
-  connect_timeout: 5,
+  connect_timeout: 3,
   sync_ous: [] as string[],
   sync_groups: [] as string[],
   sync_users: [] as string[],
@@ -172,7 +165,7 @@ function applyConfig(config: LdapConfig) {
   configForm.display_name_attribute = config.display_name_attribute || 'displayName'
   configForm.email_attribute = config.email_attribute || 'mail'
   configForm.default_role = (config.default_role || 'viewer') as Role
-  configForm.connect_timeout = config.connect_timeout || 5
+  configForm.connect_timeout = config.connect_timeout || 3
   configForm.sync_ous = Array.isArray(config.sync_ous) ? [...config.sync_ous] : []
   configForm.sync_groups = Array.isArray(config.sync_groups) ? [...config.sync_groups] : []
   configForm.sync_users = Array.isArray(config.sync_users) ? [...config.sync_users] : []
@@ -185,10 +178,6 @@ function applyConfig(config: LdapConfig) {
   configForm.sync_cron = config.sync_cron || ''
   hasBindPassword.value = !!config.has_bind_password
   clearBindPassword.value = false
-  syncState.next_run_at = config.sync_next_run_at || ''
-  syncState.last_run_at = config.sync_last_run_at || ''
-  syncState.last_status = config.sync_last_status || ''
-  syncState.last_message = config.sync_last_message || ''
   configSnapshot = configFormSnapshot()
 }
 
@@ -611,27 +600,6 @@ function clearScopes() {
   configForm.scope_roles = {}
 }
 
-const syncScheduleText = computed(() => {
-  if (!configForm.enabled) return 'AD 域同步未启用'
-  if (!configForm.sync_cron.trim()) return '未开启自动同步'
-  return syncState.next_run_at ? formatTime(syncState.next_run_at) : '保存后计算'
-})
-
-const syncStatusHint = computed(() => {
-  if (!syncState.last_run_at) {
-    return '按系统时区执行，例如 0 2 * * * 表示每天 02:00 自动同步；留空不自动同步'
-  }
-  const statusLabel =
-    syncState.last_status === 'success'
-      ? '成功'
-      : syncState.last_status === 'failed'
-        ? '失败'
-        : syncState.last_status === 'queued'
-          ? '已提交后台执行'
-          : syncState.last_status
-  return `上次自动同步：${formatTime(syncState.last_run_at)}（${statusLabel}）${syncState.last_message ? ' ' + syncState.last_message : ''}`
-})
-
 onMounted(async () => {
   await Promise.all([loadUsers(), loadConfig()])
 })
@@ -777,6 +745,7 @@ useAutoRefresh(() => refreshCurrent(false))
                   <el-form-item label="绑定密码">
                     <MaskedPasswordInput
                       v-model="configForm.bind_password"
+                      hold-reveal
                       :placeholder="hasBindPassword ? '********' : '请输入绑定密码'"
                       autocomplete="new-password"
                       @update:model-value="handleBindPasswordInput"
@@ -868,14 +837,8 @@ useAutoRefresh(() => refreshCurrent(false))
                       placeholder="留空不自动同步，例如 0 2 * * *"
                     />
                     <div class="field-hint">
-                      按系统时区执行，保存后自动派发后台任务同步，不阻塞页面。
+                      按系统时区在 Cron 时间自动派发后台同步任务，不阻塞页面。
                     </div>
-                  </el-form-item>
-                </el-col>
-                <el-col :span="8">
-                  <el-form-item label="下次自动同步">
-                    <el-input :model-value="syncScheduleText" readonly />
-                    <div class="field-hint">{{ syncStatusHint }}</div>
                   </el-form-item>
                 </el-col>
               </el-row>

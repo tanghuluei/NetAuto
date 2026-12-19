@@ -1,5 +1,5 @@
 {
-  "version": 1797665638548,
+  "version": 1797677264913,
   "page_sizes": {
     "collectors.mapping": 200,
     "collectors.tasks": 200,
@@ -12,7 +12,8 @@
     "system-logs": 500,
     "batch-deploy": 200,
     "batch-deploy-target": 100,
-    "scheduled-tasks": 200
+    "scheduled-tasks": 200,
+    "users.sync": 200
   },
   "table_widths": {
     "network-templates::default:name|default:device_type|default:business_type|default:model|default:mac_format|default:template_content|default:description|default:操作": {
@@ -125,10 +126,10 @@
       "default:remote_path": 294,
       "default:文件数": 70,
       "default:总大小": 73,
-      "default:进度": 301,
-      "default:状态": 76,
-      "default:创建时间": 159,
-      "default:创建人": 110,
+      "default:进度": 330,
+      "default:状态": 79,
+      "default:创建时间": 177,
+      "default:创建人": 140,
       "default:操作": 190
     },
     "collectors::default:name|default:支持厂商|default:description|default:创建时间|default:操作": {
@@ -146,8 +147,18 @@
       "default:创建时间": 177,
       "default:创建人": 152,
       "default:操作": 220
+    },
+    "sync-users::default:username|default:姓名|default:邮箱|default:角色|default:状态|default:ldap_dn|default:创建时间": {
+      "selection:column": 46,
+      "default:username": 183,
+      "default:姓名": 274,
+      "default:邮箱": 280,
+      "default:角色": 119,
+      "default:状态": 79,
+      "default:ldap_dn": 545,
+      "default:创建时间": 184
     }
   },
-  "updated_by": "admin",
-  "updated_at": "2026-12-19T07:33:58.548526+00:00"
+  "updated_by": "Jiazhi_Lu",
+  "updated_at": "2026-12-19T10:47:44.913622+00:00"
 }

@@ -1,4 +1,5 @@
 import json
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -23,7 +24,30 @@ def _system_log_files() -> list[Path]:
     return sorted(files)
 
 
+# 系统日志按文件 mtime/size 缓存，页面每 5 秒自动刷新时避免反复读取解析全部历史日志
+def _file_signature(path: Path) -> tuple[int, int] | None:
+    try:
+        stat = path.stat()
+    except OSError:
+        return None
+    return stat.st_mtime_ns, stat.st_size
+
+
+_log_file_cache: dict[str, tuple[tuple[int, int], list[dict[str, Any]]]] = {}
+_log_load_signature: tuple[tuple[str, int, int], ...] | None = None
+_log_load_records: list[dict[str, Any]] = []
+_log_cache_lock = threading.Lock()
+
+
 def _read_system_log_file(path: Path) -> list[dict[str, Any]]:
+    signature = _file_signature(path)
+    if signature is None:
+        return []
+    key = str(path)
+    with _log_cache_lock:
+        cached = _log_file_cache.get(key)
+        if cached is not None and cached[0] == signature:
+            return cached[1]
     records: list[dict[str, Any]] = []
     with path.open("r", encoding="utf-8") as handle:
         for line in handle:
@@ -36,16 +60,36 @@ def _read_system_log_file(path: Path) -> list[dict[str, Any]]:
                 continue
             if isinstance(record, dict):
                 records.append(record)
+    with _log_cache_lock:
+        _log_file_cache[key] = (signature, records)
     return records
 
 
 def _load_system_logs() -> list[dict[str, Any]]:
+    global _log_load_signature, _log_load_records
+    paths = _system_log_files()
+    signature_parts: list[tuple[str, int, int]] = []
+    for path in paths:
+        signature = _file_signature(path)
+        if signature is not None:
+            signature_parts.append((str(path), signature[0], signature[1]))
+    signature = tuple(signature_parts)
+    with _log_cache_lock:
+        if signature == _log_load_signature:
+            return list(_log_load_records)
     logs: list[dict[str, Any]] = []
-    for path in _system_log_files():
+    for path in paths:
         logs.extend(_read_system_log_file(path))
     # 新记录在前
     logs.sort(key=lambda item: str(item.get("timestamp") or ""), reverse=True)
-    return logs
+    active_keys = {item[0] for item in signature}
+    with _log_cache_lock:
+        _log_load_signature = signature
+        _log_load_records = logs
+        for key in list(_log_file_cache):
+            if key not in active_keys:
+                _log_file_cache.pop(key, None)
+    return list(logs)
 
 
 def _system_log_item(record: dict[str, Any], seq: int) -> dict[str, Any]:
