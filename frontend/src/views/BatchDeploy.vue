@@ -95,12 +95,12 @@ function isLogCommand(line: string) {
   return /^(?:\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\]\s*)?> /.test(line.trimStart())
 }
 
-// 带时间戳且不是命令的行视为状态 / 错误日志，红色高亮
-function isLogStatus(line: string) {
-  return (
-    /^\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\]/.test(line.trimStart()) &&
-    !isLogCommand(line)
-  )
+// 仅带时间戳的非命令错误 / 失败状态日志红色高亮；连接、备份等普通信息保持常规颜色
+function isLogError(line: string) {
+  const text = line.trimStart()
+  if (!/^\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\]/.test(text)) return false
+  if (isLogCommand(line)) return false
+  return /(失败|错误|异常|状态:\s*failed)/.test(text)
 }
 
 function taskPercent(task: BatchDeployTask) {
@@ -576,7 +576,7 @@ onMounted(async () => {
                             'log-line',
                             {
                               'log-command': isLogCommand(line),
-                              'log-status': isLogStatus(line)
+                              'log-error': isLogError(line)
                             }
                           ]"
                         >
@@ -747,7 +747,7 @@ onMounted(async () => {
   font-weight: 600;
 }
 
-.log-status {
+.log-error {
   color: #f87171;
   font-weight: 600;
 }

@@ -107,6 +107,7 @@ def execute_target(target_id: int) -> None:
     runtime = get_runtime_settings(db)
     target: BatchDeployTarget | None = None
     driver = None
+    stop_notice = False
     try:
         target = db.get(BatchDeployTarget, target_id)
         if target is None or target.status != "pending":
@@ -207,6 +208,8 @@ def execute_target(target_id: int) -> None:
                     target.status = "failed"
                     target.message = message
                     target.finished_at = utcnow()
+                    # 仅开启失败即停且确实因命令报错停止时，结束日志追加说明
+                    stop_notice = bool(task.stop_on_error)
                     append_log(target.log_path, f"执行失败：{message}")
                     db.commit()
                 else:
@@ -251,10 +254,10 @@ def execute_target(target_id: int) -> None:
         if target is not None:
             try:
                 if target.log_path:
-                    append_log(
-                        target.log_path,
-                        f"执行结束，状态: {target.status}",
-                    )
+                    end_line = f"执行结束，状态: {target.status}"
+                    if stop_notice:
+                        end_line += "。由于开启了失败即停，后续命令不会执行。"
+                    append_log(target.log_path, end_line)
                 refresh_task_counts(db, target.task_id)
             except Exception:
                 db.rollback()
