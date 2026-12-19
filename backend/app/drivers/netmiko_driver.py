@@ -1,3 +1,5 @@
+import re
+
 from app.core.crypto import decrypt_value
 from app.drivers.base import (
     BaseDriver,
@@ -7,6 +9,16 @@ from app.drivers.base import (
 )
 from app.drivers.registry import get_netmiko_type, get_vendor_meta
 from app.drivers.ssh_compat import enable_legacy_ssh_algorithms
+
+# 修改主机名的命令：执行后提示符会变化，需要重新识别 base_prompt
+_HOSTNAME_COMMAND_PATTERN = re.compile(
+    r"^\s*(?:(?:no|undo)\s+)?(?:hostname|sysname|switchname)(?:\s|$)",
+    re.IGNORECASE,
+)
+# 保存配置时设备可能出现的确认提示（确认后还需要再等提示符）
+_CONFIRM_PROMPT_PATTERN = (
+    r"\[y/n\]|\(y/n\)|\[yes/no\]|\(yes/no\)|destination filename"
+)
 
 
 class NetmikoDriver(BaseDriver):
@@ -71,11 +83,85 @@ class NetmikoDriver(BaseDriver):
                 pass
             self.conn = None
 
-    def send_command(self, command: str, timeout: int | None = None) -> str:
+    def _prompt_suffix(self) -> str:
+        """按实际厂商返回提示符结尾字符（兼容 Telnet 的 _telnet 设备类型后缀）。"""
+        dtype = (getattr(self.conn, "device_type", "") or "").replace("_telnet", "")
+        if dtype in (
+            "cisco_ios",
+            "cisco_xe",
+            "cisco_nxos",
+            "ruijie_os",
+            "zte_zxros",
+            "juniper_junos",
+        ):
+            return r"[>#]"
+        if dtype in ("huawei", "hp_comware"):
+            return r"[>\]]"
+        # 兜底：Linux 等平台常见的 > # $ ] 提示符
+        return r"[>#$\]]"
+
+    def _prompt_pattern(self) -> str:
+        """匹配当前提示符的正则：base_prompt + 提示符结尾，兼容多级配置视图后缀。
+
+        不加行首锚点：华为/华三的 base_prompt 已去掉 < [ 前缀，且视图提示符可能带 [*、[~ 等标记。
+        """
+        base = re.escape((getattr(self.conn, "base_prompt", "") or "").strip())
+        suffix = self._prompt_suffix()
+        if not base:
+            return rf"(?im:^[^\r\n]*{suffix}[ \t]*$)"
+        return rf"(?im:{base}.*{suffix}[ \t]*$)"
+
+    def _generic_prompt_pattern(self) -> str:
+        """不依赖 base_prompt 的宽松提示符匹配，用于修改主机名后提示符已变化的场景。"""
+        suffix = self._prompt_suffix()
+        return rf"(?im:^[^\r\n]*{suffix}[ \t]*$)"
+
+    def _refresh_base_prompt(self) -> None:
+        """提示符变化后重新识别 base_prompt，后续命令继续按新提示符匹配。"""
+        try:
+            self.conn.set_base_prompt()
+        except Exception:
+            # 刷新失败时保留旧值，后续命令由提示符匹配超时兜底报错
+            pass
+
+    def _send(
+        self,
+        command: str,
+        timeout: int,
+        *,
+        expect_string: str | None = None,
+        cmd_verify: bool = False,
+        strip_prompt: bool = False,
+        strip_command: bool = False,
+    ) -> str:
+        """统一命令下发：以提示符正则判断命令结束，匹配不到时转为可读超时错误。"""
         if not self.conn:
             raise DriverError("设备尚未连接")
-        return self.conn.send_command(
-            command, read_timeout=timeout or self.settings.command_timeout
+        from netmiko.exceptions import ReadTimeout
+
+        pattern = expect_string or self._prompt_pattern()
+        try:
+            return self.conn.send_command(
+                command,
+                expect_string=pattern,
+                read_timeout=timeout,
+                cmd_verify=cmd_verify,
+                strip_prompt=strip_prompt,
+                strip_command=strip_command,
+            ) or ""
+        except ReadTimeout as exc:
+            raise DriverError(
+                f"命令执行超时（{timeout} 秒，未识别到设备提示符）：{command}"
+            ) from exc
+
+    def send_command(self, command: str, timeout: int | None = None) -> str:
+        # 查看类命令保持剥离提示符与命令回显，输出供业务解析
+        return self._send(
+            command,
+            timeout or self.settings.command_timeout,
+            cmd_verify=True,
+            strip_prompt=True,
+            strip_command=True,
         )
 
     def get_config(self) -> str:
@@ -102,19 +188,16 @@ class NetmikoDriver(BaseDriver):
         try:
             # 逐条下发并检查输出：失败即停只影响本设备剩余命令，不跳过其他设备
             for index, command in enumerate(commands, start=1):
-                if config_mode:
-                    chunk = self.conn.send_config_set(
-                        [command],
-                        enter_config_mode=False,
-                        exit_config_mode=False,
-                        cmd_verify=False,
-                        read_timeout=self.settings.config_timeout,
-                    ) or ""
+                if _HOSTNAME_COMMAND_PATTERN.match(command):
+                    # 修改主机名后提示符会变化：本次用宽松提示符收尾，再刷新 base_prompt
+                    chunk = self._send(
+                        command,
+                        self.settings.config_timeout,
+                        expect_string=self._generic_prompt_pattern(),
+                    )
+                    self._refresh_base_prompt()
                 else:
-                    # 不支持显式 config_mode 的厂商逐条发送，保持配置上下文
-                    chunk = self.conn.send_command_timing(
-                        command, read_timeout=self.settings.config_timeout
-                    ) or ""
+                    chunk = self._send(command, self.settings.config_timeout)
                 output += chunk
                 detail = detect_command_error(chunk)
                 if detail:
@@ -124,9 +207,7 @@ class NetmikoDriver(BaseDriver):
             # 命令报错且失败即停时不再执行提交，避免把半截配置提交生效
             if not (stop_on_error and errors):
                 for commit_cmd in meta["commit_commands"]:
-                    chunk = self.conn.send_command_timing(
-                        commit_cmd, read_timeout=self.settings.config_timeout
-                    ) or ""
+                    chunk = self._send(commit_cmd, self.settings.config_timeout)
                     output += chunk
                     detail = detect_command_error(chunk)
                     if detail:
@@ -157,10 +238,28 @@ class NetmikoDriver(BaseDriver):
         command = meta["save_command"]
         if not command:
             return ""
-        output = self.conn.send_command_timing(
-            command, read_timeout=self.settings.command_timeout
+        timeout = self.settings.command_timeout
+        # 保存命令可能先弹出 y/n 或目标文件名确认，命中任一提示即先返回
+        output = self._send(
+            command,
+            timeout,
+            expect_string=rf"(?i:{_CONFIRM_PROMPT_PATTERN})|{self._prompt_pattern()}",
+            cmd_verify=True,
+            strip_prompt=False,
+            strip_command=False,
         )
         lowered = output.lower()
-        if any(token in lowered for token in ("[y/n]", "(y/n)", "are you sure", "continue?")):
-            output += self.conn.send_command_timing("y", read_timeout=self.settings.command_timeout)
+        if any(
+            token in lowered
+            for token in ("[y/n]", "(y/n)", "[yes/no]", "(yes/no)", "are you sure", "continue?")
+        ):
+            output += self._send(
+                "y",
+                timeout,
+                strip_prompt=False,
+                strip_command=False,
+            )
+        elif "destination filename" in lowered:
+            # NX-OS copy 命令提示目标文件名，直接回车使用默认文件名
+            output += self._send("", timeout, strip_prompt=False, strip_command=False)
         return output

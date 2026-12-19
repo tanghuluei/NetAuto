@@ -465,6 +465,8 @@ send_command / send_config / save_config / get_config / restore_config
 2. 如命令 / 配置模式特殊，在 `NetmikoDriver` 中补充处理；
 3. 如果 Netmiko 不支持，实现新的 `BaseDriver` 子类并在 `create_driver` 中分发。
 
+**命令下发与提示符匹配**：查看、配置、提交、保存等所有命令统一走 `NetmikoDriver._send()`，按 `base_prompt` + 厂商提示符结尾（Cisco / 锐捷 / 中兴 / Juniper 为 `>`、`#`，华为 / 华三为 `>`、`]`，其他平台兜底 `>`、`#`、`$`、`]`，Telnet 的 `_telnet` 设备类型自动归一化）构造正则判断命令结束；匹配不到提示符时按 `command_timeout` / `config_timeout` 超时并返回中文错误，不再使用固定等待静默的 timing 方式。修改主机名（`hostname` / `sysname` / `switchname` 及 `no` / `undo` 形式）后提示符会变化，这类命令使用不依赖 `base_prompt` 的宽松提示符收尾，并自动重新识别 `base_prompt`，后续命令继续正常下发；保存命令遇到 `[y/n]`、`[yes/no]`、`Destination filename` 等确认提示时会先返回，并自动补发 `y` 或回车（NX-OS 使用默认文件名）。
+
 **旧设备 SSH 兼容**：paramiko 4 / 5 默认移除了 SHA-1 系列密钥交换和 `ssh-rsa` 主机密钥，连接老固件的华为、华三、锐捷、中兴设备时会报 `Incompatible ssh peer (no acceptable kex algorithm)`。`app/drivers/ssh_compat.py` 会内置把 `diffie-hellman-group14-sha1`、`diffie-hellman-group-exchange-sha1`、`diffie-hellman-group1-sha1` 以及 `ssh-rsa` 重新注册到 paramiko 并追加到偏好列表末尾（新算法仍然优先），无需任何开关或环境变量配置。
 
 该兼容层覆盖所有 SSH 网络设备连接：API 进程启动时会调用一次预置，Netmiko 驱动（`app/drivers/netmiko_driver.py`）、业务工单下发（`app/services/network/executor.py`）以及文件传输的 SFTP / SCP 通道（`app/services/transfer_service.py`）均通过 Netmiko 建立连接；定时任务自动发现（`app/services/discovery_service.py`）的 SSH 直接使用 paramiko，同样在连接前自动启用旧算法兼容；Telnet 使用原生 socket 会话。
