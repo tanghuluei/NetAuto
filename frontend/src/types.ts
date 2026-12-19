@@ -94,6 +94,8 @@ export interface DeviceOptions {
 export interface DeviceExecResult {
   ok: boolean
   outputs: Array<{ command: string; output: string }>
+  failed_command?: string
+  error?: string
 }
 
 export interface TemplateLatestVersion {

@@ -653,7 +653,12 @@ async function runCommands() {
     if (result.ok) {
       ElMessage.success('命令执行完成')
     } else {
-      ElMessage.warning('命令执行完成，但存在失败命令')
+      const detail = result.error ? `（${result.error}）` : ''
+      ElMessage.warning(
+        result.failed_command
+          ? `命令报错，已停止执行后续命令：${result.failed_command}${detail}`
+          : '命令执行完成，但存在失败命令'
+      )
     }
   } catch (error) {
     ElMessage.error(getErrorMessage(error))

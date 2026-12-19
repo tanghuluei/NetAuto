@@ -686,7 +686,7 @@ API 按菜单分组为多层路径：网络自动化为 `/api/automation/*`，�
 | GET | `/api/automation/devices/import-template` | 下载设备导入模板（含设备区域 / 设备类型必填列） |
 | POST | `/api/automation/devices/import` | 导入设备（Excel / CSV，校验设备区域 / 设备类型必填且属于可选范围） |
 | POST | `/api/automation/devices/danger-check` | 检查命令中的高危操作 |
-| POST | `/api/automation/devices/{id}/exec` | 手工执行命令（不保存配置） |
+| POST | `/api/automation/devices/{id}/exec` | 手工执行命令（不保存配置；某条命令返回设备报错或超时时立即终止后续命令并返回失败详情，保留已执行命令回显） |
 | GET | `/api/automation/devices/{id}/config` | 读取当前配置 |
 | POST | `/api/automation/devices/{id}/backup` | 立即手动备份 |
 | GET/POST | `/api/automation/templates` | 配置生成模板列表 / 新建 |
