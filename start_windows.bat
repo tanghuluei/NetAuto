@@ -122,7 +122,7 @@ if not exist "frontend\node_modules" (
 rem ---------- 5. 启动后端与前端 ----------
 echo [4/4] 正在启动后端与前端...
 
-start "NetAuto 后端" /D "%~dp0backend" cmd /k ""%VENV_PY%" -m uvicorn app.main:app --reload --host 0.0.0.0 --port %BACKEND_PORT%"
+start "NetAuto 后端" /D "%~dp0backend" cmd /k ""%VENV_PY%" -m uvicorn app.main:app --reload --host 0.0.0.0 --port %BACKEND_PORT% --timeout-graceful-shutdown 5"
 start "NetAuto 前端" /D "%~dp0frontend" cmd /k "npm run dev"
 
 echo.

@@ -203,7 +203,7 @@ docker compose up -d --build
 >
 > `api`、`worker`、`beat` 共用同一个后端镜像，并共享宿主机 `./data/app` 与 `./logs` 目录（容器内 `/app/data`、`/app/logs`）；日志不会写入数据库。备份时请同时备份 `./data`（PostgreSQL / Redis / 应用数据）和 `./logs`。Celery Beat 的调度状态文件保存在 `./data/app/celerybeat-schedule`，容器重建后不会丢失进度。
 >
-> `api` 容器启动命令启用 `--timeout-graceful-shutdown 5`，收到停止信号后最多等待 5 秒关闭现有 HTTP 连接，不会无限等待；Compose 中 `api` / `worker` / `beat` 的 `stop_grace_period` 均为 `10s`。
+> `api` 容器启动命令与开发启动脚本（`start_windows.bat` / `start_linux.sh`）均启用 `--timeout-graceful-shutdown 5`，收到停止信号后最多等待 5 秒关闭现有 HTTP 连接，不会无限等待；Compose 中 `api` / `worker` / `beat` 的 `stop_grace_period` 均为 `10s`。
 >
 > 内嵌 FTP/TFTP 服务运行在 `api` 容器内，FTP 与 TFTP 开关默认开启（FTP 首次使用需在系统设置中配置密码）。`docker-compose.yml` 默认映射 FTP `21/TCP`、被动端口 `30000-30100/TCP` 与 TFTP `69/UDP` 到宿主机。启用前请确认宿主机端口未被占用并在防火墙放行；如修改了系统设置中的 FTP / TFTP 端口或被动端口范围，需同步在 `.env` 中设置 `FTP_HOST_PORT` / `FTP_CONTAINER_PORT` / `FTP_PASSIVE_PORTS` / `TFTP_HOST_PORT` / `TFTP_CONTAINER_PORT` 后重新执行 `docker compose up -d`。共享根目录默认位于宿主机 `./data/app/file_server`。
 >
