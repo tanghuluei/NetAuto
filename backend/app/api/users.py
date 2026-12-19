@@ -175,7 +175,7 @@ def browse_sync_directory(
     _: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
-    """只读浏览 AD 目录（OU / 容器 / 组），用于选择同步范围。"""
+    """只读浏览 AD 目录（OU / 容器 / 组 / 用户明细），用于选择同步范围。"""
     try:
         return browse_ldap_directory(db, dn)
     except LdapSyncError as exc:

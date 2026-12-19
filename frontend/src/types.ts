@@ -31,14 +31,20 @@ export interface LdapConfig {
   connect_timeout: number
   sync_ous: string[]
   sync_groups: string[]
+  sync_users: string[]
 }
 
 export interface LdapBrowseNode {
   dn: string
   name: string
-  type: 'ou' | 'container' | 'group' | 'root'
+  type: 'ou' | 'container' | 'group' | 'user' | 'root'
   is_leaf: boolean
   description?: string
+  /** 用户节点明细：登录账号 / 姓名 / 邮箱 / AD 账号状态 */
+  username?: string
+  full_name?: string
+  email?: string
+  disabled?: boolean
 }
 
 export interface LdapBrowseResult {
@@ -51,6 +57,8 @@ export interface LdapSyncStats {
   created: number
   updated: number
   disabled: number
+  /** 缩小同步范围后从平台删除的范围外同步账号数量 */
+  deleted: number
   conflicts: number
   skipped: number
   synced: number

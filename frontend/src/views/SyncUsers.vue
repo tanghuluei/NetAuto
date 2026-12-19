@@ -50,9 +50,10 @@ const configForm = reactive({
   email_attribute: 'mail',
   default_role: 'viewer' as Role,
   connect_timeout: 5,
-  // 同步范围：多选 OU / 容器与 AD 组，空数组表示同步 Base DN 下全部用户
+  // 同步范围：多选 OU / 容器、AD 组与指定用户，全部为空表示同步 Base DN 下全部用户
   sync_ous: [] as string[],
-  sync_groups: [] as string[]
+  sync_groups: [] as string[],
+  sync_users: [] as string[]
 })
 
 // 同步用户批量操作：仅操作平台本地同步账号记录，绝不修改 AD 域
@@ -68,6 +69,7 @@ const batchEditForm = reactive({
 const scopeDialogVisible = ref(false)
 const scopeDraftOus = ref<string[]>([])
 const scopeDraftGroups = ref<string[]>([])
+const scopeDraftUsers = ref<string[]>([])
 const scopeTreeProps = { label: 'name', children: 'children', isLeaf: 'is_leaf' }
 // 记录最近一次读取 / 保存后的配置快照，用户正在编辑时暂停自动刷新配置，避免覆盖输入
 let configSnapshot = ''
@@ -130,6 +132,7 @@ function applyConfig(config: LdapConfig) {
   configForm.connect_timeout = config.connect_timeout || 5
   configForm.sync_ous = Array.isArray(config.sync_ous) ? [...config.sync_ous] : []
   configForm.sync_groups = Array.isArray(config.sync_groups) ? [...config.sync_groups] : []
+  configForm.sync_users = Array.isArray(config.sync_users) ? [...config.sync_users] : []
   hasBindPassword.value = !!config.has_bind_password
   configSnapshot = configFormSnapshot()
 }
@@ -212,7 +215,8 @@ async function saveConfig() {
       default_role: configForm.default_role,
       connect_timeout: configForm.connect_timeout,
       sync_ous: [...configForm.sync_ous],
-      sync_groups: [...configForm.sync_groups]
+      sync_groups: [...configForm.sync_groups],
+      sync_users: [...configForm.sync_users]
     }
     // 留空时不下发密码，后端保持原绑定密码
     if (configForm.bind_password) payload.bind_password = configForm.bind_password
@@ -233,7 +237,7 @@ async function handleSync() {
     const result = await runLdapSync()
     const stats = result.stats
     ElMessage.success(
-      `同步完成：新增 ${stats.created} 个，更新 ${stats.updated} 个，停用 ${stats.disabled} 个，跳过同名本地账号 ${stats.conflicts} 个`
+      `同步完成：新增 ${stats.created} 个，更新 ${stats.updated} 个，删除范围外 ${stats.deleted} 个，停用 ${stats.disabled} 个，跳过同名本地账号 ${stats.conflicts} 个`
     )
     activeTab.value = 'users'
     page.value = 1
@@ -308,7 +312,10 @@ async function handleBatchDelete() {
 
 // ---------- 同步范围选择（只读浏览 AD 目录） ----------
 const hasScopes = computed(
-  () => configForm.sync_ous.length > 0 || configForm.sync_groups.length > 0
+  () =>
+    configForm.sync_ous.length > 0 ||
+    configForm.sync_groups.length > 0 ||
+    configForm.sync_users.length > 0
 )
 
 function dnShortName(dn: string) {
@@ -321,11 +328,13 @@ function scopeTypeLabel(type: string) {
   if (type === 'root') return '根'
   if (type === 'ou') return 'OU'
   if (type === 'container') return '容器'
+  if (type === 'user') return '用户'
   return '组'
 }
 
 function scopeTagType(type: string) {
   if (type === 'group') return 'warning'
+  if (type === 'user') return 'success'
   if (type === 'root' || type === 'container') return 'info'
   return 'primary'
 }
@@ -341,6 +350,7 @@ function openScopeDialog() {
   }
   scopeDraftOus.value = [...configForm.sync_ous]
   scopeDraftGroups.value = [...configForm.sync_groups]
+  scopeDraftUsers.value = [...configForm.sync_users]
   scopeDialogVisible.value = true
 }
 
@@ -358,7 +368,7 @@ async function loadScopeNode(node: any, resolve: (data: LdapBrowseNode[]) => voi
     return
   }
   const data = node.data as LdapBrowseNode
-  if (data.type === 'group' || data.is_leaf) {
+  if (data.type === 'group' || data.type === 'user' || data.is_leaf) {
     resolve([])
     return
   }
@@ -371,14 +381,20 @@ async function loadScopeNode(node: any, resolve: (data: LdapBrowseNode[]) => voi
   }
 }
 
+function scopeDraftList(type: string) {
+  if (type === 'group') return scopeDraftGroups.value
+  if (type === 'user') return scopeDraftUsers.value
+  return scopeDraftOus.value
+}
+
 function isScopeSelected(data: LdapBrowseNode) {
-  const list = data.type === 'group' ? scopeDraftGroups.value : scopeDraftOus.value
+  const list = scopeDraftList(data.type)
   const key = data.dn.toLowerCase()
   return list.some((item) => item.toLowerCase() === key)
 }
 
 function toggleScope(data: LdapBrowseNode) {
-  const list = data.type === 'group' ? scopeDraftGroups.value : scopeDraftOus.value
+  const list = scopeDraftList(data.type)
   const key = data.dn.toLowerCase()
   const index = list.findIndex((item) => item.toLowerCase() === key)
   if (index >= 0) list.splice(index, 1)
@@ -388,16 +404,23 @@ function toggleScope(data: LdapBrowseNode) {
 function clearScopeDraft() {
   scopeDraftOus.value = []
   scopeDraftGroups.value = []
+  scopeDraftUsers.value = []
 }
 
 function confirmScopeDialog() {
   configForm.sync_ous = [...scopeDraftOus.value]
   configForm.sync_groups = [...scopeDraftGroups.value]
+  configForm.sync_users = [...scopeDraftUsers.value]
   scopeDialogVisible.value = false
 }
 
-function removeScope(kind: 'ous' | 'groups', dn: string) {
-  const list = kind === 'ous' ? configForm.sync_ous : configForm.sync_groups
+function removeScope(kind: 'ous' | 'groups' | 'users', dn: string) {
+  const list =
+    kind === 'ous'
+      ? configForm.sync_ous
+      : kind === 'groups'
+        ? configForm.sync_groups
+        : configForm.sync_users
   const index = list.indexOf(dn)
   if (index >= 0) list.splice(index, 1)
 }
@@ -405,6 +428,7 @@ function removeScope(kind: 'ous' | 'groups', dn: string) {
 function clearScopes() {
   configForm.sync_ous = []
   configForm.sync_groups = []
+  configForm.sync_users = []
 }
 
 onMounted(async () => {
@@ -582,14 +606,14 @@ useAutoRefresh(() => refreshCurrent(false))
                 <div class="scope-field">
                   <div class="scope-toolbar">
                     <el-button :icon="FolderOpened" @click="openScopeDialog">
-                      浏览 AD 目录选择 OU / 组
+                      浏览 AD 目录选择 OU / 组 / 用户
                     </el-button>
                     <el-button v-if="hasScopes" link type="danger" @click="clearScopes">
                       清空范围
                     </el-button>
                   </div>
                   <div v-if="!hasScopes" class="field-hint">
-                    未选择时同步 Base DN 下全部用户；可选择多个 OU / 容器和多个 AD 组（组包含嵌套子组）。目录树为只读浏览，不会修改 AD 域中的任何信息。
+                    未选择时同步 Base DN 下全部用户；可选择多个 OU / 容器、多个 AD 组（组包含嵌套子组）和指定用户。目录树为实时只读浏览，不会修改 AD 域中的任何信息。
                   </div>
                   <div v-else class="scope-tags">
                     <el-tag
@@ -610,6 +634,16 @@ useAutoRefresh(() => refreshCurrent(false))
                       @close="removeScope('groups', dn)"
                     >
                       组：{{ dnShortName(dn) }}
+                    </el-tag>
+                    <el-tag
+                      v-for="dn in configForm.sync_users"
+                      :key="'user:' + dn"
+                      type="success"
+                      :title="dn"
+                      closable
+                      @close="removeScope('users', dn)"
+                    >
+                      用户：{{ dnShortName(dn) }}
                     </el-tag>
                   </div>
                 </div>
@@ -700,14 +734,14 @@ useAutoRefresh(() => refreshCurrent(false))
       :close-on-click-modal="false"
     >
       <div class="scope-dialog-tip">
-        目录树从 AD 实时只读读取，仅列出 OU、容器与组，不读取用户明细；不会新增、修改或删除 AD 中的任何对象。勾选 OU / 容器同步该目录下用户，勾选组同步组成员（含嵌套子组）。
+        目录树从 AD 实时只读读取，列出 OU、容器、组与用户明细（账号 / 姓名 / 邮箱 / 状态），不读取密码等敏感属性；不会新增、修改或删除 AD 中的任何对象。勾选 OU / 容器同步该目录下用户，勾选组同步组成员（含嵌套子组），勾选用户仅同步该指定用户。
       </div>
       <div class="scope-dialog-selected">
         <span class="muted">
-          已选：OU / 容器 {{ scopeDraftOus.length }} 个，组 {{ scopeDraftGroups.length }} 个
+          已选：OU / 容器 {{ scopeDraftOus.length }} 个，组 {{ scopeDraftGroups.length }} 个，用户 {{ scopeDraftUsers.length }} 个
         </span>
         <el-button
-          v-if="scopeDraftOus.length || scopeDraftGroups.length"
+          v-if="scopeDraftOus.length || scopeDraftGroups.length || scopeDraftUsers.length"
           link
           type="danger"
           @click="clearScopeDraft"
@@ -734,7 +768,12 @@ useAutoRefresh(() => refreshCurrent(false))
               <span class="scope-name" :title="data.dn">
                 {{ data.type === 'root' ? data.dn : data.name }}
               </span>
-              <span v-if="data.description && data.type !== 'root'" class="scope-desc">
+              <template v-if="data.type === 'user'">
+                <span v-if="data.username" class="scope-detail">账号：{{ data.username }}</span>
+                <span v-if="data.email" class="scope-detail">{{ data.email }}</span>
+                <el-tag v-if="data.disabled" size="small" type="danger" effect="plain">已禁用</el-tag>
+              </template>
+              <span v-else-if="data.description && data.type !== 'root'" class="scope-desc">
                 {{ data.description }}
               </span>
             </span>
@@ -834,6 +873,12 @@ useAutoRefresh(() => refreshCurrent(false))
 .scope-name {
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.scope-detail {
+  color: #606266;
+  font-size: 12px;
   white-space: nowrap;
 }
 
