@@ -78,14 +78,6 @@ def backup_device_task(device_id: int, source: str = "scheduled") -> None:
         db.close()
 
 
-@celery_app.task(name="logs.cleanup")
-def cleanup_logs_task() -> None:
-    from app.core.log_setup import cleanup_old_logs
-
-    cleanup_old_logs(runtime=True)
-
-
-
 @celery_app.task(name="aaa.radius_auth_test")
 def run_radius_auth_test_task(
     log_id: int, server_id: int, payload: dict, created_by: str = ""

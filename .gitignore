@@ -3,3 +3,5 @@ dist/
 logs/
 .venv/
 __pycache__/
+backend/data/celerybeat-schedule*
+backend/data/transfers/
