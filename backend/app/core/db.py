@@ -13,7 +13,14 @@ settings = get_settings()
 settings.data_path
 
 _is_sqlite = settings.database_url.startswith("sqlite")
-_connect_args = {"check_same_thread": False, "timeout": 30} if _is_sqlite else {}
+# SQLite 写锁等待上限（秒）：多线程写入下吸收瞬时锁竞争，同时避免异常情况阻塞过久；
+# 连接参数 timeout 与 PRAGMA busy_timeout 共用同一值，防止两处配置不一致
+SQLITE_BUSY_TIMEOUT_SECONDS = 15
+_connect_args = (
+    {"check_same_thread": False, "timeout": SQLITE_BUSY_TIMEOUT_SECONDS}
+    if _is_sqlite
+    else {}
+)
 
 engine = create_engine(
     settings.database_url,
@@ -29,7 +36,7 @@ if _is_sqlite:
     def _sqlite_pragma(dbapi_connection, _connection_record):  # pragma: no cover
         cursor = dbapi_connection.cursor()
         cursor.execute("PRAGMA journal_mode=WAL")
-        cursor.execute("PRAGMA busy_timeout=30000")
+        cursor.execute(f"PRAGMA busy_timeout={SQLITE_BUSY_TIMEOUT_SECONDS * 1000}")
         cursor.execute("PRAGMA foreign_keys=ON")
         cursor.close()
 
