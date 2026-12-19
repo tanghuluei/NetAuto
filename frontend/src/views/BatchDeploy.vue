@@ -564,6 +564,7 @@ useAutoRefresh(async () => {
           <div class="target-table-wrap">
             <el-table
               :data="pagedTargets"
+              row-key="id"
               height="100%"
               border
               size="small"

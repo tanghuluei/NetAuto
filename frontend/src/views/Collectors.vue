@@ -1107,7 +1107,7 @@ useAutoRefresh(async () => {
               <el-button size="small" @click="handleExport(collDetail, 'csv')">导出 CSV</el-button>
             </span>
           </div>
-          <el-table :data="collDetail.runs || []" border size="small" empty-text="暂无采集记录">
+          <el-table :data="collDetail.runs || []" row-key="id" border size="small" empty-text="暂无采集记录">
             <el-table-column type="expand">
               <template #default="{ row }">
                 <div class="target-expand">

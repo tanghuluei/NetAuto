@@ -999,14 +999,13 @@ useAutoRefresh(async () => {
       </template>
     </el-dialog>
 
-    <el-dialog
+    <el-drawer
       v-model="detailVisible"
       title="检查详情"
-      width="980px"
-      top="6vh"
+      size="980px"
       destroy-on-close
     >
-      <div v-loading="detailLoading">
+      <div v-loading="detailLoading" class="detail-body">
         <template v-if="detail">
           <el-descriptions :column="4" border size="small">
             <el-descriptions-item label="检查规则">{{ detail.rule_name }}</el-descriptions-item>
@@ -1034,7 +1033,7 @@ useAutoRefresh(async () => {
             title="检查正在后台执行，结果会自动刷新。"
           />
 
-          <el-table :data="detail.results" border stripe class="detail-table">
+          <el-table :data="detail.results" row-key="id" border stripe class="detail-table">
             <el-table-column type="expand">
               <template #default="{ row }">
                 <el-alert
@@ -1270,7 +1269,7 @@ useAutoRefresh(async () => {
           </el-table>
         </template>
       </div>
-    </el-dialog>
+    </el-drawer>
   </div>
 </template>
 
@@ -1453,6 +1452,10 @@ useAutoRefresh(async () => {
 .item-mode-select {
   flex: 0 0 96px;
   width: 96px;
+}
+
+.detail-body {
+  min-height: 200px;
 }
 
 .detail-alert {

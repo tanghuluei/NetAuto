@@ -539,7 +539,7 @@ useAutoRefresh(async () => {
       :title="`运行记录 - ${runsTarget?.name || ''}`"
       size="900px"
     >
-      <el-table v-loading="runsLoading" :data="runs" border size="small" empty-text="暂无运行记录">
+      <el-table v-loading="runsLoading" :data="runs" row-key="id" border size="small" empty-text="暂无运行记录">
         <el-table-column type="expand" width="48">
           <template #default="{ row }">
             <div class="run-message-detail">

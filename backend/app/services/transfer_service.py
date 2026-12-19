@@ -9,6 +9,7 @@
 import logging
 import os
 import posixpath
+import re
 import shlex
 import shutil
 import socket
@@ -24,7 +25,6 @@ from sqlalchemy.orm import Session
 from app.core.config import get_settings
 from app.core.crypto import decrypt_value, encrypt_value
 from app.core.db import SessionLocal
-from app.drivers.registry import get_netmiko_type
 from app.drivers.ssh_compat import enable_legacy_ssh_algorithms
 from app.models import Device, TransferJob, TransferTarget
 from app.models.base import utcnow
@@ -208,42 +208,92 @@ def _port_for(device: Device, protocol: str) -> int:
     return DEFAULT_PORTS.get(protocol, 22)
 
 
-# ---------------------------------------------------------------- SFTP
+# ---------------------------------------------------------------- SFTP / SCP SSH
 
 
-def _close_netmiko_connection(connection) -> None:
+class _ScpRemotePathError(RuntimeError):
+    """SCP 远端路径不存在或不可访问，用于在候选路径之间回退重试。"""
+
+
+def _close_ssh_connection(connection) -> None:
     if connection is None:
         return
     try:
-        connection.disconnect()
+        # Netmiko 连接使用 disconnect，Paramiko SSHClient 使用 close
+        disconnect = getattr(connection, "disconnect", None)
+        if callable(disconnect):
+            disconnect()
+        else:
+            connection.close()
     except Exception:
         pass
 
 
-def _open_netmiko_connection(
+def _open_transfer_ssh_client(
     device: Device,
     protocol: str,
     override_port: int | None = None,
     credential: tuple[str, str] | None = None,
 ):
-    """按设备实际厂商类型建立 Netmiko SSH 连接（供 SFTP / SCP 复用）。"""
-    from netmiko import ConnectHandler
+    """建立独立的 Paramiko SSH 传输连接（供 SFTP / SCP 直接打开文件通道）。
+
+    不复用 Netmiko ConnectHandler：Netmiko 会先占用一条交互式 shell 通道并做登录预处理，
+    而部分设备（如华为）单条 SSH 连接只允许一个通道，或 SFTP 子系统在已有 shell 通道时
+    被拒绝，表现为 "Unable to open channel." / "Channel closed."。传输连接只打开
+    SFTP / SCP 所需的单条通道，避免通道冲突。
+    """
+    import paramiko
 
     enable_legacy_ssh_algorithms()
     username, password, _ = _device_credentials(device, credential)
     port = override_port or _port_for(device, protocol)
-    device_type = get_netmiko_type(device.vendor, "ssh")
-    return ConnectHandler(
-        device_type=device_type,
-        host=device.host,
-        port=port,
-        username=username,
-        password=password,
-        timeout=20,
-        conn_timeout=20,
-        fast_cli=False,
-        global_delay_factor=0.2,
-    )
+    client = paramiko.SSHClient()
+    client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+    try:
+        client.connect(
+            hostname=device.host,
+            port=port,
+            username=username,
+            password=password,
+            timeout=20,
+            banner_timeout=20,
+            auth_timeout=20,
+            allow_agent=False,
+            look_for_keys=False,
+        )
+    except Exception:
+        _close_ssh_connection(client)
+        raise
+    return client
+
+
+def _ruijie_remote_paths(device: Device, remote: str) -> list[str]:
+    """生成锐捷 RGOS 远端路径候选列表。
+
+    RGOS 命令行文件路径使用 `flash:/config.text` 这类带冒号的写法，但 SSH shell / scp
+    实际工作目录是 /data，直接传入会被解析成 /data/flash:/config.text（冒号被当成文件名）。
+    因此对锐捷设备把 `flash:/xxx` 转为真实文件系统路径 /data/flash/xxx，并保留去掉冒号
+    的相对写法和原始路径作为回退；其他厂商保持用户填写的路径不变。
+    """
+    raw = (remote or "").strip()
+    vendor = (getattr(device, "vendor", "") or "").lower()
+    if not raw or "ruijie" not in vendor:
+        return [raw]
+    match = re.match(r"^([A-Za-z][A-Za-z0-9_-]*):(.*)$", raw)
+    if not match:
+        return [raw]
+    drive, rest = match.group(1), match.group(2).lstrip("/")
+    rest = posixpath.normpath(rest) if rest else ""
+    if rest == ".":
+        rest = ""
+    # 绝对真实路径优先，其次为相对 /data 的路径，最后保留原始写法
+    normalized = f"/data/{drive}/{rest}" if rest else f"/data/{drive}/"
+    relative = f"{drive}/{rest}" if rest else f"{drive}/"
+    candidates: list[str] = []
+    for candidate in (normalized, relative, raw):
+        if candidate not in candidates:
+            candidates.append(candidate)
+    return candidates
 
 
 def _sftp_client(
@@ -252,18 +302,56 @@ def _sftp_client(
     override_port: int | None = None,
     credential: tuple[str, str] | None = None,
 ):
-    connection = _open_netmiko_connection(device, protocol, override_port, credential)
+    connection = _open_transfer_ssh_client(device, protocol, override_port, credential)
     try:
-        ssh_client = getattr(connection, "remote_conn_pre", None)
-        if ssh_client is None:
-            raise RuntimeError("SSH 连接未建立，无法创建 SFTP 通道")
-        sftp = ssh_client.open_sftp()
+        sftp = connection.open_sftp()
         # paramiko 通道默认不设超时，断开后会一直阻塞，这里统一设置空闲超时
         sftp.get_channel().settimeout(_transfer_io_timeout())
-    except Exception:
-        _close_netmiko_connection(connection)
-        raise
+    except Exception as exc:
+        _close_ssh_connection(connection)
+        detail = str(exc) or exc.__class__.__name__
+        raise RuntimeError(
+            f"SFTP 通道打开失败: {detail}（请确认设备已开启 SFTP 服务且账号有 SFTP 权限；"
+            "若设备不支持 SFTP 可改用 SCP）"
+        ) from exc
     return connection, sftp
+
+
+def _sftp_resolve_existing(sftp, device: Device, remote: str):
+    """在候选路径中查找远端存在的文件，返回实际路径与 stat 结果。"""
+    candidates = _ruijie_remote_paths(device, remote)
+    last_exc: Exception | None = None
+    for candidate in candidates:
+        try:
+            return candidate, sftp.stat(candidate)
+        except socket.timeout:
+            raise
+        except (IOError, OSError) as exc:
+            last_exc = exc
+    if len(candidates) > 1:
+        raise RuntimeError(
+            f"远端文件不存在或无法访问: {remote}（已尝试: {', '.join(candidates)}）"
+        ) from last_exc
+    if last_exc is not None:
+        raise last_exc
+    raise RuntimeError(f"无法访问远端文件: {remote}")
+
+
+def _sftp_resolve_upload_path(sftp, device: Device, remote: str) -> str:
+    """为上传选择可用的远端路径：锐捷优先使用父目录存在的候选路径。"""
+    candidates = _ruijie_remote_paths(device, remote)
+    if len(candidates) == 1:
+        return candidates[0]
+    for candidate in candidates:
+        parent = posixpath.dirname(candidate.rstrip("/")) or "."
+        try:
+            sftp.stat(parent)
+            return candidate
+        except socket.timeout:
+            raise
+        except (IOError, OSError):
+            continue
+    return candidates[0]
 
 
 def _sftp_put(
@@ -271,6 +359,7 @@ def _sftp_put(
 ) -> None:
     connection, sftp = _sftp_client(device, "sftp", override_port, credential)
     try:
+        remote = _sftp_resolve_upload_path(sftp, device, remote)
         local_size = os.path.getsize(local)
         offset = 0
         if resume:
@@ -308,7 +397,7 @@ def _sftp_put(
         try:
             sftp.close()
         finally:
-            _close_netmiko_connection(connection)
+            _close_ssh_connection(connection)
 
 
 def _sftp_get(
@@ -316,7 +405,8 @@ def _sftp_get(
 ) -> None:
     connection, sftp = _sftp_client(device, "sftp", override_port, credential)
     try:
-        remote_size = int(sftp.stat(remote).st_size or 0)
+        remote, attrs = _sftp_resolve_existing(sftp, device, remote)
+        remote_size = int(attrs.st_size or 0)
         local_size = _local_size(local)
         offset = 0
         if resume:
@@ -347,18 +437,19 @@ def _sftp_get(
         try:
             sftp.close()
         finally:
-            _close_netmiko_connection(connection)
+            _close_ssh_connection(connection)
 
 
 def _sftp_stat(device, remote, override_port=None, credential=None) -> int:
     connection, sftp = _sftp_client(device, "sftp", override_port, credential)
     try:
-        return int(sftp.stat(remote).st_size or 0)
+        remote, attrs = _sftp_resolve_existing(sftp, device, remote)
+        return int(attrs.st_size or 0)
     finally:
         try:
             sftp.close()
         finally:
-            _close_netmiko_connection(connection)
+            _close_ssh_connection(connection)
 
 
 # ---------------------------------------------------------------- SCP
@@ -369,11 +460,12 @@ def _scp_transport(
     override_port: int | None = None,
     credential: tuple[str, str] | None = None,
 ):
-    return _open_netmiko_connection(device, "scp", override_port, credential)
+    return _open_transfer_ssh_client(device, "scp", override_port, credential)
 
 
 def _scp_session(connection):
-    ssh_client = getattr(connection, "remote_conn_pre", None)
+    # 传输连接为独立 Paramiko SSHClient；兼容旧的 Netmiko 连接对象写法
+    ssh_client = getattr(connection, "remote_conn_pre", connection)
     transport = ssh_client.get_transport() if ssh_client is not None else None
     if transport is None:
         raise RuntimeError("SSH 连接未建立，无法创建 SCP 会话")
@@ -402,8 +494,13 @@ def _scp_put(
     device, local, remote, progress, resume=False, override_port=None, credential=None
 ) -> None:
     size = os.path.getsize(local)
-    name = os.path.basename(local)
-    remote_dir = posixpath.dirname(remote.rstrip("/")) or "."
+    remote = _ruijie_remote_paths(device, remote)[0]
+    remote_target = remote.rstrip("/")
+    name = posixpath.basename(remote_target) or os.path.basename(local)
+    if "/" in remote_target:
+        remote_dir = remote_target.rsplit("/", 1)[0] + "/"
+    else:
+        remote_dir = "."
     connection = _scp_transport(device, override_port, credential)
     try:
         chan = _scp_session(connection)
@@ -430,18 +527,19 @@ def _scp_put(
             f"SCP 传输超时：{_transfer_io_timeout()} 秒内设备无响应，可能已中途掉线"
         ) from exc
     finally:
-        _close_netmiko_connection(connection)
+        _close_ssh_connection(connection)
 
 
-def _scp_get(
-    device, remote, local, progress, resume=False, override_port=None, credential=None
-) -> None:
-    connection = _scp_transport(device, override_port, credential)
+def _scp_get_once(connection, remote: str, local: str, progress) -> None:
+    """执行一次 SCP 远端文件拉取；远端路径错误抛出 _ScpRemotePathError 供上层回退。"""
+    chan = _scp_session(connection)
     try:
-        chan = _scp_session(connection)
         chan.exec_command("scp -f " + shlex.quote(remote))
         chan.sendall(b"\x00")
-        line = b""
+        first = chan.recv(1)
+        if not first:
+            raise RuntimeError("SCP 会话意外关闭")
+        line = first
         while True:
             ch = chan.recv(1)
             if not ch:
@@ -449,6 +547,10 @@ def _scp_get(
             if ch == b"\n":
                 break
             line += ch
+        if first in (b"\x01", b"\x02"):
+            # SCP 协议以 \x01 / \x02 开头返回服务端错误文本，如路径不存在
+            message = line[1:].decode("utf-8", "replace").strip()
+            raise _ScpRemotePathError("SCP 返回错误: " + message)
         parts = line.decode("utf-8", "replace").split(" ", 2)
         if not parts or not parts[0].startswith("C") or len(parts) < 3:
             raise RuntimeError("SCP 返回内容无法解析: " + line.decode("utf-8", "replace"))
@@ -467,13 +569,38 @@ def _scp_get(
         _verify_size(_local_size(local), size, "本地文件")
         _scp_expect_ok(chan)
         chan.sendall(b"\x00")
-        chan.close()
+    finally:
+        try:
+            chan.close()
+        except Exception:
+            pass
+
+
+def _scp_get(
+    device, remote, local, progress, resume=False, override_port=None, credential=None
+) -> None:
+    connection = _scp_transport(device, override_port, credential)
+    candidates = _ruijie_remote_paths(device, remote)
+    last_exc: _ScpRemotePathError | None = None
+    try:
+        for candidate in candidates:
+            try:
+                _scp_get_once(connection, candidate, local, progress)
+                return
+            except _ScpRemotePathError as exc:
+                last_exc = exc
+        if len(candidates) > 1:
+            raise RuntimeError(
+                f"{last_exc}（已尝试: {', '.join(candidates)}）"
+            ) from last_exc
+        if last_exc is not None:
+            raise last_exc
     except socket.timeout as exc:
         raise RuntimeError(
             f"SCP 传输超时：{_transfer_io_timeout()} 秒内设备无响应，可能已中途掉线"
         ) from exc
     finally:
-        _close_netmiko_connection(connection)
+        _close_ssh_connection(connection)
 
 
 # ---------------------------------------------------------------- FTP
