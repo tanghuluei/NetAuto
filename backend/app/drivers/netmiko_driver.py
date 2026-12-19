@@ -19,6 +19,8 @@ _HOSTNAME_COMMAND_PATTERN = re.compile(
 _CONFIRM_PROMPT_PATTERN = (
     r"\[y/n\]|\(y/n\)|\[yes/no\]|\(yes/no\)|destination filename"
 )
+# 主机名变更后提示符已变化，不依赖厂商类型统一匹配常见提示符结尾
+_GENERIC_PROMPT_SUFFIX = r"[>#$\]]"
 
 
 class NetmikoDriver(BaseDriver):
@@ -98,7 +100,7 @@ class NetmikoDriver(BaseDriver):
         if dtype in ("huawei", "hp_comware"):
             return r"[>\]]"
         # 兜底：Linux 等平台常见的 > # $ ] 提示符
-        return r"[>#$\]]"
+        return _GENERIC_PROMPT_SUFFIX
 
     def _prompt_pattern(self) -> str:
         """匹配当前提示符的正则：base_prompt + 提示符结尾，兼容多级配置视图后缀。
@@ -112,14 +114,52 @@ class NetmikoDriver(BaseDriver):
         return rf"(?im:{base}.*{suffix}[ \t]*$)"
 
     def _generic_prompt_pattern(self) -> str:
-        """不依赖 base_prompt 的宽松提示符匹配，用于修改主机名后提示符已变化的场景。"""
-        suffix = self._prompt_suffix()
-        return rf"(?im:^[^\r\n]*{suffix}[ \t]*$)"
+        """不依赖 base_prompt 的宽松提示符匹配，用于修改主机名后提示符已变化的场景。
 
-    def _refresh_base_prompt(self) -> None:
-        """提示符变化后重新识别 base_prompt，后续命令继续按新提示符匹配。"""
+        不区分厂商类型，统一匹配行尾为 >、#、]、$ 的提示符，避免切换主机名后
+        因提示符结尾与厂商规则不一致而匹配不到。
+        """
+        return rf"(?im:^[^\r\n]*{_GENERIC_PROMPT_SUFFIX}[ \t]*$)"
+
+    @staticmethod
+    def _extract_prompt_base(output: str) -> str:
+        """从命令输出末尾提示符提取主机名前缀，作为新的 base_prompt。"""
+        for line in reversed(output.replace("\r", "\n").splitlines()):
+            # 去掉 ANSI 转义序列与行尾空白后再判断提示符
+            clean = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", line).strip()
+            if not clean:
+                continue
+            match = re.match(
+                rf"^(.*?)(?:{_GENERIC_PROMPT_SUFFIX})[ \t]*$", clean
+            )
+            if not match:
+                continue
+            base = match.group(1).strip()
+            # 华为/华三提示符形如 [Huawei]、[~Huawei]、[*Huawei] 或 <Huawei>
+            base = re.sub(r"^[\[<{]+", "", base)
+            base = re.sub(r"^[~*]+", "", base)
+            # Cisco/NX-OS/锐捷/中兴等配置视图提示符形如 R2(config)#，去掉视图后缀
+            base = re.sub(r"\([^()]*\)$", "", base).strip()
+            if base:
+                return base
+        return ""
+
+    def _refresh_base_prompt(self, output: str = "") -> None:
+        """提示符变化后按实际提示符刷新 base_prompt，后续命令继续按新提示符匹配。
+
+        不在配置模式调用 Netmiko set_base_prompt()：Cisco 等设备会把 R2(config)#
+        记成 R2(config)，后续进入子视图或退出配置模式后无法匹配提示符。
+        """
+        base = self._extract_prompt_base(output)
+        if base:
+            self.conn.base_prompt = base
+            return
         try:
-            self.conn.set_base_prompt()
+            # 兜底：输出中未解析到提示符时，主动读取一次当前提示符
+            prompt = self.conn.find_prompt(pattern=self._generic_prompt_pattern())
+            base = self._extract_prompt_base(prompt + "\\n")
+            if base:
+                self.conn.base_prompt = base
         except Exception:
             # 刷新失败时保留旧值，后续命令由提示符匹配超时兜底报错
             pass
@@ -195,7 +235,7 @@ class NetmikoDriver(BaseDriver):
                         self.settings.command_timeout,
                         expect_string=self._generic_prompt_pattern(),
                     )
-                    self._refresh_base_prompt()
+                    self._refresh_base_prompt(chunk)
                 else:
                     chunk = self._send(command, self.settings.command_timeout)
                 output += chunk
