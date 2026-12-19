@@ -174,8 +174,9 @@ class CollectorRun(Base, TimestampMixin):
     collection_task_id: Mapped[int | None] = mapped_column(
         ForeignKey("collection_tasks.id", ondelete="SET NULL"), nullable=True, index=True
     )
+    # 采集模板删除后历史采集结果保留，仅将引用置空；展示继续使用 collector_name 快照
     collector_id: Mapped[int | None] = mapped_column(
-        ForeignKey("collectors.id", ondelete="CASCADE"), nullable=True, index=True
+        ForeignKey("collectors.id", ondelete="SET NULL"), nullable=True, index=True
     )
     collector_name: Mapped[str] = mapped_column(String(128), default="")
     device_id: Mapped[int | None] = mapped_column(

@@ -356,7 +356,7 @@ async function submitForm() {
 async function handleDelete(row: Collector) {
   try {
     await ElMessageBox.confirm(
-      `确定删除采集模板「${row.name}」吗？历史采集记录将保留。`,
+      `确定删除采集模板「${row.name}」吗？仅删除模板及厂商配置，历史采集结果将保留。`,
       '删除确认',
       { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' }
     )

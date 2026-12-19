@@ -275,6 +275,10 @@ def delete_collector(
 ):
     collector = _get_collector(db, collector_id)
     name = collector.name
+    # 删除模板仅清理模板及厂商配置，历史采集结果保留并解除模板引用
+    db.query(CollectorRun).filter(CollectorRun.collector_id == collector_id).update(
+        {CollectorRun.collector_id: None}, synchronize_session=False
+    )
     db.delete(collector)
     db.commit()
     write_system_log(user, "collector.delete", "collector", {"name": name}, request)

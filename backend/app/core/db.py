@@ -692,6 +692,234 @@ def _rebuild_sqlite_devices(connection) -> None:
     )
 
 
+def _foreign_key_actions(connection, table: str) -> dict[tuple[str, str], str]:
+    """返回表外键的 (本地列, 引用表) -> ON DELETE 动作映射。"""
+    if connection.dialect.name == "sqlite":
+        rows = connection.exec_driver_sql(
+            f"PRAGMA foreign_key_list({table})"
+        ).fetchall()
+        return {
+            (row[3], row[2]): (row[6] or "").upper()
+            for row in rows
+        }
+    actions: dict[tuple[str, str], str] = {}
+    for foreign_key in inspect(connection).get_foreign_keys(table):
+        ondelete = str(
+            (foreign_key.get("options") or {}).get("ondelete") or ""
+        ).upper()
+        for column in foreign_key.get("constrained_columns") or []:
+            actions[(column, foreign_key.get("referred_table"))] = ondelete
+    return actions
+
+
+def _replace_foreign_key(
+    connection,
+    table: str,
+    columns: list[str],
+    referred_table: str,
+    ondelete: str,
+) -> None:
+    """非 SQLite 数据库：替换已有外键约束（无旧约束时直接新增）。"""
+    for foreign_key in inspect(connection).get_foreign_keys(table):
+        if (
+            foreign_key.get("referred_table") == referred_table
+            and list(foreign_key.get("constrained_columns") or []) == columns
+        ):
+            name = foreign_key.get("name")
+            if name:
+                quoted = connection.dialect.identifier_preparer.quote(name)
+                connection.execute(
+                    text(f"ALTER TABLE {table} DROP CONSTRAINT {quoted}")
+                )
+    constraint = f"fk_{table}_{'_'.join(columns)}"
+    column_sql = ", ".join(columns)
+    connection.execute(
+        text(
+            f"ALTER TABLE {table} ADD CONSTRAINT {constraint} "
+            f"FOREIGN KEY ({column_sql}) REFERENCES {referred_table} (id) "
+            f"ON DELETE {ondelete}"
+        )
+    )
+
+
+def _cleanup_orphan_config_check_steps(connection) -> None:
+    """补前清理已不存在分支的孤立步骤及其检查项，避免新增外键失败。"""
+    orphan = (
+        "branch_id IS NOT NULL AND NOT EXISTS ("
+        "SELECT 1 FROM config_check_branches b "
+        "WHERE b.id = config_check_steps.branch_id)"
+    )
+    connection.execute(
+        text(
+            "DELETE FROM config_check_items WHERE step_id IN ("
+            f"SELECT id FROM config_check_steps WHERE {orphan})"
+        )
+    )
+    connection.execute(text(f"DELETE FROM config_check_steps WHERE {orphan}"))
+
+
+def _rebuild_sqlite_collector_runs(connection) -> None:
+    """SQLite 不支持修改外键：重建 collector_runs，使模板删除时仅置空引用。"""
+    connection.execute(
+        text(
+            """
+            CREATE TABLE collector_runs_new (
+                id INTEGER NOT NULL,
+                collection_task_id INTEGER,
+                collector_id INTEGER,
+                collector_name VARCHAR(128) NOT NULL,
+                device_id INTEGER,
+                device_name VARCHAR(128) NOT NULL,
+                status VARCHAR(16) NOT NULL,
+                raw TEXT NOT NULL,
+                result JSON NOT NULL,
+                log_path VARCHAR(512) NOT NULL,
+                error TEXT NOT NULL,
+                started_at DATETIME,
+                finished_at DATETIME,
+                created_by VARCHAR(64) NOT NULL,
+                created_at DATETIME NOT NULL,
+                updated_at DATETIME NOT NULL,
+                PRIMARY KEY (id),
+                FOREIGN KEY(collection_task_id) REFERENCES collection_tasks (id) ON DELETE SET NULL,
+                FOREIGN KEY(collector_id) REFERENCES collectors (id) ON DELETE SET NULL,
+                FOREIGN KEY(device_id) REFERENCES devices (id) ON DELETE SET NULL
+            )
+            """
+        )
+    )
+    columns = (
+        "id, collection_task_id, collector_id, collector_name, device_id, "
+        "device_name, status, raw, result, log_path, error, started_at, "
+        "finished_at, created_by, created_at, updated_at"
+    )
+    connection.execute(
+        text(
+            f"INSERT INTO collector_runs_new ({columns}) "
+            f"SELECT {columns} FROM collector_runs"
+        )
+    )
+    connection.execute(text("DROP TABLE collector_runs"))
+    connection.execute(
+        text("ALTER TABLE collector_runs_new RENAME TO collector_runs")
+    )
+    connection.execute(
+        text(
+            "CREATE INDEX IF NOT EXISTS ix_collector_runs_collector_id "
+            "ON collector_runs (collector_id)"
+        )
+    )
+    connection.execute(
+        text(
+            "CREATE INDEX IF NOT EXISTS ix_collector_runs_status "
+            "ON collector_runs (status)"
+        )
+    )
+    connection.execute(
+        text(
+            "CREATE INDEX IF NOT EXISTS ix_collector_runs_collection_task_id "
+            "ON collector_runs (collection_task_id)"
+        )
+    )
+
+
+def _rebuild_sqlite_config_check_steps(connection) -> None:
+    """SQLite 重建 config_check_steps，为历史迁移列 branch_id 补齐级联外键。"""
+    connection.execute(
+        text(
+            """
+            CREATE TABLE config_check_steps_new (
+                id INTEGER NOT NULL,
+                rule_id INTEGER NOT NULL,
+                branch_id INTEGER,
+                step_no INTEGER NOT NULL,
+                relation VARCHAR(8) NOT NULL,
+                expression TEXT NOT NULL,
+                remark VARCHAR(255) NOT NULL,
+                created_at DATETIME NOT NULL,
+                updated_at DATETIME NOT NULL,
+                PRIMARY KEY (id),
+                CONSTRAINT uq_config_check_step_rule_no UNIQUE (rule_id, step_no),
+                FOREIGN KEY(rule_id) REFERENCES config_check_rules (id) ON DELETE CASCADE,
+                FOREIGN KEY(branch_id) REFERENCES config_check_branches (id) ON DELETE CASCADE
+            )
+            """
+        )
+    )
+    columns = (
+        "id, rule_id, branch_id, step_no, relation, expression, remark, "
+        "created_at, updated_at"
+    )
+    connection.execute(
+        text(
+            f"INSERT INTO config_check_steps_new ({columns}) "
+            f"SELECT {columns} FROM config_check_steps"
+        )
+    )
+    connection.execute(text("DROP TABLE config_check_steps"))
+    connection.execute(
+        text(
+            "ALTER TABLE config_check_steps_new RENAME TO config_check_steps"
+        )
+    )
+    connection.execute(
+        text(
+            "CREATE INDEX IF NOT EXISTS ix_config_check_steps_rule_id "
+            "ON config_check_steps (rule_id)"
+        )
+    )
+    connection.execute(
+        text(
+            "CREATE INDEX IF NOT EXISTS ix_config_check_steps_branch_id "
+            "ON config_check_steps (branch_id)"
+        )
+    )
+
+
+def _ensure_foreign_keys(connection, is_sqlite: bool) -> None:
+    """补齐旧库外键：模板删除保留历史采集结果、配置检查步骤随分支级联。"""
+    tables = _table_names(connection)
+    if "collector_runs" in tables and "collectors" in tables:
+        actions = _foreign_key_actions(connection, "collector_runs")
+        if actions.get(("collector_id", "collectors")) != "SET NULL":
+            if is_sqlite:
+                _rebuild_sqlite_collector_runs(connection)
+            else:
+                connection.execute(
+                    text(
+                        "ALTER TABLE collector_runs "
+                        "ALTER COLUMN collector_id DROP NOT NULL"
+                    )
+                )
+                _replace_foreign_key(
+                    connection,
+                    "collector_runs",
+                    ["collector_id"],
+                    "collectors",
+                    "SET NULL",
+                )
+    if "config_check_steps" in tables and "config_check_branches" in tables:
+        actions = _foreign_key_actions(connection, "config_check_steps")
+        if actions.get(("branch_id", "config_check_branches")) != "CASCADE":
+            _cleanup_orphan_config_check_steps(connection)
+            if is_sqlite:
+                _rebuild_sqlite_config_check_steps(connection)
+            else:
+                connection.execute(
+                    text(
+                        "ALTER TABLE config_check_steps "
+                        "ALTER COLUMN branch_id DROP NOT NULL"
+                    )
+                )
+                _replace_foreign_key(
+                    connection,
+                    "config_check_steps",
+                    ["branch_id"],
+                    "config_check_branches",
+                    "CASCADE",
+                )
+
+
 def _cleanup_legacy_discovery(connection) -> None:
     """一次性清理旧版设备自动发现数据（仅在旧库存在 discovered_devices 表时执行）。
 
@@ -774,6 +1002,7 @@ def _migrate_legacy_schema() -> None:
             # 设备管理 / 自动发现不再维护序列号字段，清理旧库列
             _drop_column(connection, "devices", "serial")
             _cleanup_legacy_discovery(connection)
+            _ensure_foreign_keys(connection, is_sqlite)
             _drop_table(connection, "credentials", cascade=not is_sqlite)
             _drop_table(connection, "device_groups", cascade=not is_sqlite)
             connection.commit()
