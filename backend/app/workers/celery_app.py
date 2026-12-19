@@ -1,3 +1,5 @@
+from datetime import timedelta
+
 from celery import Celery
 from celery.schedules import crontab
 
@@ -26,6 +28,11 @@ celery_app.conf.update(
     worker_max_tasks_per_child=200,
     broker_connection_retry_on_startup=True,
     beat_schedule={
+        # Beat 心跳：每 10 秒投递一次，供后端监控线程判断 Beat 是否存活
+        "beat-heartbeat": {
+            "task": "beat.heartbeat",
+            "schedule": timedelta(seconds=10),
+        },
         "check-scheduled-tasks-every-minute": {
             "task": "scheduled_tasks.check",
             "schedule": crontab(minute="*"),

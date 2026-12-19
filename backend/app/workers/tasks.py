@@ -58,6 +58,14 @@ def run_ldap_sync_task(trigger: str = "cron") -> None:
     run_ldap_sync_job(trigger)
 
 
+@celery_app.task(name="beat.heartbeat")
+def beat_heartbeat_task() -> None:
+    """Beat 定时投递心跳，供后端监控线程判断 Beat 是否存活。"""
+    from app.services.task_runner import record_celery_beat_heartbeat
+
+    record_celery_beat_heartbeat()
+
+
 @celery_app.task(name="logs.cleanup")
 def cleanup_logs_task() -> None:
     """所有类型日志统一按「保留历史日志文件数」清理。"""

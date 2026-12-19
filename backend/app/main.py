@@ -14,8 +14,13 @@ from app.drivers.ssh_compat import enable_legacy_ssh_algorithms
 from app.services.bootstrap import ensure_admin, validate_production_settings
 from app.services.file_server_service import stop_file_servers, sync_file_servers
 from app.services.network.seed import ensure_network_seed
-from app.services.scheduler_service import start_local_scheduler, stop_local_scheduler
-from app.services.task_runner import celery_runtime_ready
+from app.services.scheduler_service import (
+    start_celery_fallback_monitor,
+    start_local_scheduler,
+    stop_celery_fallback_monitor,
+    stop_local_scheduler,
+)
+from app.services.task_runner import celery_runtime_status
 from app.services.ui_layout_service import load_layout_defaults
 
 logger = logging.getLogger(__name__)
@@ -42,17 +47,23 @@ async def lifespan(_: FastAPI):
     # 启动时读取数据目录下的全局默认布局配置（列宽 / 分页大小）
     load_layout_defaults()
     # eager 模式直接使用本地定时调度；celery 模式启动时探测 broker 与 Worker，
-    # 不可用时自动启动本地定时调度线程兜底，避免自动任务静默不执行
-    local_scheduler_enabled = settings.task_mode != "celery"
-    if settings.task_mode == "celery":
-        if celery_runtime_ready(refresh=True):
+    # 不可用时自动启动本地定时调度线程兜底，运行中由监控线程持续检查 Worker / Beat
+    local_scheduler_enabled = False
+    celery_startup_healthy = False
+    if settings.task_mode != "celery":
+        local_scheduler_enabled = True
+    else:
+        ready, reason = celery_runtime_status(refresh=True)
+        celery_startup_healthy = ready
+        if ready:
             logger.info("Celery 任务模式已启用，消息代理与 Worker 正常，自动任务由 Celery Beat 触发")
         else:
             logger.warning(
-                "Celery 任务模式已启用但服务不可用（消息代理无法连接或无在线 Worker），"
-                "自动任务改用本地定时调度线程兜底"
+                "Celery 任务模式已启用但服务不可用（%s），自动任务改用本地定时调度线程兜底",
+                reason,
             )
             local_scheduler_enabled = True
+        start_celery_fallback_monitor(celery_startup_healthy)
     if local_scheduler_enabled:
         start_local_scheduler()
     # 内嵌 FTP/TFTP 按已保存配置自动恢复；启动失败只记录状态与日志，不影响 API 启动
@@ -67,8 +78,9 @@ async def lifespan(_: FastAPI):
             stop_file_servers()
         except Exception:
             logger.exception("停止 FTP/TFTP 服务失败")
-        if local_scheduler_enabled:
-            stop_local_scheduler()
+        if settings.task_mode == "celery":
+            stop_celery_fallback_monitor()
+        stop_local_scheduler()
 
 
 app = FastAPI(
