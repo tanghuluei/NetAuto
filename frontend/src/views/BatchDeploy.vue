@@ -22,6 +22,7 @@ import {
 import DevicePicker from '../components/DevicePicker.vue'
 import { useAppSettingsStore } from '../stores/appSettings'
 import { readPageSize, savePageSize } from '../utils/pageSize'
+import { useAutoRefresh } from '../utils/useAutoRefresh'
 
 type TagType = 'primary' | 'success' | 'info' | 'warning' | 'danger'
 
@@ -111,7 +112,6 @@ function taskPercent(task: BatchDeployTask) {
   )
 }
 
-// 列表改为手动刷新，不再自动轮询
 async function loadTasks(showLoading = true) {
   if (showLoading) loading.value = true
   try {
@@ -121,7 +121,7 @@ async function loadTasks(showLoading = true) {
     tasks.value = result.items
     total.value = result.total
   } catch (error) {
-    ElMessage.error(getErrorMessage(error))
+    if (showLoading) ElMessage.error(getErrorMessage(error))
   } finally {
     if (showLoading) loading.value = false
   }
@@ -340,6 +340,15 @@ onMounted(async () => {
   await appSettings.load()
   resetForm()
   loadTasks()
+})
+
+// 仅当前页面可见时每 5 秒静默刷新列表，详情抽屉打开时同步刷新详情
+useAutoRefresh(async () => {
+  if (loading.value) return
+  await loadTasks(false)
+  if (detailVisible.value && detail.value?.id) {
+    await refreshDetail(detail.value.id)
+  }
 })
 
 </script>

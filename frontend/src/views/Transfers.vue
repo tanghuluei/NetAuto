@@ -15,6 +15,7 @@ import type { TransferDetail, TransferJob, TransferTarget } from '../types'
 import DevicePicker from '../components/DevicePicker.vue'
 import MaskedPasswordInput from '../components/MaskedPasswordInput.vue'
 import { readPageSize, savePageSize } from '../utils/pageSize'
+import { useAutoRefresh } from '../utils/useAutoRefresh'
 
 type TagType = 'primary' | 'success' | 'info' | 'warning' | 'danger'
 
@@ -104,7 +105,6 @@ function jobPercent(job: TransferJob): number {
   return Math.min(100, Math.round((job.transferred_bytes / job.total_bytes) * 100))
 }
 
-// 列表改为手动刷新，不再自动轮询
 async function loadJobs(showLoading = true) {
   if (showLoading) loading.value = true
   try {
@@ -117,7 +117,7 @@ async function loadJobs(showLoading = true) {
     jobs.value = result.items
     total.value = result.total
   } catch (error) {
-    ElMessage.error(getErrorMessage(error))
+    if (showLoading) ElMessage.error(getErrorMessage(error))
   } finally {
     if (showLoading) loading.value = false
   }
@@ -298,6 +298,15 @@ async function handleDownloadTarget(target: TransferTarget) {
 
 onMounted(() => {
   loadJobs()
+})
+
+// 仅当前页面可见时每 5 秒静默刷新列表，详情抽屉打开时同步刷新详情
+useAutoRefresh(async () => {
+  if (loading.value) return
+  await loadJobs(false)
+  if (detailVisible.value && detail.value?.id) {
+    await refreshDetail(detail.value.id)
+  }
 })
 
 </script>

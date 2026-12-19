@@ -24,6 +24,7 @@ import {
 import DevicePicker from '../components/DevicePicker.vue'
 import { readPageSize, savePageSize } from '../utils/pageSize'
 import { useTabQuery } from '../utils/tabQuery'
+import { useAutoRefresh } from '../utils/useAutoRefresh'
 
 type TagType = 'primary' | 'success' | 'info' | 'warning' | 'danger'
 type ItemMode = 'contains' | 'regex'
@@ -65,6 +66,7 @@ const runKeyword = ref('')
 const detailVisible = ref(false)
 const detailLoading = ref(false)
 const detail = ref<ConfigCheckRunDetail | null>(null)
+const detailId = ref<number | null>(null)
 
 const runStatusMap: Record<string, { label: string; type: TagType }> = {
   pending: { label: '等待中', type: 'info' },
@@ -107,7 +109,6 @@ function runPercent(run: ConfigCheckRun): number {
   return Math.min(100, Math.round(((run.passed + run.failed) / run.total) * 100))
 }
 
-// 检查记录改为手动刷新，不再自动轮询
 async function loadRuns(showLoading = true) {
   if (showLoading) runLoading.value = true
   try {
@@ -120,9 +121,9 @@ async function loadRuns(showLoading = true) {
     runs.value = result.items
     runTotal.value = result.total
   } catch (error) {
-    ElMessage.error(getErrorMessage(error))
+    if (showLoading) ElMessage.error(getErrorMessage(error))
   } finally {
-    runLoading.value = false
+    if (showLoading) runLoading.value = false
   }
 }
 
@@ -167,11 +168,12 @@ async function loadDetail(id: number, showLoading = true) {
   } catch (error) {
     if (showLoading) ElMessage.error(getErrorMessage(error))
   } finally {
-    detailLoading.value = false
+    if (showLoading) detailLoading.value = false
   }
 }
 
 function openDetail(row: ConfigCheckRun) {
+  detailId.value = row.id
   detailVisible.value = true
   detail.value = null
   loadDetail(row.id)
@@ -223,15 +225,15 @@ const filteredRules = computed(() => {
   return rules.value.filter((rule) => rule.name.toLowerCase().includes(text))
 })
 
-async function loadRules() {
-  rulesLoading.value = true
+async function loadRules(showLoading = true) {
+  if (showLoading) rulesLoading.value = true
   try {
     const result = await getConfigCheckRules()
     rules.value = result.items
   } catch (error) {
-    ElMessage.error(getErrorMessage(error))
+    if (showLoading) ElMessage.error(getErrorMessage(error))
   } finally {
-    rulesLoading.value = false
+    if (showLoading) rulesLoading.value = false
   }
 }
 
@@ -525,6 +527,7 @@ async function submitRun() {
     runPage.value = 1
     await loadRuns()
     // 直接打开详情，便于查看每台设备的实时检查进度
+    detailId.value = created.id
     detailVisible.value = true
     detail.value = null
     loadDetail(created.id)
@@ -548,6 +551,20 @@ watch(activeTab, (tab) => {
 onMounted(() => {
   loadRuns()
   loadRules()
+})
+
+// 仅当前页面可见时每 5 秒静默刷新当前标签页；检查记录详情打开时同步刷新详情进度
+useAutoRefresh(async () => {
+  if (activeTab.value === 'runs') {
+    if (runLoading.value) return
+    await loadRuns(false)
+    if (detailVisible.value && detailId.value != null) {
+      await loadDetail(detailId.value, false)
+    }
+  } else {
+    if (rulesLoading.value) return
+    await loadRules(false)
+  }
 })
 </script>
 
@@ -1014,7 +1031,7 @@ onMounted(() => {
             type="info"
             :closable="false"
             show-icon
-            title="检查正在后台执行，请点击刷新查看最新结果。"
+            title="检查正在后台执行，结果会自动刷新。"
           />
 
           <el-table :data="detail.results" border stripe class="detail-table">

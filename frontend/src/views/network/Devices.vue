@@ -22,6 +22,7 @@ import {
 import MaskedPasswordInput from '../../components/MaskedPasswordInput.vue'
 import type { DhcpServer, NetworkDevice, NetworkImportResult } from '../../types'
 import { useTabQuery } from '../../utils/tabQuery'
+import { useAutoRefresh } from '../../utils/useAutoRefresh'
 
 interface DeviceForm {
   id: number | null
@@ -126,15 +127,17 @@ function emptyDhcpForm(): DhcpForm {
   }
 }
 
-async function loadDevices() {
-  devLoading.value = true
+async function loadDevices(showLoading = true) {
+  if (showLoading) devLoading.value = true
   try {
     devices.value = await getNetworkDevices({ ...devQuery })
   } catch (error) {
-    devices.value = []
-    ElMessage.error(getErrorMessage(error))
+    if (showLoading) {
+      devices.value = []
+      ElMessage.error(getErrorMessage(error))
+    }
   } finally {
-    devLoading.value = false
+    if (showLoading) devLoading.value = false
   }
 }
 
@@ -151,20 +154,22 @@ function resetDhcpFilters() {
   loadDhcpServers()
 }
 
-function refreshActive() {
-  if (activeTab.value === 'device') loadDevices()
-  else loadDhcpServers()
+function refreshActive(showLoading = true) {
+  if (activeTab.value === 'device') return loadDevices(showLoading)
+  return loadDhcpServers(showLoading)
 }
 
-async function loadDhcpServers() {
-  dhcpLoading.value = true
+async function loadDhcpServers(showLoading = true) {
+  if (showLoading) dhcpLoading.value = true
   try {
     dhcpServers.value = await getDhcpServers({ ...dhcpQuery })
   } catch (error) {
-    dhcpServers.value = []
-    ElMessage.error(getErrorMessage(error))
+    if (showLoading) {
+      dhcpServers.value = []
+      ElMessage.error(getErrorMessage(error))
+    }
   } finally {
-    dhcpLoading.value = false
+    if (showLoading) dhcpLoading.value = false
   }
 }
 
@@ -423,6 +428,13 @@ onMounted(() => {
   loadDhcpServers()
   loadMeta()
   loadCounts()
+})
+
+// 仅当前页面可见时每 5 秒静默刷新当前标签页清单及标签页总数
+useAutoRefresh(async () => {
+  if (activeTab.value === 'device' ? devLoading.value : dhcpLoading.value) return
+  await refreshActive(false)
+  await loadCounts()
 })
 </script>
 

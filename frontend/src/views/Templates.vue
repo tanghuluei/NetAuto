@@ -17,6 +17,7 @@ import {
   type TemplateItem
 } from '../types'
 import { readPageSize, savePageSize } from '../utils/pageSize'
+import { useAutoRefresh } from '../utils/useAutoRefresh'
 
 const loading = ref(false)
 const templates = ref<TemplateItem[]>([])
@@ -75,8 +76,8 @@ const variableGridStyle = computed(() => ({
   gridTemplateColumns: `repeat(${variableColumns.value}, minmax(0, 1fr))`
 }))
 
-async function loadTemplates() {
-  loading.value = true
+async function loadTemplates(showLoading = true) {
+  if (showLoading) loading.value = true
   try {
     const params: Record<string, any> = {
       page: page.value,
@@ -88,11 +89,13 @@ async function loadTemplates() {
     templates.value = result.items
     total.value = result.total
   } catch (error) {
-    templates.value = []
-    total.value = 0
-    ElMessage.error(getErrorMessage(error))
+    if (showLoading) {
+      templates.value = []
+      total.value = 0
+      ElMessage.error(getErrorMessage(error))
+    }
   } finally {
-    loading.value = false
+    if (showLoading) loading.value = false
   }
 }
 
@@ -301,6 +304,9 @@ async function handleDelete(row: TemplateItem) {
 onMounted(() => {
   loadTemplates()
 })
+
+// 仅当前页面可见时每 5 秒静默刷新列表，不打断弹窗中的编辑
+useAutoRefresh(() => loadTemplates(false))
 </script>
 
 <template>

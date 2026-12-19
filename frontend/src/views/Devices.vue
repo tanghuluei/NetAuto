@@ -45,6 +45,7 @@ import {
 } from '../types'
 import { useAppSettingsStore } from '../stores/appSettings'
 import { usePageHeaderStore } from '../stores/pageHeader'
+import { useAutoRefresh } from '../utils/useAutoRefresh'
 
 interface DeviceForm {
   id: number | null
@@ -200,8 +201,8 @@ async function loadMeta() {
   }
 }
 
-async function loadDevices() {
-  loading.value = true
+async function loadDevices(showLoading = true) {
+  if (showLoading) loading.value = true
   try {
     const params: Record<string, any> = {
       page: page.value,
@@ -215,26 +216,30 @@ async function loadDevices() {
     const result = await getDevices(params)
     devices.value = result.items
     total.value = result.total
-    selectedDevices.value = []
-    deviceTableRef.value?.clearSelection()
+    if (showLoading) {
+      selectedDevices.value = []
+      deviceTableRef.value?.clearSelection()
+    }
   } catch (error) {
-    devices.value = []
-    total.value = 0
-    ElMessage.error(getErrorMessage(error))
+    if (showLoading) {
+      devices.value = []
+      total.value = 0
+      ElMessage.error(getErrorMessage(error))
+    }
   } finally {
-    loading.value = false
+    if (showLoading) loading.value = false
   }
 }
 
-async function loadAllTotal() {
-  allTotalLoading.value = true
+async function loadAllTotal(showLoading = true) {
+  if (showLoading) allTotalLoading.value = true
   try {
     const result = await getDevices({ page: 1, page_size: 1 })
     allTotal.value = result.total
   } catch {
     // 统计失败时保留上一次的数量，不打断设备列表
   } finally {
-    allTotalLoading.value = false
+    if (showLoading) allTotalLoading.value = false
   }
 }
 
@@ -776,6 +781,25 @@ onMounted(async () => {
   loadDevices()
   loadAllTotal()
 })
+
+// 仅当前页面可见时每 5 秒静默刷新；有勾选或弹窗（编辑/导入/备份/比对/执行命令）时暂停，避免打断操作
+useAutoRefresh(
+  async () => {
+    if (loading.value) return
+    await Promise.all([loadDevices(false), loadAllTotal(false)])
+  },
+  {
+    enabled: () =>
+      !selectedDevices.value.length &&
+      !dialogVisible.value &&
+      !batchEditVisible.value &&
+      !importVisible.value &&
+      !backupDialogVisible.value &&
+      !compareVisible.value &&
+      !configVisible.value &&
+      !execVisible.value
+  }
+)
 </script>
 
 <template>

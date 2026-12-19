@@ -12,6 +12,7 @@ import {
   updateCommandTemplate
 } from '../../api'
 import type { CommandTemplateItem, NetworkModule } from '../../types'
+import { useAutoRefresh } from '../../utils/useAutoRefresh'
 
 interface TemplateForm {
   name: string
@@ -83,18 +84,20 @@ watch(
   (value) => applyBizTypeMacFormat(value)
 )
 
-async function loadTemplates() {
-  loading.value = true
+async function loadTemplates(showLoading = true) {
+  if (showLoading) loading.value = true
   try {
     templates.value = await getCommandTemplates({
       business_type: filterBizType.value || undefined,
       q: filterKeyword.value || undefined
     })
   } catch (error) {
-    templates.value = []
-    ElMessage.error(getErrorMessage(error))
+    if (showLoading) {
+      templates.value = []
+      ElMessage.error(getErrorMessage(error))
+    }
   } finally {
-    loading.value = false
+    if (showLoading) loading.value = false
   }
 }
 
@@ -187,6 +190,9 @@ onMounted(() => {
   loadTemplates()
   loadDeviceModels()
 })
+
+// 仅当前页面可见时每 5 秒静默刷新命令模板列表
+useAutoRefresh(() => loadTemplates(false))
 </script>
 
 <template>

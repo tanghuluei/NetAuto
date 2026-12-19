@@ -15,6 +15,7 @@ import { useAppSettingsStore } from '../stores/appSettings'
 import { readPageSize, savePageSize } from '../utils/pageSize'
 import MaskedPasswordInput from '../components/MaskedPasswordInput.vue'
 import { validatePasswordPolicy } from '../utils/password'
+import { useAutoRefresh } from '../utils/useAutoRefresh'
 
 type TagType = 'primary' | 'success' | 'info' | 'warning' | 'danger'
 
@@ -62,8 +63,8 @@ function roleType(role: string): TagType {
   return roleOptions.find((item) => item.value === role)?.type || 'info'
 }
 
-async function loadUsers() {
-  loading.value = true
+async function loadUsers(showLoading = true) {
+  if (showLoading) loading.value = true
   try {
     const result = await getLocalUsers({
       page: page.value,
@@ -73,11 +74,13 @@ async function loadUsers() {
     users.value = result.items
     total.value = result.total
   } catch (error) {
-    users.value = []
-    total.value = 0
-    ElMessage.error(getErrorMessage(error))
+    if (showLoading) {
+      users.value = []
+      total.value = 0
+      ElMessage.error(getErrorMessage(error))
+    }
   } finally {
-    loading.value = false
+    if (showLoading) loading.value = false
   }
 }
 
@@ -208,6 +211,8 @@ onMounted(() => {
   loadUsers()
   appSettings.load()
 })
+
+useAutoRefresh(() => loadUsers(false))
 </script>
 
 <template>

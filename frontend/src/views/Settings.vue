@@ -13,6 +13,7 @@ import {
   saveSystemSettings
 } from '../api'
 import { useAppSettingsStore } from '../stores/appSettings'
+import { useAutoRefresh } from '../utils/useAutoRefresh'
 import {
   formatTime,
   type FileServerServiceStatus,
@@ -36,6 +37,23 @@ const clearedSecrets = reactive<Record<string, boolean>>({})
 // 标签页从空值开始，待分组加载完成后按 ?tab= 或默认分组赋值，避免覆盖 URL 中的标签
 const activeTab = ref('')
 const form = reactive<Record<string, any>>({})
+// 记录最近一次加载 / 保存后的表单快照，自动刷新时若用户正在编辑则只刷新系统状态，避免覆盖未保存修改
+let settingsSnapshot = ''
+function formSnapshot() {
+  return JSON.stringify(Object.keys(form).sort().map((key) => [key, form[key]]))
+}
+function isFormDirty() {
+  return formSnapshot() !== settingsSnapshot
+}
+function applySettingsToForm(list: SystemSettingItem[]) {
+  for (const item of list) {
+    form[item.key] = settingToFormValue(item, item.value)
+    if (item.type === 'password') {
+      clearedSecrets[item.key] = false
+    }
+  }
+  settingsSnapshot = formSnapshot()
+}
 
 const rotationMode = computed(() => form['log.rotation'] || 'time+size')
 
@@ -76,8 +94,8 @@ const groups = computed(() => {
   }))
 })
 
-async function load() {
-  loading.value = true
+async function load(showLoading = true) {
+  if (showLoading) loading.value = true
   try {
     const [settingResult, info, log, serverStatus] = await Promise.all([
       getSystemSettings(),
@@ -89,12 +107,7 @@ async function load() {
     systemInfo.value = info
     logInfo.value = log
     fileServerStatus.value = serverStatus
-    for (const item of settingResult.items) {
-      form[item.key] = settingToFormValue(item, item.value)
-      if (item.type === 'password') {
-        clearedSecrets[item.key] = false
-      }
-    }
+    applySettingsToForm(settingResult.items)
     const requested = typeof route.query.tab === 'string' ? route.query.tab : ''
     if (groups.value.length) {
       activeTab.value = groups.value.some((group) => group.key === requested)
@@ -102,9 +115,25 @@ async function load() {
         : groups.value[0].key
     }
   } catch (error) {
-    ElMessage.error(getErrorMessage(error))
+    if (showLoading) ElMessage.error(getErrorMessage(error))
   } finally {
-    loading.value = false
+    if (showLoading) loading.value = false
+  }
+}
+
+// 用户正在编辑设置表单时，自动刷新只更新系统 / 日志 / 文件服务运行状态，不覆盖表单输入
+async function loadStatusOnly() {
+  try {
+    const [info, log, serverStatus] = await Promise.all([
+      getSystemInfo(),
+      getLogInfo(),
+      getFileServerStatus().catch(() => null)
+    ])
+    systemInfo.value = info
+    logInfo.value = log
+    fileServerStatus.value = serverStatus
+  } catch {
+    // 自动刷新静默失败，保留上一次状态
   }
 }
 
@@ -154,12 +183,7 @@ async function save() {
     }
     const result = await saveSystemSettings(payload)
     items.value = result.items
-    for (const item of result.items) {
-      form[item.key] = settingToFormValue(item, item.value)
-      if (item.type === 'password') {
-        clearedSecrets[item.key] = false
-      }
-    }
+    applySettingsToForm(result.items)
     if (result.file_server) {
       fileServerStatus.value = result.file_server
     } else if (items.value.some((item) => item.group === 'file_server')) {
@@ -236,7 +260,19 @@ watch(activeTab, (tab) => {
   router.replace({ path: route.path, query: { ...route.query, tab } })
 })
 
-onMounted(load)
+onMounted(() => {
+  load()
+})
+
+// 仅当前页面可见时每 5 秒静默刷新；未修改表单时整体刷新，正在编辑时只刷新运行状态
+useAutoRefresh(async () => {
+  if (loading.value || saving.value) return
+  if (isFormDirty()) {
+    await loadStatusOnly()
+  } else {
+    await load(false)
+  }
+})
 </script>
 
 <template>

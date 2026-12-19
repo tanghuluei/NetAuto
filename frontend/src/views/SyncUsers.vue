@@ -12,6 +12,7 @@ import {
 import { formatTime, type LdapConfig, type Role, type User } from '../types'
 import { readPageSize, savePageSize } from '../utils/pageSize'
 import MaskedPasswordInput from '../components/MaskedPasswordInput.vue'
+import { useAutoRefresh } from '../utils/useAutoRefresh'
 
 type TagType = 'primary' | 'success' | 'info' | 'warning' | 'danger'
 
@@ -41,6 +42,14 @@ const configForm = reactive({
   default_role: 'viewer' as Role,
   connect_timeout: 5
 })
+// 记录最近一次读取 / 保存后的配置快照，用户正在编辑时暂停自动刷新配置，避免覆盖输入
+let configSnapshot = ''
+function configFormSnapshot() {
+  return JSON.stringify(Object.keys(configForm).sort().map((key) => [key, (configForm as Record<string, any>)[key]]))
+}
+function isConfigDirty() {
+  return configFormSnapshot() !== configSnapshot
+}
 
 // 角色与本地用户页面保持一致
 const roleOptions: Array<{ value: Role; label: string; type: TagType }> = [
@@ -57,8 +66,8 @@ function roleType(role: string): TagType {
   return roleOptions.find((item) => item.value === role)?.type || 'info'
 }
 
-async function loadUsers() {
-  loading.value = true
+async function loadUsers(showLoading = true) {
+  if (showLoading) loading.value = true
   try {
     const result = await getSyncUsers({
       page: page.value,
@@ -68,11 +77,13 @@ async function loadUsers() {
     users.value = result.items
     total.value = result.total
   } catch (error) {
-    users.value = []
-    total.value = 0
-    ElMessage.error(getErrorMessage(error))
+    if (showLoading) {
+      users.value = []
+      total.value = 0
+      ElMessage.error(getErrorMessage(error))
+    }
   } finally {
-    loading.value = false
+    if (showLoading) loading.value = false
   }
 }
 
@@ -89,16 +100,17 @@ function applyConfig(config: LdapConfig) {
   configForm.default_role = (config.default_role || 'viewer') as Role
   configForm.connect_timeout = config.connect_timeout || 5
   hasBindPassword.value = !!config.has_bind_password
+  configSnapshot = configFormSnapshot()
 }
 
-async function loadConfig(showError = true) {
-  configLoading.value = true
+async function loadConfig(showLoading = true) {
+  if (showLoading) configLoading.value = true
   try {
     applyConfig(await getLdapConfig())
   } catch (error) {
-    if (showError) ElMessage.error(getErrorMessage(error))
+    if (showLoading) ElMessage.error(getErrorMessage(error))
   } finally {
-    configLoading.value = false
+    if (showLoading) configLoading.value = false
   }
 }
 
@@ -127,11 +139,14 @@ function handleSizeChange(value: number) {
   loadUsers()
 }
 
-async function refreshCurrent() {
+async function refreshCurrent(showLoading = true) {
   if (activeTab.value === 'config') {
-    await loadConfig()
+    // 自动刷新时若用户正在编辑配置，不覆盖未保存输入
+    if (!showLoading && (configLoading.value || savingConfig.value || isConfigDirty())) return
+    await loadConfig(showLoading)
   } else {
-    await loadUsers()
+    if (!showLoading && (loading.value || syncing.value)) return
+    await loadUsers(showLoading)
   }
 }
 
@@ -189,6 +204,9 @@ async function handleSync() {
 onMounted(async () => {
   await Promise.all([loadUsers(), loadConfig()])
 })
+
+// 仅当前页面可见时每 5 秒静默刷新当前标签页：同步用户列表 / AD 域配置
+useAutoRefresh(() => refreshCurrent(false))
 </script>
 
 <template>

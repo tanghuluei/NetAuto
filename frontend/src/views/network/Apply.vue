@@ -5,6 +5,7 @@ import IpBinding from './IpBinding.vue'
 import MacWhitelist from './MacWhitelist.vue'
 import { getNetworkStats } from '../../api'
 import { useTabQuery } from '../../utils/tabQuery'
+import { useAutoRefresh } from '../../utils/useAutoRefresh'
 
 type ApplyTab = 'mac_whitelist' | 'ip_binding' | 'international'
 
@@ -34,6 +35,9 @@ async function loadCounts() {
 }
 
 onMounted(loadCounts)
+
+// 仅当前页面可见时每 5 秒刷新标签页数量统计
+useAutoRefresh(loadCounts)
 </script>
 
 <template>
@@ -43,13 +47,13 @@ onMounted(loadCounts)
     <div id="apply-page-header"></div>
     <el-tabs v-model="activeTab" class="page-tabs">
       <el-tab-pane :label="`MAC白名单 (${counts.mac_whitelist})`" name="mac_whitelist" lazy>
-        <MacWhitelist :embedded="activeTab === 'mac_whitelist'" @changed="loadCounts" />
+        <MacWhitelist :embedded="activeTab === 'mac_whitelist'" :active="activeTab === 'mac_whitelist'" @changed="loadCounts" />
       </el-tab-pane>
       <el-tab-pane :label="`IP-MAC绑定 (${counts.ip_binding})`" name="ip_binding" lazy>
-        <IpBinding :embedded="activeTab === 'ip_binding'" @changed="loadCounts" />
+        <IpBinding :embedded="activeTab === 'ip_binding'" :active="activeTab === 'ip_binding'" @changed="loadCounts" />
       </el-tab-pane>
       <el-tab-pane :label="`国际网权限 (${counts.international})`" name="international" lazy>
-        <International :embedded="activeTab === 'international'" @changed="loadCounts" />
+        <International :embedded="activeTab === 'international'" :active="activeTab === 'international'" @changed="loadCounts" />
       </el-tab-pane>
     </el-tabs>
   </div>

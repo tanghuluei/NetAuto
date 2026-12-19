@@ -23,6 +23,7 @@ import {
 import DevicePicker from '../components/DevicePicker.vue'
 import MaskedPasswordInput from '../components/MaskedPasswordInput.vue'
 import { readPageSize, savePageSize } from '../utils/pageSize'
+import { useAutoRefresh } from '../utils/useAutoRefresh'
 
 type TagType = 'primary' | 'success' | 'info' | 'warning' | 'danger'
 
@@ -181,8 +182,8 @@ function targetText(row: ScheduledTask) {
   return row.device_ids?.length ? `设备 ${row.device_ids.length} 台` : '未设置'
 }
 
-async function loadAll() {
-  loading.value = true
+async function loadAll(showLoading = true) {
+  if (showLoading) loading.value = true
   try {
     const [taskPage, collectorPage] = await Promise.all([
       getScheduledTasks({ page: page.value, page_size: pageSize.value }),
@@ -192,11 +193,13 @@ async function loadAll() {
     total.value = taskPage.total
     collectors.value = collectorPage.items
   } catch (error) {
-    scheduledTasks.value = []
-    total.value = 0
-    ElMessage.error(getErrorMessage(error))
+    if (showLoading) {
+      scheduledTasks.value = []
+      total.value = 0
+      ElMessage.error(getErrorMessage(error))
+    }
   } finally {
-    loading.value = false
+    if (showLoading) loading.value = false
   }
 }
 
@@ -590,8 +593,8 @@ async function runNow(row: ScheduledTask) {
   }
 }
 
-async function loadRuns(row: ScheduledTask) {
-  runsLoading.value = true
+async function loadRuns(row: ScheduledTask, showLoading = true) {
+  if (showLoading) runsLoading.value = true
   try {
     const result = await getScheduledTaskRuns(row.id, {
       page: runsPage.value,
@@ -600,11 +603,13 @@ async function loadRuns(row: ScheduledTask) {
     runs.value = result.items
     runsTotal.value = result.total
   } catch (error) {
-    runs.value = []
-    runsTotal.value = 0
-    ElMessage.error(getErrorMessage(error))
+    if (showLoading) {
+      runs.value = []
+      runsTotal.value = 0
+      ElMessage.error(getErrorMessage(error))
+    }
   } finally {
-    runsLoading.value = false
+    if (showLoading) runsLoading.value = false
   }
 }
 
@@ -647,6 +652,15 @@ async function handleDelete(row: ScheduledTask) {
 onMounted(() => {
   loadAll()
   loadDeviceOptions()
+})
+
+// 仅当前页面可见时每 5 秒静默刷新任务列表；运行记录抽屉打开时同步刷新运行记录
+useAutoRefresh(async () => {
+  if (loading.value) return
+  await loadAll(false)
+  if (runsVisible.value && runsTarget.value) {
+    await loadRuns(runsTarget.value, false)
+  }
 })
 </script>
 

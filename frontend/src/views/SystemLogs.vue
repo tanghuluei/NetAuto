@@ -11,6 +11,7 @@ import { useAuthStore } from '../stores/auth'
 import { formatTime, type NetworkBusinessLogItem, type SystemLog } from '../types'
 import { readPageSize, savePageSize } from '../utils/pageSize'
 import { useTabQuery } from '../utils/tabQuery'
+import { useAutoRefresh } from '../utils/useAutoRefresh'
 
 const auth = useAuthStore()
 // 业务日志仅管理员可读，非管理员不展示该 Tab；兼容旧链接中的 ?tab=deploy
@@ -92,8 +93,8 @@ const businessPage = ref(1)
 const businessPageSize = ref(readPageSize('business-logs', 20))
 const businessLevel = ref('')
 
-async function loadLogs() {
-  loading.value = true
+async function loadLogs(showLoading = true) {
+  if (showLoading) loading.value = true
   try {
     const params: Record<string, any> = {
       page: page.value,
@@ -104,11 +105,13 @@ async function loadLogs() {
     logs.value = result.items
     total.value = result.total
   } catch (error) {
-    logs.value = []
-    total.value = 0
-    ElMessage.error(getErrorMessage(error))
+    if (showLoading) {
+      logs.value = []
+      total.value = 0
+      ElMessage.error(getErrorMessage(error))
+    }
   } finally {
-    loading.value = false
+    if (showLoading) loading.value = false
   }
 }
 
@@ -289,8 +292,8 @@ function formatSystemLogDetail(action: string, detail: any): string {
   return '操作详情: ' + (entries.length ? entries.join(', ') : '无')
 }
 
-async function loadBusinessLogs() {
-  businessLoading.value = true
+async function loadBusinessLogs(showLoading = true) {
+  if (showLoading) businessLoading.value = true
   try {
     const result = await getNetworkBusinessLogs({
       page: businessPage.value,
@@ -301,11 +304,13 @@ async function loadBusinessLogs() {
     businessLogs.value = result.items
     businessTotal.value = result.total
   } catch (error) {
-    businessLogs.value = []
-    businessTotal.value = 0
-    ElMessage.error(getErrorMessage(error))
+    if (showLoading) {
+      businessLogs.value = []
+      businessTotal.value = 0
+      ElMessage.error(getErrorMessage(error))
+    }
   } finally {
-    businessLoading.value = false
+    if (showLoading) businessLoading.value = false
   }
 }
 
@@ -321,16 +326,19 @@ function onTabChange(tab: string | number) {
   }
 }
 
-function reloadActive() {
+function reloadActive(showLoading = true) {
   if (activeTab.value === 'business') {
-    loadBusinessLogs()
+    loadBusinessLogs(showLoading)
   } else {
-    loadLogs()
+    loadLogs(showLoading)
   }
 }
 
 // 首次进入按 URL 中的 tab 加载对应日志，避免刷新后仍显示默认标签的数据
 onMounted(reloadActive)
+
+// 仅当前页面可见时每 5 秒静默刷新当前标签页日志
+useAutoRefresh(() => reloadActive(false))
 </script>
 
 <template>

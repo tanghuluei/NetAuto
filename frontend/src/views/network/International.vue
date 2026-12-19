@@ -20,6 +20,7 @@ import { useAuthStore } from '../../stores/auth'
 import { formatTime, type NetworkRequest } from '../../types'
 import { networkStatusLabel, networkStatusType } from '../../utils/network'
 import { readPageSize, savePageSize } from '../../utils/pageSize'
+import { useAutoRefresh } from '../../utils/useAutoRefresh'
 
 interface InternationalForm {
   mac_address: string
@@ -30,7 +31,10 @@ interface InternationalForm {
 }
 
 // embedded 为 true 时把页头交给工单申请页，渲染在标签页上方
-const props = withDefaults(defineProps<{ embedded?: boolean }>(), { embedded: false })
+const props = withDefaults(defineProps<{ embedded?: boolean; active?: boolean }>(), {
+  embedded: false,
+  active: true
+})
 // 工单数量变化后通知工单申请页刷新标签页数字
 const emit = defineEmits<{ changed: [] }>()
 
@@ -61,8 +65,8 @@ function emptyForm(): InternationalForm {
   return { mac_address: '', biz_type: '', locations: [], wifi_name: '', reason: '' }
 }
 
-async function loadList() {
-  loading.value = true
+async function loadList(showLoading = true) {
+  if (showLoading) loading.value = true
   try {
     const result = await getNetworkRequests('international', {
       page: page.value,
@@ -73,11 +77,13 @@ async function loadList() {
     list.value = result.items
     total.value = result.total
   } catch (error) {
-    list.value = []
-    total.value = 0
-    ElMessage.error(getErrorMessage(error))
+    if (showLoading) {
+      list.value = []
+      total.value = 0
+      ElMessage.error(getErrorMessage(error))
+    }
   } finally {
-    loading.value = false
+    if (showLoading) loading.value = false
   }
 }
 
@@ -255,6 +261,11 @@ onMounted(() => {
   loadList()
   loadMeta()
   appSettings.load()
+})
+
+// 仅工单申请页当前激活标签对应的子页面每 5 秒静默刷新；有勾选时暂停，避免打断批量操作
+useAutoRefresh(() => loadList(false), {
+  enabled: () => props.active && !selection.value.length
 })
 </script>
 

@@ -32,6 +32,7 @@ import DevicePicker from '../components/DevicePicker.vue'
 import ResizableMappingTable, { type MappingCell } from '../components/ResizableMappingTable.vue'
 import { readPageSize, savePageSize } from '../utils/pageSize'
 import { useTabQuery } from '../utils/tabQuery'
+import { useAutoRefresh } from '../utils/useAutoRefresh'
 
 type TagType = 'primary' | 'success' | 'info' | 'warning' | 'danger'
 
@@ -374,6 +375,14 @@ async function handleDelete(row: Collector) {
 const mappingPage = ref(1)
 const mappingPageSize = ref(readPageSize('collectors.mapping', 30))
 const mappingRows = ref<MappingCell[]>([])
+// 记录最近一次加载 / 保存后的映射内容，用户正在编辑时暂停自动刷新，避免覆盖未保存输入
+let mappingSnapshot = ''
+function mappingRowsSnapshot() {
+  return JSON.stringify(mappingRows.value.map((row) => [row.header, row.cn]))
+}
+function isMappingDirty() {
+  return mappingRowsSnapshot() !== mappingSnapshot
+}
 const mappingTotal = computed(() => mappingRows.value.length)
 // 当前页字段交给无表头可拖拽表格渲染，每行 5 组字段
 const mappingPageItems = computed(() => {
@@ -400,9 +409,9 @@ const mappingSaving = ref(false)
 let mappingRequestId = 0
 
 /** 读取所有采集模板表头字段及已保存的中文映射，并回填输入框 */
-async function loadMappingRows() {
+async function loadMappingRows(showLoading = true, resetPage = true) {
   const requestId = ++mappingRequestId
-  mappingLoading.value = true
+  if (showLoading) mappingLoading.value = true
   try {
     const result = await getCollectorHeaderMapping()
     if (requestId !== mappingRequestId) return
@@ -411,13 +420,17 @@ async function loadMappingRows() {
       header,
       cn: saved[header] || ''
     }))
-    mappingPage.value = 1
+    if (resetPage) mappingPage.value = 1
+    mappingSnapshot = mappingRowsSnapshot()
   } catch (error) {
     if (requestId !== mappingRequestId) return
-    mappingRows.value = []
-    ElMessage.error(getErrorMessage(error))
+    if (showLoading) {
+      mappingRows.value = []
+      mappingSnapshot = ''
+      ElMessage.error(getErrorMessage(error))
+    }
   } finally {
-    if (requestId === mappingRequestId) mappingLoading.value = false
+    if (showLoading && requestId === mappingRequestId) mappingLoading.value = false
   }
 }
 
@@ -436,6 +449,7 @@ async function saveMapping() {
       header,
       cn: saved[header] || ''
     }))
+    mappingSnapshot = mappingRowsSnapshot()
     const maxPage = Math.max(1, Math.ceil(mappingRows.value.length / mappingPageSize.value))
     if (mappingPage.value > maxPage) mappingPage.value = maxPage
     ElMessage.success('中英映射保存成功')
@@ -465,6 +479,7 @@ const runVisible = ref(false)
 const detailVisible = ref(false)
 const detailLoading = ref(false)
 const collDetail = ref<CollectionTaskDetail | null>(null)
+const collDetailId = ref<number | null>(null)
 
 const statusMap: Record<string, { label: string; type: TagType }> = {
   pending: { label: '等待中', type: 'info' },
@@ -489,16 +504,18 @@ function collTaskPercent(task: CollectionTask) {
   )
 }
 
-async function loadCollectors() {
-  loading.value = true
+async function loadCollectors(showLoading = true) {
+  if (showLoading) loading.value = true
   try {
     const result = await getCollectors()
     collectors.value = result.items
   } catch (error) {
-    collectors.value = []
-    ElMessage.error(getErrorMessage(error))
+    if (showLoading) {
+      collectors.value = []
+      ElMessage.error(getErrorMessage(error))
+    }
   } finally {
-    loading.value = false
+    if (showLoading) loading.value = false
   }
 }
 
@@ -510,7 +527,6 @@ async function loadVendors() {
   }
 }
 
-// 采集记录列表改为手动刷新，不再自动轮询
 async function loadCollTasks(showLoading = true) {
   if (showLoading) collLoading.value = true
   try {
@@ -522,11 +538,13 @@ async function loadCollTasks(showLoading = true) {
     collTasks.value = result.items
     collTotal.value = result.total
   } catch (error) {
-    collTasks.value = []
-    collTotal.value = 0
-    ElMessage.error(getErrorMessage(error))
+    if (showLoading) {
+      collTasks.value = []
+      collTotal.value = 0
+      ElMessage.error(getErrorMessage(error))
+    }
   } finally {
-    collLoading.value = false
+    if (showLoading) collLoading.value = false
   }
 }
 
@@ -596,15 +614,29 @@ async function submitRun() {
 }
 
 async function openCollDetail(row: CollectionTask) {
+  collDetailId.value = row.id
   detailVisible.value = true
   detailLoading.value = true
   collDetail.value = null
   try {
-    collDetail.value = await getCollectionTask(row.id)
+    const result = await getCollectionTask(row.id)
+    if (collDetailId.value === row.id) collDetail.value = result
   } catch (error) {
     ElMessage.error(getErrorMessage(error))
   } finally {
     detailLoading.value = false
+  }
+}
+
+// 详情弹窗打开期间静默刷新采集进度，失败时保留上一次详情
+async function refreshCollDetail() {
+  const id = collDetailId.value
+  if (id == null) return
+  try {
+    const result = await getCollectionTask(id)
+    if (collDetailId.value === id) collDetail.value = result
+  } catch {
+    // 静默失败不打断页面
   }
 }
 
@@ -670,6 +702,21 @@ onMounted(async () => {
   runMaxConcurrency.value = DEFAULT_RUN_MAX_CONCURRENCY
   loadCollTasks()
   if (activeTab.value === 'mapping') await loadMappingRows()
+})
+
+// 仅当前页面可见时每 5 秒静默刷新当前标签页：采集记录+详情 / 采集模板 / 中英映射表
+useAutoRefresh(async () => {
+  if (activeTab.value === 'tasks') {
+    if (collLoading.value) return
+    await loadCollTasks(false)
+    if (detailVisible.value) await refreshCollDetail()
+  } else if (activeTab.value === 'templates') {
+    if (loading.value) return
+    await loadCollectors(false)
+  } else if (activeTab.value === 'mapping') {
+    if (mappingLoading.value || mappingSaving.value || isMappingDirty()) return
+    await loadMappingRows(false, false)
+  }
 })
 </script>
 

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { CircleCheck, FolderOpened, Monitor, Refresh, Tickets } from '@element-plus/icons-vue'
@@ -11,6 +11,7 @@ import {
   type NetworkTaskItem
 } from '../types'
 import { networkModuleRoute, networkStatusLabel, networkStatusType } from '../utils/network'
+import { useAutoRefresh } from '../utils/useAutoRefresh'
 
 const router = useRouter()
 
@@ -19,7 +20,6 @@ type TagType = 'primary' | 'success' | 'info' | 'warning' | 'danger'
 const loading = ref(false)
 const summary = ref<DashboardSummary | null>(null)
 const lastUpdated = ref('')
-let refreshTimer: number | undefined
 
 const devices = computed(
   () => summary.value?.devices ?? { total: 0 }
@@ -114,13 +114,10 @@ async function load(showLoading = true) {
 
 onMounted(() => {
   load()
-  // 仪表盘内置每 5 秒自动刷新，不再提供系统设置项
-  refreshTimer = window.setInterval(() => load(false), 5000)
 })
 
-onUnmounted(() => {
-  if (refreshTimer) window.clearInterval(refreshTimer)
-})
+// 仅当前页面可见时每 5 秒静默刷新，后台标签页不请求
+useAutoRefresh(() => load(false))
 </script>
 
 <template>
