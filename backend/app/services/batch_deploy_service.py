@@ -177,10 +177,11 @@ def execute_target(target_id: int) -> None:
                 )
 
                 def _log_command(_index, _total, command, output):
-                    # 命令与设备回显原样写入，不添加时间戳；前端按 "> " 前缀高亮命令
+                    # 下发命令带时间戳并供前端高亮；设备回显原样写入，不添加时间戳
+                    append_log(target.log_path, f"> {command}")
                     append_raw_log(
                         target.log_path,
-                        f"> {command}\n{(output or '').strip() or '(无输出)'}\n",
+                        f"{(output or '').strip() or '(无输出)'}\n",
                     )
 
                 _, failures = run_commands(

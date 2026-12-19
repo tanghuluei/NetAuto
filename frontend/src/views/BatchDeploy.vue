@@ -646,6 +646,10 @@ onMounted(async () => {
 }
 
 .log-view {
+  /* 日志区域上下高度铺满详情抽屉剩余空间，内容超出时内部滚动 */
+  height: calc(100vh - 400px);
+  min-height: 320px;
+  max-height: none;
   padding-top: 8px;
   padding-bottom: 8px;
 }
