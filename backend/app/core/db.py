@@ -547,6 +547,8 @@ def _migrate_batch_deploy(connection, is_sqlite: bool) -> None:
     _drop_table(connection, "task_targets")
     _drop_table(connection, "deployment_tasks")
     _drop_column(connection, "batch_deploy_tasks", "dry_run")
+    # 批量下发已去掉配置差异对比，下线 diff 字段
+    _drop_column(connection, "batch_deploy_targets", "diff")
 
 
 def _migrate_system_settings(connection) -> None:

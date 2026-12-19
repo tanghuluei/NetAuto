@@ -127,7 +127,6 @@ def batch_deploy_target_dict(target) -> dict[str, Any]:
         "status": target.status,
         "message": target.message,
         "rendered_config": target.rendered_config,
-        "diff": target.diff,
         "log": log,
         "log_path": log_path,
         "backup_id": target.backup_id,

@@ -11,7 +11,7 @@ from app.drivers import DriverError
 from app.models import BatchDeployTarget, BatchDeployTask, Device
 from app.models.base import utcnow
 from app.services.backup_service import store_backup
-from app.services.device_service import open_driver
+from app.services.device_service import open_driver, run_commands
 from app.services.locks import device_lock
 from app.services.settings_service import get_runtime_settings
 
@@ -32,26 +32,6 @@ def resolve_devices(db: Session, device_ids: list[int]) -> list[Device]:
     if not devices:
         raise ValueError("没有找到匹配的目标设备")
     return devices
-
-
-def build_preview_diff(current: str, proposed: str) -> str:
-    """按整行比对，列出待下发内容中当前配置不存在的行。
-
-    这是一个轻量预览：模板渲染的是配置片段，无法在本地精确模拟设备合并逻辑。
-    生产环境建议结合厂商的 configure replace / 配置校验能力。
-    """
-    proposed_lines = [line.rstrip() for line in (proposed or "").splitlines()]
-    if not (current or "").strip():
-        return "（未能获取当前配置，以下为待下发内容）\n" + "\n".join(proposed_lines)
-    existing = {line.rstrip() for line in current.splitlines()}
-    added = [line for line in proposed_lines if line.strip() and line not in existing]
-    if not added:
-        return "按整行比对：待下发内容与当前配置无差异。"
-    header = "按整行比对：以下配置行在当前配置中不存在（仅供参考）"
-    output = [header, *["+ " + line for line in added]]
-    if len(output) > 500:
-        output = output[:500] + ["...（已截断）"]
-    return "\n".join(output)
 
 
 def create_batch_deploy(db: Session, payload, username: str) -> BatchDeployTask:
@@ -165,64 +145,95 @@ def execute_target(target_id: int) -> None:
         db.commit()
 
         with device_lock(device.id):
-            driver = open_driver(device)
-            backup = None
-            pushed = False
             try:
+                driver = open_driver(device)
                 driver.connect()
                 append_log(target.log_path, f"已连接设备 {device.host}:{device.port}")
-                current = ""
-                try:
-                    current = driver.get_config()
-                except Exception:
-                    current = ""
-                target.diff = build_preview_diff(current, rendered)
-                db.commit()
+
+                # 按任务开关在下发前保存现网配置；不再生成配置差异对比
+                if task.backup_before_deploy:
+                    try:
+                        current = driver.get_config()
+                    except Exception as exc:
+                        current = ""
+                        append_log(
+                            target.log_path,
+                            f"读取当前配置失败，跳过下发前备份：{exc}",
+                        )
+                    if current:
+                        backup = store_backup(
+                            db, device, current, "pre_deploy", task.created_by
+                        )
+                        target.backup_id = backup.id
+                        db.commit()
+                        append_log(target.log_path, f"已创建下发前备份 #{backup.id}")
+
+                # 与设备管理「执行命令」保持同一逻辑：逐行原样下发并检测报错/超时
+                commands = [
+                    line.rstrip()
+                    for line in rendered.splitlines()
+                    if line.strip() and not line.strip().startswith(("!", "#"))
+                ]
+                if not commands:
+                    append_log(target.log_path, "没有可下发的配置行")
+                    target.status = "success"
+                    target.message = "没有可下发的配置行"
+                    target.finished_at = utcnow()
+                    db.commit()
+                    return
+
                 append_log(
                     target.log_path,
-                    f"当前配置读取完成，共 {len(current.splitlines())} 行",
+                    f"开始下发配置，共 {len(commands)} 条命令",
                 )
-                append_log(target.log_path, "配置差异预览：\n" + (target.diff or "(无)"))
 
-                if task.backup_before_deploy and current:
-                    backup = store_backup(
-                        db, device, current, "pre_deploy", task.created_by
+                def _log_command(_index, _total, command, output):
+                    append_log(
+                        target.log_path,
+                        f"> {command}\n{(output or '').strip() or '(无输出)'}",
                     )
-                    target.backup_id = backup.id
-                    db.commit()
-                    append_log(target.log_path, f"已创建下发前备份 #{backup.id}")
 
-                pushed = True
-                # 失败即停只作用于单台设备的命令序列：命令报错时停止继续下发后续命令
-                output = driver.send_config(
-                    rendered, stop_on_error=task.stop_on_error
-                ) or ""
-                save_output = driver.save_config() or ""
-                append_log(target.log_path, "下发输出：\n" + (output or "(无输出)"))
-                append_log(target.log_path, "保存输出：\n" + (save_output or "(无输出)"))
-                target.status = "success"
-                target.message = "下发成功"
+                _, failures = run_commands(
+                    driver,
+                    commands,
+                    stop_on_error=task.stop_on_error,
+                    on_output=_log_command,
+                )
+                if failures:
+                    first = failures[0]
+                    if task.stop_on_error:
+                        message = (
+                            f"第 {first['index']}/{first['total']} 条命令报错或超时"
+                            f"（{first['error']}），已停止后续命令：{first['command']}"
+                        )
+                    else:
+                        message = (
+                            f"共 {len(failures)} 条命令报错或超时，首个错误"
+                            f"（第 {first['index']}/{first['total']} 条）："
+                            f"{first['command']}（{first['error']}）"
+                        )
+                    target.status = "failed"
+                    target.message = message
+                    target.finished_at = utcnow()
+                    append_log(target.log_path, f"执行失败：{message}")
+                    db.commit()
+                else:
+                    target.status = "success"
+                    target.message = "下发成功"
+                    target.finished_at = utcnow()
+                    append_log(target.log_path, "下发完成")
+                    db.commit()
+            except DriverError as exc:
+                target.status = "failed"
+                target.message = str(exc)
                 target.finished_at = utcnow()
+                append_log(target.log_path, f"执行失败：{exc}")
                 db.commit()
             except Exception as exc:
                 target.status = "failed"
                 target.message = str(exc)
                 target.finished_at = utcnow()
-                append_log(
-                    target.log_path,
-                    "执行失败：\n" + traceback.format_exc(),
-                )
-                if pushed and backup is not None:
-                    try:
-                        driver.restore_config(backup.content)
-                        target.message += "；已尝试自动回滚"
-                        append_log(target.log_path, "已尝试自动回滚到下发前备份")
-                    except Exception as rollback_exc:
-                        target.message += "；自动回滚失败: " + str(rollback_exc)
-                        append_log(
-                            target.log_path,
-                            "自动回滚失败：\n" + traceback.format_exc(),
-                        )
+                append_log(target.log_path, "执行异常：\n" + traceback.format_exc())
                 db.commit()
             finally:
                 if driver is not None:
@@ -233,13 +244,14 @@ def execute_target(target_id: int) -> None:
                 target.status = "failed"
                 target.message = str(exc)
                 target.finished_at = utcnow()
-                if target.log_path:
-                    append_log(
-                        target.log_path,
-                        "执行异常：\n" + traceback.format_exc(),
-                    )
+                if isinstance(exc, DriverError):
+                    detail = f"执行失败：{exc}"
                 else:
-                    target.log = _limit(traceback.format_exc(), runtime.log_max_chars)
+                    detail = "执行异常：\n" + traceback.format_exc()
+                if target.log_path:
+                    append_log(target.log_path, detail)
+                else:
+                    target.log = _limit(detail, runtime.log_max_chars)
                 db.commit()
             except Exception:
                 db.rollback()
@@ -330,7 +342,6 @@ def retry_failed(db: Session, task: BatchDeployTask) -> BatchDeployTask:
         target.status = "pending"
         target.message = ""
         target.log = ""
-        target.diff = ""
         target.rendered_config = ""
         target.log_path = ""
         target.backup_id = None

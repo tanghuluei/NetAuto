@@ -167,7 +167,6 @@ export interface BatchDeployTarget {
   status: string
   message?: string
   rendered_config?: string
-  diff?: string
   log?: string
   log_path?: string
   backup_id?: number | null

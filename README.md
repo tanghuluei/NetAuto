@@ -18,7 +18,7 @@
 | --- | --- |
 | 设备资产 | 单台设备独立账号 / 密码 / 特权密码（Fernet 加密），设备区域 / 设备类型下拉选项由环境变量配置；SSH / Telnet 协议切换自动填入默认端口 22 / 23，按厂商、区域、类型筛选；设备管理支持勾选多台设备批量修改设备区域 / 设备类型 / 账号 / 密码 / 特权密码（留空项不修改）与批量删除；支持 Excel / CSV 导入（区域、类型必填并校验），导出支持合并导出与分区域打包导出（不再导出 CSV）；设备管理页直接展示设备表格（无标签栏）；定时任务「设备自动发现」扫描成功后直接把设备加入设备管理，自动加入的设备名称与型号可在编辑时修正 |
 | 配置生成 | Jinja2 模板内容，自动识别变量（按首次出现顺序），渲染预览，复制渲染结果，保存时直接更新当前内容 |
-| 批量下发 | 填写配置内容后下发，单台 / 批量目标设备，设备模糊搜索与批量选择，新建 / 编辑弹窗配置并发数、失败即停与下发前自动备份，创建即执行，差异预览，逐设备日志，取消 / 重试，高危命令提交前二次确认 |
+| 批量下发 | 填写命令 / 配置内容后逐台逐行下发，单台 / 批量目标设备，设备模糊搜索与批量选择，新建 / 编辑弹窗配置并发数、失败即停与下发前自动备份，创建即执行，逐设备日志，取消 / 重试，高危命令提交前二次确认 |
 | 内嵌 FTP/TFTP 服务器 | 在「系统设置 → FTP/TFTP 服务器」标签页管理服务开关、共享根目录、FTP 端口 / 账号 / 密码 / 被动端口范围与 TFTP 端口；FTP/TFTP 共用根目录并支持上传、下载与覆盖，FTP 强制账号密码登录（禁止匿名、密码加密保存，页面默认以 * 掩码展示，按住眼睛图标查看明文、松开恢复掩码），TFTP 无认证但限制在共享根目录内；保存后立即启停，应用重启按保存状态自动恢复，页面展示运行状态与启动失败原因 |
 | 文件传输 | 支持 FTP / SCP / SFTP / TFTP 上传与下载；浏览器选择本地文件，按「设备 × 文件」展示实时进度、文件大小与速率；切换协议自动填入默认端口（FTP 21 / SCP、SFTP 22 / TFTP 69），端口可自定义，可配置并发数；SFTP / SCP / FTP 可在新建传输时填写登录账号密码，留空则沿用设备管理中保存的账号密码；失败 / 取消 / 文件不完整的作业支持重试并仅重试失败、不完整或跳过目标，SFTP / FTP 支持断点续传，传输完成后校验文件大小，大小不一致标记为「文件不完整」；可在定时任务中通过 cron 表达式配置「传输文件清理」与保留天数（默认 3 天），定时清理服务端上传 / 下载中转文件 |
 | 信息采集 | 选择采集模板与目标设备后直接执行；一个模板可按厂商维护不同命令 + TextFSM，采集时自动匹配设备厂商；新增「中英映射表」标签页，自动读取所有采集模板的 TextFSM 表头字段生成映射行（不显示表头行，英文表头右对齐并保留列宽拖拽调整），只需填写对应中文名称，用于采集结果展示与导出；结果支持导出 Excel / CSV |
@@ -451,11 +451,11 @@ logs/
 
 ### 1. 设备驱动层
 
-`app/drivers/registry.py` 维护厂商元数据（Netmiko 类型、默认端口、show 命令、保存命令、是否进入配置模式、提交命令），上层业务只依赖统一的 `BaseDriver`：
+`app/drivers/registry.py` 维护厂商元数据（Netmiko 类型、默认端口、show 命令、保存命令），上层业务只依赖统一的 `BaseDriver`：
 
 ```text
 connect / disconnect
-send_command / send_config / save_config / get_config / restore_config
+send_command / send_config / save_config / get_config
 ```
 
 新增厂商通常只需要：
@@ -464,7 +464,7 @@ send_command / send_config / save_config / get_config / restore_config
 2. 如命令 / 配置模式特殊，在 `NetmikoDriver` 中补充处理；
 3. 如果 Netmiko 不支持，实现新的 `BaseDriver` 子类并在 `create_driver` 中分发。
 
-**命令下发与提示符匹配**：查看、配置、提交、保存等所有命令统一走 `NetmikoDriver._send()`，按 `base_prompt` + 厂商提示符结尾（Cisco / 锐捷 / 中兴 / Juniper 为 `>`、`#`，华为 / 华三为 `>`、`]`，其他平台兜底 `>`、`#`、`$`、`]`，Telnet 的 `_telnet` 设备类型自动归一化）构造正则判断命令结束；匹配不到提示符时统一按 `command_timeout` 超时并返回中文错误，不再使用固定等待静默的 timing 方式。修改主机名（`hostname` / `sysname` / `switchname`，含 `no` / `undo` 形式）后提示符会变化，这类命令使用不依赖 `base_prompt` 且不区分厂商的宽松提示符收尾（统一匹配行尾 `>` / `#` / `]` / `$`），并从实际提示符提取主机名前缀刷新 `base_prompt`（不在配置模式调用 Netmiko `set_base_prompt()`，避免把 `R2(config)#` 误记为 `R2(config)`），后续命令继续正常下发；主机名变更处理对 `send_command` / `send_config` 等所有入口均生效；普通保存命令及 `save` / `sa` / `write` / `copy` / `delete` / `format` / `reset` / `reboot` / `reload` 等可能交互的命令遇到 `[y/n]`、`[yes/no]`、`Destination filename` 等提示时返回当前输出，不自动补发应答，由后续命令（如手工执行时下一行输入 `y`）继续处理（NX-OS 的 `Destination filename` 提示自动回车使用默认文件名）；定时任务中的定时保存使用 Netmiko 官方 `save_config()`，由 Netmiko 按厂商处理确认交互。
+**命令下发与提示符匹配**：查看、配置、保存等所有命令统一走 `NetmikoDriver._send()`，按 `base_prompt` + 厂商提示符结尾（Cisco / 锐捷 / 中兴 / Juniper 为 `>`、`#`，华为 / 华三为 `>`、`]`，其他平台兜底 `>`、`#`、`$`、`]`，Telnet 的 `_telnet` 设备类型自动归一化）构造正则判断命令结束；匹配不到提示符时统一按 `command_timeout` 超时并返回中文错误，不再使用固定等待静默的 timing 方式。修改主机名（`hostname` / `sysname` / `switchname`，含 `no` / `undo` 形式）后提示符会变化，这类命令使用不依赖 `base_prompt` 且不区分厂商的宽松提示符收尾（统一匹配行尾 `>` / `#` / `]` / `$`），并从实际提示符提取主机名前缀刷新 `base_prompt`（不在配置模式调用 Netmiko `set_base_prompt()`，避免把 `R2(config)#` 误记为 `R2(config)`），后续命令继续正常下发；主机名变更处理对 `send_command` / `send_config` 等所有入口均生效；普通保存命令及 `save` / `sa` / `write` / `copy` / `delete` / `format` / `reset` / `reboot` / `reload` 等可能交互的命令遇到 `[y/n]`、`[yes/no]`、`Destination filename` 等提示时返回当前输出，不自动补发应答，由后续命令（如手工执行时下一行输入 `y`）继续处理（NX-OS 的 `Destination filename` 提示自动回车使用默认文件名）；定时任务中的定时保存使用 Netmiko 官方 `save_config()`，由 Netmiko 按厂商处理确认交互。
 
 **旧设备 SSH 兼容**：paramiko 4 / 5 默认移除了 SHA-1 系列密钥交换和 `ssh-rsa` 主机密钥，连接老固件的华为、华三、锐捷、中兴设备时会报 `Incompatible ssh peer (no acceptable kex algorithm)`。`app/drivers/ssh_compat.py` 会内置把 `diffie-hellman-group14-sha1`、`diffie-hellman-group-exchange-sha1`、`diffie-hellman-group1-sha1` 以及 `ssh-rsa` 重新注册到 paramiko 并追加到偏好列表末尾（新算法仍然优先），无需任何开关或环境变量配置。
 
@@ -483,15 +483,16 @@ send_command / send_config / save_config / get_config / restore_config
 每台设备是一个独立的 `BatchDeployTarget`，创建记录后立即执行：
 
 ```text
-创建 → 连接 → 读取现网配置 → 使用填写的配置内容 → 差异预览
-     → 下发前备份（按任务开关，默认开启） → 逐条下发并检查命令输出 → 保存配置 → 记录日志
-     → 命令报错时停止该设备后续命令，失败时尽力回滚到备份
+创建 → 连接 → 下发前备份（按任务开关，默认开启，读取现网配置保存备份）
+     → 使用填写的配置内容逐行原样下发并检查命令输出 → 记录日志
+     → 命令报错或超时按「失败即停」开关决定是否停止该设备后续命令
 ```
 
 - **创建即执行**：页面通过「新建下发」按钮打开弹窗填写参数，不再把表单平铺在列表上方；创建后立即开始下发，不保留“保存任务 + 手动开始”的中间态。弹窗中可配置最大并发数（默认 20）、失败即停（默认开启）和下发前自动备份（默认开启）。
-- **下发前自动备份**：按任务保存在 `batch_deploy_tasks.backup_before_deploy`；开启时实际写入设备前自动保存当前配置并记录备份 ID，失败时尽力回滚到该备份。
+- **执行逻辑**：与「设备管理 → 执行命令」保持一致，逐行原样调用 `send_command()` 下发，不再自动进入配置模式、自动提交、自动保存或自动回滚；需要保存配置时在内容中显式填写厂商保存命令及后续确认（如 `save` / `y`）。
+- **下发前自动备份**：按任务保存在 `batch_deploy_tasks.backup_before_deploy`；开启时实际写入设备前自动保存当前配置并记录备份 ID，仅用于留档核对，不自动回滚；不再生成或展示配置差异对比。
 - **并发**：按记录设置的并发数执行，并受全局最大设备并发限制。
-- **失败即停**：`stop_on_error=true` 时，设备返回常见命令报错（如 `% Invalid input`、`Error: Unrecognized command`、`Wrong parameter`、`syntax error`）后，停止下发该设备的后续命令并标记失败；连接失败 / 超时只影响当前设备，不会跳过其他设备。
+- **失败即停**：`stop_on_error=true` 时，设备返回常见命令报错（如 `% Invalid input`、`Error: Unrecognized command`、`Wrong parameter`、`syntax error`）或命令超时后，立即停止下发该设备的后续命令并标记失败；`stop_on_error=false` 时继续执行剩余命令，但设备仍标记失败并记录首个错误。连接失败 / 超时只影响当前设备，不会跳过其他设备；失败日志仅记录简明错误信息和对应命令输出，不再输出完整 Traceback。
 - **设备锁**：Celery 模式使用 Redis，eager 模式使用进程内锁。锁默认 5 分钟过期，持锁期间后台心跳自动续期；未抢到锁时等待一个锁周期后重试，最多重试 2 次，仍失败则报「设备正在被其他任务操作」；释放 / 续期均校验 token，避免误删其他任务的锁。
 - **系统日志**：创建 / 编辑 / 取消 / 重试、手工执行命令、备份、模板变更等都会写系统日志。
 

@@ -12,36 +12,61 @@ def open_driver(device: Device):
     return create_driver(device, get_runtime_settings())
 
 
-def exec_commands(db: Session, device: Device, commands: list[str]) -> dict:
-    driver = open_driver(device)
+def run_commands(
+    driver,
+    commands: list[str],
+    *,
+    stop_on_error: bool = True,
+    on_output=None,
+) -> tuple[list[dict], list[dict]]:
+    """按顺序逐条发送原始命令，识别设备报错或交互超时。
+
+    手工执行命令与批量下发共用此逻辑：命令原样下发（不自动进入配置模式），
+    命中设备报错或超时时记录失败；stop_on_error 为真时立即停止后续命令。
+    返回 (每条命令输出列表, 失败列表)。
+    """
     outputs: list[dict] = []
-    failed_command = ""
-    error_detail = ""
-    try:
-        driver.connect()
-        for command in commands:
-            command = command.strip()
-            if not command:
-                continue
-            try:
-                output = driver.send_command(command)
-            except DriverError as exc:
-                # 命令超时等交互异常同样停止后续命令，保留之前已执行命令的回显
-                outputs.append({"command": command, "output": f"命令执行失败: {exc}"})
-                failed_command = command
-                error_detail = str(exc)
-                break
-            outputs.append({"command": command, "output": output})
+    failures: list[dict] = []
+    cleaned = [command.strip() for command in commands if command and command.strip()]
+    total = len(cleaned)
+    for index, command in enumerate(cleaned, start=1):
+        failure_reason = ""
+        try:
+            output = driver.send_command(command)
+        except DriverError as exc:
+            output = f"命令执行失败: {exc}"
+            failure_reason = str(exc)
+        else:
             detail = detect_command_error(output)
             if detail:
-                # 命令报错即终止，不再继续下发后续命令
-                failed_command = command
-                error_detail = detail
+                failure_reason = detail
+        outputs.append({"command": command, "output": output})
+        if on_output is not None:
+            on_output(index, total, command, output)
+        if failure_reason:
+            failures.append(
+                {
+                    "index": index,
+                    "total": total,
+                    "command": command,
+                    "error": failure_reason,
+                    "output": output,
+                }
+            )
+            if stop_on_error:
                 break
-        result: dict = {"ok": not failed_command, "outputs": outputs}
-        if failed_command:
-            result["failed_command"] = failed_command
-            result["error"] = error_detail
+    return outputs, failures
+
+
+def exec_commands(db: Session, device: Device, commands: list[str]) -> dict:
+    driver = open_driver(device)
+    try:
+        driver.connect()
+        outputs, failures = run_commands(driver, commands, stop_on_error=True)
+        result: dict = {"ok": not failures, "outputs": outputs}
+        if failures:
+            result["failed_command"] = failures[0]["command"]
+            result["error"] = failures[0]["error"]
         return result
     except Exception as exc:
         raise DriverError(str(exc)) from exc

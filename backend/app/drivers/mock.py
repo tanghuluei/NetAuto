@@ -48,6 +48,11 @@ class MockDriver(BaseDriver):
             return "Interface     Status  Protocol\nGi0/1         up      up\nGi0/2         down    down\n"
         if "current-configuration" in cmd or "running-config" in cmd or "full-configuration" in cmd:
             return self.get_config()
+        # 模拟配置类命令写入设备配置（批量下发与手工执行统一走 send_command）
+        current = self.get_config()
+        if not current.endswith("\n"):
+            current += "\n"
+        _STORE[self.device.host] = current + command + "\n"
         time.sleep(0.01)
         return f"% mock output for: {command}\n"
 
@@ -66,7 +71,3 @@ class MockDriver(BaseDriver):
 
     def save_config(self) -> str:
         return "模拟设备配置已保存"
-
-    def restore_config(self, config_text: str) -> str:
-        _STORE[self.device.host] = config_text
-        return "模拟设备配置已恢复"

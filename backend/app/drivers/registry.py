@@ -15,8 +15,6 @@ VENDORS: dict[str, dict[str, Any]] = {
         "show_version": "display version",
         "show_config": "display current-configuration",
         "save_command": "save",
-        "config_mode": True,
-        "commit_commands": [],
     },
     "h3c_comware": {
         "label": "华三 Comware",
@@ -26,8 +24,6 @@ VENDORS: dict[str, dict[str, Any]] = {
         "show_version": "display version",
         "show_config": "display current-configuration",
         "save_command": "save force",
-        "config_mode": True,
-        "commit_commands": [],
     },
     "cisco_ios": {
         "label": "思科 IOS",
@@ -37,8 +33,6 @@ VENDORS: dict[str, dict[str, Any]] = {
         "show_version": "show version",
         "show_config": "show running-config",
         "save_command": "write memory",
-        "config_mode": True,
-        "commit_commands": [],
     },
     "cisco_nxos": {
         "label": "思科 NX-OS",
@@ -48,8 +42,6 @@ VENDORS: dict[str, dict[str, Any]] = {
         "show_version": "show version",
         "show_config": "show running-config",
         "save_command": "copy running-config startup-config",
-        "config_mode": True,
-        "commit_commands": [],
     },
     "ruijie_os": {
         "label": "锐捷 RGOS",
@@ -59,8 +51,6 @@ VENDORS: dict[str, dict[str, Any]] = {
         "show_version": "show version",
         "show_config": "show running-config",
         "save_command": "write",
-        "config_mode": True,
-        "commit_commands": [],
     },
     "zte_zxros": {
         "label": "中兴 ZXROS",
@@ -70,8 +60,6 @@ VENDORS: dict[str, dict[str, Any]] = {
         "show_version": "show version",
         "show_config": "show running-config",
         "save_command": "write",
-        "config_mode": True,
-        "commit_commands": [],
     },
     "juniper_junos": {
         "label": "Juniper Junos",
@@ -81,8 +69,6 @@ VENDORS: dict[str, dict[str, Any]] = {
         "show_version": "show version",
         "show_config": "show configuration | display set",
         "save_command": "",
-        "config_mode": True,
-        "commit_commands": ["commit"],
     },
     "mock": {
         "label": "模拟设备（测试）",
@@ -92,8 +78,6 @@ VENDORS: dict[str, dict[str, Any]] = {
         "show_version": "show version",
         "show_config": "show running-config",
         "save_command": "",
-        "config_mode": True,
-        "commit_commands": [],
     },
 }
 

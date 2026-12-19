@@ -391,7 +391,7 @@ onMounted(async () => {
           <el-col :span="24">
             <el-form-item label="下发前自动备份">
               <el-switch v-model="form.backup_before_deploy" />
-              <span class="switch-tip">写入设备前自动保存当前配置，失败时可尝试回滚</span>
+              <span class="switch-tip">下发前自动保存当前配置，便于后续核对</span>
             </el-form-item>
           </el-col>
         </el-row>
@@ -515,10 +515,6 @@ onMounted(async () => {
                     <h4>消息</h4>
                     <pre class="pre-block">{{ row.message }}</pre>
                   </div>
-                  <div v-if="row.diff" class="expand-section">
-                    <h4>配置差异</h4>
-                    <pre class="pre-block">{{ row.diff }}</pre>
-                  </div>
                   <div v-if="row.rendered_config" class="expand-section">
                     <h4>下发配置</h4>
                     <pre class="pre-block">{{ row.rendered_config }}</pre>
@@ -533,7 +529,7 @@ onMounted(async () => {
                     <pre class="pre-block">{{ row.log }}</pre>
                   </div>
                   <el-empty
-                    v-if="!row.message && !row.diff && !row.rendered_config && !row.log"
+                    v-if="!row.message && !row.rendered_config && !row.log"
                     description="暂无更多信息"
                     :image-size="50"
                   />

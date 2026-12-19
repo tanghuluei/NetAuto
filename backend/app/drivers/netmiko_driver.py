@@ -240,6 +240,7 @@ class NetmikoDriver(BaseDriver):
         return self.send_command(meta["show_config"], timeout=self.settings.command_timeout)
 
     def send_config(self, config_text: str, stop_on_error: bool = True) -> str:
+        """逐条下发原始命令（与手工执行命令一致，不自动进入配置模式或提交）。"""
         if not self.conn:
             raise DriverError("设备尚未连接")
         commands = [
@@ -249,39 +250,24 @@ class NetmikoDriver(BaseDriver):
         ]
         if not commands:
             return "没有可下发的配置行"
-        meta = get_vendor_meta(self.device.vendor)
-        config_mode = bool(meta["config_mode"])
         output = ""
         errors: list[tuple[int, str, str, str]] = []
         total = len(commands)
-        if config_mode:
-            output += self.conn.config_mode()
-        try:
-            # 逐条下发并检查输出：失败即停只影响本设备剩余命令，不跳过其他设备
-            for index, command in enumerate(commands, start=1):
-                chunk = self._send(command, self.settings.command_timeout)
-                output += chunk
-                detail = detect_command_error(chunk)
-                if detail:
-                    errors.append((index, command, detail, chunk))
-                    if stop_on_error:
-                        break
-            # 命令报错且失败即停时不再执行提交，避免把半截配置提交生效
-            if not (stop_on_error and errors):
-                for commit_cmd in meta["commit_commands"]:
-                    chunk = self._send(commit_cmd, self.settings.command_timeout)
-                    output += chunk
-                    detail = detect_command_error(chunk)
-                    if detail:
-                        raise DriverError(
-                            f"提交命令执行报错（{detail}）：{commit_cmd}\n{chunk.strip()}"
-                        )
-        finally:
-            if config_mode:
-                try:
-                    self.conn.exit_config_mode()
-                except Exception:
-                    pass
+        timeout = self.settings.command_timeout
+        for index, command in enumerate(commands, start=1):
+            try:
+                chunk = self.send_command(command, timeout=timeout)
+            except DriverError as exc:
+                errors.append((index, command, str(exc), ""))
+                if stop_on_error:
+                    break
+                continue
+            output += chunk
+            detail = detect_command_error(chunk)
+            if detail:
+                errors.append((index, command, detail, chunk))
+                if stop_on_error:
+                    break
         if errors:
             first = errors[0]
             raise ConfigCommandError(

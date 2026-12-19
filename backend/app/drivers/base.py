@@ -99,7 +99,3 @@ class BaseDriver(ABC):
 
     @abstractmethod
     def get_config(self) -> str: ...
-
-    def restore_config(self, config_text: str) -> str:
-        """尽力恢复配置。不同厂商语义不同，生产环境建议走厂商专用 replace。"""
-        return self.send_config(config_text)
