@@ -80,6 +80,23 @@ def dispatch_scheduled_task(run_id: int) -> str:
     return "eager"
 
 
+def dispatch_ldap_sync(trigger: str = "cron") -> str:
+    """派发 AD 域自动同步到后台执行（Celery 或本地线程）。"""
+    settings = get_settings()
+    if settings.task_mode == "celery":
+        try:
+            from app.workers.tasks import run_ldap_sync_task
+
+            run_ldap_sync_task.delay(trigger)
+            return "celery"
+        except Exception:
+            logger.exception("Celery 任务分发失败，回退到本地线程")
+    from app.services.ldap_service import run_ldap_sync_job
+
+    _run_in_thread(run_ldap_sync_job, trigger)
+    return "eager"
+
+
 def dispatch_transfer(job_id: int) -> str:
     settings = get_settings()
     if settings.task_mode == "celery":

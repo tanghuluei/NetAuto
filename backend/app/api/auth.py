@@ -79,6 +79,12 @@ def update_profile(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    if (getattr(user, "source", "local") or "local") == "ldap":
+        # AD 域同步用户的姓名 / 邮箱以 AD 同步结果为准，只允许查看不允许在平台修改
+        raise HTTPException(
+            status_code=400,
+            detail="AD 域同步用户资料由 AD 域同步，不允许在平台修改",
+        )
     data = payload.model_dump(exclude_unset=True)
     for key, value in data.items():
         if value is not None:

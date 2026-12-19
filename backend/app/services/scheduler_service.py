@@ -12,8 +12,17 @@ from app.services.backup_service import create_backup
 from app.services.collector_service import create_runs
 from app.services.device_service import open_driver
 from app.services.discovery_service import run_discover_task
+from app.services.ldap_service import (
+    get_ldap_config,
+    get_ldap_sync_state,
+    set_ldap_sync_state,
+)
 from app.services.locks import device_lock
-from app.services.task_runner import dispatch_collector_runs, dispatch_scheduled_task
+from app.services.task_runner import (
+    dispatch_collector_runs,
+    dispatch_ldap_sync,
+    dispatch_scheduled_task,
+)
 from app.services.transfer_service import (
     TRANSFER_FILE_RETENTION_DAYS,
     cleanup_expired_transfer_files,
@@ -344,6 +353,67 @@ def check_due_scheduled_tasks() -> None:
         db.close()
 
 
+def _parse_state_time(value: str | None) -> datetime | None:
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        return _aware(datetime.fromisoformat(text.replace("Z", "+00:00")))
+    except ValueError:
+        return None
+
+
+def check_due_ldap_sync() -> None:
+    """检查 AD 域自动同步是否到期：到期只更新下次执行时间并派发后台任务，不在调度线程内串行同步。"""
+    db = SessionLocal()
+    try:
+        config = get_ldap_config(db, include_password=False)
+        sync_cron = str(config.get("sync_cron") or "").strip()
+        if not config.get("enabled") or not sync_cron:
+            return
+        now = utcnow()
+        try:
+            next_run = next_cron_run(sync_cron, now)
+        except Exception:
+            logger.exception("AD 域自动同步 Cron 表达式不合法: %s", sync_cron)
+            return
+        state = get_ldap_sync_state(db)
+        scheduled = _parse_state_time(state.get("sync_next_run_at"))
+        if scheduled is None:
+            # 首次开启或历史配置没有下次执行时间：只初始化计划，不立即执行
+            set_ldap_sync_state(
+                db, "scheduler", commit=True, sync_next_run_at=next_run.isoformat()
+            )
+            return
+        if scheduled > now:
+            return
+        # 先原子推进下次执行时间，避免调度线程 / Celery beat 下一次检查重复派发
+        set_ldap_sync_state(
+            db,
+            "scheduler",
+            commit=True,
+            sync_next_run_at=next_run.isoformat(),
+            sync_last_run_at=now.isoformat(),
+            sync_last_status="queued",
+            sync_last_message="自动同步已提交后台执行",
+        )
+        try:
+            dispatch_ldap_sync("cron")
+        except Exception as exc:
+            logger.exception("派发 AD 域自动同步任务失败")
+            set_ldap_sync_state(
+                db,
+                "scheduler",
+                commit=True,
+                sync_last_status="failed",
+                sync_last_message=f"任务派发失败: {exc}",
+            )
+    except Exception:
+        logger.exception("检查 AD 域自动同步任务失败")
+    finally:
+        db.close()
+
+
 _LOOP_SECONDS = 30
 _LOG_CLEANUP_INTERVAL = 3600
 _last_log_cleanup = 0.0
@@ -370,6 +440,10 @@ def _local_loop() -> None:
             check_due_scheduled_tasks()
         except Exception:
             logger.exception("本地定时任务调度器执行失败")
+        try:
+            check_due_ldap_sync()
+        except Exception:
+            logger.exception("本地 AD 域自动同步调度执行失败")
         try:
             maybe_cleanup_logs()
         except Exception:

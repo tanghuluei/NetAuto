@@ -16,13 +16,24 @@ from urllib.parse import urlparse
 from sqlalchemy.orm import Session
 
 from app.core.crypto import decrypt_value, encrypt_value
+from app.core.timeutil import next_cron_run
 from app.models import SystemSetting, User
+from app.models.base import utcnow
 from app.services.settings_service import invalidate_runtime_cache
 
 logger = logging.getLogger(__name__)
 
 LDAP_GROUP = "ldap"
 LDAP_KEY_PREFIX = "ldap."
+# AD 域同步范围可指定的角色，与平台 users.role 保持一致
+LDAP_ROLE_VALUES = ("admin", "approver", "viewer")
+# 自动同步运行状态单独存放，不随配置保存接口覆盖，也不属于可编辑配置
+LDAP_STATE_KEYS = (
+    "sync_next_run_at",
+    "sync_last_run_at",
+    "sync_last_status",
+    "sync_last_message",
+)
 LDAP_DEFAULTS: dict[str, Any] = {
     "enabled": False,
     "server_url": "ldap://localhost:389",
@@ -39,6 +50,10 @@ LDAP_DEFAULTS: dict[str, Any] = {
     "sync_ous": [],
     "sync_groups": [],
     "sync_users": [],
+    # 同步范围对应的角色：键为规范化后的 DN（与 _dn_key 一致），值为 admin / approver / viewer
+    "scope_roles": {},
+    # 自动同步 Cron 表达式（按系统时区执行），留空表示不开启自动同步
+    "sync_cron": "",
 }
 # 不能通过通用系统设置接口修改的 LDAP 配置键，统一在同步用户页面维护
 LDAP_CONFIG_KEYS = tuple(LDAP_DEFAULTS.keys())
@@ -139,6 +154,101 @@ def _read_rows(db: Session) -> dict[str, Any]:
     return {row.key: row.value for row in rows}
 
 
+def _sanitize_scope_roles(
+    raw: Any, base_dn: str, scope_dns: list[str]
+) -> dict[str, str]:
+    """容错读取已保存的范围角色配置：丢弃非法值或不再属于当前同步范围的条目。"""
+    if not isinstance(raw, dict):
+        return {}
+    allowed = {_dn_key(dn) for dn in scope_dns}
+    result: dict[str, str] = {}
+    for raw_dn, raw_role in raw.items():
+        dn = str(raw_dn or "").strip()
+        role = str(raw_role or "").strip()
+        if not dn or "=" not in dn or role not in LDAP_ROLE_VALUES:
+            continue
+        if base_dn and not _dn_within(dn, base_dn):
+            continue
+        key = _dn_key(dn)
+        if allowed and key not in allowed:
+            continue
+        result[key] = role
+    return result
+
+
+def _normalize_scope_roles(
+    raw: Any, label: str, base_dn: str, scope_dns: list[str]
+) -> dict[str, str]:
+    """校验并规范化同步范围角色配置，只保留当前同步范围中 DN 对应的角色。"""
+    if raw is None or raw == "":
+        return {}
+    if not isinstance(raw, dict):
+        raise LdapSyncError(f"{label}格式不正确")
+    allowed = {_dn_key(dn) for dn in scope_dns}
+    result: dict[str, str] = {}
+    for raw_dn, raw_role in raw.items():
+        dn = str(raw_dn or "").strip()
+        if not dn:
+            continue
+        if len(dn) > 512:
+            raise LdapSyncError(f"{label}不能超过 512 个字符")
+        if "=" not in dn:
+            raise LdapSyncError(f"{label}不是合法的 DN：{dn}")
+        if base_dn and not _dn_within(dn, base_dn):
+            raise LdapSyncError(f"{label}必须在 Base DN 范围内：{dn}")
+        role = str(raw_role or "").strip()
+        if role not in LDAP_ROLE_VALUES:
+            raise LdapSyncError(f"{label}角色不正确：{role or '空'}")
+        key = _dn_key(dn)
+        if allowed and key not in allowed:
+            # 取消勾选后残留的角色配置直接忽略，避免保存时报错
+            continue
+        result[key] = role
+    return result
+
+
+def get_ldap_sync_state(db: Session) -> dict[str, str]:
+    """读取自动同步运行状态（下次 / 上次执行时间与结果）。"""
+    keys = [_full_key(key) for key in LDAP_STATE_KEYS]
+    rows = db.query(SystemSetting).filter(SystemSetting.key.in_(keys)).all()
+    stored = {row.key: row.value for row in rows}
+    return {
+        key: str(stored.get(_full_key(key)) or "")
+        for key in LDAP_STATE_KEYS
+    }
+
+
+def set_ldap_sync_state(
+    db: Session,
+    username: str = "",
+    *,
+    commit: bool = False,
+    **fields: Any,
+) -> None:
+    """写入自动同步运行状态；随配置保存时由调用方统一提交事务。"""
+    for key, raw_value in fields.items():
+        if key not in LDAP_STATE_KEYS:
+            continue
+        full_key = _full_key(key)
+        value = "" if raw_value is None else str(raw_value)
+        row = db.get(SystemSetting, full_key)
+        if row is None:
+            db.add(
+                SystemSetting(
+                    key=full_key,
+                    value=value,
+                    group_name=LDAP_GROUP,
+                    updated_by=username,
+                )
+            )
+        else:
+            row.value = value
+            row.group_name = LDAP_GROUP
+            row.updated_by = username
+    if commit:
+        db.commit()
+
+
 def _decrypt_password(raw: Any) -> str:
     if not raw:
         return ""
@@ -158,12 +268,25 @@ def get_ldap_config(db: Session, *, include_password: bool = True) -> dict[str, 
             # 同步范围为 JSON 数组，兼容历史空值
             config[key] = _dedupe_dns(value)
             continue
+        if isinstance(default, dict):
+            config[key] = value if isinstance(value, dict) else {}
+            continue
         config[key] = default if value is None else value
     config["enabled"] = bool(config["enabled"])
     try:
         config["connect_timeout"] = max(1, min(int(config["connect_timeout"] or 5), 60))
     except (TypeError, ValueError):
         config["connect_timeout"] = 5
+    base_dn = str(config.get("base_dn") or "").strip()
+    scope_dns = [
+        *config.get("sync_ous", []),
+        *config.get("sync_groups", []),
+        *config.get("sync_users", []),
+    ]
+    config["scope_roles"] = _sanitize_scope_roles(
+        config.get("scope_roles"), base_dn, scope_dns
+    )
+    config["sync_cron"] = str(config.get("sync_cron") or "").strip()
     raw_password = stored.get(_full_key("bind_password"))
     has_password = bool(raw_password)
     if include_password:
@@ -171,6 +294,10 @@ def get_ldap_config(db: Session, *, include_password: bool = True) -> dict[str, 
     else:
         config["bind_password"] = ""
     config["has_bind_password"] = has_password
+    # 自动同步运行状态（只读展示），不参与配置保存
+    state = get_ldap_sync_state(db)
+    for key in LDAP_STATE_KEYS:
+        config[key] = state.get(key, "")
     return config
 
 
@@ -182,8 +309,16 @@ def validate_ldap_config(config: dict[str, Any]) -> None:
         raise LdapSyncError("连接超时必须是整数") from exc
     if timeout_int < 1 or timeout_int > 60:
         raise LdapSyncError("连接超时必须在 1-60 秒之间")
-    if config.get("default_role") not in ("admin", "approver", "viewer"):
+    if config.get("default_role") not in LDAP_ROLE_VALUES:
         raise LdapSyncError("默认角色不正确")
+    sync_cron = str(config.get("sync_cron") or "").strip()
+    if sync_cron:
+        if len(sync_cron) > 120:
+            raise LdapSyncError("自动同步 Cron 表达式不能超过 120 个字符")
+        try:
+            next_cron_run(sync_cron)
+        except Exception as exc:
+            raise LdapSyncError(f"自动同步 Cron 表达式不合法：{exc}") from exc
     server_url = str(config.get("server_url") or "").strip()
     if not server_url:
         if config.get("enabled"):
@@ -215,6 +350,12 @@ def validate_ldap_config(config: dict[str, Any]) -> None:
     )
     if (sync_ous or sync_groups or sync_users) and not base_dn:
         raise LdapSyncError("配置同步范围前必须填写 Base DN")
+    _normalize_scope_roles(
+        config.get("scope_roles") or {},
+        "同步范围角色",
+        base_dn,
+        [*sync_ous, *sync_groups, *sync_users],
+    )
 
 
 def save_ldap_config(
@@ -241,6 +382,7 @@ def save_ldap_config(
         "display_name_attribute",
         "email_attribute",
         "default_role",
+        "sync_cron",
     ):
         next_config[key] = str(next_config.get(key) or "").strip()
     base_dn = next_config["base_dn"]
@@ -252,6 +394,16 @@ def save_ldap_config(
     )
     next_config["sync_users"] = _normalize_scope_list(
         next_config.get("sync_users"), "同步用户", base_dn, max_items=1000
+    )
+    next_config["scope_roles"] = _normalize_scope_roles(
+        next_config.get("scope_roles") or {},
+        "同步范围角色",
+        base_dn,
+        [
+            *next_config["sync_ous"],
+            *next_config["sync_groups"],
+            *next_config["sync_users"],
+        ],
     )
     for key, default in (
         ("username_attribute", "sAMAccountName"),
@@ -294,6 +446,13 @@ def save_ldap_config(
             row.value = value
             row.group_name = LDAP_GROUP
             row.updated_by = username
+    # 配置保存后重置自动同步下次执行时间：停用或 Cron 留空时清空
+    next_run = ""
+    if next_config["enabled"] and next_config["sync_cron"]:
+        next_run = next_cron_run(next_config["sync_cron"]).isoformat()
+    set_ldap_sync_state(
+        db, username, commit=False, sync_next_run_at=next_run
+    )
     db.commit()
     invalidate_runtime_cache()
     return get_ldap_config(db, include_password=True)
@@ -650,43 +809,76 @@ def browse_ldap_directory(
     }
 
 
-def _prune_scope_dns(dns: list[str]) -> list[str]:
-    """去除被已选上级 OU / 容器包含的重复下级范围，减少重复查询。"""
+def _prune_scope_dns(
+    dns: list[str], scope_roles: dict[str, str] | None = None
+) -> list[str]:
+    """去除被已选上级 OU / 容器包含、且角色相同的重复下级范围，减少重复查询。
+
+    若下级 OU 单独指定了不同角色，必须保留下来单独查询，用于覆盖上级 OU 的角色。
+    """
+    scope_roles = scope_roles or {}
     kept: list[str] = []
     for index, dn in enumerate(dns):
-        if any(
-            other_index != index and _dn_within(dn, other)
-            for other_index, other in enumerate(dns)
-        ):
-            continue
-        kept.append(dn)
+        dn_role = scope_roles.get(_dn_key(dn))
+        covered = False
+        for other_index, other in enumerate(dns):
+            if other_index == index or _dn_key(dn) == _dn_key(other):
+                continue
+            if _dn_within(dn, other) and scope_roles.get(_dn_key(other)) == dn_role:
+                covered = True
+                break
+        if not covered:
+            kept.append(dn)
     return kept
 
 
-def _collect_scoped_entries(conn, config: dict[str, Any], escape_filter_chars) -> list:
-    """按同步范围收集 AD 用户条目：多 OU / 容器、多组与指定用户取并集并去重。"""
+def _collect_scoped_entries(
+    conn, config: dict[str, Any], escape_filter_chars
+) -> list[tuple[Any, str | None]]:
+    """按同步范围收集 AD 用户条目与范围指定角色。
+
+    返回 (entry, role_override) 列表：多 OU / 容器、多组与指定用户取并集去重；
+    同一用户命中多个范围时按「指定用户 > 组 > OU/容器」优先，同类型取更具体的 DN 或先勾选的范围。
+    role_override 为空表示该范围未单独指定角色（沿用默认角色策略）。
+    """
     sync_ous = _dedupe_dns(config.get("sync_ous") or [])
     sync_groups = _dedupe_dns(config.get("sync_groups") or [])
     sync_users = _dedupe_dns(config.get("sync_users") or [])
     if not sync_ous and not sync_groups and not sync_users:
-        return _search_entries(conn, config)
+        return [(entry, None) for entry in _search_entries(conn, config)]
     base_dn = str(config.get("base_dn") or "").strip()
     user_filter = str(config.get("user_filter") or "").strip() or "(objectClass=*)"
     username_attr = str(config.get("username_attribute") or "sAMAccountName").strip()
-    collected: dict[str, Any] = {}
+    scope_roles = {
+        key: str(value)
+        for key, value in (config.get("scope_roles") or {}).items()
+        if str(value) in LDAP_ROLE_VALUES
+    }
+    collected: dict[str, dict[str, Any]] = {}
 
-    def add_entries(found) -> None:
+    def add_entries(found, role_override: str | None, priority: tuple[int, int, int]) -> None:
         for entry in found:
             dn = str(getattr(entry, "entry_dn", "") or "").strip()
             key = _dn_key(dn) if dn else ""
             if not key:
                 key = "user:" + _first_value(entry, username_attr).casefold()
-            if key not in collected:
-                collected[key] = entry
+            current = collected.get(key)
+            if current is None or priority > current["priority"]:
+                collected[key] = {
+                    "entry": entry,
+                    "role": role_override,
+                    "priority": priority,
+                }
 
-    for dn in _prune_scope_dns(sync_ous):
-        add_entries(_search_entries(conn, config, search_base=dn, search_filter=user_filter))
-    for group_dn in sync_groups:
+    for index, dn in enumerate(_prune_scope_dns(sync_ous, scope_roles)):
+        dn_key = _dn_key(dn)
+        add_entries(
+            _search_entries(conn, config, search_base=dn, search_filter=user_filter),
+            scope_roles.get(dn_key),
+            # OU / 容器：DN 越长表示目录越具体，优先覆盖上级目录的角色
+            (1, len(dn_key), -index),
+        )
+    for index, group_dn in enumerate(sync_groups):
         # AD 的 memberOf 链式匹配规则会递归包含嵌套子组，只读查询不修改组关系
         escaped_group = escape_filter_chars(group_dn)
         group_filter = (
@@ -698,18 +890,22 @@ def _collect_scoped_entries(conn, config: dict[str, Any], escape_filter_chars) -
                 config,
                 search_base=base_dn,
                 search_filter=group_filter,
-            )
+            ),
+            scope_roles.get(_dn_key(group_dn)),
+            (2, 0, -index),
         )
-    for user_dn in sync_users:
+    for index, user_dn in enumerate(sync_users):
         add_entries(
             _search_entries(
                 conn,
                 config,
                 search_base=user_dn,
                 search_filter=user_filter,
-            )
+            ),
+            scope_roles.get(_dn_key(user_dn)),
+            (3, 0, -index),
         )
-    return list(collected.values())
+    return [(item["entry"], item["role"]) for item in collected.values()]
 
 
 def sync_ldap_users(db: Session) -> dict[str, int]:
@@ -732,7 +928,9 @@ def sync_ldap_users(db: Session) -> dict[str, int]:
         password=str(config.get("bind_password") or ""),
     )
     try:
-        entries = _collect_scoped_entries(conn, config, escape_filter_chars)
+        entries_with_roles = _collect_scoped_entries(
+            conn, config, escape_filter_chars
+        )
     finally:
         try:
             conn.unbind()
@@ -743,14 +941,14 @@ def sync_ldap_users(db: Session) -> dict[str, int]:
     display_attr = str(config.get("display_name_attribute") or "displayName")
     email_attr = str(config.get("email_attribute") or "mail")
     default_role = str(config.get("default_role") or "viewer")
-    if default_role not in ("admin", "approver", "viewer"):
+    if default_role not in LDAP_ROLE_VALUES:
         default_role = "viewer"
 
-    discovered: dict[str, dict[str, str]] = {}
+    discovered: dict[str, dict[str, Any]] = {}
     # 本次范围内返回的全部有效用户名（含 AD 中已禁用账号），用于区分“范围外”与“范围内禁用”
     in_scope_names: set[str] = set()
     skipped = 0
-    for entry in entries:
+    for entry, role_override in entries_with_roles:
         username = _first_value(entry, username_attr).strip()
         if not username:
             skipped += 1
@@ -764,11 +962,14 @@ def sync_ldap_users(db: Session) -> dict[str, int]:
         if _is_disabled_account(entry):
             skipped += 1
             continue
+        role = role_override if role_override in LDAP_ROLE_VALUES else ""
         discovered[key] = {
             "username": username,
             "full_name": _first_value(entry, display_attr),
             "email": _first_value(entry, email_attr),
             "ldap_dn": str(getattr(entry, "entry_dn", "") or ""),
+            # 范围单独指定的角色；为空表示未指定，仅新建用户时使用默认角色
+            "role": role,
         }
 
     created = 0
@@ -793,6 +994,7 @@ def sync_ldap_users(db: Session) -> dict[str, int]:
             conflicts += 1
             continue
         matched_names.add(key)
+        assigned_role = info.get("role") or ""
         if existing is None:
             db.add(
                 User(
@@ -800,7 +1002,7 @@ def sync_ldap_users(db: Session) -> dict[str, int]:
                     full_name=info["full_name"],
                     email=info["email"],
                     hashed_password=_ldap_password_placeholder(),
-                    role=default_role,
+                    role=assigned_role or default_role,
                     is_active=True,
                     must_change_password=False,
                     source="ldap",
@@ -823,6 +1025,10 @@ def sync_ldap_users(db: Session) -> dict[str, int]:
             if (existing.ldap_dn or "") != info["ldap_dn"]:
                 existing.ldap_dn = info["ldap_dn"]
                 changed = True
+            if assigned_role and existing.role != assigned_role:
+                # 同步范围单独指定了角色时，已有同步用户也按范围角色更新
+                existing.role = assigned_role
+                changed = True
             if existing.must_change_password:
                 # 同步用户由 AD 域管理密码，不允许走平台强制改密流程
                 existing.must_change_password = False
@@ -842,7 +1048,7 @@ def sync_ldap_users(db: Session) -> dict[str, int]:
             disabled += 1
     db.commit()
     return {
-        "total": len(entries),
+        "total": len(entries_with_roles),
         "created": created,
         "updated": updated,
         "disabled": disabled,
@@ -851,6 +1057,63 @@ def sync_ldap_users(db: Session) -> dict[str, int]:
         "skipped": skipped,
         "synced": len(discovered),
     }
+
+
+def run_ldap_sync_job(trigger: str = "cron") -> dict[str, int] | None:
+    """后台执行一次 AD 域同步（Celery / 本地线程调用），并回写自动同步运行状态。"""
+    from app.core.db import SessionLocal
+    from app.core.system_log import write_system_log
+
+    db = SessionLocal()
+    try:
+        try:
+            stats = sync_ldap_users(db)
+        except Exception as exc:
+            logger.exception("AD 域自动同步失败")
+            db.rollback()
+            set_ldap_sync_state(
+                db,
+                "scheduler",
+                commit=True,
+                sync_last_run_at=utcnow().isoformat(),
+                sync_last_status="failed",
+                sync_last_message=str(exc),
+            )
+            try:
+                write_system_log(
+                    None,
+                    "ldap.sync_auto",
+                    "user",
+                    {"ok": False, "error": str(exc), "trigger": trigger},
+                )
+            except Exception:
+                logger.exception("记录 AD 域自动同步失败日志失败")
+            return None
+        message = (
+            f"新增 {stats['created']} 个，更新 {stats['updated']} 个，"
+            f"删除 {stats['deleted']} 个，停用 {stats['disabled']} 个，"
+            f"跳过同名本地账号 {stats['conflicts']} 个"
+        )
+        set_ldap_sync_state(
+            db,
+            "scheduler",
+            commit=True,
+            sync_last_run_at=utcnow().isoformat(),
+            sync_last_status="success",
+            sync_last_message=message,
+        )
+        try:
+            write_system_log(
+                None,
+                "ldap.sync_auto",
+                "user",
+                {"ok": True, "stats": stats, "trigger": trigger},
+            )
+        except Exception:
+            logger.exception("记录 AD 域自动同步日志失败")
+        return stats
+    finally:
+        db.close()
 
 
 # AD 认证失败时扩展错误诊断码（data xxx）对应的提示，便于区分密码错误、锁定、过期等情况

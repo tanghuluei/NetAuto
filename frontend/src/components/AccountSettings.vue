@@ -70,6 +70,10 @@ watch(effectiveForce, (force) => {
 
 async function saveProfile() {
   if (savingProfile.value) return
+  if (isLdapUser.value) {
+    ElMessage.warning('AD 域同步用户资料由 AD 域同步，不允许在平台修改')
+    return
+  }
   savingProfile.value = true
   try {
     await auth.updateProfile({
@@ -141,7 +145,7 @@ async function savePassword() {
     />
     <el-alert
       v-else-if="isLdapUser"
-      title="当前为 AD 域同步账号，密码请在 AD 域中修改；账号资料以同步结果为准。"
+      title="当前为 AD 域同步账号，密码及姓名、邮箱等资料以 AD 域同步结果为准，仅支持查看，不允许在平台修改。"
       type="info"
       :closable="false"
       class="mb-16"
@@ -154,17 +158,26 @@ async function savePassword() {
             <el-input :model-value="auth.user?.username" disabled />
           </el-form-item>
           <el-form-item label="姓名">
-            <el-input v-model="profileForm.full_name" placeholder="真实姓名" />
+            <el-input
+              v-model="profileForm.full_name"
+              :readonly="isLdapUser"
+              placeholder="真实姓名"
+            />
           </el-form-item>
           <el-form-item label="邮箱">
-            <el-input v-model="profileForm.email" placeholder="name@example.com" />
+            <el-input
+              v-model="profileForm.email"
+              :readonly="isLdapUser"
+              placeholder="name@example.com"
+            />
           </el-form-item>
         </el-form>
-        <div class="dialog-actions">
+        <div v-if="!isLdapUser" class="dialog-actions">
           <el-button type="primary" :loading="savingProfile" @click="saveProfile">
             保存资料
           </el-button>
         </div>
+        <div v-else class="password-hint">AD 域同步用户的资料随同步任务自动更新，不支持在此修改。</div>
       </el-tab-pane>
 
       <el-tab-pane v-if="!isLdapUser" label="修改密码" name="password">

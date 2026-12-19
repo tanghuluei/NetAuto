@@ -326,6 +326,14 @@ function formatSystemLogDetail(action: string, detail: any): string {
       return '更新 AD 域同步配置'
     case 'ldap.sync':
       return `AD 域同步（新增 ${detail.created ?? 0}，更新 ${detail.updated ?? 0}，删除范围外 ${detail.deleted ?? 0}，停用 ${detail.disabled ?? 0}）`
+    case 'ldap.sync_auto': {
+      const trigger = detail.trigger === 'cron' ? 'AD 域自动同步' : 'AD 域后台同步'
+      if (detail.ok === false) {
+        return `${trigger}失败：${detail.error || '未知错误'}`
+      }
+      const stats = detail.stats || {}
+      return `${trigger}（新增 ${stats.created ?? 0}，更新 ${stats.updated ?? 0}，删除范围外 ${stats.deleted ?? 0}，停用 ${stats.disabled ?? 0}）`
+    }
     case 'ldap.batch_update':
       return '批量修改同步用户（' + (detail.count ?? 0) + ' 个）'
     case 'ldap.batch_delete':

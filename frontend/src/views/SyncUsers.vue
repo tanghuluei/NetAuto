@@ -53,8 +53,42 @@ const configForm = reactive({
   // 同步范围：多选 OU / 容器、AD 组与指定用户，全部为空表示同步 Base DN 下全部用户
   sync_ous: [] as string[],
   sync_groups: [] as string[],
-  sync_users: [] as string[]
+  sync_users: [] as string[],
+  // 每个同步范围单独指定的角色，键为规范化后的 DN
+  scope_roles: {} as Record<string, Role>,
+  // 自动同步 Cron 表达式，留空表示不自动同步
+  sync_cron: ''
 })
+
+// 恢复默认配置时清空已保存绑定密码（仅在用户确认恢复默认并保存时生效）
+const clearBindPassword = ref(false)
+// 自动同步运行状态（只读展示）
+const syncState = reactive({
+  next_run_at: '',
+  last_run_at: '',
+  last_status: '',
+  last_message: ''
+})
+
+// 与后端 LDAP_DEFAULTS 保持一致的默认配置
+const LDAP_DEFAULT_FORM = {
+  enabled: false,
+  server_url: 'ldap://localhost:389',
+  base_dn: '',
+  bind_dn: '',
+  bind_password: '',
+  user_filter: '(&(objectCategory=person)(objectClass=user))',
+  username_attribute: 'sAMAccountName',
+  display_name_attribute: 'displayName',
+  email_attribute: 'mail',
+  default_role: 'viewer' as Role,
+  connect_timeout: 5,
+  sync_ous: [] as string[],
+  sync_groups: [] as string[],
+  sync_users: [] as string[],
+  scope_roles: {} as Record<string, Role>,
+  sync_cron: ''
+}
 
 // 同步用户批量操作：仅操作平台本地同步账号记录，绝不修改 AD 域
 const selectedUsers = ref<User[]>([])
@@ -70,6 +104,9 @@ const scopeDialogVisible = ref(false)
 const scopeDraftOus = ref<string[]>([])
 const scopeDraftGroups = ref<string[]>([])
 const scopeDraftUsers = ref<string[]>([])
+// 弹框内新用户默认角色与各同步范围的专属角色草稿
+const scopeDraftDefaultRole = ref<Role>('viewer')
+const scopeDraftRoles = ref<Record<string, Role>>({})
 const scopeTreeProps = { label: 'name', children: 'children', isLeaf: 'is_leaf' }
 // 目录弹框关键词搜索（在整个 Base DN 下按名称 / 账号 / 邮箱只读搜索）
 const scopeKeyword = ref('')
@@ -139,7 +176,19 @@ function applyConfig(config: LdapConfig) {
   configForm.sync_ous = Array.isArray(config.sync_ous) ? [...config.sync_ous] : []
   configForm.sync_groups = Array.isArray(config.sync_groups) ? [...config.sync_groups] : []
   configForm.sync_users = Array.isArray(config.sync_users) ? [...config.sync_users] : []
+  configForm.scope_roles = Object.fromEntries(
+    Object.entries(config.scope_roles || {}).map(([dn, role]) => [
+      scopeRoleKey(dn),
+      (role || 'viewer') as Role
+    ])
+  )
+  configForm.sync_cron = config.sync_cron || ''
   hasBindPassword.value = !!config.has_bind_password
+  clearBindPassword.value = false
+  syncState.next_run_at = config.sync_next_run_at || ''
+  syncState.last_run_at = config.sync_last_run_at || ''
+  syncState.last_status = config.sync_last_status || ''
+  syncState.last_message = config.sync_last_message || ''
   configSnapshot = configFormSnapshot()
 }
 
@@ -201,6 +250,32 @@ async function refreshCurrent(showLoading = true) {
   }
 }
 
+async function resetConfigDefaults() {
+  try {
+    await ElMessageBox.confirm(
+      '确定将 AD 域配置恢复为默认值吗？恢复后需点击「保存配置」才会生效。',
+      '恢复默认配置',
+      { type: 'warning', confirmButtonText: '恢复默认', cancelButtonText: '取消' }
+    )
+  } catch {
+    return
+  }
+  Object.assign(configForm, {
+    ...LDAP_DEFAULT_FORM,
+    sync_ous: [],
+    sync_groups: [],
+    sync_users: [],
+    scope_roles: {}
+  })
+  clearBindPassword.value = true
+  hasBindPassword.value = false
+  ElMessage.info('已恢复默认配置，请点击「保存配置」保存')
+}
+
+function handleBindPasswordInput() {
+  clearBindPassword.value = false
+}
+
 async function saveConfig() {
   if (savingConfig.value) return
   if (configForm.enabled && !configForm.server_url.trim()) {
@@ -222,10 +297,17 @@ async function saveConfig() {
       connect_timeout: configForm.connect_timeout,
       sync_ous: [...configForm.sync_ous],
       sync_groups: [...configForm.sync_groups],
-      sync_users: [...configForm.sync_users]
+      sync_users: [...configForm.sync_users],
+      scope_roles: { ...configForm.scope_roles },
+      sync_cron: configForm.sync_cron.trim()
     }
-    // 留空时不下发密码，后端保持原绑定密码
-    if (configForm.bind_password) payload.bind_password = configForm.bind_password
+    // 留空时不下发密码，后端保持原绑定密码；恢复默认配置时为显式清空
+    if (configForm.bind_password) {
+      payload.bind_password = configForm.bind_password
+      clearBindPassword.value = false
+    } else if (clearBindPassword.value) {
+      payload.clear_bind_password = true
+    }
     const result = await saveLdapConfig(payload)
     applyConfig(result)
     ElMessage.success('AD 域同步配置已保存')
@@ -345,6 +427,31 @@ function scopeTagType(type: string) {
   return 'primary'
 }
 
+// 与后端 _dn_key 保持一致：忽略大小写与逗号两侧空白，作为范围角色映射键
+function scopeRoleKey(dn: string) {
+  return String(dn || '')
+    .split(',')
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .join(',')
+    .toLowerCase()
+}
+
+function configScopeRole(dn: string): Role {
+  return configForm.scope_roles[scopeRoleKey(dn)] || configForm.default_role
+}
+
+function draftScopeRole(dn: string): Role {
+  return scopeDraftRoles.value[scopeRoleKey(dn)] || scopeDraftDefaultRole.value
+}
+
+function setDraftScopeRole(dn: string, role: string) {
+  scopeDraftRoles.value = {
+    ...scopeDraftRoles.value,
+    [scopeRoleKey(dn)]: role as Role
+  }
+}
+
 function openScopeDialog() {
   if (isConfigDirty()) {
     ElMessage.warning('请先保存 AD 域配置后再读取 AD 目录')
@@ -357,6 +464,17 @@ function openScopeDialog() {
   scopeDraftOus.value = [...configForm.sync_ous]
   scopeDraftGroups.value = [...configForm.sync_groups]
   scopeDraftUsers.value = [...configForm.sync_users]
+  scopeDraftDefaultRole.value = configForm.default_role
+  const roles: Record<string, Role> = { ...configForm.scope_roles }
+  for (const dn of [
+    ...scopeDraftOus.value,
+    ...scopeDraftGroups.value,
+    ...scopeDraftUsers.value
+  ]) {
+    const key = scopeRoleKey(dn)
+    if (!roles[key]) roles[key] = configForm.default_role
+  }
+  scopeDraftRoles.value = roles
   resetScopeSearch()
   scopeDialogVisible.value = true
 }
@@ -427,28 +545,47 @@ function scopeDraftList(type: string) {
 
 function isScopeSelected(data: LdapBrowseNode) {
   const list = scopeDraftList(data.type)
-  const key = data.dn.toLowerCase()
-  return list.some((item) => item.toLowerCase() === key)
+  const key = scopeRoleKey(data.dn)
+  return list.some((item) => scopeRoleKey(item) === key)
 }
 
 function toggleScope(data: LdapBrowseNode) {
   const list = scopeDraftList(data.type)
-  const key = data.dn.toLowerCase()
-  const index = list.findIndex((item) => item.toLowerCase() === key)
-  if (index >= 0) list.splice(index, 1)
-  else list.push(data.dn)
+  const key = scopeRoleKey(data.dn)
+  const index = list.findIndex((item) => scopeRoleKey(item) === key)
+  if (index >= 0) {
+    list.splice(index, 1)
+    const next = { ...scopeDraftRoles.value }
+    delete next[key]
+    scopeDraftRoles.value = next
+  } else {
+    list.push(data.dn)
+    setDraftScopeRole(data.dn, scopeDraftDefaultRole.value)
+  }
 }
 
 function clearScopeDraft() {
   scopeDraftOus.value = []
   scopeDraftGroups.value = []
   scopeDraftUsers.value = []
+  scopeDraftRoles.value = {}
 }
 
 function confirmScopeDialog() {
   configForm.sync_ous = [...scopeDraftOus.value]
   configForm.sync_groups = [...scopeDraftGroups.value]
   configForm.sync_users = [...scopeDraftUsers.value]
+  configForm.default_role = scopeDraftDefaultRole.value
+  const roles: Record<string, Role> = {}
+  for (const dn of [
+    ...configForm.sync_ous,
+    ...configForm.sync_groups,
+    ...configForm.sync_users
+  ]) {
+    const key = scopeRoleKey(dn)
+    roles[key] = scopeDraftRoles.value[key] || scopeDraftDefaultRole.value
+  }
+  configForm.scope_roles = roles
   scopeDialogVisible.value = false
 }
 
@@ -459,15 +596,41 @@ function removeScope(kind: 'ous' | 'groups' | 'users', dn: string) {
       : kind === 'groups'
         ? configForm.sync_groups
         : configForm.sync_users
-  const index = list.indexOf(dn)
+  const key = scopeRoleKey(dn)
+  const index = list.findIndex((item) => scopeRoleKey(item) === key)
   if (index >= 0) list.splice(index, 1)
+  const next = { ...configForm.scope_roles }
+  delete next[key]
+  configForm.scope_roles = next
 }
 
 function clearScopes() {
   configForm.sync_ous = []
   configForm.sync_groups = []
   configForm.sync_users = []
+  configForm.scope_roles = {}
 }
+
+const syncScheduleText = computed(() => {
+  if (!configForm.enabled) return 'AD 域同步未启用'
+  if (!configForm.sync_cron.trim()) return '未开启自动同步'
+  return syncState.next_run_at ? formatTime(syncState.next_run_at) : '保存后计算'
+})
+
+const syncStatusHint = computed(() => {
+  if (!syncState.last_run_at) {
+    return '按系统时区执行，例如 0 2 * * * 表示每天 02:00 自动同步；留空不自动同步'
+  }
+  const statusLabel =
+    syncState.last_status === 'success'
+      ? '成功'
+      : syncState.last_status === 'failed'
+        ? '失败'
+        : syncState.last_status === 'queued'
+          ? '已提交后台执行'
+          : syncState.last_status
+  return `上次自动同步：${formatTime(syncState.last_run_at)}（${statusLabel}）${syncState.last_message ? ' ' + syncState.last_message : ''}`
+})
 
 onMounted(async () => {
   await Promise.all([loadUsers(), loadConfig()])
@@ -580,120 +743,56 @@ useAutoRefresh(() => refreshCurrent(false))
           <div class="config-form-wrap">
             <el-form label-position="top" class="config-form">
               <el-row :gutter="16">
-                <el-col :span="12">
-                  <el-form-item label="启用 AD 域同步">
-                    <el-switch v-model="configForm.enabled" />
+                <el-col :span="8">
+                  <el-form-item label="服务器地址">
+                    <el-input
+                      v-model="configForm.server_url"
+                      placeholder="ldap://ad.example.com:389"
+                    />
+                    <div class="field-hint">仅支持 ldap:// 或 ldaps:// 协议，启用时必填。</div>
                   </el-form-item>
                 </el-col>
-                <el-col :span="12">
-                  <el-form-item label="新用户默认角色">
-                    <el-select v-model="configForm.default_role" style="width: 100%">
-                      <el-option
-                        v-for="item in roleOptions"
-                        :key="item.value"
-                        :label="item.label"
-                        :value="item.value"
-                      />
-                    </el-select>
-                  </el-form-item>
-                </el-col>
-              </el-row>
-
-              <el-form-item label="服务器地址">
-                <el-input
-                  v-model="configForm.server_url"
-                  placeholder="ldap://ad.example.com:389 或 ldaps://ad.example.com:636"
-                />
-                <div class="field-hint">仅支持 ldap:// 或 ldaps:// 协议，启用时必填。</div>
-              </el-form-item>
-
-              <el-row :gutter="16">
-                <el-col :span="12">
+                <el-col :span="8">
                   <el-form-item label="Base DN">
                     <el-input v-model="configForm.base_dn" placeholder="dc=example,dc=com" />
                   </el-form-item>
                 </el-col>
-                <el-col :span="12">
-                  <el-form-item label="绑定 DN">
-                    <el-input
-                      v-model="configForm.bind_dn"
-                      placeholder="cn=sync,ou=Users,dc=example,dc=com"
-                    />
-                  </el-form-item>
-                </el-col>
-              </el-row>
-
-              <el-row :gutter="16">
-                <el-col :span="12">
-                  <el-form-item label="绑定密码">
-                    <MaskedPasswordInput
-                      v-model="configForm.bind_password"
-                      :placeholder="hasBindPassword ? '********' : '请输入绑定密码'"
-                      autocomplete="new-password"
-                    />
-                  </el-form-item>
-                </el-col>
-                <el-col :span="12">
+                <el-col :span="8">
                   <el-form-item label="连接超时（秒）">
                     <el-input-number v-model="configForm.connect_timeout" :min="1" :max="60" />
                   </el-form-item>
                 </el-col>
               </el-row>
 
-              <el-form-item label="同步范围（可选）">
-                <div class="scope-field">
-                  <div class="scope-toolbar">
-                    <el-button :icon="FolderOpened" @click="openScopeDialog">
-                      浏览 AD 目录选择 OU / 组 / 用户
-                    </el-button>
-                    <el-button v-if="hasScopes" link type="danger" @click="clearScopes">
-                      清空范围
-                    </el-button>
-                  </div>
-                  <div v-if="!hasScopes" class="field-hint">
-                    未选择时同步 Base DN 下全部用户；可选择多个 OU / 容器、多个 AD 组（组包含嵌套子组）和指定用户。目录树为实时只读浏览，不会修改 AD 域中的任何信息。
-                  </div>
-                  <div v-else class="scope-tags">
-                    <el-tag
-                      v-for="dn in configForm.sync_ous"
-                      :key="'ou:' + dn"
-                      :title="dn"
-                      closable
-                      @close="removeScope('ous', dn)"
-                    >
-                      OU / 容器：{{ dnShortName(dn) }}
-                    </el-tag>
-                    <el-tag
-                      v-for="dn in configForm.sync_groups"
-                      :key="'group:' + dn"
-                      type="warning"
-                      :title="dn"
-                      closable
-                      @close="removeScope('groups', dn)"
-                    >
-                      组：{{ dnShortName(dn) }}
-                    </el-tag>
-                    <el-tag
-                      v-for="dn in configForm.sync_users"
-                      :key="'user:' + dn"
-                      type="success"
-                      :title="dn"
-                      closable
-                      @close="removeScope('users', dn)"
-                    >
-                      用户：{{ dnShortName(dn) }}
-                    </el-tag>
-                  </div>
-                </div>
-              </el-form-item>
-
-              <el-form-item label="用户过滤条件">
-                <el-input
-                  v-model="configForm.user_filter"
-                  placeholder="(&(objectCategory=person)(objectClass=user))"
-                />
-                <div class="field-hint">完整的 LDAP 过滤表达式，用于筛选需要同步的域用户。</div>
-              </el-form-item>
+              <el-row :gutter="16">
+                <el-col :span="8">
+                  <el-form-item label="绑定 DN（认证用户名）">
+                    <el-input
+                      v-model="configForm.bind_dn"
+                      placeholder="cn=sync,ou=Users,dc=example,dc=com"
+                    />
+                  </el-form-item>
+                </el-col>
+                <el-col :span="8">
+                  <el-form-item label="绑定密码">
+                    <MaskedPasswordInput
+                      v-model="configForm.bind_password"
+                      :placeholder="hasBindPassword ? '********' : '请输入绑定密码'"
+                      autocomplete="new-password"
+                      @update:model-value="handleBindPasswordInput"
+                    />
+                  </el-form-item>
+                </el-col>
+                <el-col :span="8">
+                  <el-form-item label="用户过滤条件">
+                    <el-input
+                      v-model="configForm.user_filter"
+                      placeholder="(&(objectCategory=person)(objectClass=user))"
+                    />
+                    <div class="field-hint">完整的 LDAP 过滤表达式，用于筛选需要同步的域用户。</div>
+                  </el-form-item>
+                </el-col>
+              </el-row>
 
               <el-row :gutter="16">
                 <el-col :span="8">
@@ -713,8 +812,82 @@ useAutoRefresh(() => refreshCurrent(false))
                 </el-col>
               </el-row>
 
+              <el-row :gutter="16">
+                <el-col :span="8">
+                  <el-form-item label="同步范围（可选）">
+                    <div class="scope-field">
+                      <div class="scope-toolbar">
+                        <el-button :icon="FolderOpened" @click="openScopeDialog">
+                          浏览 AD 目录选择范围
+                        </el-button>
+                        <el-button v-if="hasScopes" link type="danger" @click="clearScopes">
+                          清空
+                        </el-button>
+                      </div>
+                      <div class="field-hint">
+                        默认角色：{{ roleLabel(configForm.default_role) }}；未选择范围时同步 Base DN 下全部用户，目录浏览为实时只读，不会修改 AD 域。
+                      </div>
+                      <div v-if="hasScopes" class="scope-tags">
+                        <el-tag
+                          v-for="dn in configForm.sync_ous"
+                          :key="'ou:' + dn"
+                          :title="dn"
+                          closable
+                          @close="removeScope('ous', dn)"
+                        >
+                          OU / 容器：{{ dnShortName(dn) }}（{{ roleLabel(configScopeRole(dn)) }}）
+                        </el-tag>
+                        <el-tag
+                          v-for="dn in configForm.sync_groups"
+                          :key="'group:' + dn"
+                          type="warning"
+                          :title="dn"
+                          closable
+                          @close="removeScope('groups', dn)"
+                        >
+                          组：{{ dnShortName(dn) }}（{{ roleLabel(configScopeRole(dn)) }}）
+                        </el-tag>
+                        <el-tag
+                          v-for="dn in configForm.sync_users"
+                          :key="'user:' + dn"
+                          type="success"
+                          :title="dn"
+                          closable
+                          @close="removeScope('users', dn)"
+                        >
+                          用户：{{ dnShortName(dn) }}（{{ roleLabel(configScopeRole(dn)) }}）
+                        </el-tag>
+                      </div>
+                    </div>
+                  </el-form-item>
+                </el-col>
+                <el-col :span="8">
+                  <el-form-item label="自动同步频率（Cron）">
+                    <el-input
+                      v-model="configForm.sync_cron"
+                      placeholder="留空不自动同步，例如 0 2 * * *"
+                    />
+                    <div class="field-hint">
+                      按系统时区执行，保存后自动派发后台任务同步，不阻塞页面。
+                    </div>
+                  </el-form-item>
+                </el-col>
+                <el-col :span="8">
+                  <el-form-item label="下次自动同步">
+                    <el-input :model-value="syncScheduleText" readonly />
+                    <div class="field-hint">{{ syncStatusHint }}</div>
+                  </el-form-item>
+                </el-col>
+              </el-row>
+
               <div class="config-actions">
-                <el-button :disabled="savingConfig" @click="loadConfig()">重新读取</el-button>
+                <div class="config-enable">
+                  <span>启用 AD 域同步</span>
+                  <el-switch v-model="configForm.enabled" />
+                </div>
+                <el-button :disabled="savingConfig" @click="resetConfigDefaults">
+                  恢复默认配置
+                </el-button>
                 <el-button type="primary" :loading="savingConfig" @click="saveConfig">
                   保存配置
                 </el-button>
@@ -773,7 +946,21 @@ useAutoRefresh(() => refreshCurrent(false))
       :close-on-click-modal="false"
     >
       <div class="scope-dialog-tip">
-        目录树从 AD 实时只读读取，列出 OU、容器、组与用户明细（账号 / 姓名 / 邮箱 / 状态），不读取密码等敏感属性；不会新增、修改或删除 AD 中的任何对象。勾选 OU / 容器同步该目录下用户，勾选组同步组成员（含嵌套子组），勾选用户仅同步该指定用户。
+        目录树从 AD 实时只读读取，列出 OU、容器、组与用户明细（账号 / 姓名 / 邮箱 / 状态），不读取密码等敏感属性；不会新增、修改或删除 AD 中的任何对象。勾选 OU / 容器同步该目录下用户，勾选组同步组成员（含嵌套子组），勾选用户仅同步该指定用户；勾选后可在条目旁为该范围单独指定同步用户的平台角色。
+      </div>
+      <div class="scope-default-role-bar">
+        <span class="scope-default-role-label">新用户默认角色</span>
+        <el-select v-model="scopeDraftDefaultRole" size="small" style="width: 140px">
+          <el-option
+            v-for="item in roleOptions"
+            :key="item.value"
+            :label="item.label"
+            :value="item.value"
+          />
+        </el-select>
+        <span class="muted">
+          未单独指定角色的范围或未选择同步范围时，新建同步账号使用该角色；范围角色优先级：指定用户 > 组 > OU / 容器。
+        </span>
       </div>
       <div class="scope-search-bar">
         <el-input
@@ -830,6 +1017,26 @@ useAutoRefresh(() => refreshCurrent(false))
                 <el-tag v-if="data.disabled" size="small" type="danger" effect="plain">已禁用</el-tag>
               </template>
               <span v-else-if="data.description" class="scope-desc">{{ data.description }}</span>
+              <span
+                v-if="isScopeSelected(data)"
+                class="scope-role-select-wrap"
+                @click.stop
+              >
+                <span class="scope-role-label">角色</span>
+                <el-select
+                  :model-value="draftScopeRole(data.dn)"
+                  size="small"
+                  class="scope-role-select"
+                  @change="(value: string) => setDraftScopeRole(data.dn, value)"
+                >
+                  <el-option
+                    v-for="item in roleOptions"
+                    :key="item.value"
+                    :label="item.label"
+                    :value="item.value"
+                  />
+                </el-select>
+              </span>
             </div>
             <div class="scope-search-dn" :title="data.dn">{{ data.dn }}</div>
           </div>
@@ -861,6 +1068,26 @@ useAutoRefresh(() => refreshCurrent(false))
               <span v-else-if="data.description && data.type !== 'root'" class="scope-desc">
                 {{ data.description }}
               </span>
+              <span
+                v-if="isScopeSelected(data)"
+                class="scope-role-select-wrap"
+                @click.stop
+              >
+                <span class="scope-role-label">角色</span>
+                <el-select
+                  :model-value="draftScopeRole(data.dn)"
+                  size="small"
+                  class="scope-role-select"
+                  @change="(value: string) => setDraftScopeRole(data.dn, value)"
+                >
+                  <el-option
+                    v-for="item in roleOptions"
+                    :key="item.value"
+                    :label="item.label"
+                    :value="item.value"
+                  />
+                </el-select>
+              </span>
             </span>
           </template>
         </el-tree>
@@ -886,7 +1113,7 @@ useAutoRefresh(() => refreshCurrent(false))
 }
 
 .config-form :deep(.el-input-number) {
-  width: 180px;
+  width: 100%;
 }
 
 .field-hint {
@@ -899,10 +1126,20 @@ useAutoRefresh(() => refreshCurrent(false))
 
 .config-actions {
   display: flex;
+  align-items: center;
   justify-content: flex-end;
-  gap: 8px;
+  gap: 10px;
   padding-top: 4px;
   padding-bottom: 8px;
+}
+
+.config-enable {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-right: 4px;
+  color: #606266;
+  font-size: 13px;
 }
 
 .scope-field {
@@ -930,6 +1167,20 @@ useAutoRefresh(() => refreshCurrent(false))
   color: #606266;
   font-size: 12px;
   line-height: 1.6;
+}
+
+.scope-default-role-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+  color: #606266;
+  font-size: 13px;
+}
+
+.scope-default-role-label {
+  font-weight: 500;
 }
 
 .scope-search-bar {
@@ -1010,5 +1261,22 @@ useAutoRefresh(() => refreshCurrent(false))
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.scope-role-select-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 6px;
+  flex-shrink: 0;
+}
+
+.scope-role-label {
+  color: #909399;
+  font-size: 12px;
+}
+
+.scope-role-select {
+  width: 112px;
 }
 </style>
