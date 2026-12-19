@@ -77,6 +77,7 @@ services:
       redis:
         condition: service_healthy
     restart: unless-stopped
+    # 略大于 Uvicorn --timeout-graceful-shutdown 5s，确保应用先优雅退出再被强制终止
     stop_grace_period: 10s
     networks:
       - netauto-net
