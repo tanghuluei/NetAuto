@@ -419,10 +419,17 @@ def parse_device_info(vendor: str, output: str, prompt: str = "") -> dict[str, s
     elif vendor in ("ruijie_os",):
         model_patterns.extend(
             [
+                # 锐捷部分接入交换机把型号放在 System description 括号里，且型号中间带空格：
+                # "System description : Ruijie Full ... Switch (S2952G-E V3) By Ruijie Networks"
+                (100, r"^\s*System\s+description\s*[:：][^\n]*?\(([^()\n]+)\)", True),
                 # 锐捷 show version 常用 "System description : S5750C-..."，部分型号不带 RG- 前缀
                 (100, r"^\s*System\s+description\s*[:：]\s*(\S+)", True),
                 (100, r"^\s*Device\s+Type\s*[:：]\s*(\S+)", True),
+                # "Module information" 下 "Slot 0 : S2952G-E V3" / "Slot 1: S5750C..."
+                (90, r"^\s*Slot\s+\d+\s*[:：]\s*([^\n]+?)\s*$", True),
                 (90, r"^\s*Model\s*[:：]\s*([A-Za-z0-9\-/]+)", True),
+                # show version slots 表格行：Dev Slot Port Configured Module / Online Module ...
+                (70, r"^\s*\d+\s+\d+\s+\d+\s+([A-Za-z0-9][A-Za-z0-9\-/]*(?:\s+V\d+)?)\s{2,}", False),
                 # Ruijie 型号通常以 RG- 开头，可能出现在 "Ruijie Networks ..." 之后或实体描述中
                 (80, r"\b(RG-[A-Za-z0-9\-/]+)", False),
                 (80, r"Ruijie\s+(RG-[A-Za-z0-9\-/]+|[A-Za-z]*\d[A-Za-z0-9\-/]+)", False),
