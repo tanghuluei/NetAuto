@@ -164,7 +164,8 @@ def execute_scheduled_task(
                     with device_lock(device.id):
                         driver = open_driver(device)
                         driver.connect()
-                        driver.save_config()
+                        # 定时保存使用 Netmiko 官方 save_config()，由 Netmiko 处理厂商确认交互
+                        driver.save_config_official()
                     succeeded += 1
                 except Exception as exc:
                     failed += 1

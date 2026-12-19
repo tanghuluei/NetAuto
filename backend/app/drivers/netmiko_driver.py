@@ -12,7 +12,7 @@ from app.drivers.ssh_compat import enable_legacy_ssh_algorithms
 
 # 修改主机名的命令：执行后提示符会变化，需要重新识别 base_prompt
 _HOSTNAME_COMMAND_PATTERN = re.compile(
-    r"^\s*(?:(?:no|undo)\s+)?(?:hostname|sysname|switchname)(?:\s|$)",
+    r"^\s*(?:hostname|sysname|switchname)(?:\s|$)",
     re.IGNORECASE,
 )
 # 保存配置时设备可能出现的确认提示（确认后还需要再等提示符）
@@ -249,17 +249,22 @@ class NetmikoDriver(BaseDriver):
             strip_command=False,
         )
         lowered = output.lower()
-        if any(
-            token in lowered
-            for token in ("[y/n]", "(y/n)", "[yes/no]", "(yes/no)", "are you sure", "continue?")
-        ):
-            output += self._send(
-                "y",
-                timeout,
-                strip_prompt=False,
-                strip_command=False,
-            )
-        elif "destination filename" in lowered:
+        # 命中 y/n 等确认提示时不自动补发 y，仅返回当前输出
+        if "destination filename" in lowered:
             # NX-OS copy 命令提示目标文件名，直接回车使用默认文件名
             output += self._send("", timeout, strip_prompt=False, strip_command=False)
         return output
+
+    def save_config_official(self) -> str:
+        """定时保存：使用 Netmiko 官方 save_config()，由 Netmiko 按厂商处理确认交互。"""
+        if not self.conn:
+            raise DriverError("设备尚未连接")
+        meta = get_vendor_meta(self.device.vendor)
+        if not meta["save_command"]:
+            return ""
+        from netmiko.exceptions import ReadTimeout
+
+        try:
+            return self.conn.save_config() or ""
+        except ReadTimeout as exc:
+            raise DriverError("保存配置超时，未识别到设备提示符") from exc

@@ -93,6 +93,10 @@ class BaseDriver(ABC):
     @abstractmethod
     def save_config(self) -> str: ...
 
+    def save_config_official(self) -> str:
+        """使用 Netmiko 官方保存方法（自动处理厂商确认交互）；非 Netmiko 驱动退回普通保存。"""
+        return self.save_config()
+
     @abstractmethod
     def get_config(self) -> str: ...
 
