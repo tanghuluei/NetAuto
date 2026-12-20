@@ -28,7 +28,7 @@ from app.services.config_check_service import (
 )
 from app.services.task_runner import dispatch_config_check
 
-router = APIRouter(prefix="/config-check", tags=["网络自动化-配置检查"])
+router = APIRouter(prefix="/config-check", tags=["配置管理-配置检查"])
 
 
 def _get_rule(db: Session, rule_id: int) -> ConfigCheckRule:

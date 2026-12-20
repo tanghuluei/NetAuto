@@ -17,7 +17,7 @@ from app.services.batch_deploy_service import (
 from app.services.settings_service import get_runtime_settings
 from app.services.task_runner import dispatch_batch_deploy
 
-router = APIRouter(prefix="/batch-deploy", tags=["网络自动化-批量下发"])
+router = APIRouter(prefix="/batch-deploy", tags=["配置管理-批量下发"])
 
 
 def _get_task(db: Session, task_id: int) -> BatchDeployTask:

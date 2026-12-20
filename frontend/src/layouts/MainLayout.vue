@@ -89,17 +89,24 @@ const menuGroups: MenuGroup[] = [
     ]
   },
   {
-    title: '网络自动化',
+    title: '设备管理',
     icon: Monitor,
     roles: ['admin'],
     items: [
       { path: '/automation/devices', title: '设备管理', icon: Monitor },
+      { path: '/automation/scheduled-tasks', title: '定时任务', icon: Timer }
+    ]
+  },
+  {
+    title: '配置管理',
+    icon: Tools,
+    roles: ['admin'],
+    items: [
       { path: '/automation/templates', title: '配置生成', icon: Document },
       { path: '/automation/batch-deploy', title: '批量下发', icon: Download },
       { path: '/automation/transfers', title: '文件传输', icon: UploadFilled },
       { path: '/automation/collectors', title: '信息采集', icon: DataLine },
-      { path: '/automation/config-check', title: '配置检查', icon: DocumentChecked },
-      { path: '/automation/scheduled-tasks', title: '定时任务', icon: Timer }
+      { path: '/automation/config-check', title: '配置检查', icon: DocumentChecked }
     ]
   },
   {

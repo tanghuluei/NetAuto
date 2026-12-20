@@ -29,7 +29,7 @@ from app.services.transfer_service import (
     update_transfer_job,
 )
 
-router = APIRouter(prefix="/transfers", tags=["网络自动化-文件传输"])
+router = APIRouter(prefix="/transfers", tags=["配置管理-文件传输"])
 
 PROTOCOLS = ("ftp", "scp", "sftp", "tftp")
 DIRECTIONS = ("upload", "download")

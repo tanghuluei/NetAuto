@@ -10,7 +10,7 @@ from app.models import ConfigTemplate, TemplateVersion, User
 from app.schemas import RenderIn, TemplateIn, TemplateUpdate, TemplateVersionIn
 from app.services.template_service import TemplateRenderError, render_template
 
-router = APIRouter(prefix="/templates", tags=["网络自动化-配置生成"])
+router = APIRouter(prefix="/templates", tags=["配置管理-配置生成"])
 
 
 def _get_template(db: Session, template_id: int) -> ConfigTemplate:

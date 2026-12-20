@@ -1,5 +1,5 @@
 {
-  "version": 1797677264913,
+  "version": 1797696702538,
   "page_sizes": {
     "collectors.mapping": 200,
     "collectors.tasks": 200,
@@ -16,6 +16,14 @@
     "users.sync": 200
   },
   "table_widths": {
+    "transfers::default:设备|default:file_name|default:状态|default:文件大小 / 已传输 / 速度|default:message|default:操作": {
+      "default:设备": 128,
+      "default:file_name": 170,
+      "default:状态": 100,
+      "default:文件大小 / 已传输 / 速度": 300,
+      "default:message": 204,
+      "default:操作": 66
+    },
     "network-templates::default:name|default:device_type|default:business_type|default:model|default:mac_format|default:template_content|default:description|default:操作": {
       "default:name": 239,
       "default:device_type": 90,
@@ -159,6 +167,6 @@
       "default:创建时间": 184
     }
   },
-  "updated_by": "Jiazhi_Lu",
-  "updated_at": "2026-12-19T10:47:44.913622+00:00"
+  "updated_by": "admin",
+  "updated_at": "2026-12-19T16:11:42.538883+00:00"
 }
