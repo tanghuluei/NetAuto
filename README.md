@@ -682,12 +682,12 @@ Celery 模式（消息代理、在线 Worker 与 Beat 心跳均正常）下由 b
 ### 12. 前端路由与标签页
 
 - 设备管理：`/automation/devices`（设备管理）、`/automation/scheduled-tasks`（定时任务）。
-- 配置管理：`/automation/templates`（配置生成）、`/automation/batch-deploy`（批量下发）、`/automation/transfers`（文件传输）、`/automation/collectors`（信息采集）、`/automation/config-check`（配置检查）。
+- 配置管理：`/config/templates`（配置生成）、`/config/batch-deploy`（批量下发）、`/config/transfers`（文件传输）、`/config/collectors`（信息采集）、`/config/config-check`（配置检查）。
 - 用户管理：`/users/local`（本地用户）、`/users/sync`（同步用户及 AD 域配置）；旧地址 `/system/users` 自动跳转到 `/users/local`。
 - 独立一级菜单：`/aaa`（3A 认证）、`/notifications`（外部通知）、`/reports`（报表中心），仅管理员可见。
 - 系统管理：`/system/settings`、`/system/logs`。
 - 业务工单：保持 `/network/apply`、`/network/approval`、`/network/devices`、`/network/templates`。
-- 带标签页的页面使用 `?tab=` 记录当前标签，刷新、分享链接或浏览器前进 / 后退后仍停留在同一标签：`/automation/collectors?tab=tasks|templates`、`/automation/config-check?tab=runs|rules`、`/system/settings?tab=<分组键>`、`/system/logs?tab=audit|business`（旧 `?tab=deploy` 自动兼容）、`/network/apply?tab=mac_whitelist|ip_binding|international`、`/network/approval?tab=<模块>`、`/network/devices?tab=device|dhcp`。
+- 带标签页的页面使用 `?tab=` 记录当前标签，刷新、分享链接或浏览器前进 / 后退后仍停留在同一标签：`/config/collectors?tab=tasks|templates`、`/config/config-check?tab=runs|rules`、`/system/settings?tab=<分组键>`、`/system/logs?tab=audit|business`（旧 `?tab=deploy` 自动兼容）、`/network/apply?tab=mac_whitelist|ip_binding|international`、`/network/approval?tab=<模块>`、`/network/devices?tab=device|dhcp`。
 - 列表页统一为页头 / 筛选 / 分页固定，仅表格或日志内容区域滚动；各菜单页头搜索框 / 筛选框统一收敛为 150px（系统日志 240px），筛选与操作按钮间距统一为 4px 并消除 Element Plus 相邻按钮默认左边距叠加，页头操作按钮支持自动换行，避免设备管理等多筛选 / 多按钮页面挤压溢出；所有表格左右外边框固定贴齐容器，仅中间列分隔线可拖动调整（最后一列右侧外边框不可拖动），拖拽时同步调整相邻列使表格总宽度始终等于容器宽度，避免出现水平滚动或右侧留白；过宽时按最小列宽收缩；列宽按精确像素保存在浏览器 `localStorage`（键前缀 `netauto.table_column_widths.`），刷新或重新进入页面后按精确宽度恢复，业务日志等标签页中的隐藏表格在切换到该标签后自动恢复并重新铺满容器；分页大小同样保存在 `netauto.page_size.`；管理员调整好当前浏览器布局后访问隐藏地址 `/ui-save`（不在菜单显示，仅管理员可访问，旧的布局保存路由跳转已移除），页面会自动把当前浏览器全部列宽与分页大小写入数据目录下的 `ui_layout_defaults.json` 文件（默认 `backend/data`，项目启动时加载）作为全局默认值，版本号更新后所有用户刷新或切换页面都会强制覆盖本地记录并应用新默认值；系统日志页顶部搜索框、业务日志的告警级别筛选（全部级别 / 仅错误 / 仅信息，位于搜索框后、「查询」按钮前）与查询 / 重置放在刷新同行，由「系统日志」和「业务日志」两个标签页共用，关键词分别匹配系统日志的操作 / 用户 / 对象类型 / 详情 / IP 与业务日志的时间 / 级别 / 模块 / 操作人 / 设备 / 状态 / 命令 / 信息。业务日志表格参考系统日志风格，共 8 列：时间、级别、模块、操作人、设备、状态、命令、信息；操作人显示用户名，设备显示管理 IP 与端口（DHCP 服务器显示 IP），按页分页浏览，不再按行数截取。
 - 命令模板列表的模板内容单行省略显示（悬停查看完整内容），新增 / 编辑弹窗短字段两列布局、模板内容整行显示 12 行。
 - 早期的扁平地址（如 `/devices`、`/system-logs`）保留重定向，查询参数一并保留，历史书签不会失效。
@@ -697,7 +697,7 @@ Celery 模式（消息代理、在线 Worker 与 Beat 心跳均正常）下由 b
 
 ## 八、主要 API
 
-API 按菜单分组为多层路径：设备管理（设备管理、定时任务）与配置管理（配置生成、批量下发、文件传输、信息采集、配置检查）均为 `/api/automation/*`，用户管理为 `/api/users/*`，系统管理为 `/api/system/*`，业务工单为 `/api/network/*`，3A 认证为 `/api/aaa/*`，外部通知为 `/api/notifications/*`，报表中心为 `/api/reports/*`；认证与仪表盘保持 `/api/auth/*`、`/api/dashboard/*`。
+API 按菜单分组为多层路径：设备管理（设备管理、定时任务、配置备份）为 `/api/automation/*`，配置管理（配置生成、批量下发、文件传输、信息采集、配置检查）为 `/api/config/*`，用户管理为 `/api/users/*`，系统管理为 `/api/system/*`，业务工单为 `/api/network/*`，3A 认证为 `/api/aaa/*`，外部通知为 `/api/notifications/*`，报表中心为 `/api/reports/*`；认证与仪表盘保持 `/api/auth/*`、`/api/dashboard/*`。
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
@@ -717,42 +717,42 @@ API 按菜单分组为多层路径：设备管理（设备管理、定时任务�
 | POST | `/api/automation/devices/{id}/exec` | 手工执行命令（不保存配置；某条命令返回设备报错或超时时立即终止后续命令并返回失败详情，保留已执行命令回显） |
 | GET | `/api/automation/devices/{id}/config` | 读取当前配置 |
 | POST | `/api/automation/devices/{id}/backup` | 立即手动备份 |
-| GET/POST | `/api/automation/templates` | 配置生成模板列表 / 新建 |
-| PUT | `/api/automation/templates/{id}` | 更新模板信息与当前模板内容 |
-| POST | `/api/automation/templates/{id}/render` | 渲染预览 |
-| POST | `/api/automation/batch-deploy` | 创建并立即执行批量下发 |
-| POST | `/api/automation/batch-deploy/check` | 检查配置内容中的高危命令 |
-| GET | `/api/automation/batch-deploy` | 批量下发记录 |
-| GET | `/api/automation/batch-deploy/{id}` | 记录详情 + 逐设备结果 |
-| PUT | `/api/automation/batch-deploy/{id}` | 编辑并重新执行 |
-| DELETE | `/api/automation/batch-deploy/{id}` | 删除非执行中的下发记录 |
-| GET | `/api/automation/batch-deploy/{id}/targets/{target_id}/log` | 下载单设备下发日志 |
-| GET/POST | `/api/automation/transfers` | 文件传输列表（支持 `q` / `status` 查询）/ 创建（multipart 上传） |
-| GET/PUT/DELETE | `/api/automation/transfers/{id}` | 传输详情 + 每台设备进度 / 编辑并重新执行（未重新选文件沿用原上传文件）/ 删除记录并清理作业目录 |
-| GET | `/api/automation/transfers/{id}/targets/{target_id}/download` | 下载已下载到服务端的文件 |
+| GET/POST | `/api/config/templates` | 配置生成模板列表 / 新建 |
+| PUT | `/api/config/templates/{id}` | 更新模板信息与当前模板内容 |
+| POST | `/api/config/templates/{id}/render` | 渲染预览 |
+| POST | `/api/config/batch-deploy` | 创建并立即执行批量下发 |
+| POST | `/api/config/batch-deploy/check` | 检查配置内容中的高危命令 |
+| GET | `/api/config/batch-deploy` | 批量下发记录 |
+| GET | `/api/config/batch-deploy/{id}` | 记录详情 + 逐设备结果 |
+| PUT | `/api/config/batch-deploy/{id}` | 编辑并重新执行 |
+| DELETE | `/api/config/batch-deploy/{id}` | 删除非执行中的下发记录 |
+| GET | `/api/config/batch-deploy/{id}/targets/{target_id}/log` | 下载单设备下发日志 |
+| GET/POST | `/api/config/transfers` | 文件传输列表（支持 `q` / `status` 查询）/ 创建（multipart 上传） |
+| GET/PUT/DELETE | `/api/config/transfers/{id}` | 传输详情 + 每台设备进度 / 编辑并重新执行（未重新选文件沿用原上传文件）/ 删除记录并清理作业目录 |
+| GET | `/api/config/transfers/{id}/targets/{target_id}/download` | 下载已下载到服务端的文件 |
 | GET/POST | `/api/automation/scheduled-tasks` | 定时任务列表 / 新建 |
 | PUT/DELETE | `/api/automation/scheduled-tasks/{id}` | 更新 / 删除定时任务 |
 | POST | `/api/automation/scheduled-tasks/{id}/run` | 立即执行定时任务 |
 | GET | `/api/automation/scheduled-tasks/{id}/runs` | 定时任务运行记录 |
-| GET/POST | `/api/automation/collectors` | 采集模板列表 / 新建（含多厂商变体） |
-| PUT/DELETE | `/api/automation/collectors/{id}` | 更新 / 删除采集模板（保留历史采集结果） |
-| POST | `/api/automation/collectors/validate-textfsm` | 校验 TextFSM 模板语法（采集模板保存前调用） |
-| POST | `/api/automation/collectors/extract-textfsm-headers` | 解析 TextFSM 模板并返回表头字段列表 |
-| GET/PUT | `/api/automation/collectors/header-mapping` | 读取所有采集模板的 TextFSM 表头字段与中文映射 / 保存全局中英映射并同步到各厂商变体 |
-| GET | `/api/automation/collectors/vendors` | 支持的厂商列表 |
-| POST | `/api/automation/collectors/tasks` | 创建并立即执行信息采集 |
-| GET | `/api/automation/collectors/tasks` | 采集记录列表 |
-| GET | `/api/automation/collectors/tasks/{id}` | 采集详情 + 运行结果 |
-| PUT/DELETE | `/api/automation/collectors/tasks/{id}` | 编辑并重新执行 / 删除采集记录及关联结果 |
-| GET | `/api/automation/collectors/tasks/{id}/export` | 导出采集结果 Excel（.xlsx） |
-| GET | `/api/automation/collectors/runs` | 全部采集运行记录 |
-| GET | `/api/automation/collectors/{id}/runs` | 单个采集模板的运行记录 |
-| GET | `/api/automation/collectors/{id}/runs/{run_id}/log` | 下载单次采集日志 |
-| GET/POST | `/api/automation/config-check/rules` | 配置检查规则列表 / 新建 |
-| GET/PUT/DELETE | `/api/automation/config-check/rules/{id}` | 查看 / 更新（整体替换步骤）/ 删除规则 |
-| POST | `/api/automation/config-check/runs` | 创建并立即执行配置检查 |
-| GET | `/api/automation/config-check/runs` | 检查记录列表（支持状态 / 关键词） |
-| GET/PUT/DELETE | `/api/automation/config-check/runs/{id}` | 检查详情（含逐设备明细）/ 编辑并重新执行 / 删除记录 |
+| GET/POST | `/api/config/collectors` | 采集模板列表 / 新建（含多厂商变体） |
+| PUT/DELETE | `/api/config/collectors/{id}` | 更新 / 删除采集模板（保留历史采集结果） |
+| POST | `/api/config/collectors/validate-textfsm` | 校验 TextFSM 模板语法（采集模板保存前调用） |
+| POST | `/api/config/collectors/extract-textfsm-headers` | 解析 TextFSM 模板并返回表头字段列表 |
+| GET/PUT | `/api/config/collectors/header-mapping` | 读取所有采集模板的 TextFSM 表头字段与中文映射 / 保存全局中英映射并同步到各厂商变体 |
+| GET | `/api/config/collectors/vendors` | 支持的厂商列表 |
+| POST | `/api/config/collectors/tasks` | 创建并立即执行信息采集 |
+| GET | `/api/config/collectors/tasks` | 采集记录列表 |
+| GET | `/api/config/collectors/tasks/{id}` | 采集详情 + 运行结果 |
+| PUT/DELETE | `/api/config/collectors/tasks/{id}` | 编辑并重新执行 / 删除采集记录及关联结果 |
+| GET | `/api/config/collectors/tasks/{id}/export` | 导出采集结果 Excel（.xlsx） |
+| GET | `/api/config/collectors/runs` | 全部采集运行记录 |
+| GET | `/api/config/collectors/{id}/runs` | 单个采集模板的运行记录 |
+| GET | `/api/config/collectors/{id}/runs/{run_id}/log` | 下载单次采集日志 |
+| GET/POST | `/api/config/config-check/rules` | 配置检查规则列表 / 新建 |
+| GET/PUT/DELETE | `/api/config/config-check/rules/{id}` | 查看 / 更新（整体替换步骤）/ 删除规则 |
+| POST | `/api/config/config-check/runs` | 创建并立即执行配置检查 |
+| GET | `/api/config/config-check/runs` | 检查记录列表（支持状态 / 关键词） |
+| GET/PUT/DELETE | `/api/config/config-check/runs/{id}` | 检查详情（含逐设备明细）/ 编辑并重新执行 / 删除记录 |
 | GET | `/api/automation/backups` | 备份列表 |
 | GET | `/api/automation/backups/diff` | 任意两份备份的结构化 diff |
 | GET | `/api/automation/backups/{id}/download` | 下载单份配置 |

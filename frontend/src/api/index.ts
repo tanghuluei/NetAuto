@@ -280,27 +280,27 @@ export async function getTemplates(params: {
   page?: number
   page_size?: number
 } = {}): Promise<Paginated<TemplateItem>> {
-  const { data } = await client.get('/automation/templates', { params })
+  const { data } = await client.get('/config/templates', { params })
   return toPage<TemplateItem>(data)
 }
 
 export async function createTemplate(payload: Record<string, any>): Promise<TemplateItem> {
-  const { data } = await client.post('/automation/templates', payload)
+  const { data } = await client.post('/config/templates', payload)
   return data
 }
 
 export async function getTemplate(id: number): Promise<TemplateDetail> {
-  const { data } = await client.get(`/automation/templates/${id}`)
+  const { data } = await client.get(`/config/templates/${id}`)
   return data
 }
 
 export async function updateTemplate(id: number, payload: Record<string, any>): Promise<TemplateItem> {
-  const { data } = await client.put(`/automation/templates/${id}`, payload)
+  const { data } = await client.put(`/config/templates/${id}`, payload)
   return data
 }
 
 export async function createTemplateVersion(id: number, payload: Record<string, any>): Promise<any> {
-  const { data } = await client.post(`/automation/templates/${id}/versions`, payload)
+  const { data } = await client.post(`/config/templates/${id}/versions`, payload)
   return data
 }
 
@@ -308,24 +308,24 @@ export async function renderTemplate(
   id: number,
   payload: { version_id: number; variables: any }
 ): Promise<{ rendered: string }> {
-  const { data } = await client.post(`/automation/templates/${id}/render`, payload)
+  const { data } = await client.post(`/config/templates/${id}/render`, payload)
   return data
 }
 
 export async function deleteTemplate(id: number): Promise<void> {
-  await client.delete(`/automation/templates/${id}`)
+  await client.delete(`/config/templates/${id}`)
 }
 
 // ---------- 批量下发 ----------
 export async function checkBatchDeploy(payload: {
   raw_config?: string
 }): Promise<DangerCheckResult> {
-  const { data } = await client.post('/automation/batch-deploy/check', payload)
+  const { data } = await client.post('/config/batch-deploy/check', payload)
   return data
 }
 
 export async function createBatchDeploy(payload: Record<string, any>): Promise<BatchDeployTask> {
-  const { data } = await client.post('/automation/batch-deploy', payload)
+  const { data } = await client.post('/config/batch-deploy', payload)
   return data
 }
 
@@ -334,24 +334,24 @@ export async function getBatchDeploys(params: {
   page_size?: number
   status?: string
 } = {}): Promise<Paginated<BatchDeployTask>> {
-  const { data } = await client.get('/automation/batch-deploy', { params })
+  const { data } = await client.get('/config/batch-deploy', { params })
   return toPage<BatchDeployTask>(data)
 }
 
 export async function getBatchDeploy(id: number): Promise<BatchDeployDetail> {
-  const { data } = await client.get(`/automation/batch-deploy/${id}`)
+  const { data } = await client.get(`/config/batch-deploy/${id}`)
   return data
 }
 
 export async function deleteBatchDeploy(id: number): Promise<void> {
-  await client.delete(`/automation/batch-deploy/${id}`)
+  await client.delete(`/config/batch-deploy/${id}`)
 }
 
 export async function updateBatchDeploy(
   id: number,
   payload: Record<string, any>
 ): Promise<BatchDeployTask> {
-  const { data } = await client.put(`/automation/batch-deploy/${id}`, payload)
+  const { data } = await client.put(`/config/batch-deploy/${id}`, payload)
   return data
 }
 
@@ -389,18 +389,18 @@ function buildTransferForm(payload: TransferPayload): FormData {
 
 export async function createTransfer(payload: TransferPayload): Promise<TransferJob> {
   const form = buildTransferForm(payload)
-  const { data } = await client.post('/automation/transfers', form, { timeout: 190000 })
+  const { data } = await client.post('/config/transfers', form, { timeout: 190000 })
   return data
 }
 
 export async function updateTransfer(id: number, payload: TransferPayload): Promise<TransferJob> {
   const form = buildTransferForm(payload)
-  const { data } = await client.put(`/automation/transfers/${id}`, form, { timeout: 190000 })
+  const { data } = await client.put(`/config/transfers/${id}`, form, { timeout: 190000 })
   return data
 }
 
 export async function deleteTransfer(id: number): Promise<void> {
-  await client.delete(`/automation/transfers/${id}`)
+  await client.delete(`/config/transfers/${id}`)
 }
 
 export async function getTransfers(params: {
@@ -409,12 +409,12 @@ export async function getTransfers(params: {
   q?: string
   status?: string
 } = {}): Promise<Paginated<TransferJob>> {
-  const { data } = await client.get('/automation/transfers', { params })
+  const { data } = await client.get('/config/transfers', { params })
   return toPage<TransferJob>(data)
 }
 
 export async function getTransfer(id: number): Promise<TransferDetail> {
-  const { data } = await client.get(`/automation/transfers/${id}`)
+  const { data } = await client.get(`/config/transfers/${id}`)
   return data
 }
 
@@ -424,31 +424,31 @@ export async function downloadTransferTarget(
   fallbackName?: string
 ): Promise<void> {
   return downloadBlob(
-    `/automation/transfers/${jobId}/targets/${targetId}/download`,
+    `/config/transfers/${jobId}/targets/${targetId}/download`,
     fallbackName || `transfer_${jobId}_${targetId}.bin`
   )
 }
 
 // ---------- 采集模板 ----------
 export async function getCollectors(): Promise<Paginated<Collector>> {
-  const { data } = await client.get('/automation/collectors')
+  const { data } = await client.get('/config/collectors')
   return toPage<Collector>(data)
 }
 
 export async function createCollector(payload: Record<string, any>): Promise<Collector> {
-  const { data } = await client.post('/automation/collectors', payload)
+  const { data } = await client.post('/config/collectors', payload)
   return data
 }
 
 export async function updateCollector(id: number, payload: Record<string, any>): Promise<Collector> {
-  const { data } = await client.put(`/automation/collectors/${id}`, payload)
+  const { data } = await client.put(`/config/collectors/${id}`, payload)
   return data
 }
 
 export async function validateCollectorTextfsm(
   textfsm_template: string
 ): Promise<{ valid: boolean }> {
-  const { data } = await client.post('/automation/collectors/validate-textfsm', {
+  const { data } = await client.post('/config/collectors/validate-textfsm', {
     textfsm_template
   })
   return data
@@ -458,7 +458,7 @@ export async function validateCollectorTextfsm(
 export async function extractTextfsmHeaders(
   textfsm_template: string
 ): Promise<{ headers: string[] }> {
-  const { data } = await client.post('/automation/collectors/extract-textfsm-headers', {
+  const { data } = await client.post('/config/collectors/extract-textfsm-headers', {
     textfsm_template
   })
   return data
@@ -469,7 +469,7 @@ export async function getCollectorHeaderMapping(): Promise<{
   headers: string[]
   textfsm_header_cn: Record<string, string>
 }> {
-  const { data } = await client.get('/automation/collectors/header-mapping')
+  const { data } = await client.get('/config/collectors/header-mapping')
   return data
 }
 
@@ -477,21 +477,21 @@ export async function getCollectorHeaderMapping(): Promise<{
 export async function updateCollectorHeaderMapping(
   textfsm_header_cn: Record<string, string>
 ): Promise<{ headers: string[]; textfsm_header_cn: Record<string, string> }> {
-  const { data } = await client.put('/automation/collectors/header-mapping', {
+  const { data } = await client.put('/config/collectors/header-mapping', {
     textfsm_header_cn
   })
   return data
 }
 
 export async function deleteCollector(id: number): Promise<void> {
-  await client.delete(`/automation/collectors/${id}`)
+  await client.delete(`/config/collectors/${id}`)
 }
 
 export async function runCollector(
   id: number,
   payload: { device_ids: number[] }
 ): Promise<{ run_ids: number[]; count: number }> {
-  const { data } = await client.post(`/automation/collectors/${id}/run`, payload)
+  const { data } = await client.post(`/config/collectors/${id}/run`, payload)
   return data
 }
 
@@ -499,24 +499,24 @@ export async function runCollectors(payload: {
   collector_ids: number[]
   device_ids: number[]
 }): Promise<{ run_ids: number[]; count: number }> {
-  const { data } = await client.post('/automation/collectors/run', payload)
+  const { data } = await client.post('/config/collectors/run', payload)
   return data
 }
 
 export async function getCollectorVendors(): Promise<string[]> {
-  const { data } = await client.get('/automation/collectors/vendors')
+  const { data } = await client.get('/config/collectors/vendors')
   return Array.isArray(data?.items) ? data.items : []
 }
 
 export async function exportCollectionTask(id: number): Promise<void> {
-  return downloadBlob(`/automation/collectors/tasks/${id}/export`, `collect_${id}.xlsx`)
+  return downloadBlob(`/config/collectors/tasks/${id}/export`, `collect_${id}.xlsx`)
 }
 
 export async function getCollectorRuns(
   id: number,
   params: { page?: number; page_size?: number } = {}
 ): Promise<Paginated<CollectorRun>> {
-  const { data } = await client.get(`/automation/collectors/${id}/runs`, { params })
+  const { data } = await client.get(`/config/collectors/${id}/runs`, { params })
   return toPage<CollectorRun>(data)
 }
 
@@ -526,7 +526,7 @@ export async function createCollectionTask(payload: {
   device_ids: number[]
   max_concurrency?: number
 }): Promise<CollectionTask> {
-  const { data } = await client.post('/automation/collectors/tasks', payload)
+  const { data } = await client.post('/config/collectors/tasks', payload)
   return data
 }
 
@@ -535,12 +535,12 @@ export async function getCollectionTasks(params: {
   page_size?: number
   status?: string
 } = {}): Promise<Paginated<CollectionTask>> {
-  const { data } = await client.get('/automation/collectors/tasks', { params })
+  const { data } = await client.get('/config/collectors/tasks', { params })
   return toPage<CollectionTask>(data)
 }
 
 export async function getCollectionTask(id: number): Promise<CollectionTaskDetail> {
-  const { data } = await client.get(`/automation/collectors/tasks/${id}`)
+  const { data } = await client.get(`/config/collectors/tasks/${id}`)
   return data
 }
 
@@ -553,12 +553,12 @@ export async function updateCollectionTask(
     max_concurrency?: number
   }
 ): Promise<CollectionTask> {
-  const { data } = await client.put(`/automation/collectors/tasks/${id}`, payload)
+  const { data } = await client.put(`/config/collectors/tasks/${id}`, payload)
   return data
 }
 
 export async function deleteCollectionTask(id: number): Promise<void> {
-  await client.delete(`/automation/collectors/tasks/${id}`)
+  await client.delete(`/config/collectors/tasks/${id}`)
 }
 
 export async function getAllCollectorRuns(params: {
@@ -568,7 +568,7 @@ export async function getAllCollectorRuns(params: {
   page?: number
   page_size?: number
 } = {}): Promise<Paginated<CollectorRun>> {
-  const { data } = await client.get('/automation/collectors/runs', { params })
+  const { data } = await client.get('/config/collectors/runs', { params })
   return toPage<CollectorRun>(data)
 }
 
@@ -631,7 +631,7 @@ export async function downloadBatchDeployTargetLog(
   targetId: number
 ): Promise<void> {
   return downloadBlob(
-    `/automation/batch-deploy/${taskId}/targets/${targetId}/log`,
+    `/config/batch-deploy/${taskId}/targets/${targetId}/log`,
     `batch_deploy_${taskId}_target_${targetId}.log`
   )
 }
@@ -641,7 +641,7 @@ export async function downloadCollectorRunLog(
   runId: number
 ): Promise<void> {
   return downloadBlob(
-    `/automation/collectors/${collectorId}/runs/${runId}/log`,
+    `/config/collectors/${collectorId}/runs/${runId}/log`,
     `collector_${collectorId}_run_${runId}.log`
   )
 }
@@ -1098,12 +1098,12 @@ export async function exportNetworkData(
 
 // ---------- 配置检查 ----------
 export async function getConfigCheckRules(): Promise<Paginated<ConfigCheckRule>> {
-  const { data } = await client.get('/automation/config-check/rules')
+  const { data } = await client.get('/config/config-check/rules')
   return toPage<ConfigCheckRule>(data)
 }
 
 export async function createConfigCheckRule(payload: Record<string, any>): Promise<ConfigCheckRule> {
-  const { data } = await client.post('/automation/config-check/rules', payload)
+  const { data } = await client.post('/config/config-check/rules', payload)
   return data
 }
 
@@ -1111,12 +1111,12 @@ export async function updateConfigCheckRule(
   id: number,
   payload: Record<string, any>
 ): Promise<ConfigCheckRule> {
-  const { data } = await client.put('/automation/config-check/rules/' + id, payload)
+  const { data } = await client.put('/config/config-check/rules/' + id, payload)
   return data
 }
 
 export async function deleteConfigCheckRule(id: number): Promise<void> {
-  await client.delete('/automation/config-check/rules/' + id)
+  await client.delete('/config/config-check/rules/' + id)
 }
 
 export async function createConfigCheckRun(payload: {
@@ -1124,7 +1124,7 @@ export async function createConfigCheckRun(payload: {
   device_ids: number[]
   source: 'live' | 'backup'
 }): Promise<ConfigCheckRun> {
-  const { data } = await client.post('/automation/config-check/runs', payload)
+  const { data } = await client.post('/config/config-check/runs', payload)
   return data
 }
 
@@ -1134,17 +1134,17 @@ export async function getConfigCheckRuns(params: {
   status?: string
   keyword?: string
 } = {}): Promise<Paginated<ConfigCheckRun>> {
-  const { data } = await client.get('/automation/config-check/runs', { params })
+  const { data } = await client.get('/config/config-check/runs', { params })
   return toPage<ConfigCheckRun>(data)
 }
 
 export async function getConfigCheckRun(id: number): Promise<ConfigCheckRunDetail> {
-  const { data } = await client.get('/automation/config-check/runs/' + id)
+  const { data } = await client.get('/config/config-check/runs/' + id)
   return data
 }
 
 export async function deleteConfigCheckRun(id: number): Promise<void> {
-  await client.delete('/automation/config-check/runs/' + id)
+  await client.delete('/config/config-check/runs/' + id)
 }
 
 export async function updateConfigCheckRun(
@@ -1155,7 +1155,7 @@ export async function updateConfigCheckRun(
     source: 'live' | 'backup'
   }
 ): Promise<ConfigCheckRun> {
-  const { data } = await client.put('/automation/config-check/runs/' + id, payload)
+  const { data } = await client.put('/config/config-check/runs/' + id, payload)
   return data
 }
 

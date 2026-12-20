@@ -102,11 +102,11 @@ const menuGroups: MenuGroup[] = [
     icon: Tools,
     roles: ['admin'],
     items: [
-      { path: '/automation/templates', title: '配置生成', icon: Document },
-      { path: '/automation/batch-deploy', title: '批量下发', icon: Download },
-      { path: '/automation/transfers', title: '文件传输', icon: UploadFilled },
-      { path: '/automation/collectors', title: '信息采集', icon: DataLine },
-      { path: '/automation/config-check', title: '配置检查', icon: DocumentChecked }
+      { path: '/config/templates', title: '配置生成', icon: Document },
+      { path: '/config/batch-deploy', title: '批量下发', icon: Download },
+      { path: '/config/transfers', title: '文件传输', icon: UploadFilled },
+      { path: '/config/collectors', title: '信息采集', icon: DataLine },
+      { path: '/config/config-check', title: '配置检查', icon: DocumentChecked }
     ]
   },
   {

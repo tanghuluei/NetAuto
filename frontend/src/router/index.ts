@@ -28,25 +28,25 @@ const routes: RouteRecordRaw[] = [
         meta: { title: '设备管理', roles: ['admin'], description: '维护网络设备资产与连接信息' }
       },
       {
-        path: 'automation/templates',
+        path: 'config/templates',
         name: 'templates',
         component: () => import('../views/Templates.vue'),
         meta: { title: '配置生成', roles: ['admin'], description: '维护配置模板内容，渲染生成配置后可复制使用' }
       },
       {
-        path: 'automation/batch-deploy',
+        path: 'config/batch-deploy',
         name: 'batch-deploy',
         component: () => import('../views/BatchDeploy.vue'),
         meta: { title: '批量下发', roles: ['admin'], description: '填写配置内容后批量下发到设备，设备命令报错即停' }
       },
       {
-        path: 'automation/transfers',
+        path: 'config/transfers',
         name: 'transfers',
         component: () => import('../views/Transfers.vue'),
         meta: { title: '文件传输', roles: ['admin'], description: '通过 FTP / SCP / SFTP / TFTP 向设备上传或下载文件' }
       },
       {
-        path: 'automation/collectors',
+        path: 'config/collectors',
         name: 'collectors',
         component: () => import('../views/Collectors.vue'),
         meta: { title: '信息采集', roles: ['admin'], description: '选择采集模板与设备后直接执行，结果可导出 Excel' }
@@ -63,7 +63,7 @@ const routes: RouteRecordRaw[] = [
         redirect: (to) => ({ path: '/automation/scheduled-tasks', query: to.query })
       },
       {
-        path: 'automation/config-check',
+        path: 'config/config-check',
         name: 'config-check',
         component: () => import('../views/ConfigCheck.vue'),
         meta: { title: '配置检查', roles: ['admin'], description: '按自定义规则分步骤检查设备配置，步骤之间串联、步骤内支持且/或' }
@@ -115,10 +115,10 @@ const routes: RouteRecordRaw[] = [
       },
       // 旧地址保留跳转，避免历史链接或书签失效；查询参数一并保留（如信息采集的 tab）
       { path: 'devices', redirect: (to) => ({ path: '/automation/devices', query: to.query }) },
-      { path: 'templates', redirect: (to) => ({ path: '/automation/templates', query: to.query }) },
-      { path: 'batch-deploy', redirect: (to) => ({ path: '/automation/batch-deploy', query: to.query }) },
-      { path: 'transfers', redirect: (to) => ({ path: '/automation/transfers', query: to.query }) },
-      { path: 'collectors', redirect: (to) => ({ path: '/automation/collectors', query: to.query }) },
+      { path: 'templates', redirect: (to) => ({ path: '/config/templates', query: to.query }) },
+      { path: 'batch-deploy', redirect: (to) => ({ path: '/config/batch-deploy', query: to.query }) },
+      { path: 'transfers', redirect: (to) => ({ path: '/config/transfers', query: to.query }) },
+      { path: 'collectors', redirect: (to) => ({ path: '/config/collectors', query: to.query }) },
       { path: 'automations', redirect: (to) => ({ path: '/automation/scheduled-tasks', query: to.query }) },
       { path: 'scheduled-tasks', redirect: (to) => ({ path: '/automation/scheduled-tasks', query: to.query }) },
       // 用户管理已抽为一级菜单：本地用户 / AD 域同步用户；旧地址保留跳转

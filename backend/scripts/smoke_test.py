@@ -46,7 +46,7 @@ def wait_batch_deploy(client, headers, task_id: int, timeout: float = 20.0) -> d
     deadline = time.time() + timeout
     while time.time() < deadline:
         task = check(
-            client.get(f"/api/automation/batch-deploy/{task_id}", headers=headers),
+            client.get(f"/api/config/batch-deploy/{task_id}", headers=headers),
             "查询批量下发",
         )
         if task["status"] not in ("pending", "running", "queued"):
@@ -59,7 +59,7 @@ def wait_collection(client, headers, task_id: int, timeout: float = 20.0) -> dic
     deadline = time.time() + timeout
     while time.time() < deadline:
         task = check(
-            client.get(f"/api/automation/collectors/tasks/{task_id}", headers=headers),
+            client.get(f"/api/config/collectors/tasks/{task_id}", headers=headers),
             "查询采集记录",
         )
         if task["status"] not in ("pending", "running", "queued"):
@@ -129,7 +129,7 @@ def main() -> None:
 
         template = check(
             client.post(
-                "/api/automation/templates",
+                "/api/config/templates",
                 json={
                     "name": "冒烟 VLAN 模板",
                     "body": "vlan {{ vlan_id }}\n description {{ description }}\n",
@@ -151,7 +151,7 @@ def main() -> None:
         print("[ok] 创建模板:", template["name"], "版本:", template["latest_version"]["version"])
 
         missing = client.post(
-            "/api/automation/batch-deploy",
+            "/api/config/batch-deploy",
             json={
                 "name": "空配置不应下发",
                 "device_ids": [device_id],
@@ -164,7 +164,7 @@ def main() -> None:
 
         rendered = check(
             client.post(
-                f"/api/automation/templates/{template['id']}/render",
+                f"/api/config/templates/{template['id']}/render",
                 json={
                     "version_id": version_id,
                     "variables": {"vlan_id": 123, "description": "smoke-vlan"},
@@ -177,7 +177,7 @@ def main() -> None:
         print("[ok] 模板渲染成功")
 
         invalid = client.post(
-            f"/api/automation/templates/{template['id']}/render",
+            f"/api/config/templates/{template['id']}/render",
             json={"version_id": version_id, "variables": {"vlan_id": 9999}},
             headers=headers,
         )
@@ -187,7 +187,7 @@ def main() -> None:
         # 创建即执行：不再有「保存任务 + 手动开始」的中间态
         task = check(
             client.post(
-                "/api/automation/batch-deploy",
+                "/api/config/batch-deploy",
                 json={
                     "name": "冒烟批量下发",
                     "raw_config": "vlan 123\n description smoke-vlan\n",
@@ -213,7 +213,7 @@ def main() -> None:
 
         raw_task = check(
             client.post(
-                "/api/automation/batch-deploy",
+                "/api/config/batch-deploy",
                 json={
                     "name": "冒烟原始配置下发",
                     "raw_config": "vlan 200\n description raw-smoke\n",
@@ -230,7 +230,7 @@ def main() -> None:
         # 已完成记录可编辑并立即重新执行
         edited = check(
             client.put(
-                f"/api/automation/batch-deploy/{raw_task['id']}",
+                f"/api/config/batch-deploy/{raw_task['id']}",
                 json={
                     "name": "冒烟原始配置下发-已编辑",
                     "raw_config": "vlan 201\n description raw-smoke-2\n",
@@ -248,7 +248,7 @@ def main() -> None:
         print("[ok] 已完成下发记录可编辑并重新执行")
 
         retry_success = client.post(
-            f"/api/automation/batch-deploy/{edited['id']}/retry", headers=headers
+            f"/api/config/batch-deploy/{edited['id']}/retry", headers=headers
         )
         assert retry_success.status_code == 400, retry_success.text
         print("[ok] 全部成功的下发记录拒绝重试")
@@ -276,7 +276,7 @@ def main() -> None:
         # ========== 信息采集：一个模板按厂商维护多套命令 ==========
         collector = check(
             client.post(
-                "/api/automation/collectors",
+                "/api/config/collectors",
                 json={
                     "name": "冒烟采集模板",
                     "variants": [
@@ -294,7 +294,7 @@ def main() -> None:
         assert collector["vendors"] == ["mock"], collector
 
         invalid = client.post(
-            "/api/automation/collectors",
+            "/api/config/collectors",
             json={
                 "name": "非法 TextFSM 采集模板",
                 "variants": [
@@ -313,7 +313,7 @@ def main() -> None:
 
         coll_task = check(
             client.post(
-                "/api/automation/collectors/tasks",
+                "/api/config/collectors/tasks",
                 json={
                     "name": "冒烟信息采集",
                     "collector_ids": [collector["id"]],
@@ -336,14 +336,14 @@ def main() -> None:
         print("[ok] 信息采集完成，结果可查询")
 
         retry_coll = client.post(
-            f"/api/automation/collectors/tasks/{coll_done['id']}/retry", headers=headers
+            f"/api/config/collectors/tasks/{coll_done['id']}/retry", headers=headers
         )
         assert retry_coll.status_code == 400, retry_coll.text
         print("[ok] 已成功采集记录拒绝重试")
 
         for fmt in ("xlsx", "csv"):
             exported = client.get(
-                f"/api/automation/collectors/tasks/{coll_done['id']}/export?format={fmt}",
+                f"/api/config/collectors/tasks/{coll_done['id']}/export?format={fmt}",
                 headers=headers,
             )
             assert exported.status_code == 200, exported.text
@@ -351,11 +351,11 @@ def main() -> None:
         print("[ok] 采集结果可导出 Excel / CSV")
 
         # ========== 文件传输：浏览器上传前必须选择文件 ==========
-        transfers = check(client.get("/api/automation/transfers", headers=headers), "传输列表")
+        transfers = check(client.get("/api/config/transfers", headers=headers), "传输列表")
         assert "items" in transfers, transfers
         filtered_transfers = check(
             client.get(
-                "/api/automation/transfers",
+                "/api/config/transfers",
                 params={"q": "none", "status": "success"},
                 headers=headers,
             ),
@@ -363,7 +363,7 @@ def main() -> None:
         )
         assert filtered_transfers["total"] == 0, filtered_transfers
         empty_upload = client.post(
-            "/api/automation/transfers",
+            "/api/config/transfers",
             data={
                 "protocol": "sftp",
                 "direction": "upload",
@@ -450,7 +450,7 @@ def main() -> None:
         )
         assert (
             client.get(
-                "/api/automation/batch-deploy", headers=approver_headers
+                "/api/config/batch-deploy", headers=approver_headers
             ).status_code
             == 403
         )
@@ -461,7 +461,7 @@ def main() -> None:
 
         # 管理员仍可查看执行记录，记录中保留创建人
         admin_tasks = check(
-            client.get("/api/automation/batch-deploy?page_size=50", headers=headers), "下发记录"
+            client.get("/api/config/batch-deploy?page_size=50", headers=headers), "下发记录"
         )
         assert all(t.get("created_by") for t in admin_tasks["items"]), admin_tasks
         assert admin_tasks["items"][0]["created_by"] == "admin", admin_tasks

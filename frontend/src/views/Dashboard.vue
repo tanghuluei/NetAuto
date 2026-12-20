@@ -354,7 +354,7 @@ useAutoRefresh(() => load(false))
       <template #header>
         <div class="card-header">
           <span>最近下发</span>
-          <router-link to="/automation/batch-deploy" class="more-link">查看全部</router-link>
+          <router-link to="/config/batch-deploy" class="more-link">查看全部</router-link>
         </div>
       </template>
       <el-table :data="recentTasks" size="small" empty-text="暂无下发记录">

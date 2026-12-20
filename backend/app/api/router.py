@@ -33,18 +33,23 @@ api_router.include_router(
     dashboard.router, dependencies=[Depends(require_admin)]
 )
 
-# 网络自动化：统一收拢到 /api/automation 下，与业务工单 /api/network 的多层路径保持一致
-# 三种角色中只有管理员拥有网络自动化权限，审批用户与普通用户不可访问（含只读查询）
+# 设备管理：设备管理、定时任务、配置备份统一收拢到 /api/automation 下，与业务工单 /api/network 的多层路径保持一致
+# 三种角色中只有管理员拥有设备管理权限，审批用户与普通用户不可访问（含只读查询）
 automation_router = APIRouter(prefix="/automation", dependencies=[Depends(require_admin)])
 automation_router.include_router(devices.router)
-automation_router.include_router(templates.router)
-automation_router.include_router(batch_deploy.router)
-automation_router.include_router(collectors.router)
-automation_router.include_router(transfers.router)
 automation_router.include_router(backups.router)
 automation_router.include_router(scheduled_tasks.router)
-automation_router.include_router(config_check.router)
 api_router.include_router(automation_router)
+
+# 配置管理：配置生成、批量下发、文件传输、信息采集、配置检查统一收拢到 /api/config 下
+# 仅管理员可访问（含只读查询）
+config_router = APIRouter(prefix="/config", dependencies=[Depends(require_admin)])
+config_router.include_router(templates.router)
+config_router.include_router(batch_deploy.router)
+config_router.include_router(transfers.router)
+config_router.include_router(collectors.router)
+config_router.include_router(config_check.router)
+api_router.include_router(config_router)
 
 # 用户管理：独立一级模块，/api/users/local 本地用户、/api/users/sync AD 域同步用户
 api_router.include_router(users.router)
