@@ -23,6 +23,10 @@ celery_app.conf.update(
     timezone=settings.timezone,
     enable_utc=True,
     task_track_started=True,
+    # 任务执行状态由业务表维护，当前没有调用方读取 Celery 执行结果；
+    # 忽略结果并限制结果过期时间，避免 Redis 持续堆积 celery-task-meta-* 键。
+    task_ignore_result=True,
+    result_expires=3600,
     # 不设置任务级总超时（task_time_limit / task_soft_time_limit），
     # 长耗时批量任务允许跑完；单设备连接/命令超时由 device.*_timeout 配置兜底。
     worker_max_tasks_per_child=200,

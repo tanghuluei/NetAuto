@@ -44,9 +44,9 @@ def _find_login_user(db: Session, raw_username: str) -> User | None:
 
 
 def _audit_login(db: Session, username: str, success: bool, message: str = "") -> None:
-    """平台登录结果同步写入 AAA 审计日志，写入失败不影响登录主流程。"""
+    """平台登录结果同步写入 RADIUS 审计日志，写入失败不影响登录主流程。"""
     try:
-        from app.services.aaa_service import record_platform_login_audit
+        from app.services.radius_service import record_platform_login_audit
 
         record_platform_login_audit(db, username, success, message)
     except Exception:

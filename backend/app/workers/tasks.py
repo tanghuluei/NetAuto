@@ -1,3 +1,5 @@
+import logging
+
 from app.core.db import SessionLocal
 from app.core.log_setup import cleanup_old_logs
 from app.models import Device
@@ -11,6 +13,8 @@ from app.services.scheduler_service import (
 )
 from app.services.transfer_service import run_transfer_job
 from app.workers.celery_app import celery_app
+
+logger = logging.getLogger(__name__)
 
 
 @celery_app.task(name="batch_deploy.run")
@@ -63,21 +67,24 @@ def backup_device_task(device_id: int, source: str = "scheduled") -> None:
     db = SessionLocal()
     try:
         device = db.get(Device, device_id)
-        if device is not None:
-            try:
-                create_backup(db, device, source, "scheduler")
-            except Exception:
-                pass
+        if device is None:
+            logger.warning("定时备份设备不存在或已删除: device_id=%s", device_id)
+            return
+        try:
+            create_backup(db, device, source, "scheduler")
+        except Exception:
+            # 保留失败日志，避免后台备份异常被静默吞掉
+            logger.exception("定时备份设备 %s 失败", device_id)
     finally:
         db.close()
 
 
-@celery_app.task(name="aaa.radius_auth_test")
+@celery_app.task(name="server_config.radius.auth_test")
 def run_radius_auth_test_task(
     log_id: int, payload: dict, created_by: str = ""
 ) -> None:
-    """后台执行 RADIUS 认证测试，结果回写 AAA 审计日志。"""
-    from app.services.aaa_service import run_radius_auth_test
+    """后台执行 RADIUS 认证测试，结果回写 RADIUS 审计日志。"""
+    from app.services.radius_service import run_radius_auth_test
 
     run_radius_auth_test(log_id, payload, created_by)
 

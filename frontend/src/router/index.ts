@@ -110,10 +110,16 @@ const routes: RouteRecordRaw[] = [
         }
       },
       {
-        path: 'aaa',
-        name: 'aaa-auth',
-        component: () => import('../views/AaaAuth.vue'),
-        meta: { title: '3A 认证', roles: ['admin'], description: '管理 RADIUS 服务器、认证分权策略与认证 / 计费审计' }
+        path: 'server-config/radius',
+        name: 'radius-server',
+        component: () => import('../views/ServerConfigRadius.vue'),
+        meta: { title: 'RADIUS 服务器', roles: ['admin'], description: '管理 RADIUS 服务器、认证分权策略与认证 / 计费审计' }
+      },
+      {
+        path: 'server-config/file-server',
+        name: 'file-server',
+        component: () => import('../views/FileServer.vue'),
+        meta: { title: '文件服务器', roles: ['admin'], description: '配置内嵌 FTP / TFTP 服务器并查看运行状态与共享根目录' }
       },
       {
         path: 'notifications',
@@ -131,7 +137,7 @@ const routes: RouteRecordRaw[] = [
         path: 'system/settings',
         name: 'settings',
         component: () => import('../views/Settings.vue'),
-        meta: { title: '系统设置', roles: ['admin'], description: '设备超时、日志轮转、备份保留与 FTP/TFTP 服务配置；修改后无需重启服务' }
+        meta: { title: '系统设置', roles: ['admin'], description: '设备超时、日志轮转与备份保留配置；修改后无需重启服务' }
       },
       // 隐藏的管理员布局保存地址：不加入菜单，访问一次自动把当前浏览器布局存为全局默认值
       {

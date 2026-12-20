@@ -87,6 +87,19 @@ def _cutoff(days: int) -> datetime:
     return datetime.now(timezone.utc) - timedelta(days=days)
 
 
+def _config_check_rule_scope(rule: ConfigCheckRule) -> str:
+    """按统一规则实际配置的检查内容生成展示名称。"""
+    has_steps = any(
+        getattr(step, "branch_id", None) is None for step in rule.steps or []
+    )
+    has_branches = bool(rule.branches)
+    if has_steps and has_branches:
+        return "整份配置 + 配置块"
+    if has_branches:
+        return "配置块"
+    return "整份配置"
+
+
 def _generate_config_report(db: Session, params: dict[str, Any]) -> dict[str, Any]:
     devices = db.query(Device).order_by(Device.name.asc()).all()
     backup_counts = Counter()
@@ -136,7 +149,7 @@ def _generate_config_report(db: Session, params: dict[str, Any]) -> dict[str, An
     rule_rows = [
         [
             rule.name,
-            "配置块" if rule.check_type == "block" else "整份配置",
+            _config_check_rule_scope(rule),
             rule.created_by or "",
             _format_time(rule.created_at),
         ]
@@ -164,7 +177,7 @@ def _generate_config_report(db: Session, params: dict[str, Any]) -> dict[str, An
                     device_rows,
                 ),
                 _section("配置模板清单", ["模板名称", "版本数", "最新版本时间"], template_rows),
-                _section("配置检查规则清单", ["规则名称", "检查类型", "创建人", "创建时间"], rule_rows),
+                _section("配置检查规则清单", ["规则名称", "检查内容", "创建人", "创建时间"], rule_rows),
             ]
         },
     }
@@ -334,7 +347,7 @@ def _generate_audit_report(db: Session, params: dict[str, Any]) -> dict[str, Any
         "涉及用户数": len(users),
         "登录操作数": login_events,
         "平台登录失败数": login_failures,
-        "AAA 审计记录数": len(radius_logs),
+        "RADIUS 审计记录数": len(radius_logs),
         "生成时间": _format_time(utcnow()),
     }
     return {
@@ -348,7 +361,7 @@ def _generate_audit_report(db: Session, params: dict[str, Any]) -> dict[str, Any
                     log_rows,
                 ),
                 _section(
-                    "AAA 认证与计费审计",
+                    "RADIUS 认证与计费审计",
                     ["时间", "事件类型", "用户名", "NAS客户端", "状态", "结果消息"],
                     aaa_rows,
                 ),

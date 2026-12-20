@@ -251,7 +251,7 @@ def dispatch_radius_auth_test(
         "run_radius_auth_test_task", log_id, payload, created_by
     ):
         return "celery"
-    from app.services.aaa_service import run_radius_auth_test
+    from app.services.radius_service import run_radius_auth_test
 
     _run_in_thread(run_radius_auth_test, log_id, payload, created_by)
     return "eager"

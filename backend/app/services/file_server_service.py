@@ -2,7 +2,7 @@
 
 - FTP 使用 pyftpdlib，强制账号密码登录，禁止匿名访问；
 - TFTP 使用自研 UDP 实现（RFC 1350，兼容 blksize / timeout / tsize 选项）；
-- FTP 与 TFTP 共用系统设置中的共享根目录，支持上传、下载与覆盖；
+- FTP 与 TFTP 共用「服务器配置 → 文件服务器」中的共享根目录，支持上传、下载与覆盖；
 - 服务在 FastAPI API 进程内启停，配置保存后立即应用，应用重启时按保存的开关自动恢复。
 """
 
@@ -29,14 +29,14 @@ from app.models import SystemSetting
 
 logger = logging.getLogger(__name__)
 
-ROOT_DIR_KEY = "file_server.root_dir"
-FTP_ENABLED_KEY = "file_server.ftp_enabled"
-FTP_PORT_KEY = "file_server.ftp_port"
-FTP_USERNAME_KEY = "file_server.ftp_username"
-FTP_PASSWORD_KEY = "file_server.ftp_password"
-FTP_PASSIVE_PORTS_KEY = "file_server.ftp_passive_ports"
-TFTP_ENABLED_KEY = "file_server.tftp_enabled"
-TFTP_PORT_KEY = "file_server.tftp_port"
+ROOT_DIR_KEY = "server_config.file_server.root_dir"
+FTP_ENABLED_KEY = "server_config.file_server.ftp_enabled"
+FTP_PORT_KEY = "server_config.file_server.ftp_port"
+FTP_USERNAME_KEY = "server_config.file_server.ftp_username"
+FTP_PASSWORD_KEY = "server_config.file_server.ftp_password"
+FTP_PASSIVE_PORTS_KEY = "server_config.file_server.ftp_passive_ports"
+TFTP_ENABLED_KEY = "server_config.file_server.tftp_enabled"
+TFTP_PORT_KEY = "server_config.file_server.tftp_port"
 
 FTP_DEFAULT_PASSIVE_PORTS = "30000-30100"
 TFTP_DEFAULT_BLKSIZE = 512
@@ -69,7 +69,7 @@ _FTP_PERMISSIONS = "elradfmwMT"
 
 @dataclass
 class FileServerConfig:
-    """从系统设置读取后的 FTP/TFTP 运行配置。"""
+    """从「服务器配置 → 文件服务器」读取后的 FTP/TFTP 运行配置。"""
 
     root_dir: str
     ftp_enabled: bool
@@ -83,7 +83,7 @@ class FileServerConfig:
 
 
 def _setting_default(key: str, fallback: Any) -> Any:
-    """复用系统设置定义中的默认值，避免默认值多处维护。"""
+    """复用文件服务器配置定义中的默认值，避免默认值多处维护。"""
     try:
         from app.services.settings_service import DEFINITION_BY_KEY
 
@@ -145,7 +145,7 @@ def load_file_server_config(db: Session | None = None) -> FileServerConfig:
     try:
         rows = (
             session.query(SystemSetting)
-            .filter(SystemSetting.key.like("file_server.%"))
+            .filter(SystemSetting.key.like("server_config.file_server.%"))
             .all()
         )
         stored = {row.key: row.value for row in rows}
@@ -166,7 +166,7 @@ def load_file_server_config(db: Session | None = None) -> FileServerConfig:
             ftp_password = decrypt_value(str(encrypted_password))
         except Exception:
             # 密钥变更或历史脏数据时不让整个配置读取失败，状态接口提示重新填写密码
-            ftp_password_error = "FTP 密码解密失败，请在系统设置中重新填写 FTP 密码"
+            ftp_password_error = "FTP 密码解密失败，请在「服务器配置 → 文件服务器」中重新填写 FTP 密码"
 
     return FileServerConfig(
         root_dir=str(value(ROOT_DIR_KEY, "file_server")),
@@ -943,7 +943,7 @@ _MANAGER = FileServerManager()
 
 
 def sync_file_servers(db: Session | None = None) -> dict[str, Any]:
-    """读取系统设置并应用 FTP/TFTP 开关与参数，返回最新运行状态。"""
+    """读取文件服务器配置并应用 FTP/TFTP 开关与参数，返回最新运行状态。"""
     config = load_file_server_config(db)
     return _MANAGER.apply(config)
 

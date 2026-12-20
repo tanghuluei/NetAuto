@@ -22,7 +22,7 @@ from app.core.config import get_settings
 from app.core.db import SessionLocal, init_db
 from app.core.log_setup import setup_logging
 from app.models.base import utcnow
-from app.services.aaa_service import (
+from app.services.radius_service import (
     get_radius_config_dict,
     handle_radius_access_request,
     handle_radius_accounting_request,

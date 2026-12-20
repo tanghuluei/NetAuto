@@ -15,6 +15,8 @@ from app.models import SystemSetting, User
 
 logger = logging.getLogger(__name__)
 CACHE_TTL_SECONDS = 3.0
+# 文件服务器配置由「服务器配置 → 文件服务器」独立接口维护，不再出现在系统设置接口中
+FILE_SERVER_GROUP = "server_config_file_server"
 
 SETTING_DEFINITIONS: list[dict[str, Any]] = [
     {
@@ -249,28 +251,32 @@ SETTING_DEFINITIONS: list[dict[str, Any]] = [
         "max": 600,
         "description": "DHCP 保留命令通过 PowerShell 执行的最长等待时间。",
     },
+]
+
+# 文件服务器（内嵌 FTP / TFTP）配置项：由「服务器配置 → 文件服务器」独立接口维护
+FILE_SERVER_SETTING_DEFINITIONS: list[dict[str, Any]] = [
     {
-        "key": "file_server.root_dir",
-        "group": "file_server",
-        "group_label": "FTP/TFTP 服务器",
+        "key": "server_config.file_server.root_dir",
+        "group": FILE_SERVER_GROUP,
+        "group_label": "文件服务器",
         "label": "共享根目录",
         "type": "str",
         "default": "file_server",
         "description": "FTP 与 TFTP 共用目录，支持上传 / 下载 / 覆盖；相对路径基于 DATA_DIR，也可填写绝对路径；保存后自动创建。",
     },
     {
-        "key": "file_server.ftp_enabled",
-        "group": "file_server",
-        "group_label": "FTP/TFTP 服务器",
+        "key": "server_config.file_server.ftp_enabled",
+        "group": FILE_SERVER_GROUP,
+        "group_label": "文件服务器",
         "label": "启用 FTP 服务器",
         "type": "bool",
         "default": True,
         "description": "内嵌 FTP 服务，默认开启，强制账号密码登录，禁止匿名访问；首次使用需先设置 FTP 密码；保存后立即启停，应用重启后按保存状态自动恢复。",
     },
     {
-        "key": "file_server.ftp_port",
-        "group": "file_server",
-        "group_label": "FTP/TFTP 服务器",
+        "key": "server_config.file_server.ftp_port",
+        "group": FILE_SERVER_GROUP,
+        "group_label": "文件服务器",
         "label": "FTP 端口",
         "type": "int",
         "default": 21,
@@ -279,45 +285,45 @@ SETTING_DEFINITIONS: list[dict[str, Any]] = [
         "description": "FTP 控制连接监听端口（TCP）；修改后保存立即重启 FTP 服务，Docker 部署需同步调整端口映射。",
     },
     {
-        "key": "file_server.ftp_username",
-        "group": "file_server",
-        "group_label": "FTP/TFTP 服务器",
+        "key": "server_config.file_server.ftp_username",
+        "group": FILE_SERVER_GROUP,
+        "group_label": "文件服务器",
         "label": "FTP 账号",
         "type": "str",
         "default": "netauto",
         "description": "FTP 登录账号；启用 FTP 时不能为空。",
     },
     {
-        "key": "file_server.ftp_password",
-        "group": "file_server",
-        "group_label": "FTP/TFTP 服务器",
+        "key": "server_config.file_server.ftp_password",
+        "group": FILE_SERVER_GROUP,
+        "group_label": "文件服务器",
         "label": "FTP 密码",
         "type": "password",
         "default": "",
         "description": "启用 FTP 前必须设置；恢复默认并保存表示清空密码。",
     },
     {
-        "key": "file_server.ftp_passive_ports",
-        "group": "file_server",
-        "group_label": "FTP/TFTP 服务器",
+        "key": "server_config.file_server.ftp_passive_ports",
+        "group": FILE_SERVER_GROUP,
+        "group_label": "文件服务器",
         "label": "FTP 被动端口范围",
         "type": "str",
         "default": "30000-30100",
         "description": "被动模式数据端口，格式 起始-结束 或单个端口；防火墙 / Docker 部署需放行相同范围。",
     },
     {
-        "key": "file_server.tftp_enabled",
-        "group": "file_server",
-        "group_label": "FTP/TFTP 服务器",
+        "key": "server_config.file_server.tftp_enabled",
+        "group": FILE_SERVER_GROUP,
+        "group_label": "文件服务器",
         "label": "启用 TFTP 服务器",
         "type": "bool",
         "default": True,
         "description": "内嵌 TFTP 服务（UDP，协议本身无认证），默认开启，文件访问范围限制在共享根目录内；保存后立即启停，重启自动恢复。",
     },
     {
-        "key": "file_server.tftp_port",
-        "group": "file_server",
-        "group_label": "FTP/TFTP 服务器",
+        "key": "server_config.file_server.tftp_port",
+        "group": FILE_SERVER_GROUP,
+        "group_label": "文件服务器",
         "label": "TFTP 端口（UDP）",
         "type": "int",
         "default": 69,
@@ -327,7 +333,15 @@ SETTING_DEFINITIONS: list[dict[str, Any]] = [
     },
 ]
 
-DEFINITION_BY_KEY = {item["key"]: item for item in SETTING_DEFINITIONS}
+SYSTEM_DEFINITION_BY_KEY = {item["key"]: item for item in SETTING_DEFINITIONS}
+FILE_SERVER_DEFINITION_BY_KEY = {
+    item["key"]: item for item in FILE_SERVER_SETTING_DEFINITIONS
+}
+# 合并索引：公共配置读取与报表等模块按 key 取默认值
+DEFINITION_BY_KEY = {
+    **SYSTEM_DEFINITION_BY_KEY,
+    **FILE_SERVER_DEFINITION_BY_KEY,
+}
 
 _ATTR_MAP = {
     "device.ssh_connect_timeout": "ssh_connect_timeout",
@@ -370,10 +384,13 @@ def _approver_account_options(db: Session) -> list[str]:
     return [row[0] for row in rows if row[0]]
 
 
-def get_settings_items(db: Session) -> list[dict[str, Any]]:
+def _build_setting_items(
+    db: Session, definitions: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """按配置定义组装返回项：解析密码明文与下拉选项，系统设置与文件服务器共用。"""
     stored = _read_values(db)
     items: list[dict[str, Any]] = []
-    for definition in SETTING_DEFINITIONS:
+    for definition in definitions:
         item = dict(definition)
         if definition.get("type") == "password":
             # 仅管理员设置接口返回明文供页面掩码展示与点击眼睛查看，日志中不记录
@@ -402,6 +419,16 @@ def get_settings_items(db: Session) -> list[dict[str, Any]]:
         item["value"] = value
         items.append(item)
     return items
+
+
+def get_settings_items(db: Session) -> list[dict[str, Any]]:
+    """系统设置页面配置项（不含文件服务器配置）。"""
+    return _build_setting_items(db, SETTING_DEFINITIONS)
+
+
+def get_file_server_items(db: Session) -> list[dict[str, Any]]:
+    """「服务器配置 → 文件服务器」页面配置项。"""
+    return _build_setting_items(db, FILE_SERVER_SETTING_DEFINITIONS)
 
 
 def get_public_settings(db: Session, user: Any = None) -> dict[str, Any]:
@@ -459,11 +486,15 @@ def _coerce_value(definition: dict[str, Any], value: Any) -> Any:
     return value
 
 
-def update_settings(
-    db: Session, values: dict[str, Any], username: str = ""
-) -> list[dict[str, Any]]:
+def _save_setting_values(
+    db: Session,
+    definitions: dict[str, dict[str, Any]],
+    values: dict[str, Any],
+    username: str,
+) -> None:
+    """校验并保存一组配置项，密码留空保持原值、传 null 表示清空。"""
     for key, raw_value in values.items():
-        definition = DEFINITION_BY_KEY.get(key)
+        definition = definitions.get(key)
         if definition is None:
             raise ValueError(f"未知配置项: {key}")
         row = db.get(SystemSetting, key)
@@ -504,15 +535,29 @@ def update_settings(
     except Exception:
         # 日志重配置失败不应阻止设置保存
         pass
-    if any(str(key).startswith("file_server.") for key in values):
-        # FTP/TFTP 开关或参数保存后立即应用；启动失败写入服务状态，不阻断配置保存
-        try:
-            from app.services.file_server_service import sync_file_servers
 
-            sync_file_servers(db)
-        except Exception:
-            logger.exception("应用 FTP/TFTP 服务配置失败")
+
+def update_settings(
+    db: Session, values: dict[str, Any], username: str = ""
+) -> list[dict[str, Any]]:
+    """保存「系统设置」页面的运行期配置，不接受文件服务器配置项。"""
+    _save_setting_values(db, SYSTEM_DEFINITION_BY_KEY, values, username)
     return get_settings_items(db)
+
+
+def update_file_server_settings(
+    db: Session, values: dict[str, Any], username: str = ""
+) -> list[dict[str, Any]]:
+    """保存文件服务器配置，并立即按最新配置启停内嵌 FTP / TFTP 服务。"""
+    _save_setting_values(db, FILE_SERVER_DEFINITION_BY_KEY, values, username)
+    # FTP/TFTP 开关或参数保存后立即应用；启动失败写入服务状态，不阻断配置保存
+    try:
+        from app.services.file_server_service import sync_file_servers
+
+        sync_file_servers(db)
+    except Exception:
+        logger.exception("应用 FTP/TFTP 服务配置失败")
+    return get_file_server_items(db)
 
 
 def get_runtime_settings(db: Session | None = None) -> Settings:

@@ -11,7 +11,7 @@ from app.schemas import (
     RadiusPolicyIn,
     RadiusServerConfigIn,
 )
-from app.services.aaa_service import (
+from app.services.radius_service import (
     _sanitize_detail,
     add_audit_log,
     get_policy_list,
@@ -27,7 +27,7 @@ from app.services.aaa_service import (
 )
 from app.services.task_runner import dispatch_radius_auth_test
 
-router = APIRouter(prefix="/aaa", tags=["3A认证"])
+router = APIRouter(prefix="/radius", tags=["服务器配置-RADIUS 服务器"])
 
 
 # ---------- RADIUS 服务端配置 ----------
@@ -52,7 +52,7 @@ def update_radius_server_config(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     write_system_log(
         admin,
-        "aaa.server_config.update",
+        "server_config.radius.update",
         "radius_server_config",
         {
             "enabled": payload.enabled,
@@ -95,7 +95,7 @@ def create_radius_nas_client(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     write_system_log(
         admin,
-        "aaa.nas_client.create",
+        "server_config.radius.nas_client.create",
         "radius_nas_client",
         {
             "id": client.id,
@@ -126,7 +126,7 @@ def update_radius_nas_client(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     write_system_log(
         admin,
-        "aaa.nas_client.update",
+        "server_config.radius.nas_client.update",
         "radius_nas_client",
         {
             "id": client.id,
@@ -154,7 +154,7 @@ def delete_radius_nas_client(
     db.commit()
     write_system_log(
         admin,
-        "aaa.nas_client.delete",
+        "server_config.radius.nas_client.delete",
         "radius_nas_client",
         {"id": client_id, "name": name},
         request,
@@ -195,7 +195,7 @@ def create_radius_auth_test(
     dispatch_radius_auth_test(pending.id, data, admin.username)
     write_system_log(
         admin,
-        "aaa.auth_test",
+        "server_config.radius.auth_test",
         "radius_server_config",
         {
             "log_id": pending.id,
@@ -234,7 +234,7 @@ def create_radius_policy(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     write_system_log(
         admin,
-        "aaa.policy.create",
+        "server_config.radius.policy.create",
         "radius_policy",
         {"id": policy.id, "name": policy.name},
         request,
@@ -260,7 +260,7 @@ def update_radius_policy(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     write_system_log(
         admin,
-        "aaa.policy.update",
+        "server_config.radius.policy.update",
         "radius_policy",
         {"id": policy.id, "name": policy.name},
         request,
@@ -283,7 +283,7 @@ def delete_radius_policy(
     db.commit()
     write_system_log(
         admin,
-        "aaa.policy.delete",
+        "server_config.radius.policy.delete",
         "radius_policy",
         {"id": policy_id, "name": name},
         request,

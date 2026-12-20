@@ -1,13 +1,14 @@
 """配置检查：按规则检查设备配置中是否存在指定配置片段。
 
-规则结构：规则 -> 步骤（按 step_no 串联）-> 检查项；配置块规则额外按分支组织：
-- 规则类型 check_type 分两种：
-  - text：整份配置检查，直接对完整配置文本执行步骤；
-  - block：配置块检查，先按起始/结尾条件逐行匹配出所有配置块（如接口块，块内容包含
-    起始行和结尾行），再在每个配置块内按「分支判断」执行：
-    每个分支由一条判断条件（不作为检查项）和一组检查项组成；判断条件命中后按分支的
-    组合表达式检查这些检查项；一个配置块命中任意一个分支通过即视为正常，未命中任何
-    分支判断条件或命中的分支检查项未通过则视为未通过。所有匹配块都通过则整条规则通过。
+规则结构：统一规则同时支持「整份配置步骤」与「配置块分支」两部分：
+- 配置块：先按起始/结尾条件逐行匹配出所有配置块（如接口块，块内容包含起始行和结尾行），
+  再在每个配置块内按「分支判断」执行：
+  每个分支由一条判断条件（不作为检查项）和一组检查项组成；判断条件支持包含/正则/取反/
+  块内为空，命中后按分支的组合表达式检查这些检查项；一个配置块命中任意一个分支通过即视为
+  正常，未命中任何分支判断条件或命中的分支检查项未通过则视为未通过。
+- 整份配置：仅对未被任何配置块覆盖的配置文本执行规则级步骤；
+- 命中配置块的按分支逻辑检查；未命中任何配置块时配置块部分忽略，由整份配置步骤决定；
+  两部分都通过时整条规则通过。
 - 步骤内检查项按用户自定义表达式组合：用 1 开始的序号引用检查项，支持 and / or / not 与括号，
   如 1 and (2 or 3)；未填写表达式时兼容旧规则按 relation（and=且 / or=或）组合；
 - 步骤间为「前一步通过才检查下一步」，某一步不通过即停止；
@@ -38,7 +39,14 @@ logger = logging.getLogger(__name__)
 
 RELATION_LABELS = {"and": "且", "or": "或"}
 MODE_LABELS = {"contains": "包含", "regex": "正则"}
-CHECK_TYPE_LABELS = {"text": "整份配置", "block": "配置块"}
+CONDITION_MODE_LABELS = {
+    "contains": "包含",
+    "regex": "正则",
+    "not_contains": "不包含（取反）",
+    "not_regex": "不正则（取反）",
+    "empty": "块内为空",
+}
+CHECK_TYPE_LABELS = {"unified": "统一规则", "text": "整份配置", "block": "配置块"}
 
 
 def default_expression(relation: str | None, item_count: int) -> str:
@@ -324,32 +332,37 @@ def branch_checks_from_steps(steps: list[Any]) -> dict[str, Any]:
 
 
 def normalize_branches(branches: list[Any]) -> list[dict[str, Any]]:
-    """校验配置块检查分支：至少一个分支，每个分支有判断条件和至少一条检查项。
+    """校验配置块检查分支：至少一个分支，判断条件必填（块内为空除外），检查项可为空。
 
     分支判断条件仅用于判断配置块内是否存在某段配置（命中后才按组合表达式检查该分支的
-    检查项）；同一配置块命中任意一个分支通过即视为块通过。
+    检查项）；同一配置块命中任意一个分支通过即视为块通过。分支未配置检查项时，判断条件
+    命中即视为该分支通过（便于空接口直接通过）。
     """
     if not branches:
         raise ValueError("请至少配置一个配置块分支判断")
     normalized: list[dict[str, Any]] = []
     for branch_index, branch in enumerate(branches, start=1):
-        condition_content = (branch.condition_content or "").strip("\r\n")
-        if not condition_content.strip():
-            raise ValueError(f"第 {branch_index} 个分支的判断条件不能为空")
-        if "\n" in condition_content or "\r" in condition_content:
-            raise ValueError(f"第 {branch_index} 个分支的判断条件仅支持单行")
         condition_mode = branch.condition_mode or "regex"
-        if condition_mode not in MODE_LABELS:
+        if condition_mode not in CONDITION_MODE_LABELS:
             raise ValueError(
                 f"第 {branch_index} 个分支的判断条件匹配方式不支持: {condition_mode}"
             )
-        if condition_mode == "regex":
-            try:
-                re.compile(condition_content, re.MULTILINE)
-            except re.error as exc:
-                raise ValueError(
-                    f"第 {branch_index} 个分支的判断条件正则表达式无效: {exc}"
-                ) from exc
+        condition_content = (branch.condition_content or "").strip("\r\n")
+        if condition_mode == "empty":
+            # 块内为空无需判断条件内容，避免前端残留文本造成误解
+            condition_content = ""
+        else:
+            if not condition_content.strip():
+                raise ValueError(f"第 {branch_index} 个分支的判断条件不能为空")
+            if "\n" in condition_content or "\r" in condition_content:
+                raise ValueError(f"第 {branch_index} 个分支的判断条件仅支持单行")
+            if condition_mode in ("regex", "not_regex"):
+                try:
+                    re.compile(condition_content, re.MULTILINE)
+                except re.error as exc:
+                    raise ValueError(
+                        f"第 {branch_index} 个分支的判断条件正则表达式无效: {exc}"
+                    ) from exc
 
         expression = (getattr(branch, "expression", "") or "").strip()
         item_inputs = list(getattr(branch, "items", None) or [])
@@ -360,6 +373,10 @@ def normalize_branches(branches: list[Any]) -> list[dict[str, Any]]:
                 checks = combine_branch_checks(normalize_steps(legacy_steps))
             except ValueError as exc:
                 raise ValueError(f"第 {branch_index} 个分支: {exc}") from exc
+        elif not item_inputs:
+            if expression:
+                raise ValueError(f"第 {branch_index} 个分支未配置检查项时不能填写组合表达式")
+            checks = {"expression": "", "items": []}
         else:
             group = _normalize_check_group(
                 "and",
@@ -400,13 +417,17 @@ def normalize_block_check(
     end_content: str | None,
     end_mode: str | None,
 ) -> dict[str, str]:
-    """校验并标准化配置块检查条件；整份配置检查时清空块条件。"""
-    kind = check_type or "text"
+    """校验并标准化统一规则的配置块条件；未配置起始条件时清空块条件。
+
+    旧客户端传 check_type=text 时忽略块条件；传 check_type=block 时起始条件必填；
+    统一规则 check_type=unified 时块条件可选，由是否配置分支判断决定。
+    """
+    kind = check_type or "unified"
     if kind not in CHECK_TYPE_LABELS:
         raise ValueError(f"不支持的检查类型: {kind}")
-    if kind != "block":
+    if kind == "text":
         return {
-            "check_type": "text",
+            "check_type": "unified",
             "block_start_content": "",
             "block_start_mode": "regex",
             "block_end_content": "",
@@ -415,7 +436,15 @@ def normalize_block_check(
 
     start = (start_content or "").strip("\r\n")
     if not start.strip():
-        raise ValueError("配置块检查需要填写起始条件")
+        if kind == "block":
+            raise ValueError("配置块检查需要填写起始条件")
+        return {
+            "check_type": "unified",
+            "block_start_content": "",
+            "block_start_mode": "regex",
+            "block_end_content": "",
+            "block_end_mode": "regex",
+        }
     if "\n" in start or "\r" in start:
         raise ValueError("配置块起始条件仅支持单行")
     start_mode = start_mode or "regex"
@@ -445,7 +474,7 @@ def normalize_block_check(
                 raise ValueError(f"配置块结尾条件的正则表达式无效: {exc}") from exc
 
     return {
-        "check_type": "block",
+        "check_type": "unified",
         "block_start_content": start,
         "block_start_mode": start_mode,
         "block_end_content": end,
@@ -483,7 +512,7 @@ def rule_steps(rule: ConfigCheckRule) -> list[dict[str, Any]]:
 def rule_block_config(rule: ConfigCheckRule) -> dict[str, str]:
     """提取规则中的配置块起止条件，供执行时匹配配置块。"""
     return {
-        "check_type": rule.check_type or "text",
+        "check_type": "unified",
         "start_content": rule.block_start_content or "",
         "start_mode": rule.block_start_mode or "regex",
         "end_content": rule.block_end_content or "",
@@ -627,6 +656,15 @@ def _block_name(header: str, groups: list[str | None]) -> str:
     return header
 
 
+def _is_empty_block_body(lines: list[str], start: int, body_end: int) -> bool:
+    """判断配置块起始行之后是否没有任何有效子配置（忽略空行与 # / ! 分隔符）。"""
+    for line in lines[start + 1 : body_end]:
+        stripped = line.strip()
+        if stripped and stripped not in ("#", "!"):
+            return False
+    return True
+
+
 def extract_blocks(config: str, block: dict[str, str]) -> list[dict[str, Any]]:
     """从配置文本中逐行扫描并提取所有匹配的配置块。
 
@@ -634,7 +672,9 @@ def extract_blocks(config: str, block: dict[str, str]) -> list[dict[str, Any]]:
     - 块内容包含起始行与结尾行：未配置结尾或未匹配到结尾行时，包含起始行到下一个
       起始行之前或配置末尾，便于判断条件与检查项直接匹配起止行；
     - 遇到下一个起始行时优先截断为当前块边界，避免缺失结尾符时吞掉后续块；
-    - 未配置结尾条件时，块持续到下一个起始行或配置末尾。
+    - 未配置结尾条件时，块持续到下一个起始行或配置末尾；
+    - 返回起始/结束行下标（end_line 为不含的右边界），用于从整份配置中剔除已覆盖文本，
+      并标记空配置块（只有起始行与空行/分隔符，没有任何子配置）。
     """
     lines = (config or "").splitlines()
     start_content = block.get("start_content", "")
@@ -681,32 +721,85 @@ def extract_blocks(config: str, block: dict[str, str]) -> list[dict[str, Any]]:
             cursor += 1
 
         right = end_line + 1 if end_line is not None else next_index
+        # 结尾行若存在属于块边界，不参与空块判断
+        body_end = end_line if end_line is not None else right
         blocks.append(
             {
                 "index": len(blocks) + 1,
                 "name": name,
                 "header": header,
                 "content": "\n".join(lines[index:right]),
+                "start_line": index,
+                "end_line": right,
+                "empty": _is_empty_block_body(lines, index, body_end),
             }
         )
         index = next_index
     return blocks
 
 
-def evaluate_branch(content: str, branch: dict[str, Any]) -> dict[str, Any]:
-    """执行单个分支：先判断条件是否命中，命中后才按表达式检查该分支的检查项。"""
-    condition = _match_item(content, branch["condition"])
+def _match_condition(
+    content: str, condition: dict[str, Any], is_empty: bool = False
+) -> dict[str, Any]:
+    """匹配分支判断条件；支持包含、正则、取反（不包含/不正则）与块内为空。"""
+    raw = condition.get("content") or ""
+    mode = condition.get("mode") or "regex"
+    result: dict[str, Any] = {
+        "content": raw,
+        "mode": mode,
+        "matched": False,
+        "error": "",
+    }
+    if mode == "empty":
+        result["matched"] = bool(is_empty)
+        return result
+    if mode in ("contains", "not_contains"):
+        if not raw.strip():
+            result["error"] = "判断条件为空"
+            return result
+        hit = raw in (content or "")
+        result["matched"] = hit if mode == "contains" else not hit
+        return result
+    if mode in ("regex", "not_regex"):
+        if not raw.strip():
+            result["error"] = "判断条件为空"
+            return result
+        try:
+            hit = re.search(raw, content or "", re.MULTILINE) is not None
+        except re.error as exc:
+            result["error"] = f"正则表达式无效: {exc}"
+            return result
+        result["matched"] = hit if mode == "regex" else not hit
+        return result
+    result["error"] = f"不支持的判断条件匹配方式: {mode}"
+    return result
+
+
+def evaluate_branch(
+    content: str, branch: dict[str, Any], is_empty: bool = False
+) -> dict[str, Any]:
+    """执行单个分支：先判断条件是否命中，命中后才按表达式检查该分支的检查项。
+
+    分支未配置检查项时，判断条件命中即视为该分支通过。
+    """
+    condition = _match_condition(content, branch["condition"], is_empty)
     if condition["matched"]:
-        group = evaluate_check_group(
-            content,
-            "and",
-            branch.get("expression"),
-            branch.get("items") or [],
-        )
-        passed = group["passed"]
-        expression = group["expression"]
-        expression_error = group["expression_error"]
-        items = group["items"]
+        if not (branch.get("items") or []):
+            passed = True
+            expression = ""
+            expression_error = ""
+            items: list[dict[str, Any]] = []
+        else:
+            group = evaluate_check_group(
+                content,
+                "and",
+                branch.get("expression"),
+                branch.get("items") or [],
+            )
+            passed = group["passed"]
+            expression = group["expression"]
+            expression_error = group["expression_error"]
+            items = group["items"]
     else:
         # 判断条件未命中时不执行分支检查项，避免展示无关的缺失项
         passed = False
@@ -724,25 +817,23 @@ def evaluate_branch(content: str, branch: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def evaluate_blocks(
-    config: str, branches: list[dict[str, Any]], block: dict[str, str]
-) -> dict[str, Any]:
-    """配置块检查：提取所有匹配块，逐块按分支判断执行。
-
-    每个配置块命中任意一个分支（判断条件命中且该分支检查项按表达式通过）即视为通过；
-    未命中任何分支判断条件，或命中的分支检查项未通过，则该块未通过；
-    未匹配到任何配置块时规则未通过。
-    """
-    extracted = extract_blocks(config, block)
+def _evaluate_extracted_blocks(
+    extracted: list[dict[str, Any]], branches: list[dict[str, Any]]
+) -> tuple[list[dict[str, Any]], int, int]:
+    """逐块执行分支判断，返回逐块明细、匹配块数与未通过块数。"""
     block_results: list[dict[str, Any]] = []
     for item in extracted:
-        branch_results = [evaluate_branch(item["content"], branch) for branch in branches]
+        branch_results = [
+            evaluate_branch(item["content"], branch, bool(item.get("empty")))
+            for branch in branches
+        ]
         passed = any(row["passed"] for row in branch_results)
         block_results.append(
             {
                 "index": item["index"],
                 "name": item["name"],
                 "header": item["header"],
+                "empty": bool(item.get("empty")),
                 "passed": passed,
                 # 配置块分支直接检查项，不再记录步骤号，保留字段兼容旧明细结构
                 "failed_step": None,
@@ -751,6 +842,28 @@ def evaluate_blocks(
         )
     matched_count = len(block_results)
     failed_count = sum(1 for row in block_results if not row["passed"])
+    return block_results, matched_count, failed_count
+
+
+def _residual_config(config: str, extracted: list[dict[str, Any]]) -> str:
+    """剔除已被配置块覆盖的行，返回剩余配置文本供整份配置步骤检查。"""
+    if not extracted:
+        return config or ""
+    lines = (config or "").splitlines()
+    covered: set[int] = set()
+    for item in extracted:
+        covered.update(range(item["start_line"], item["end_line"]))
+    return "\n".join(line for index, line in enumerate(lines) if index not in covered)
+
+
+def evaluate_blocks(
+    config: str, branches: list[dict[str, Any]], block: dict[str, str]
+) -> dict[str, Any]:
+    """兼容旧版纯配置块检查：提取所有匹配块，逐块按分支判断执行。"""
+    extracted = extract_blocks(config, block)
+    block_results, matched_count, failed_count = _evaluate_extracted_blocks(
+        extracted, branches
+    )
     return {
         "check_type": "block",
         "passed": matched_count > 0 and failed_count == 0,
@@ -764,6 +877,74 @@ def evaluate_blocks(
         },
         "blocks": block_results,
     }
+
+
+def evaluate_unified(
+    config: str,
+    steps: list[dict[str, Any]],
+    branches: list[dict[str, Any]],
+    block: dict[str, str],
+) -> dict[str, Any]:
+    """统一规则检查：命中配置块走分支逻辑，未覆盖的配置文本走整份配置步骤逻辑。
+
+    - 配置块部分：提取所有匹配块逐块执行分支判断；未命中任何配置块且配置了整份配置步骤时
+      忽略配置块部分（仅配置块的规则保持旧行为：未匹配到块视为未通过）；
+    - 整份配置部分：只对未被任何配置块覆盖的配置文本执行规则级步骤；
+    - 两部分都通过时整条规则通过。
+    """
+    has_blocks = bool((block.get("start_content") or "").strip()) and bool(branches)
+    has_steps = bool(steps)
+    detail: dict[str, Any] = {
+        "check_type": "unified",
+        "has_blocks": has_blocks,
+        "has_steps": has_steps,
+        "failed_step": None,
+    }
+    if not has_blocks and not has_steps:
+        detail["passed"] = False
+        return detail
+
+    extracted: list[dict[str, Any]] = []
+    block_passed = True
+    if has_blocks:
+        extracted = extract_blocks(config, block)
+        block_results, matched_count, failed_count = _evaluate_extracted_blocks(
+            extracted, branches
+        )
+        # 同时配置整份配置步骤时，未命中任何配置块则忽略配置块部分，由整份配置步骤决定结果
+        block_ignored = matched_count == 0 and has_steps
+        block_passed = (
+            True
+            if block_ignored
+            else (matched_count > 0 and failed_count == 0)
+        )
+        detail.update(
+            {
+                "matched_count": matched_count,
+                "failed_count": failed_count,
+                "block": {
+                    "start_content": block.get("start_content", ""),
+                    "start_mode": block.get("start_mode", "regex"),
+                    "end_content": block.get("end_content", ""),
+                    "end_mode": block.get("end_mode", "regex"),
+                },
+                "blocks": block_results,
+                "block_passed": block_passed,
+                "block_ignored": block_ignored,
+            }
+        )
+
+    if has_steps:
+        target_config = _residual_config(config, extracted) if has_blocks else (config or "")
+        step_result = evaluate_steps(target_config, steps)
+        detail["steps"] = step_result["steps"]
+        detail["failed_step"] = step_result["failed_step"]
+        detail["text_passed"] = step_result["passed"]
+    else:
+        detail["text_passed"] = None
+
+    detail["passed"] = block_passed and (detail["text_passed"] if has_steps else True)
+    return detail
 
 
 def _items_missing_items(items: list[dict[str, Any]]) -> list[str]:
@@ -844,29 +1025,63 @@ def summarize_block_result(detail: dict[str, Any]) -> str:
     )
 
 
-def summarize_result(detail: dict[str, Any]) -> str:
-    """把检查明细压缩成一句结果说明，便于列表展示。"""
-    if detail.get("check_type") == "block":
-        return summarize_block_result(detail)
+def _summarize_steps_part(detail: dict[str, Any], prefix: str = "") -> str:
+    """压缩整份配置步骤检查明细；兼容旧明细缺少 text_passed 的情况。"""
     steps = detail.get("steps") or []
     if not steps:
-        return "规则未配置检查步骤"
-    if detail.get("passed"):
-        return f"全部 {len(steps)} 个步骤通过"
+        return ""
+    passed = detail.get("text_passed")
+    if passed is None:
+        passed = detail.get("passed")
+    if passed:
+        return f"{prefix}全部 {len(steps)} 个步骤通过"
     failed = next((step for step in steps if not step.get("passed")), None)
     if failed is None:
-        return "检查未通过"
+        return f"{prefix}检查未通过"
     expression = (failed.get("expression") or "").strip()
     if not expression:
         expression = RELATION_LABELS.get(failed.get("relation", "and"), "且")
     if len(expression) > 80:
         expression = f"{expression[:77]}..."
     missing = [item["content"] for item in failed.get("items", []) if not item.get("matched")]
-    text = f"第 {failed.get('step_no')} 步未通过（{expression}）"
+    text = f"{prefix}第 {failed.get('step_no')} 步未通过（{expression}）"
     if missing:
         preview = ", ".join(" ".join(content.split())[:40] for content in missing[:3])
         text += f": 缺失 {len(missing)} 条，如 {preview}"
     return text
+
+
+def summarize_result(detail: dict[str, Any]) -> str:
+    """把检查明细压缩成一句结果说明，便于列表展示。"""
+    check_type = detail.get("check_type")
+    if check_type == "block":
+        return summarize_block_result(detail)
+    if check_type != "unified":
+        steps = detail.get("steps") or []
+        if not steps:
+            return "规则未配置检查步骤"
+        return _summarize_steps_part(detail)
+
+    has_blocks = bool(detail.get("has_blocks"))
+    has_steps = bool(detail.get("has_steps"))
+    if has_blocks and not has_steps:
+        matched = int(detail.get("matched_count") or 0)
+        if matched == 0 and detail.get("block_ignored"):
+            return "未命中配置块（已忽略）"
+        return summarize_block_result(detail)
+    if has_steps and not has_blocks:
+        return _summarize_steps_part(detail) or "规则未配置检查步骤"
+    if not has_blocks and not has_steps:
+        return "规则未配置检查步骤或配置块分支"
+
+    # 统一规则同时配置了两部分：分别给出配置块与整份配置结果
+    matched = int(detail.get("matched_count") or 0)
+    if matched == 0 and detail.get("block_ignored"):
+        block_text = "未命中配置块（已忽略）"
+    else:
+        block_text = summarize_block_result(detail)
+    step_text = _summarize_steps_part(detail) or "规则未配置检查步骤"
+    return f"配置块：{block_text}；整份配置：{step_text}"
 
 
 def _latest_backup(db: Session, device: Device) -> Backup | None:
@@ -976,21 +1191,18 @@ def execute_run(run_id: int) -> None:
             _finish_with_error(db, run, "检查规则已被删除")
             return
         block_config = rule_block_config(rule)
-        steps: list[dict[str, Any]] = []
-        branches: list[dict[str, Any]] = []
-        if block_config["check_type"] == "block":
-            if not block_config["start_content"].strip():
-                _finish_with_error(db, run, "配置块检查规则未配置起始条件")
-                return
-            branches = rule_branches(rule)
-            if not branches:
-                _finish_with_error(db, run, "配置块检查规则未配置分支判断")
-                return
-        else:
-            steps = rule_steps(rule)
-            if not steps:
-                _finish_with_error(db, run, "检查规则未配置检查步骤")
-                return
+        steps = rule_steps(rule)
+        branches = rule_branches(rule)
+        has_block_start = bool(block_config["start_content"].strip())
+        if has_block_start and not branches:
+            _finish_with_error(db, run, "配置块检查规则未配置分支判断")
+            return
+        if branches and not has_block_start:
+            _finish_with_error(db, run, "配置块检查规则未配置起始条件")
+            return
+        if not steps and not branches:
+            _finish_with_error(db, run, "检查规则未配置检查步骤或配置块分支")
+            return
 
         passed = 0
         failed = 0
@@ -1011,10 +1223,7 @@ def execute_run(run_id: int) -> None:
                     result.status = "error"
                     result.message = f"读取配置失败: {exc}"
                 else:
-                    if block_config["check_type"] == "block":
-                        detail = evaluate_blocks(config, branches, block_config)
-                    else:
-                        detail = evaluate_config(config, steps)
+                    detail = evaluate_unified(config, steps, branches, block_config)
                     # 记录实际使用的配置来源与回退原因，前端据此提示
                     detail["source"] = actual_source
                     detail["fallback"] = fallback

@@ -112,6 +112,10 @@ _SYSTEM_LOG_TARGET_LABELS = {
     "mac_whitelist": "MAC白名单",
     "ip_binding": "IP-MAC绑定",
     "international": "国际网权限",
+    "radius_server_config": "RADIUS 服务器配置",
+    "radius_nas_client": "RADIUS NAS 客户端",
+    "radius_policy": "RADIUS 授权策略",
+    "file_server": "文件服务器",
 }
 
 # 常用操作的中文描述，便于直接搜索页面详情列展示的中文文案
@@ -158,6 +162,16 @@ _SYSTEM_LOG_ACTION_LABELS = {
     "ldap.batch_update": "批量修改同步用户",
     "ldap.batch_delete": "批量删除同步用户",
     "settings.update": "更新设置",
+    "ldap.sync_auto": "AD 域自动同步",
+    "server_config.radius.update": "更新 RADIUS 服务器配置",
+    "server_config.radius.nas_client.create": "创建 RADIUS NAS 客户端",
+    "server_config.radius.nas_client.update": "更新 RADIUS NAS 客户端",
+    "server_config.radius.nas_client.delete": "删除 RADIUS NAS 客户端",
+    "server_config.radius.auth_test": "发起 RADIUS 认证测试",
+    "server_config.radius.policy.create": "创建 RADIUS 授权策略",
+    "server_config.radius.policy.update": "更新 RADIUS 授权策略",
+    "server_config.radius.policy.delete": "删除 RADIUS 授权策略",
+    "file_server.config_update": "更新文件服务器配置",
 }
 
 

@@ -10,6 +10,7 @@ import {
   Document,
   DocumentChecked,
   Download,
+  Files,
   Lock,
   Menu,
   Monitor,
@@ -58,9 +59,8 @@ function canAccess(roles?: Role[]) {
 
 const dashboardItem: MenuItem = { path: '/', title: '仪表盘', icon: Odometer }
 
-// 独立一级菜单：3A 认证 / 外部通知 / 报表中心，不折叠到二级分组中
+// 独立一级菜单：外部通知 / 报表中心，不折叠到二级分组中
 const standaloneItems: MenuItem[] = [
-  { path: '/aaa', title: '3A 认证', icon: Lock, roles: ['admin'] },
   { path: '/notifications', title: '外部通知', icon: Bell, roles: ['admin'] },
   { path: '/reports', title: '报表中心', icon: DataAnalysis, roles: ['admin'] }
 ]
@@ -115,6 +115,15 @@ const menuGroups: MenuGroup[] = [
     items: [
       { path: '/users/local', title: '本地用户', icon: UserFilled },
       { path: '/users/sync', title: '同步用户', icon: Refresh }
+    ]
+  },
+  {
+    title: '服务器配置',
+    icon: Lock,
+    roles: ['admin'],
+    items: [
+      { path: '/server-config/radius', title: 'RADIUS 服务器', icon: Lock },
+      { path: '/server-config/file-server', title: '文件服务器', icon: Files }
     ]
   },
   {

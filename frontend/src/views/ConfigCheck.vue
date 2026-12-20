@@ -16,6 +16,7 @@ import {
 } from '../api'
 import {
   formatTime,
+  type ConfigCheckConditionMode,
   type ConfigCheckItem,
   type ConfigCheckRule,
   type ConfigCheckRun,
@@ -29,7 +30,6 @@ import { useTabQuery } from '../utils/tabQuery'
 
 type TagType = 'primary' | 'success' | 'info' | 'warning' | 'danger'
 type ItemMode = 'contains' | 'regex'
-type CheckType = 'text' | 'block'
 
 interface ItemDraft {
   content: string
@@ -46,7 +46,7 @@ interface StepDraft {
 interface BranchDraft {
   /** 分支判断条件：块内存在该配置时才检查本分支的检查项 */
   condition_content: string
-  condition_mode: ItemMode
+  condition_mode: ConfigCheckConditionMode
   remark: string
   /** 分支检查项组合表达式，留空时后端按全部检查项「且」组合 */
   expression: string
@@ -125,8 +125,32 @@ function modeLabel(mode: string) {
   return mode === 'regex' ? '正则' : '包含'
 }
 
-function checkTypeLabel(type?: string) {
-  return type === 'block' ? '配置块' : '整份配置'
+const conditionModeLabels: Record<string, string> = {
+  contains: '包含',
+  regex: '正则',
+  not_contains: '不包含（取反）',
+  not_regex: '不正则（取反）',
+  empty: '块内为空'
+}
+
+function conditionModeLabel(mode?: string) {
+  return conditionModeLabels[mode || 'regex'] || mode || '正则'
+}
+
+/** 按规则实际配置的检查内容生成展示名称 */
+function ruleScopeLabel(row: ConfigCheckRule) {
+  const hasSteps = (row.step_count || 0) > 0 || (row.steps?.length || 0) > 0
+  const hasBlocks = (row.branch_count || 0) > 0 || (row.branches?.length || 0) > 0
+  if (hasSteps && hasBlocks) return '整份配置 + 配置块'
+  return hasBlocks ? '配置块' : '整份配置'
+}
+
+function hasBlockDetail(detail?: {
+  blocks?: unknown
+  matched_count?: number
+  block?: unknown
+} | null) {
+  return Boolean(detail && (detail.blocks || detail.matched_count != null || detail.block))
 }
 
 function runPercent(run: ConfigCheckRun): number {
@@ -240,7 +264,8 @@ const ruleSaving = ref(false)
 const editingId = ref<number | null>(null)
 const ruleForm = reactive({
   name: '',
-  check_type: 'text' as CheckType,
+  use_steps: true,
+  use_blocks: false,
   block_start_content: '',
   block_start_mode: 'regex' as ItemMode,
   block_end_content: '',
@@ -290,7 +315,8 @@ function emptyBranch(): BranchDraft {
 function resetRuleForm() {
   editingId.value = null
   ruleForm.name = ''
-  ruleForm.check_type = 'text'
+  ruleForm.use_steps = true
+  ruleForm.use_blocks = false
   ruleForm.block_start_content = ''
   ruleForm.block_start_mode = 'regex'
   ruleForm.block_end_content = ''
@@ -327,41 +353,40 @@ function mapSteps(steps: ConfigCheckStep[] | undefined): StepDraft[] {
 function openEditRule(row: ConfigCheckRule) {
   editingId.value = row.id
   ruleForm.name = row.name
-  ruleForm.check_type = row.check_type === 'block' ? 'block' : 'text'
   ruleForm.block_start_content = row.block_start_content || ''
   ruleForm.block_start_mode = row.block_start_mode === 'contains' ? 'contains' : 'regex'
   ruleForm.block_end_content = row.block_end_content || ''
   ruleForm.block_end_mode = row.block_end_mode === 'contains' ? 'contains' : 'regex'
   const steps = mapSteps(row.steps)
-  const branches = (row.branches || []).map((branch) => ({
+  let branches: BranchDraft[] = (row.branches || []).map((branch) => ({
     condition_content: branch.condition_content || '',
-    condition_mode: branch.condition_mode === 'contains' ? ('contains' as ItemMode) : ('regex' as ItemMode),
+    condition_mode: (branch.condition_mode || 'regex') as ConfigCheckConditionMode,
     remark: branch.remark || '',
     expression: branch.expression || '',
     items: mapItems(branch.items)
   }))
-  ruleForm.steps = steps.length ? steps : [emptyStep()]
-  if (ruleForm.check_type === 'block') {
-    if (branches.length) {
-      ruleForm.branches = branches
-    } else if (steps.length) {
-      // 兼容尚未迁移的旧版配置块规则：规则级步骤合并为默认分支（判断条件 .* 命中所有块）
-      const flatItems = steps.flatMap((step) => step.items)
-      ruleForm.branches = [
-        {
-          condition_content: '.*',
-          condition_mode: 'regex',
-          remark: '旧规则默认分支',
-          expression: '',
-          items: flatItems.length ? flatItems : [{ content: '', mode: 'regex' }]
-        }
-      ]
-    } else {
-      ruleForm.branches = [emptyBranch()]
-    }
-  } else {
-    ruleForm.branches = branches.length ? branches : [emptyBranch()]
+  let legacyBlock = false
+  if (row.check_type === 'block' && !branches.length && steps.length) {
+    // 兼容尚未迁移的旧版配置块规则：规则级步骤合并为默认分支（判断条件 .* 命中所有块）
+    legacyBlock = true
+    const flatItems = steps.flatMap((step) => step.items)
+    branches = [
+      {
+        condition_content: '.*',
+        condition_mode: 'regex',
+        remark: '旧规则默认分支',
+        expression: '',
+        items: flatItems.length ? flatItems : [{ content: '', mode: 'regex' }]
+      }
+    ]
   }
+  ruleForm.use_blocks =
+    branches.length > 0 ||
+    Boolean((row.block_start_content || '').trim()) ||
+    row.check_type === 'block'
+  ruleForm.use_steps = !legacyBlock && (steps.length > 0 || !ruleForm.use_blocks)
+  ruleForm.steps = steps.length && !legacyBlock ? steps : [emptyStep()]
+  ruleForm.branches = branches.length ? branches : [emptyBranch()]
   ruleVisible.value = true
 }
 
@@ -398,7 +423,8 @@ function addItem(target: CheckItemOwner) {
   }
 }
 
-function removeItem(target: CheckItemOwner, index: number) {
+function removeItem(target: CheckItemOwner, index: number, allowEmpty = false) {
+  if (!allowEmpty && target.items.length <= 1) return
   const previousCount = target.items.length
   const trimmed = target.expression.trim()
   const simpleAnd = defaultStepExpression('and', previousCount)
@@ -427,23 +453,30 @@ function validateStepList(steps: StepDraft[], prefix = ''): string {
 
 function validateRuleForm(): string {
   if (!ruleForm.name.trim()) return '请输入检查规则名称'
-  if (!ruleForm.check_type || ruleForm.check_type === 'text') {
-    return validateStepList(ruleForm.steps)
+  if (!ruleForm.use_steps && !ruleForm.use_blocks) {
+    return '请至少启用整份配置检查或配置块检查'
   }
+  if (ruleForm.use_steps) {
+    const message = validateStepList(ruleForm.steps)
+    if (message) return message
+  }
+  if (!ruleForm.use_blocks) return ''
   if (!ruleForm.block_start_content.trim()) return '请填写配置块起始条件'
   if (ruleForm.block_start_content.includes('\n')) return '配置块起始条件仅支持单行'
   if (ruleForm.block_end_content.includes('\n')) return '配置块结尾条件仅支持单行'
   if (!ruleForm.branches.length) return '请至少添加一个分支判断'
   for (let index = 0; index < ruleForm.branches.length; index += 1) {
     const branch = ruleForm.branches[index]
-    if (!branch.condition_content.trim()) {
-      return `请填写第 ${index + 1} 个分支的判断条件`
+    if (branch.condition_mode !== 'empty') {
+      if (!branch.condition_content.trim()) {
+        return `请填写第 ${index + 1} 个分支的判断条件`
+      }
+      if (branch.condition_content.includes('\n')) {
+        return `第 ${index + 1} 个分支的判断条件仅支持单行`
+      }
     }
-    if (branch.condition_content.includes('\n')) {
-      return `第 ${index + 1} 个分支的判断条件仅支持单行`
-    }
-    if (!branch.items.length) {
-      return `第 ${index + 1} 个分支至少需要一条检查项`
+    if (branch.expression.trim() && !branch.items.length) {
+      return `第 ${index + 1} 个分支未配置检查项时不能填写组合表达式`
     }
     if (branch.items.some((item) => !item.content.trim())) {
       return `第 ${index + 1} 个分支存在空的检查内容`
@@ -469,22 +502,21 @@ async function submitRule() {
   })
   const payload = {
     name: ruleForm.name.trim(),
-    check_type: ruleForm.check_type,
-    block_start_content: ruleForm.block_start_content,
-    block_start_mode: ruleForm.block_start_mode,
-    block_end_content: ruleForm.block_end_content,
-    block_end_mode: ruleForm.block_end_mode,
-    steps: ruleForm.check_type === 'text' ? ruleForm.steps.map(stepPayload) : [],
-    branches:
-      ruleForm.check_type === 'block'
-        ? ruleForm.branches.map((branch) => ({
-            condition_content: branch.condition_content,
-            condition_mode: branch.condition_mode,
-            remark: branch.remark.trim(),
-            expression: branch.expression.trim(),
-            items: branch.items.map(itemPayload)
-          }))
-        : []
+    check_type: 'unified',
+    block_start_content: ruleForm.use_blocks ? ruleForm.block_start_content : '',
+    block_start_mode: ruleForm.use_blocks ? ruleForm.block_start_mode : 'regex',
+    block_end_content: ruleForm.use_blocks ? ruleForm.block_end_content : '',
+    block_end_mode: ruleForm.use_blocks ? ruleForm.block_end_mode : 'regex',
+    steps: ruleForm.use_steps ? ruleForm.steps.map(stepPayload) : [],
+    branches: ruleForm.use_blocks
+      ? ruleForm.branches.map((branch) => ({
+          condition_content: branch.condition_content,
+          condition_mode: branch.condition_mode,
+          remark: branch.remark.trim(),
+          expression: branch.expression.trim(),
+          items: branch.items.map(itemPayload)
+        }))
+      : []
   }
   ruleSaving.value = true
   try {
@@ -755,19 +787,16 @@ onMounted(() => {
               empty-text="暂无检查规则"
             >
               <el-table-column prop="name" label="规则名称" min-width="170" show-overflow-tooltip />
-              <el-table-column label="检查类型" width="110">
+              <el-table-column label="检查内容" width="150">
                 <template #default="{ row }">
-                  <el-tag size="small" :type="row.check_type === 'block' ? 'warning' : 'info'">
-                    {{ checkTypeLabel(row.check_type) }}
+                  <el-tag size="small" :type="ruleScopeLabel(row) === '配置块' ? 'warning' : 'info'">
+                    {{ ruleScopeLabel(row) }}
                   </el-tag>
                 </template>
               </el-table-column>
-              <el-table-column label="分支 / 步骤 / 检查项" width="185">
+              <el-table-column label="步骤 / 分支 / 检查项" width="200">
                 <template #default="{ row }">
-                  <template v-if="row.check_type === 'block'">
-                    {{ row.branch_count || 0 }} 分支 / {{ row.item_count }} 项
-                  </template>
-                  <template v-else>{{ row.step_count }} 步 / {{ row.item_count }} 项</template>
+                  {{ row.step_count || 0 }} 步 / {{ row.branch_count || 0 }} 分支 / {{ row.item_count }} 项
                 </template>
               </el-table-column>
               <el-table-column label="更新时间" min-width="165">
@@ -803,11 +832,7 @@ onMounted(() => {
             <el-option
               v-for="rule in rules"
               :key="rule.id"
-              :label="
-                rule.check_type === 'block'
-                  ? `${rule.name}（配置块 / ${rule.branch_count || 0} 分支 / ${rule.item_count} 项）`
-                  : `${rule.name}（整份配置 / ${rule.step_count} 步 / ${rule.item_count} 项）`
-              "
+              :label="`${rule.name}（${ruleScopeLabel(rule)} / ${rule.step_count || 0} 步 / ${rule.branch_count || 0} 分支 / ${rule.item_count} 项）`"
               :value="rule.id"
             />
           </el-select>
@@ -845,30 +870,27 @@ onMounted(() => {
         <el-form-item label="规则名称">
           <el-input v-model="ruleForm.name" placeholder="例如：核心交换机基线检查" maxlength="128" />
         </el-form-item>
-        <el-form-item label="检查类型">
-          <el-radio-group v-model="ruleForm.check_type">
-            <el-radio-button value="text">整份配置</el-radio-button>
-            <el-radio-button value="block">配置块</el-radio-button>
-          </el-radio-group>
-          <span class="muted type-tip">
-            {{ ruleForm.check_type === 'block' ? '匹配多个配置块，逐块按分支判断：块内命中任意一个分支即视为正常' : '在完整设备配置中检查配置片段是否存在' }}
-          </span>
+        <el-form-item label="检查内容">
+          <div class="scope-switches">
+            <el-checkbox v-model="ruleForm.use_steps">整份配置检查（未命中配置块的配置文本）</el-checkbox>
+            <el-checkbox v-model="ruleForm.use_blocks">配置块检查（按起止条件提取并逐块分支判断）</el-checkbox>
+          </div>
         </el-form-item>
       </el-form>
 
       <div class="rule-tip">
-        <template v-if="ruleForm.check_type === 'block'">
-          起始 / 结尾条件按行匹配（包含=该行包含文本，正则=该行正则搜索，默认为正则）；匹配到的每个配置块（内容包含起始行与结尾行）都按下方分支判断逐块执行。每个分支先判断块内是否存在判断条件，命中后再按组合表达式检查该分支的检查项；一个配置块命中任意一个分支即视为正常，未命中任何分支判断条件则视为未通过。块名优先取起始正则的第一个捕获组，否则取起始行原文。未匹配到任何配置块时视为未通过。
+        <template v-if="ruleForm.use_blocks">
+          起始 / 结尾条件按行匹配（包含=该行包含文本，正则=该行正则搜索，默认为正则）；匹配到的每个配置块（内容包含起始行与结尾行）都按下方分支判断逐块执行。每个分支先判断块内是否存在判断条件，命中后再按组合表达式检查该分支的检查项；一个配置块命中任意一个分支即视为正常，未命中任何分支判断条件则视为未通过。块名优先取起始正则的第一个捕获组，否则取起始行原文。配置了整份配置步骤时，未命中任何配置块会忽略配置块部分；仅配置块规则时未匹配到任何配置块视为未通过。
         </template>
-        <template v-else>
-          步骤按顺序执行：前一步全部满足后才会继续检查下一步；每个步骤内的检查项用序号（1、2、3…）配合表达式自定义「且 / 或」组合，可为每项单独选择「包含」或「正则」，默认为正则。
+        <template v-if="ruleForm.use_steps">
+          整份配置步骤只检查未被任何配置块覆盖的配置文本（未启用配置块时检查完整配置）；步骤按顺序执行：前一步全部满足后才会继续检查下一步；每个步骤内的检查项用序号（1、2、3…）配合表达式自定义「且 / 或」组合，可为每项单独选择「包含」或「正则」，默认为正则。整份配置步骤与所有命中的配置块都通过时规则才通过。
         </template>
         <div class="step-expression-tip">
           步骤表达式支持 <code>and</code> / <code>or</code> / <code>not</code> 与括号（也可写 且 / 或 / 非、&& / ||），例如 <code>1 and (2 or 3)</code> 表示第 1 项必须存在且第 2、3 项至少存在一项；留空默认全部检查项按「且」组合。
         </div>
       </div>
 
-      <el-card v-if="ruleForm.check_type === 'block'" shadow="never" class="block-card">
+      <el-card v-if="ruleForm.use_blocks" shadow="never" class="block-card">
         <template #header>
           <div class="step-header">
             <span class="step-title">配置块起止条件</span>
@@ -901,7 +923,7 @@ onMounted(() => {
         </div>
       </el-card>
 
-      <template v-if="ruleForm.check_type === 'block'">
+      <template v-if="ruleForm.use_blocks">
         <div class="branch-list">
           <el-card
             v-for="(branch, branchIndex) in ruleForm.branches"
@@ -935,11 +957,15 @@ onMounted(() => {
               <span class="branch-label">判断条件</span>
               <el-input
                 v-model="branch.condition_content"
-                placeholder="块内存在该配置时才检查本分支，例如：switchport mode access"
+                :disabled="branch.condition_mode === 'empty'"
+                :placeholder="branch.condition_mode === 'empty' ? '块内没有任何子配置时命中（无需填写）' : '块内存在该配置时才检查本分支，例如：switchport mode access'"
               />
               <el-select v-model="branch.condition_mode" class="branch-condition-mode">
                 <el-option label="包含" value="contains" />
                 <el-option label="正则" value="regex" />
+                <el-option label="不包含（取反）" value="not_contains" />
+                <el-option label="不正则（取反）" value="not_regex" />
+                <el-option label="块内为空" value="empty" />
               </el-select>
             </div>
             <div class="branch-condition-row">
@@ -950,6 +976,9 @@ onMounted(() => {
                 maxlength="2000"
                 placeholder="如 1 and (2 or 3)，留空默认全部检查项「且」组合"
               />
+            </div>
+            <div class="branch-tip muted">
+              分支可不配置检查项，判断条件命中即视为该分支通过；空接口可用「块内为空」分支直接通过，或用「不包含 / 不正则」匹配不存在某配置的块。
             </div>
             <div class="branch-items">
               <div v-for="(item, itemIndex) in branch.items" :key="itemIndex" class="item-row">
@@ -966,9 +995,11 @@ onMounted(() => {
                   link
                   type="danger"
                   :icon="Delete"
-                  :disabled="branch.items.length <= 1"
-                  @click="removeItem(branch, itemIndex)"
+                  @click="removeItem(branch, itemIndex, true)"
                 />
+              </div>
+              <div v-if="!branch.items.length" class="muted branch-empty-tip">
+                未配置检查项，判断条件命中即视为该分支通过
               </div>
               <el-button link type="primary" :icon="Plus" @click="addItem(branch)">添加检查项</el-button>
             </div>
@@ -977,7 +1008,7 @@ onMounted(() => {
 
         <el-button type="primary" plain :icon="Plus" @click="addBranch">添加分支判断</el-button>
       </template>
-      <template v-else>
+      <template v-if="ruleForm.use_steps">
         <div class="step-list">
           <el-card
             v-for="(step, stepIndex) in ruleForm.steps"
@@ -1102,7 +1133,7 @@ onMounted(() => {
                   :title="`已回退到${row.detail?.source ? sourceLabel(row.detail.source) : '备用来源'}：${row.detail.fallback}`"
                 />
                 <div
-                  v-if="row.detail?.check_type === 'block' || row.detail?.blocks"
+                  v-if="hasBlockDetail(row.detail)"
                   class="detail-steps"
                 >
                   <div class="block-summary">
@@ -1110,6 +1141,9 @@ onMounted(() => {
                     <span class="muted">
                       匹配 {{ row.detail?.matched_count || 0 }} 个配置块，未通过 {{ row.detail?.failed_count || 0 }} 个
                     </span>
+                    <el-tag v-if="row.detail?.block_ignored" size="small" type="info" effect="plain">
+                      未命中配置块，已忽略
+                    </el-tag>
                   </div>
                   <div v-if="row.detail?.block?.start_content" class="block-def muted">
                     起始：{{ row.detail.block.start_content }}（{{ modeLabel(row.detail.block.start_mode) }}）
@@ -1118,7 +1152,7 @@ onMounted(() => {
                     </template>
                   </div>
                   <div v-if="!row.detail?.matched_count" class="muted empty-detail">
-                    未匹配到配置块，请检查规则中的起始 / 结尾条件。
+                    {{ row.detail?.block_ignored ? '未命中任何配置块，配置块部分已忽略，由整份配置步骤决定结果。' : '未匹配到配置块，请检查规则中的起始 / 结尾条件。' }}
                   </div>
                   <template v-else>
                     <div
@@ -1130,6 +1164,9 @@ onMounted(() => {
                       <div class="block-item-header">
                         <el-tag size="small" :type="block.passed ? 'success' : 'danger'">
                           {{ block.passed ? '通过' : '未通过' }}
+                        </el-tag>
+                        <el-tag v-if="block.empty" size="small" type="info" effect="plain">
+                          空配置块
                         </el-tag>
                         <span class="block-name">{{ block.name }}</span>
                         <span v-if="block.header && block.header !== block.name" class="muted block-header">
@@ -1158,9 +1195,9 @@ onMounted(() => {
                           </div>
                           <div class="branch-condition">
                             <span class="muted item-mode">
-                              判断条件（{{ branch.condition.mode === 'regex' ? '正则' : '包含' }}）
+                              判断条件（{{ conditionModeLabel(branch.condition.mode) }}）
                             </span>
-                            <pre class="item-content">{{ branch.condition.content }}</pre>
+                            <pre class="item-content">{{ branch.condition.content || (branch.condition.mode === 'empty' ? '块内为空' : '') }}</pre>
                             <div v-if="branch.condition.error" class="item-error">{{ branch.condition.error }}</div>
                           </div>
                           <div
@@ -1223,6 +1260,12 @@ onMounted(() => {
                               </div>
                             </div>
                           </div>
+                          <div
+                            v-else-if="branch.condition.matched"
+                            class="muted branch-empty-tip"
+                          >
+                            未配置检查项，判断条件命中即视为通过
+                          </div>
                         </div>
                       </div>
                       <div v-else-if="!block.passed && block.steps?.length" class="block-steps">
@@ -1261,7 +1304,11 @@ onMounted(() => {
                     </div>
                   </template>
                 </div>
-                <div v-else-if="row.detail?.steps?.length" class="detail-steps">
+                <div v-if="row.detail?.steps?.length" class="detail-steps">
+                  <div v-if="hasBlockDetail(row.detail)" class="block-summary">
+                    <el-tag size="small" type="info">整份配置检查（未命中配置块的配置文本）</el-tag>
+                    <span class="muted">{{ row.detail.text_passed === false ? '未通过' : '通过' }}</span>
+                  </div>
                   <div
                     v-for="step in row.detail.steps"
                     :key="step.step_no"
@@ -1294,7 +1341,12 @@ onMounted(() => {
                     </div>
                   </div>
                 </div>
-                <div v-else class="muted empty-detail">{{ row.message || '暂无检查明细' }}</div>
+                <div
+                  v-if="!hasBlockDetail(row.detail) && !row.detail?.steps?.length"
+                  class="muted empty-detail"
+                >
+                  {{ row.message || '暂无检查明细' }}
+                </div>
               </template>
             </el-table-column>
             <el-table-column prop="device_name" label="设备" min-width="160" show-overflow-tooltip />
@@ -1357,6 +1409,13 @@ onMounted(() => {
 .type-tip {
   margin-left: 12px;
   font-size: 12px;
+}
+
+.scope-switches {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
 }
 
 .rule-tip .step-expression-tip {
@@ -1452,12 +1511,21 @@ onMounted(() => {
 }
 
 .branch-condition-mode {
-  flex: 0 0 110px;
-  width: 110px;
+  flex: 0 0 140px;
+  width: 140px;
 }
 
 .branch-tip {
   margin-bottom: 10px;
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.branch-empty-tip {
+  margin-bottom: 6px;
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
 }
 
 .step-list {

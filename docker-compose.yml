@@ -101,7 +101,7 @@ services:
       DATA_DIR: /app/data
       LOG_DIR: /app/logs
       ENABLE_MOCK_DRIVER: "false"
-      # RADIUS 固定监听容器内 0.0.0.0，端口需与 3A 认证「服务端配置」一致
+      # RADIUS 固定监听容器内 0.0.0.0，端口需与「服务器配置 → RADIUS 服务器」一致
       RADIUS_BIND_HOST: "0.0.0.0"
       RADIUS_AUTH_PORT: ${RADIUS_AUTH_CONTAINER_PORT:-1812}
       RADIUS_ACCT_PORT: ${RADIUS_ACCT_CONTAINER_PORT:-1813}

@@ -601,7 +601,7 @@ onMounted(() => {
     </div>
 
     <el-card shadow="never">
-      <el-tabs v-model="activeTab" class="aaa-tabs">
+      <el-tabs v-model="activeTab" class="radius-tabs">
         <el-tab-pane label="服务端配置" name="server">
           <el-form ref="configFormRef" v-loading="configLoading" :model="configForm" label-width="140px" class="form-card config-form">
             <el-divider content-position="left">服务运行状态</el-divider>
@@ -1053,18 +1053,18 @@ onMounted(() => {
 </template>
 
 <style scoped>
-.aaa-tabs {
+.radius-tabs {
   height: 100%;
   display: flex;
   flex-direction: column;
 }
 
-.aaa-tabs :deep(.el-tabs__content) {
+.radius-tabs :deep(.el-tabs__content) {
   flex: 1;
   min-height: 0;
 }
 
-.aaa-tabs :deep(.el-tab-pane) {
+.radius-tabs :deep(.el-tab-pane) {
   height: 100%;
   display: flex;
   flex-direction: column;

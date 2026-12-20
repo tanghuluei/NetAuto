@@ -55,6 +55,17 @@ def _migrate_legacy_roles(db: Session) -> None:
         logger.warning("已将 %s 个历史 operator 账号迁移为 viewer（普通用户）", migrated)
 
 
+def _setting_bool(value: object) -> bool:
+    """兼容 JSON 布尔值及历史字符串写法，避免 "false" 被 bool() 误判为 True。"""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return value != 0
+    if isinstance(value, str):
+        return value.strip().lower() in {"1", "true", "yes", "on"}
+    return False
+
+
 def _migrate_ldap_sync_schedule(db: Session) -> None:
     """将旧版 AD 域配置中的自动同步 Cron 迁移为「AD 域同步」定时任务。
 
@@ -81,7 +92,7 @@ def _migrate_ldap_sync_schedule(db: Session) -> None:
             else:
                 enabled_setting = db.get(SystemSetting, "ldap.enabled")
                 ldap_enabled = (
-                    bool(enabled_setting.value)
+                    _setting_bool(enabled_setting.value)
                     if enabled_setting is not None
                     else False
                 )

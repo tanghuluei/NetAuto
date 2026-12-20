@@ -18,7 +18,7 @@ type ReportType = 'config' | 'compliance' | 'audit' | 'inspection'
 const reportTypes: Array<{ value: ReportType; label: string; description: string }> = [
   { value: 'config', label: '配置报表', description: '设备配置概览、备份统计、配置模板与检查规则清单' },
   { value: 'compliance', label: '合规报表', description: '配置检查执行汇总与设备合规检查明细' },
-  { value: 'audit', label: '审计报表', description: '平台操作审计日志与 AAA 认证 / 计费审计汇总' },
+  { value: 'audit', label: '审计报表', description: '平台操作审计日志与 RADIUS 认证 / 计费审计汇总' },
   { value: 'inspection', label: '巡检报告', description: '定时任务、信息采集、配置检查与备份运行情况汇总' }
 ]
 

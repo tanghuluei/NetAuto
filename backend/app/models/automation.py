@@ -395,13 +395,12 @@ class ScheduledTaskRun(Base, TimestampMixin):
 
 
 class ConfigCheckRule(Base, TimestampMixin):
-    """配置检查规则：由若干步骤组成，步骤内多个检查项按「且 / 或」组合。
+    """配置检查规则：统一支持「整份配置步骤」与「配置块分支」两部分。
 
-    check_type 区分检查范围：
-    - text：整份配置检查（默认，兼容旧规则），直接执行规则下的步骤；
-    - block：配置块检查，先按起始/结尾条件匹配所有配置块，再在每个块内按分支判断：
-      分支先判断块内是否存在某段配置（判断条件），命中后再按组合表达式检查该分支的
-      检查项；一个配置块命中任意一个分支即视为该块通过，所有匹配块都通过则规则通过。
+    - 配置块：先按起始/结尾条件匹配所有配置块，再在每个块内按分支判断；
+    - 整份配置：仅对未被任何配置块覆盖的配置文本执行规则级步骤；
+    - 命中配置块的按分支逻辑检查，未命中任何配置块时配置块部分忽略，由整份配置步骤决定；
+    - 两部分都通过时整条规则通过。
     """
 
     __tablename__ = "config_check_rules"
@@ -409,7 +408,8 @@ class ConfigCheckRule(Base, TimestampMixin):
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String(128), unique=True, index=True)
     created_by: Mapped[str] = mapped_column(String(64), default="")
-    check_type: Mapped[str] = mapped_column(String(16), default="text")  # text | block
+    # 统一规则类型（兼容旧库 text / block，启动时自动迁移为 unified）
+    check_type: Mapped[str] = mapped_column(String(16), default="unified")
     # 配置块起始/结尾条件，均按行匹配；结尾留空表示到下一个起始块或配置末尾
     block_start_content: Mapped[str] = mapped_column(Text, default="")
     block_start_mode: Mapped[str] = mapped_column(String(12), default="regex")
@@ -446,6 +446,7 @@ class ConfigCheckBranch(Base, TimestampMixin):
     )
     sort_order: Mapped[int] = mapped_column(Integer, default=0)
     # 分支判断条件：仅用于判断块内是否存在某段配置，不作为缺失项展示
+    # condition_mode 支持 contains / regex / not_contains / not_regex / empty（块内为空）
     condition_content: Mapped[str] = mapped_column(Text, default="")
     condition_mode: Mapped[str] = mapped_column(String(12), default="regex")
     remark: Mapped[str] = mapped_column(String(255), default="")

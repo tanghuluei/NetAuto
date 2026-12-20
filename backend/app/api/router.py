@@ -1,7 +1,6 @@
 from fastapi import APIRouter, Depends
 
 from app.api import (
-    aaa,
     auth,
     backups,
     batch_deploy,
@@ -9,12 +8,14 @@ from app.api import (
     config_check,
     dashboard,
     devices,
+    file_server,
     logs,
     network_dashboard,
     network_devices,
     network_import_export,
     network_requests,
     notifications,
+    radius,
     reports,
     scheduled_tasks,
     settings,
@@ -53,8 +54,13 @@ api_router.include_router(config_router)
 # 用户管理：独立一级模块，/api/users/local 本地用户、/api/users/sync AD 域同步用户
 api_router.include_router(users.router)
 
-# 3A 认证、外部通知与报表中心：独立一级模块，仅管理员可访问
-api_router.include_router(aaa.router)
+# 服务器配置：RADIUS 服务器与文件服务器，仅管理员可访问
+server_config_router = APIRouter(prefix="/server-config", dependencies=[Depends(require_admin)])
+server_config_router.include_router(radius.router)
+server_config_router.include_router(file_server.router)
+api_router.include_router(server_config_router)
+
+# 外部通知与报表中心：独立一级模块，仅管理员可访问
 api_router.include_router(notifications.router)
 api_router.include_router(reports.router)
 

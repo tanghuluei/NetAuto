@@ -25,6 +25,8 @@ from app.services.config_check_service import (
     normalize_block_check,
     normalize_branches,
     normalize_steps,
+    rule_branches,
+    rule_steps,
 )
 from app.services.task_runner import dispatch_config_check
 
@@ -49,7 +51,7 @@ def _apply_rule_checks(
     steps: list[dict],
     branches: list[dict],
 ) -> None:
-    """整体替换规则的检查步骤与配置块分支；先清空旧数据再按前端顺序写入。"""
+    """整体替换规则的整份配置步骤与配置块分支；先清空旧数据再按前端顺序写入。"""
     # 先删步骤再删分支，避免旧步骤仍关联到即将删除的分支
     db.query(ConfigCheckStep).filter(ConfigCheckStep.rule_id == rule.id).delete(
         synchronize_session=False
@@ -61,40 +63,6 @@ def _apply_rule_checks(
     db.expire(rule, ["steps", "branches"])
 
     step_no = 0
-    if branches:
-        # 配置块检查：分支直接包含检查项，复用单条内部步骤承载组合表达式与检查项
-        for branch_index, branch in enumerate(branches):
-            branch_row = ConfigCheckBranch(
-                rule_id=rule.id,
-                sort_order=branch_index,
-                condition_content=branch["condition_content"],
-                condition_mode=branch["condition_mode"],
-                remark=branch["remark"],
-            )
-            db.add(branch_row)
-            db.flush()
-            step_no += 1
-            step_row = ConfigCheckStep(
-                rule_id=rule.id,
-                branch_id=branch_row.id,
-                step_no=step_no,
-                relation="and",
-                expression=branch.get("expression", ""),
-                remark="",
-            )
-            db.add(step_row)
-            db.flush()
-            for order, item in enumerate(branch["items"]):
-                db.add(
-                    ConfigCheckItem(
-                        step_id=step_row.id,
-                        content=item["content"],
-                        mode=item["mode"],
-                        sort_order=order,
-                    )
-                )
-        return
-
     for step in steps:
         step_no += 1
         step_row = ConfigCheckStep(
@@ -116,9 +84,73 @@ def _apply_rule_checks(
                 )
             )
 
+    # 配置块检查：分支直接包含检查项，复用单条内部步骤承载组合表达式与检查项
+    for branch_index, branch in enumerate(branches):
+        branch_row = ConfigCheckBranch(
+            rule_id=rule.id,
+            sort_order=branch_index,
+            condition_content=branch["condition_content"],
+            condition_mode=branch["condition_mode"],
+            remark=branch["remark"],
+        )
+        db.add(branch_row)
+        db.flush()
+        step_no += 1
+        step_row = ConfigCheckStep(
+            rule_id=rule.id,
+            branch_id=branch_row.id,
+            step_no=step_no,
+            relation="and",
+            expression=branch.get("expression", ""),
+            remark="",
+        )
+        db.add(step_row)
+        db.flush()
+        for order, item in enumerate(branch["items"]):
+            db.add(
+                ConfigCheckItem(
+                    step_id=step_row.id,
+                    content=item["content"],
+                    mode=item["mode"],
+                    sort_order=order,
+                )
+            )
+
+
+def _validate_rule_checks(
+    block: dict[str, str], has_steps: bool, has_branches: bool
+) -> None:
+    """校验统一规则两部分配置的一致性：至少配置一部分，块条件与分支需成对出现。"""
+    has_block_start = bool(block["block_start_content"].strip())
+    if has_branches and not has_block_start:
+        raise ValueError("配置了配置块分支时必须填写配置块起始条件")
+    if has_block_start and not has_branches:
+        raise ValueError("配置了配置块起始条件时请至少配置一个分支判断")
+    if not has_steps and not has_branches:
+        raise ValueError("请至少配置整份配置步骤或配置块分支")
+
+
+def _existing_branches(rule: ConfigCheckRule) -> list[dict]:
+    """把已有分支转回持久化结构，供只更新整份配置步骤时保留原分支。"""
+    branches: list[dict] = []
+    for branch in rule_branches(rule):
+        branches.append(
+            {
+                "condition_content": branch["condition"]["content"],
+                "condition_mode": branch["condition"]["mode"],
+                "remark": branch["remark"],
+                "expression": branch["expression"],
+                "items": [
+                    {"content": item["content"], "mode": item["mode"]}
+                    for item in branch["items"]
+                ],
+            }
+        )
+    return branches
+
 
 def _resolve_create_checks(payload: ConfigCheckRuleIn) -> tuple[list[dict], list[dict]]:
-    """按规则类型解析新建请求的检查步骤 / 配置块分支（兼容只传 steps 的旧客户端）。"""
+    """按规则类型解析新建请求的整份配置步骤 / 配置块分支（兼容旧客户端）。"""
     if payload.check_type == "block":
         if payload.branches:
             return [], normalize_branches(payload.branches)
@@ -126,23 +158,32 @@ def _resolve_create_checks(payload: ConfigCheckRuleIn) -> tuple[list[dict], list
             raise ValueError("请至少配置一个配置块分支判断")
         # 旧客户端按原逻辑提交规则级步骤：包装成默认分支，判断条件 .* 命中所有块
         return [], [legacy_block_branch(normalize_steps(payload.steps))]
-    return normalize_steps(payload.steps), []
+    if payload.check_type == "text":
+        return normalize_steps(payload.steps), []
+    steps = normalize_steps(payload.steps) if payload.steps else []
+    branches = normalize_branches(payload.branches) if payload.branches else []
+    if not steps and not branches:
+        raise ValueError("请至少配置整份配置步骤或配置块分支")
+    return steps, branches
 
 
 def _resolve_update_checks(
     rule: ConfigCheckRule, payload: ConfigCheckRuleUpdate
 ) -> tuple[list[dict], list[dict]] | None:
-    """解析更新请求的检查内容；未提交检查内容且类型未变时返回 None 表示不改动。"""
+    """解析更新请求的检查内容；未提交检查内容时返回 None 表示不改动。
+
+    统一规则只提交步骤或分支其中一部分时，另一部分沿用规则现有配置。
+    """
     new_type = (
         payload.check_type
         if payload.check_type is not None
-        else (rule.check_type or "text")
+        else (rule.check_type or "unified")
     )
     checks_provided = payload.steps is not None or payload.branches is not None
     if not checks_provided:
-        if new_type == (rule.check_type or "text"):
-            return None
-        raise ValueError("切换检查类型时请同时提交对应的检查步骤或分支判断")
+        if new_type in ("text", "block") and new_type != (rule.check_type or "unified"):
+            raise ValueError("切换检查类型时请同时提交对应的检查步骤或分支判断")
+        return None
     if new_type == "block":
         if payload.branches:
             return [], normalize_branches(payload.branches)
@@ -150,7 +191,19 @@ def _resolve_update_checks(
             # 兼容旧客户端：把规则级步骤包装成默认分支
             return [], [legacy_block_branch(normalize_steps(payload.steps))]
         raise ValueError("请至少配置一个配置块分支判断")
-    return normalize_steps(payload.steps or []), []
+    if new_type == "text":
+        return normalize_steps(payload.steps or []), []
+    if payload.steps is not None:
+        steps = normalize_steps(payload.steps) if payload.steps else []
+    else:
+        steps = rule_steps(rule)
+    if payload.branches is not None:
+        branches = normalize_branches(payload.branches) if payload.branches else []
+    else:
+        branches = _existing_branches(rule)
+    if not steps and not branches:
+        raise ValueError("请至少配置整份配置步骤或配置块分支")
+    return steps, branches
 
 
 @router.get("/rules")
@@ -197,6 +250,7 @@ def create_rule(
             payload.block_end_mode,
         )
         steps, branches = _resolve_create_checks(payload)
+        _validate_rule_checks(block, bool(steps), bool(branches))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -210,10 +264,8 @@ def create_rule(
     _apply_rule_checks(db, rule, steps, branches)
     db.commit()
     db.refresh(rule)
-    item_count = (
-        sum(len(branch["items"]) for branch in branches)
-        if branches
-        else sum(len(step["items"]) for step in steps)
+    item_count = sum(len(step["items"]) for step in steps) + sum(
+        len(branch["items"]) for branch in branches
     )
     write_system_log(
         user,
@@ -264,7 +316,7 @@ def update_rule(
             block = normalize_block_check(
                 payload.check_type
                 if payload.check_type is not None
-                else (rule.check_type or "text"),
+                else (rule.check_type or "unified"),
                 payload.block_start_content
                 if payload.block_start_content is not None
                 else (rule.block_start_content or ""),
@@ -279,6 +331,22 @@ def update_rule(
                 else (rule.block_end_mode or "regex"),
             )
         checks = _resolve_update_checks(rule, payload)
+        if block is not None or checks is not None:
+            final_block = block or {
+                "block_start_content": rule.block_start_content or "",
+            }
+            if checks is not None:
+                final_has_steps = bool(checks[0])
+                final_has_branches = bool(checks[1])
+            else:
+                final_has_steps = any(
+                    getattr(step, "branch_id", None) is None
+                    for step in rule.steps or []
+                )
+                final_has_branches = bool(rule.branches)
+            _validate_rule_checks(
+                final_block, final_has_steps, final_has_branches
+            )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if block is not None:
@@ -320,17 +388,21 @@ def _validate_run_payload(
 ) -> tuple[ConfigCheckRule, list[int], list[Device]]:
     """校验检查规则可执行与目标设备存在，创建 / 编辑重新执行共用。"""
     rule = _get_rule(db, payload.rule_id)
-    if (rule.check_type or "text") == "block":
-        if not (rule.block_start_content or "").strip():
-            raise HTTPException(
-                status_code=400, detail="配置块检查规则未配置起始条件，无法执行"
-            )
-        if not rule.branches:
-            raise HTTPException(
-                status_code=400, detail="配置块检查规则未配置分支判断，无法执行"
-            )
-    elif not any(step.branch_id is None for step in rule.steps or []):
-        raise HTTPException(status_code=400, detail="检查规则未配置检查步骤，无法执行")
+    has_steps = any(step.branch_id is None for step in rule.steps or [])
+    has_branches = bool(rule.branches)
+    has_block_start = bool((rule.block_start_content or "").strip())
+    if has_branches and not has_block_start:
+        raise HTTPException(
+            status_code=400, detail="配置块检查规则未配置起始条件，无法执行"
+        )
+    if has_block_start and not has_branches:
+        raise HTTPException(
+            status_code=400, detail="配置块检查规则未配置分支判断，无法执行"
+        )
+    if not has_steps and not has_branches:
+        raise HTTPException(
+            status_code=400, detail="检查规则未配置检查步骤或配置块分支，无法执行"
+        )
     device_ids = list(dict.fromkeys(payload.device_ids or []))
     if not device_ids:
         raise HTTPException(status_code=400, detail="请选择至少一台目标设备")

@@ -241,12 +241,12 @@ def _ensure_columns() -> None:
                 "enable_password_enc TEXT NOT NULL DEFAULT ''",
             )
         if "config_check_rules" in tables:
-            # 配置检查支持「整份配置 / 配置块」两种类型，旧规则默认整份配置
+            # 配置检查规则统一为 unified 类型；旧库缺列时先默认 unified，旧值由下方迁移改写
             _add_column(
                 connection,
                 "config_check_rules",
                 "check_type",
-                "check_type VARCHAR(16) NOT NULL DEFAULT 'text'",
+                "check_type VARCHAR(16) NOT NULL DEFAULT 'unified'",
             )
             _add_column(
                 connection,
@@ -415,6 +415,24 @@ def _ensure_columns() -> None:
                 "password_enc TEXT NOT NULL DEFAULT ''",
             )
         _migrate_config_check_branches(connection)
+        _migrate_config_check_unified(connection)
+
+
+def _migrate_config_check_unified(connection) -> None:
+    """把旧版「整份配置 / 配置块」规则统一迁移为 unified 类型。
+
+    旧规则本身已分别保存为规则级步骤或配置块分支，合并后两者可同时配置与执行；
+    旧版配置块规则需要先由 _migrate_config_check_branches 完成分支迁移再改类型。
+    """
+    tables = _table_names(connection)
+    if "config_check_rules" not in tables:
+        return
+    connection.execute(
+        text(
+            "UPDATE config_check_rules SET check_type = 'unified' "
+            "WHERE check_type IS NULL OR check_type != 'unified'"
+        )
+    )
 
 
 def _migrate_config_check_branches(connection) -> None:
@@ -642,6 +660,34 @@ def _migrate_system_settings(connection) -> None:
                     "WHERE key = 'device.connect_timeout'"
                 )
             )
+        # 文件服务器配置迁入「服务器配置 → 文件服务器」：file_server.* -> server_config.file_server.*
+        # 新键已存在时保留新值并删除旧键，避免主键冲突；group_name 同步为新的分组名
+        legacy_file_server_rows = connection.execute(
+            text(
+                "SELECT key FROM system_settings "
+                "WHERE key LIKE 'file_server.%' "
+                "ORDER BY key"
+            )
+        ).fetchall()
+        for (old_key,) in legacy_file_server_rows:
+            new_key = "server_config." + old_key
+            has_new_key = connection.execute(
+                text("SELECT 1 FROM system_settings WHERE key = :key"),
+                {"key": new_key},
+            ).first()
+            if has_new_key:
+                connection.execute(
+                    text("DELETE FROM system_settings WHERE key = :key"),
+                    {"key": old_key},
+                )
+            else:
+                connection.execute(
+                    text(
+                        "UPDATE system_settings SET key = :new_key, "
+                        "group_name = 'server_config_file_server' WHERE key = :old_key"
+                    ),
+                    {"new_key": new_key, "old_key": old_key},
+                )
     except Exception:
         pass
 

@@ -30,6 +30,7 @@ logger = logging.getLogger(__name__)
 
 _local_stop = threading.Event()
 _local_thread: threading.Thread | None = None
+_local_thread_lock = threading.Lock()
 _celery_monitor_stop = threading.Event()
 _celery_monitor_thread: threading.Thread | None = None
 # Celery 运行状态监控周期与 Beat 启动宽限期（Beat 启动后需等待心跳任务写入心跳键）
@@ -458,7 +459,11 @@ def _celery_monitor_loop(initial_healthy: bool) -> None:
                     )
                 last_detail = detail
             elif not was_healthy:
-                logger.info("Celery 运行恢复正常，自动任务继续由 Celery Beat 触发")
+                # 恢复后停止本地兜底线程，避免与 Celery Beat 同时轮询定时任务和清理日志
+                stop_local_scheduler()
+                logger.info(
+                    "Celery 运行恢复正常，自动任务继续由 Celery Beat 触发，已停止本地定时调度兜底线程"
+                )
                 last_detail = ""
             else:
                 last_detail = ""
@@ -495,14 +500,25 @@ def stop_celery_fallback_monitor() -> None:
 def start_local_scheduler() -> None:
     """eager 模式或 Celery 不可用兜底时，用进程内线程执行到期任务。"""
     global _local_thread
-    if _local_thread is not None and _local_thread.is_alive():
-        return
-    _local_stop.clear()
-    _local_thread = threading.Thread(
-        target=_local_loop, name="netauto-local-scheduler", daemon=True
-    )
-    _local_thread.start()
+    with _local_thread_lock:
+        if _local_thread is not None and _local_thread.is_alive():
+            return
+        _local_stop.clear()
+        _local_thread = threading.Thread(
+            target=_local_loop, name="netauto-local-scheduler", daemon=True
+        )
+        _local_thread.start()
 
 
 def stop_local_scheduler() -> None:
+    """停止本地调度线程，并等待线程退出以支持之后重新启动。"""
+    global _local_thread
     _local_stop.set()
+    with _local_thread_lock:
+        thread = _local_thread
+    if thread is not None and thread.is_alive():
+        thread.join(timeout=5)
+    with _local_thread_lock:
+        # 线程已退出时清除引用，确保下次启动会创建新线程
+        if _local_thread is thread and (thread is None or not thread.is_alive()):
+            _local_thread = None

@@ -1,4 +1,4 @@
-"""3A 认证服务：平台内嵌 RADIUS 服务端业务逻辑。
+"""RADIUS 服务器服务：平台内嵌 RADIUS 服务端业务逻辑。
 
 平台自身作为 RADIUS 服务端为交换机提供：
 - 认证：本地用户（users 表 local 账号）或 AD 域（复用 ldap.* 配置，任意 AD 账号绑定校验）；
@@ -1497,7 +1497,7 @@ def record_platform_login_audit(
     success: bool,
     message: str = "",
 ) -> None:
-    """把平台登录结果写入 AAA 审计日志，便于统一查看认证审计。"""
+    """把平台登录结果写入 RADIUS 审计日志，便于统一查看认证审计。"""
     try:
         add_audit_log(
             db,

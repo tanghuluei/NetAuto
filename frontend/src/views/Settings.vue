@@ -6,7 +6,6 @@ import { Refresh } from '@element-plus/icons-vue'
 import MaskedPasswordInput from '../components/MaskedPasswordInput.vue'
 import {
   getErrorMessage,
-  getFileServerStatus,
   getLogInfo,
   getSystemInfo,
   getSystemSettings,
@@ -15,8 +14,6 @@ import {
 import { useAppSettingsStore } from '../stores/appSettings'
 import {
   formatTime,
-  type FileServerServiceStatus,
-  type FileServerStatus,
   type LogInfo,
   type SystemInfo,
   type SystemSettingItem
@@ -30,7 +27,6 @@ const saving = ref(false)
 const items = ref<SystemSettingItem[]>([])
 const systemInfo = ref<SystemInfo | null>(null)
 const logInfo = ref<LogInfo | null>(null)
-const fileServerStatus = ref<FileServerStatus | null>(null)
 // 记录「恢复默认」后待清空的密钥字段，保存时传 null 清除
 const clearedSecrets = reactive<Record<string, boolean>>({})
 // 标签页从空值开始，待分组加载完成后按 ?tab= 或默认分组赋值，避免覆盖 URL 中的标签
@@ -87,16 +83,14 @@ const groups = computed(() => {
 async function load(showLoading = true) {
   if (showLoading) loading.value = true
   try {
-    const [settingResult, info, log, serverStatus] = await Promise.all([
+    const [settingResult, info, log] = await Promise.all([
       getSystemSettings(),
       getSystemInfo(),
-      getLogInfo(),
-      getFileServerStatus().catch(() => null)
+      getLogInfo()
     ])
     items.value = settingResult.items
     systemInfo.value = info
     logInfo.value = log
-    fileServerStatus.value = serverStatus
     applySettingsToForm(settingResult.items)
     const requested = typeof route.query.tab === 'string' ? route.query.tab : ''
     if (groups.value.length) {
@@ -109,32 +103,6 @@ async function load(showLoading = true) {
   } finally {
     if (showLoading) loading.value = false
   }
-}
-
-function fileServerErrors(status: FileServerStatus | null | undefined): string[] {
-  if (!status) return []
-  return [
-    status.ftp?.error ? `FTP：${status.ftp.error}` : '',
-    status.tftp?.error ? `TFTP：${status.tftp.error}` : ''
-  ].filter(Boolean)
-}
-
-function serverStatusLabel(info?: FileServerServiceStatus): string {
-  if (!info) return '未知'
-  if (info.running) return '运行中'
-  if (info.error) return '启动失败'
-  if (info.enabled) return '未运行'
-  return '已关闭'
-}
-
-function serverStatusTagType(
-  info?: FileServerServiceStatus
-): 'success' | 'danger' | 'warning' | 'info' {
-  if (!info) return 'info'
-  if (info.running) return 'success'
-  if (info.error) return 'danger'
-  if (info.enabled) return 'warning'
-  return 'info'
 }
 
 async function save() {
@@ -158,18 +126,8 @@ async function save() {
     const result = await saveSystemSettings(payload)
     items.value = result.items
     applySettingsToForm(result.items)
-    if (result.file_server) {
-      fileServerStatus.value = result.file_server
-    } else if (items.value.some((item) => item.group === 'file_server')) {
-      fileServerStatus.value = await getFileServerStatus().catch(() => fileServerStatus.value)
-    }
     await appSettings.load(true)
-    const errors = fileServerErrors(fileServerStatus.value)
-    if (errors.length) {
-      ElMessage.warning(`设置已保存，但文件服务未全部启动：${errors.join('；')}`)
-    } else {
-      ElMessage.success('系统设置已保存，新的任务会立即使用这些配置')
-    }
+    ElMessage.success('系统设置已保存，新的任务会立即使用这些配置')
   } catch (error) {
     ElMessage.error(getErrorMessage(error))
   } finally {
@@ -290,62 +248,6 @@ onMounted(() => {
           :label="group.label"
           :name="group.key"
         >
-          <div v-if="group.key === 'file_server'" class="server-status-panel">
-            <div class="mb-8">
-              <span class="card-header">服务运行状态</span>
-            </div>
-            <el-descriptions
-              v-if="fileServerStatus"
-              :column="2"
-              border
-              size="small"
-              class="mb-16"
-            >
-              <el-descriptions-item label="共享根目录" :span="2">
-                {{ fileServerStatus.root_dir || '-' }}
-              </el-descriptions-item>
-              <el-descriptions-item label="FTP 服务">
-                <div class="server-status-row">
-                  <el-tag
-                    :type="serverStatusTagType(fileServerStatus.ftp)"
-                    size="small"
-                  >
-                    {{ serverStatusLabel(fileServerStatus.ftp) }}
-                  </el-tag>
-                  <span class="muted">
-                    账号 {{ fileServerStatus.ftp.username || '-' }} · TCP
-                    {{ fileServerStatus.ftp.port }} · 被动端口
-                    {{ fileServerStatus.ftp.passive_ports || '-' }}
-                  </span>
-                </div>
-                <div v-if="fileServerStatus.ftp.error" class="server-error">
-                  {{ fileServerStatus.ftp.error }}
-                </div>
-              </el-descriptions-item>
-              <el-descriptions-item label="TFTP 服务">
-                <div class="server-status-row">
-                  <el-tag
-                    :type="serverStatusTagType(fileServerStatus.tftp)"
-                    size="small"
-                  >
-                    {{ serverStatusLabel(fileServerStatus.tftp) }}
-                  </el-tag>
-                  <span class="muted">UDP {{ fileServerStatus.tftp.port }}</span>
-                </div>
-                <div v-if="fileServerStatus.tftp.error" class="server-error">
-                  {{ fileServerStatus.tftp.error }}
-                </div>
-              </el-descriptions-item>
-            </el-descriptions>
-            <el-alert
-              v-else
-              type="info"
-              :closable="false"
-              title="暂未获取到服务状态，请刷新页面重试。"
-              class="mb-16"
-            />
-          </div>
-
           <el-form label-width="180px" class="setting-form">
             <el-form-item
               v-for="item in group.items"
@@ -436,10 +338,6 @@ onMounted(() => {
 </template>
 
 <style scoped>
-.mb-8 {
-  margin-bottom: 8px;
-}
-
 /* 系统信息表格紧贴卡片边框并铺满左右宽度，压缩单元格上下留白提升紧凑性 */
 .system-info-card :deep(.el-card__body) {
   padding: 0;
@@ -461,25 +359,6 @@ onMounted(() => {
 
 .mb-16 {
   margin-bottom: 10px;
-}
-
-.server-status-panel {
-  margin-bottom: 16px;
-}
-
-.server-status-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.server-error {
-  margin-top: 6px;
-  color: #f56c6c;
-  font-size: 12px;
-  line-height: 1.5;
-  word-break: break-all;
 }
 
 .card-header {

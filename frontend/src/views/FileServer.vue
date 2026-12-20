@@ -1,0 +1,283 @@
+<script setup lang="ts">
+import { onMounted, reactive, ref } from 'vue'
+import { ElMessage } from 'element-plus'
+import { Refresh } from '@element-plus/icons-vue'
+import MaskedPasswordInput from '../components/MaskedPasswordInput.vue'
+import {
+  getErrorMessage,
+  getFileServerConfig,
+  getFileServerStatus,
+  saveFileServerConfig
+} from '../api'
+import {
+  type FileServerServiceStatus,
+  type FileServerStatus,
+  type SystemSettingItem
+} from '../types'
+
+const loading = ref(false)
+const saving = ref(false)
+const items = ref<SystemSettingItem[]>([])
+const fileServerStatus = ref<FileServerStatus | null>(null)
+// 记录「恢复默认」后待清空的密钥字段，保存时传 null 清除
+const clearedSecrets = reactive<Record<string, boolean>>({})
+const form = reactive<Record<string, any>>({})
+
+function applySettingsToForm(list: SystemSettingItem[]) {
+  for (const item of list) {
+    form[item.key] = settingToFormValue(item, item.value)
+    if (item.type === 'password') {
+      clearedSecrets[item.key] = false
+    }
+  }
+}
+
+function settingToFormValue(item: SystemSettingItem, value: unknown): unknown {
+  // 密码类配置由管理员接口返回明文，页面默认以 * 掩码展示，按住眼睛图标查看明文
+  if (item.type === 'password') return value == null ? '' : String(value)
+  return value
+}
+
+async function load(showLoading = true) {
+  if (showLoading) loading.value = true
+  try {
+    const [configResult, status] = await Promise.all([
+      getFileServerConfig(),
+      getFileServerStatus().catch(() => null)
+    ])
+    items.value = configResult.items
+    fileServerStatus.value = status
+    applySettingsToForm(configResult.items)
+  } catch (error) {
+    if (showLoading) ElMessage.error(getErrorMessage(error))
+  } finally {
+    if (showLoading) loading.value = false
+  }
+}
+
+function fileServerErrors(status: FileServerStatus | null | undefined): string[] {
+  if (!status) return []
+  return [
+    status.ftp?.error ? `FTP：${status.ftp.error}` : '',
+    status.tftp?.error ? `TFTP：${status.tftp.error}` : ''
+  ].filter(Boolean)
+}
+
+function serverStatusLabel(info?: FileServerServiceStatus): string {
+  if (!info) return '未知'
+  if (info.running) return '运行中'
+  if (info.error) return '启动失败'
+  if (info.enabled) return '未运行'
+  return '已关闭'
+}
+
+function serverStatusTagType(
+  info?: FileServerServiceStatus
+): 'success' | 'danger' | 'warning' | 'info' {
+  if (!info) return 'info'
+  if (info.running) return 'success'
+  if (info.error) return 'danger'
+  if (info.enabled) return 'warning'
+  return 'info'
+}
+
+async function save() {
+  if (saving.value) return
+  saving.value = true
+  try {
+    const payload: Record<string, any> = {}
+    for (const item of items.value) {
+      if (item.type === 'password') {
+        const rawValue = form[item.key]
+        if (rawValue) {
+          payload[item.key] = String(rawValue)
+        } else if (clearedSecrets[item.key]) {
+          payload[item.key] = null
+        }
+        // 留空且未点击「恢复默认」时不下发该字段，后端保持原密码
+        continue
+      }
+      payload[item.key] = form[item.key]
+    }
+    const result = await saveFileServerConfig(payload)
+    items.value = result.items
+    fileServerStatus.value = result.status
+    applySettingsToForm(result.items)
+    const errors = fileServerErrors(result.status)
+    if (errors.length) {
+      ElMessage.warning(`配置已保存，但文件服务未全部启动：${errors.join('；')}`)
+    } else {
+      ElMessage.success('文件服务器配置已保存并立即生效')
+    }
+  } catch (error) {
+    ElMessage.error(getErrorMessage(error))
+  } finally {
+    saving.value = false
+  }
+}
+
+function onPasswordModelUpdate(item: SystemSettingItem, value: string) {
+  clearedSecrets[item.key] = false
+  form[item.key] = value
+}
+
+function resetItem(item: SystemSettingItem) {
+  if (item.type === 'password') {
+    // 密码默认值为空，点击恢复默认后保存会清空已配置密码
+    form[item.key] = ''
+    clearedSecrets[item.key] = true
+    return
+  }
+  form[item.key] = item.default
+}
+
+onMounted(() => {
+  load()
+})
+</script>
+
+<template>
+  <div class="page" v-loading="loading">
+    <div class="page-header">
+      <div class="header-actions">
+        <el-button :icon="Refresh" @click="load()">刷新</el-button>
+        <el-button type="primary" :loading="saving" @click="save">保存配置</el-button>
+      </div>
+    </div>
+
+    <el-card shadow="never" class="mb-16">
+      <template #header>
+        <span class="card-header">服务运行状态</span>
+      </template>
+      <el-descriptions v-if="fileServerStatus" :column="2" border size="small">
+        <el-descriptions-item label="共享根目录" :span="2">
+          {{ fileServerStatus.root_dir || '-' }}
+        </el-descriptions-item>
+        <el-descriptions-item label="FTP 服务">
+          <div class="server-status-row">
+            <el-tag :type="serverStatusTagType(fileServerStatus.ftp)" size="small">
+              {{ serverStatusLabel(fileServerStatus.ftp) }}
+            </el-tag>
+            <span class="muted">
+              账号 {{ fileServerStatus.ftp.username || '-' }} · TCP
+              {{ fileServerStatus.ftp.port }} · 被动端口
+              {{ fileServerStatus.ftp.passive_ports || '-' }}
+            </span>
+          </div>
+          <div v-if="fileServerStatus.ftp.error" class="server-error">
+            {{ fileServerStatus.ftp.error }}
+          </div>
+        </el-descriptions-item>
+        <el-descriptions-item label="TFTP 服务">
+          <div class="server-status-row">
+            <el-tag :type="serverStatusTagType(fileServerStatus.tftp)" size="small">
+              {{ serverStatusLabel(fileServerStatus.tftp) }}
+            </el-tag>
+            <span class="muted">UDP {{ fileServerStatus.tftp.port }}</span>
+          </div>
+          <div v-if="fileServerStatus.tftp.error" class="server-error">
+            {{ fileServerStatus.tftp.error }}
+          </div>
+        </el-descriptions-item>
+      </el-descriptions>
+      <el-alert
+        v-else
+        type="info"
+        :closable="false"
+        title="暂未获取到服务状态，请刷新页面重试。"
+      />
+    </el-card>
+
+    <el-card shadow="never">
+      <template #header>
+        <span class="card-header">FTP / TFTP 配置</span>
+      </template>
+      <el-form label-width="180px" class="setting-form">
+        <el-form-item v-for="item in items" :key="item.key" :label="item.label">
+          <div class="setting-row">
+            <el-switch v-if="item.type === 'bool'" v-model="form[item.key]" />
+            <el-input-number
+              v-else-if="item.type === 'int'"
+              v-model="form[item.key]"
+              :min="item.min"
+              :max="item.max"
+              controls-position="right"
+              style="width: 120px"
+            />
+            <MaskedPasswordInput
+              v-else-if="item.type === 'password'"
+              :model-value="form[item.key]"
+              hold-reveal
+              autocomplete="new-password"
+              :placeholder="item.has_value ? '留空保持原密码' : '请输入密码'"
+              style="width: 260px"
+              @update:model-value="onPasswordModelUpdate(item, $event)"
+            />
+            <el-input v-else v-model="form[item.key]" style="width: 260px" />
+            <el-button link type="primary" @click="resetItem(item)">恢复默认</el-button>
+            <span class="setting-tip" :title="item.description">
+              {{ item.description }}
+              <span v-if="item.type !== 'password'" class="muted">
+                （默认 {{ item.default }}）
+              </span>
+              <span v-else class="muted">（默认未设置）</span>
+            </span>
+          </div>
+        </el-form-item>
+      </el-form>
+    </el-card>
+  </div>
+</template>
+
+<style scoped>
+.mb-16 {
+  margin-bottom: 10px;
+}
+
+.server-status-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.server-error {
+  margin-top: 6px;
+  color: #f56c6c;
+  font-size: 12px;
+  line-height: 1.5;
+  word-break: break-all;
+}
+
+.card-header {
+  font-weight: 600;
+}
+
+.header-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.setting-form {
+  max-width: none;
+}
+
+.setting-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: nowrap;
+}
+
+/* 配置说明文字单行展示，超出时省略并通过 title 查看全文 */
+.setting-tip {
+  flex: 1;
+  min-width: 0;
+  color: #909399;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+</style>

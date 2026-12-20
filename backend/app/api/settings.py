@@ -10,7 +10,6 @@ from app.core.db import engine, get_db
 from app.core.deps import get_current_user, require_admin
 from app.models import Backup, Device, User
 from app.schemas import LayoutDefaultsIn, SystemSettingsUpdate
-from app.services.file_server_service import get_file_server_status
 from app.services.settings_service import (
     get_public_settings,
     get_settings_items,
@@ -58,14 +57,7 @@ def save_settings(
         {"keys": list(payload.values.keys())},
         request,
     )
-    # 文件服务配置由 update_settings 在保存后立即应用，这里一并返回最新运行状态
-    return {"items": items, "file_server": get_file_server_status()}
-
-
-@router.get("/file-server/status")
-def file_server_status(_: User = Depends(require_admin)):
-    """获取内嵌 FTP/TFTP 服务运行状态。"""
-    return get_file_server_status()
+    return {"items": items}
 
 
 @router.get("/layout-defaults")

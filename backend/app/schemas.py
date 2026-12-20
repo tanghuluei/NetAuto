@@ -319,11 +319,16 @@ class ConfigCheckStepIn(BaseModel):
 class ConfigCheckBranchIn(BaseModel):
     """配置块分支判断：先判断块内是否存在某个配置，命中后再按表达式检查该分支的检查项。"""
 
-    condition_content: str = Field(min_length=1)
-    condition_mode: Literal["contains", "regex"] = "regex"
+    # condition_mode=empty（块内为空）时无需填写判断条件内容
+    condition_content: str = ""
+    # contains / regex / not_contains / not_regex / empty
+    condition_mode: Literal[
+        "contains", "regex", "not_contains", "not_regex", "empty"
+    ] = "regex"
     remark: str = Field(default="", max_length=255)
     # 分支检查项组合表达式，留空时默认全部按「且」组合
     expression: str = Field(default="", max_length=2000)
+    # 分支可不配置检查项，此时判断条件命中即视为该分支通过
     items: list[ConfigCheckItemIn] = Field(default_factory=list)
     # 兼容上一版分支结构：分支下提交了多个步骤时由服务端合并为单个组合表达式
     steps: list[ConfigCheckStepIn] | None = None
@@ -331,13 +336,13 @@ class ConfigCheckBranchIn(BaseModel):
 
 class ConfigCheckRuleIn(BaseModel):
     name: str = Field(min_length=1, max_length=128)
-    # text=整份配置检查 / block=配置块检查
-    check_type: Literal["text", "block"] = "text"
+    # 统一规则类型；兼容旧客户端传入 text / block
+    check_type: Literal["unified", "text", "block"] = "unified"
     block_start_content: str = ""
     block_start_mode: Literal["contains", "regex"] = "regex"
     block_end_content: str = ""
     block_end_mode: Literal["contains", "regex"] = "regex"
-    # 整份配置检查的步骤
+    # 整份配置检查的步骤（仅检查未被配置块覆盖的配置文本）
     steps: list[ConfigCheckStepIn] = Field(default_factory=list)
     # 配置块检查的分支判断（每个分支含判断条件 + 检查项组合表达式）
     branches: list[ConfigCheckBranchIn] = Field(default_factory=list)
@@ -345,7 +350,7 @@ class ConfigCheckRuleIn(BaseModel):
 
 class ConfigCheckRuleUpdate(BaseModel):
     name: str | None = None
-    check_type: Literal["text", "block"] | None = None
+    check_type: Literal["unified", "text", "block"] | None = None
     block_start_content: str | None = None
     block_start_mode: Literal["contains", "regex"] | None = None
     block_end_content: str | None = None
@@ -360,7 +365,7 @@ class ConfigCheckRunIn(BaseModel):
     source: Literal["live", "backup"] = "live"
 
 
-# ---------- 3A 认证（平台内嵌 RADIUS 服务端） ----------
+# ---------- 服务器配置（平台内嵌 RADIUS 服务端） ----------
 class RadiusServerConfigIn(BaseModel):
     enabled: bool = True
     bind_host: str = Field(default="0.0.0.0", max_length=64)

@@ -1,7 +1,7 @@
-"""扩展模块数据模型：3A 认证、外部通知与报表中心。
+"""扩展模块数据模型：服务器配置、外部通知与报表中心。
 
 说明：
-- 3A 认证提供内嵌 RADIUS 服务端配置、NAS 客户端、授权策略、计费会话与认证 / 计费审计日志；
+- 服务器配置提供内嵌 RADIUS 服务器（服务端配置、NAS 客户端、授权策略、计费会话与认证 / 计费审计日志）与文件服务器功能；
 - 外部通知包含邮件 / Webhook / 企业微信 / 钉钉 / 飞书渠道与发送记录；
 - 报表中心保存配置 / 合规 / 审计 / 巡检报表的生成参数、汇总与明细内容。
 敏感凭据（RADIUS 共享密钥、SMTP 密码、Webhook 签名密钥等）统一使用 Fernet 加密后保存在 *_enc 或配置 JSON 中。
@@ -148,7 +148,7 @@ class RadiusRuntimeState(Base):
 
 
 class RadiusAuditLog(Base, TimestampMixin):
-    """AAA 审计日志：记录 RADIUS 认证 / 授权、计费请求、审计测试与平台登录审计。"""
+    """RADIUS 审计日志：记录 RADIUS 认证 / 授权、计费请求、审计测试与平台登录审计。"""
 
     __tablename__ = "radius_audit_logs"
     __table_args__ = (

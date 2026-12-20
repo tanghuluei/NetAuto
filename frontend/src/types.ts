@@ -335,15 +335,24 @@ export interface ConfigCheckStep {
   items: ConfigCheckItem[]
 }
 
+/** 分支判断条件匹配方式：包含 / 正则 / 取反（不包含、不正则）/ 块内为空 */
+export type ConfigCheckConditionMode =
+  | 'contains'
+  | 'regex'
+  | 'not_contains'
+  | 'not_regex'
+  | 'empty'
+
 export interface ConfigCheckBranch {
   id?: number
   sort_order?: number
   /** 分支判断条件：判断块内是否存在某段配置，命中后才检查本分支的检查项 */
   condition_content: string
-  condition_mode: 'contains' | 'regex'
+  condition_mode: ConfigCheckConditionMode
   remark?: string
   /** 分支检查项组合表达式，留空时默认全部检查项按「且」组合 */
   expression?: string
+  /** 分支检查项可为空，此时判断条件命中即视为分支通过 */
   items: ConfigCheckItem[]
 }
 
@@ -353,8 +362,8 @@ export interface ConfigCheckRule {
   created_by?: string
   created_at?: string
   updated_at?: string
-  /** text=整份配置检查 / block=配置块检查 */
-  check_type?: 'text' | 'block'
+  /** unified=统一规则（可同时配置整份配置步骤与配置块分支）；兼容旧值 */
+  check_type?: 'unified' | 'text' | 'block'
   block_start_content?: string
   block_start_mode?: 'contains' | 'regex'
   block_end_content?: string
@@ -403,6 +412,8 @@ export interface ConfigCheckBlockResult {
   index: number
   name: string
   header: string
+  /** 块内是否没有任何有效子配置 */
+  empty?: boolean
   passed: boolean
   failed_step: number | null
   /** 配置块分支判断明细（任意一个分支通过则块通过） */
@@ -412,9 +423,17 @@ export interface ConfigCheckBlockResult {
 }
 
 export interface ConfigCheckDetail {
-  check_type?: 'text' | 'block'
+  check_type?: 'unified' | 'text' | 'block'
   passed: boolean
   failed_step?: number | null
+  /** 统一规则：是否配置了整份配置步骤 / 配置块分支 */
+  has_blocks?: boolean
+  has_steps?: boolean
+  /** 整份配置部分是否通过（只检查未被配置块覆盖的配置文本） */
+  text_passed?: boolean | null
+  /** 配置块部分是否通过 / 未命中任何配置块时是否忽略配置块部分 */
+  block_passed?: boolean
+  block_ignored?: boolean
   steps?: ConfigCheckStepResult[]
   /** 配置块检查：匹配到的配置块数量 / 未通过数量 / 逐块明细 */
   matched_count?: number
@@ -909,7 +928,7 @@ export function formatJson(value: any): string {
 }
 
 
-// ---------- 3A 认证（平台内嵌 RADIUS 服务端） ----------
+// ---------- 服务器配置 - RADIUS 服务器（平台内嵌 RADIUS 服务端） ----------
 export type RadiusVendor = 'cisco' | 'huawei' | 'h3c' | 'ruijie' | 'generic'
 
 export interface RadiusRuntimeStatus {

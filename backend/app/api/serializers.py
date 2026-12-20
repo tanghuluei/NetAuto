@@ -387,7 +387,8 @@ def config_check_branch_dict(branch) -> dict[str, Any]:
 
 
 def config_check_rule_dict(rule) -> dict[str, Any]:
-    check_type = rule.check_type or "text"
+    # 统一规则类型：整份配置步骤与配置块分支可同时配置
+    check_type = "unified"
     # 仅返回规则级步骤（整份配置检查）；配置块分支检查项统一由 branches 返回
     steps = [
         config_check_step_dict(step)
@@ -405,6 +406,7 @@ def config_check_rule_dict(rule) -> dict[str, Any]:
         )
     ]
     branch_item_count = sum(len(branch["items"]) for branch in branches)
+    step_item_count = sum(len(step["items"]) for step in steps)
     return {
         "id": rule.id,
         "name": rule.name,
@@ -421,11 +423,7 @@ def config_check_rule_dict(rule) -> dict[str, Any]:
         "branch_count": len(branches),
         # 配置块检查不再有步骤层级，step_count 仅统计整份配置检查的步骤
         "step_count": len(steps),
-        "item_count": (
-            branch_item_count
-            if branches
-            else sum(len(step["items"]) for step in steps)
-        ),
+        "item_count": step_item_count + branch_item_count,
     }
 
 

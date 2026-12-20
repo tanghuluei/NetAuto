@@ -82,6 +82,17 @@ const SYSTEM_LOG_WHITELIST = [
   'ldap.batch_update',
   'ldap.batch_delete',
   'settings.update',
+  'ldap.sync_auto',
+  // 服务器配置：RADIUS 服务器与文件服务器
+  'server_config.radius.update',
+  'server_config.radius.nas_client.create',
+  'server_config.radius.nas_client.update',
+  'server_config.radius.nas_client.delete',
+  'server_config.radius.auth_test',
+  'server_config.radius.policy.create',
+  'server_config.radius.policy.update',
+  'server_config.radius.policy.delete',
+  'file_server.config_update',
   // 业务工单审计（写入 network.<action>）
   'network.create',
   'network.update',
@@ -193,7 +204,11 @@ const TARGET_TYPE_LABELS: Record<string, string> = {
   command_template: '命令模板',
   mac_whitelist: 'MAC白名单',
   ip_binding: 'IP-MAC绑定',
-  international: '国际网权限'
+  international: '国际网权限',
+  radius_server_config: 'RADIUS 服务器配置',
+  radius_nas_client: 'RADIUS NAS 客户端',
+  radius_policy: 'RADIUS 授权策略',
+  file_server: '文件服务器'
 }
 
 function formatTargetType(value?: string): string {
@@ -339,6 +354,24 @@ function formatSystemLogDetail(action: string, detail: any): string {
       return '批量删除同步用户（' + (detail.count ?? 0) + ' 个，仅平台记录）'
     case 'settings.update':
       return '更新设置'
+    case 'server_config.radius.update':
+      return '更新 RADIUS 服务器配置'
+    case 'server_config.radius.nas_client.create':
+      return detail.name ? `创建 RADIUS NAS 客户端 ${detail.name}` : '创建 RADIUS NAS 客户端'
+    case 'server_config.radius.nas_client.update':
+      return detail.name ? `更新 RADIUS NAS 客户端 ${detail.name}` : '更新 RADIUS NAS 客户端'
+    case 'server_config.radius.nas_client.delete':
+      return detail.name ? `删除 RADIUS NAS 客户端 ${detail.name}` : '删除 RADIUS NAS 客户端'
+    case 'server_config.radius.auth_test':
+      return detail.username ? `发起 RADIUS 认证测试 ${detail.username}` : '发起 RADIUS 认证测试'
+    case 'server_config.radius.policy.create':
+      return detail.name ? `创建 RADIUS 授权策略 ${detail.name}` : '创建 RADIUS 授权策略'
+    case 'server_config.radius.policy.update':
+      return detail.name ? `更新 RADIUS 授权策略 ${detail.name}` : '更新 RADIUS 授权策略'
+    case 'server_config.radius.policy.delete':
+      return detail.name ? `删除 RADIUS 授权策略 ${detail.name}` : '删除 RADIUS 授权策略'
+    case 'file_server.config_update':
+      return '更新文件服务器配置'
     default:
       break
   }
