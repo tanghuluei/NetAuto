@@ -75,21 +75,6 @@ const routes: RouteRecordRaw[] = [
         component: () => import('../views/network/Apply.vue'),
         meta: { title: '工单申请', roles: ['admin', 'viewer'], description: '提交 MAC白名单 / IP-MAC绑定 / 国际网权限申请，并查看本人申请记录' }
       },
-      // 旧地址保留跳转，避免历史链接或书签失效；统一落到工单申请的对应标签页
-      {
-        path: 'network/mac-whitelist',
-        redirect: () => ({ path: '/network/apply', query: { tab: 'mac_whitelist' } })
-      },
-      {
-        path: 'network/ip-binding',
-        redirect: () => ({ path: '/network/apply', query: { tab: 'ip_binding' } })
-      },
-      {
-        path: 'network/international',
-        redirect: () => ({ path: '/network/apply', query: { tab: 'international' } })
-      },
-      // 导入导出菜单已移除：工单导出迁到工单申请各标签，台账导入导出保留在设备清单
-      { path: 'network/import-export', redirect: '/network/apply' },
       {
         path: 'network/approval',
         name: 'network-approval',
@@ -108,24 +93,6 @@ const routes: RouteRecordRaw[] = [
         component: () => import('../views/SystemLogs.vue'),
         meta: { title: '系统日志', roles: ['admin'], description: '记录平台内的关键操作行为，并查看业务日志' }
       },
-      // 旧地址保留跳转，避免历史链接或书签失效；查询参数一并保留（如信息采集的 tab）
-      { path: 'devices', redirect: (to) => ({ path: '/automation/devices', query: to.query }) },
-      { path: 'templates', redirect: (to) => ({ path: '/config/templates', query: to.query }) },
-      { path: 'batch-deploy', redirect: (to) => ({ path: '/config/batch-deploy', query: to.query }) },
-      { path: 'transfers', redirect: (to) => ({ path: '/config/transfers', query: to.query }) },
-      { path: 'collectors', redirect: (to) => ({ path: '/config/collectors', query: to.query }) },
-      { path: 'automations', redirect: (to) => ({ path: '/system/scheduled-tasks', query: to.query }) },
-      { path: 'scheduled-tasks', redirect: (to) => ({ path: '/system/scheduled-tasks', query: to.query }) },
-      // 旧定时任务地址保留跳转，避免历史链接或书签失效
-      { path: 'automation/scheduled-tasks', redirect: (to) => ({ path: '/system/scheduled-tasks', query: to.query }) },
-      { path: 'automation/schedules', redirect: (to) => ({ path: '/system/scheduled-tasks', query: to.query }) },
-      // 用户管理已抽为一级菜单：本地用户 / AD 域同步用户；旧地址保留跳转
-      { path: 'users', redirect: (to) => ({ path: '/users/local', query: to.query }) },
-      { path: 'settings', redirect: (to) => ({ path: '/system/settings', query: to.query }) },
-      { path: 'system-logs', redirect: (to) => ({ path: '/system/logs', query: to.query }) },
-      { path: 'automation', redirect: '/automation/devices' },
-      { path: 'system', redirect: '/system/settings' },
-      { path: 'system/users', redirect: (to) => ({ path: '/users/local', query: to.query }) },
       {
         path: 'users/local',
         name: 'local-users',

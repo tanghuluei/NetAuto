@@ -199,7 +199,7 @@ function handleCommand(command: string) {
 
 <template>
   <el-container class="layout">
-    <el-aside width="180px" class="aside" :class="{ 'mobile-open': mobileMenuOpen }">
+    <el-aside width="164px" class="aside" :class="{ 'mobile-open': mobileMenuOpen }">
       <div class="logo">
         <el-icon :size="26"><Connection /></el-icon>
         <span>NetAuto</span>
@@ -313,7 +313,7 @@ function handleCommand(command: string) {
 }
 
 .logo {
-  height: 60px;
+  height: 56px;
   padding: 0 14px;
   display: flex;
   align-items: center;
@@ -325,7 +325,7 @@ function handleCommand(command: string) {
 }
 
 .logo-sub {
-  padding: 0 14px 14px;
+  padding: 0 14px 10px;
   color: #7c8a9a;
   font-size: 12px;
   letter-spacing: 2px;
