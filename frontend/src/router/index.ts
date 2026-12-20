@@ -52,17 +52,6 @@ const routes: RouteRecordRaw[] = [
         meta: { title: '信息采集', roles: ['admin'], description: '选择采集模板与设备后直接执行，结果可导出 Excel' }
       },
       {
-        path: 'automation/scheduled-tasks',
-        name: 'scheduled-tasks',
-        component: () => import('../views/ScheduledTasks.vue'),
-        meta: { title: '定时任务', roles: ['admin'], description: '定时备份、巡检和保存设备配置' }
-      },
-      // 旧定时任务地址保留跳转，避免历史链接或书签失效
-      {
-        path: 'automation/schedules',
-        redirect: (to) => ({ path: '/automation/scheduled-tasks', query: to.query })
-      },
-      {
         path: 'config/config-check',
         name: 'config-check',
         component: () => import('../views/ConfigCheck.vue'),
@@ -108,6 +97,12 @@ const routes: RouteRecordRaw[] = [
         meta: { title: '工单审批', roles: ['admin', 'approver'], description: '审批 MAC白名单 / IP-MAC绑定 / 国际网权限工单' }
       },
       {
+        path: 'system/scheduled-tasks',
+        name: 'scheduled-tasks',
+        component: () => import('../views/ScheduledTasks.vue'),
+        meta: { title: '定时任务', roles: ['admin'], description: '定时备份、巡检和保存设备配置' }
+      },
+      {
         path: 'system/logs',
         name: 'system-logs',
         component: () => import('../views/SystemLogs.vue'),
@@ -119,8 +114,11 @@ const routes: RouteRecordRaw[] = [
       { path: 'batch-deploy', redirect: (to) => ({ path: '/config/batch-deploy', query: to.query }) },
       { path: 'transfers', redirect: (to) => ({ path: '/config/transfers', query: to.query }) },
       { path: 'collectors', redirect: (to) => ({ path: '/config/collectors', query: to.query }) },
-      { path: 'automations', redirect: (to) => ({ path: '/automation/scheduled-tasks', query: to.query }) },
-      { path: 'scheduled-tasks', redirect: (to) => ({ path: '/automation/scheduled-tasks', query: to.query }) },
+      { path: 'automations', redirect: (to) => ({ path: '/system/scheduled-tasks', query: to.query }) },
+      { path: 'scheduled-tasks', redirect: (to) => ({ path: '/system/scheduled-tasks', query: to.query }) },
+      // 旧定时任务地址保留跳转，避免历史链接或书签失效
+      { path: 'automation/scheduled-tasks', redirect: (to) => ({ path: '/system/scheduled-tasks', query: to.query }) },
+      { path: 'automation/schedules', redirect: (to) => ({ path: '/system/scheduled-tasks', query: to.query }) },
       // 用户管理已抽为一级菜单：本地用户 / AD 域同步用户；旧地址保留跳转
       { path: 'users', redirect: (to) => ({ path: '/users/local', query: to.query }) },
       { path: 'settings', redirect: (to) => ({ path: '/system/settings', query: to.query }) },

@@ -33,12 +33,11 @@ api_router.include_router(
     dashboard.router, dependencies=[Depends(require_admin)]
 )
 
-# 设备管理：设备管理、定时任务、配置备份统一收拢到 /api/automation 下，与业务工单 /api/network 的多层路径保持一致
+# 设备管理：设备管理、配置备份统一收拢到 /api/automation 下，与业务工单 /api/network 的多层路径保持一致
 # 三种角色中只有管理员拥有设备管理权限，审批用户与普通用户不可访问（含只读查询）
 automation_router = APIRouter(prefix="/automation", dependencies=[Depends(require_admin)])
 automation_router.include_router(devices.router)
 automation_router.include_router(backups.router)
-automation_router.include_router(scheduled_tasks.router)
 api_router.include_router(automation_router)
 
 # 配置管理：配置生成、批量下发、文件传输、信息采集、配置检查统一收拢到 /api/config 下
@@ -59,8 +58,9 @@ api_router.include_router(aaa.router)
 api_router.include_router(notifications.router)
 api_router.include_router(reports.router)
 
-# 系统管理：统一收拢到 /api/system 下
+# 系统管理：系统设置、定时任务、系统日志统一收拢到 /api/system 下
 api_router.include_router(settings.router, prefix="/system")
+api_router.include_router(scheduled_tasks.router, prefix="/system")
 api_router.include_router(system_logs.router, prefix="/system")
 api_router.include_router(logs.router, prefix="/system")
 

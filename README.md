@@ -681,11 +681,11 @@ Celery 模式（消息代理、在线 Worker 与 Beat 心跳均正常）下由 b
 
 ### 12. 前端路由与标签页
 
-- 设备管理：`/automation/devices`（设备管理）、`/automation/scheduled-tasks`（定时任务）。
+- 设备管理：`/automation/devices`（设备管理）。
 - 配置管理：`/config/templates`（配置生成）、`/config/batch-deploy`（批量下发）、`/config/transfers`（文件传输）、`/config/collectors`（信息采集）、`/config/config-check`（配置检查）。
 - 用户管理：`/users/local`（本地用户）、`/users/sync`（同步用户及 AD 域配置）；旧地址 `/system/users` 自动跳转到 `/users/local`。
 - 独立一级菜单：`/aaa`（3A 认证）、`/notifications`（外部通知）、`/reports`（报表中心），仅管理员可见。
-- 系统管理：`/system/settings`、`/system/logs`。
+- 系统管理：`/system/settings`（系统设置）、`/system/scheduled-tasks`（定时任务，位于系统设置下方）、`/system/logs`（系统日志）。
 - 业务工单：保持 `/network/apply`、`/network/approval`、`/network/devices`、`/network/templates`。
 - 带标签页的页面使用 `?tab=` 记录当前标签，刷新、分享链接或浏览器前进 / 后退后仍停留在同一标签：`/config/collectors?tab=tasks|templates`、`/config/config-check?tab=runs|rules`、`/system/settings?tab=<分组键>`、`/system/logs?tab=audit|business`（旧 `?tab=deploy` 自动兼容）、`/network/apply?tab=mac_whitelist|ip_binding|international`、`/network/approval?tab=<模块>`、`/network/devices?tab=device|dhcp`。
 - 列表页统一为页头 / 筛选 / 分页固定，仅表格或日志内容区域滚动；各菜单页头搜索框 / 筛选框统一收敛为 150px（系统日志 240px），筛选与操作按钮间距统一为 4px 并消除 Element Plus 相邻按钮默认左边距叠加，页头操作按钮支持自动换行，避免设备管理等多筛选 / 多按钮页面挤压溢出；所有表格左右外边框固定贴齐容器，仅中间列分隔线可拖动调整（最后一列右侧外边框不可拖动），拖拽时同步调整相邻列使表格总宽度始终等于容器宽度，避免出现水平滚动或右侧留白；过宽时按最小列宽收缩；列宽按精确像素保存在浏览器 `localStorage`（键前缀 `netauto.table_column_widths.`），刷新或重新进入页面后按精确宽度恢复，业务日志等标签页中的隐藏表格在切换到该标签后自动恢复并重新铺满容器；分页大小同样保存在 `netauto.page_size.`；管理员调整好当前浏览器布局后访问隐藏地址 `/ui-save`（不在菜单显示，仅管理员可访问，旧的布局保存路由跳转已移除），页面会自动把当前浏览器全部列宽与分页大小写入数据目录下的 `ui_layout_defaults.json` 文件（默认 `backend/data`，项目启动时加载）作为全局默认值，版本号更新后所有用户刷新或切换页面都会强制覆盖本地记录并应用新默认值；系统日志页顶部搜索框、业务日志的告警级别筛选（全部级别 / 仅错误 / 仅信息，位于搜索框后、「查询」按钮前）与查询 / 重置放在刷新同行，由「系统日志」和「业务日志」两个标签页共用，关键词分别匹配系统日志的操作 / 用户 / 对象类型 / 详情 / IP 与业务日志的时间 / 级别 / 模块 / 操作人 / 设备 / 状态 / 命令 / 信息。业务日志表格参考系统日志风格，共 8 列：时间、级别、模块、操作人、设备、状态、命令、信息；操作人显示用户名，设备显示管理 IP 与端口（DHCP 服务器显示 IP），按页分页浏览，不再按行数截取。
@@ -697,7 +697,7 @@ Celery 模式（消息代理、在线 Worker 与 Beat 心跳均正常）下由 b
 
 ## 八、主要 API
 
-API 按菜单分组为多层路径：设备管理（设备管理、定时任务、配置备份）为 `/api/automation/*`，配置管理（配置生成、批量下发、文件传输、信息采集、配置检查）为 `/api/config/*`，用户管理为 `/api/users/*`，系统管理为 `/api/system/*`，业务工单为 `/api/network/*`，3A 认证为 `/api/aaa/*`，外部通知为 `/api/notifications/*`，报表中心为 `/api/reports/*`；认证与仪表盘保持 `/api/auth/*`、`/api/dashboard/*`。
+API 按菜单分组为多层路径：设备管理（设备管理、配置备份）为 `/api/automation/*`，配置管理（配置生成、批量下发、文件传输、信息采集、配置检查）为 `/api/config/*`，用户管理为 `/api/users/*`，系统管理（系统设置、定时任务、系统日志）为 `/api/system/*`，业务工单为 `/api/network/*`，3A 认证为 `/api/aaa/*`，外部通知为 `/api/notifications/*`，报表中心为 `/api/reports/*`；认证与仪表盘保持 `/api/auth/*`、`/api/dashboard/*`。
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
@@ -730,10 +730,10 @@ API 按菜单分组为多层路径：设备管理（设备管理、定时任务�
 | GET/POST | `/api/config/transfers` | 文件传输列表（支持 `q` / `status` 查询）/ 创建（multipart 上传） |
 | GET/PUT/DELETE | `/api/config/transfers/{id}` | 传输详情 + 每台设备进度 / 编辑并重新执行（未重新选文件沿用原上传文件）/ 删除记录并清理作业目录 |
 | GET | `/api/config/transfers/{id}/targets/{target_id}/download` | 下载已下载到服务端的文件 |
-| GET/POST | `/api/automation/scheduled-tasks` | 定时任务列表 / 新建 |
-| PUT/DELETE | `/api/automation/scheduled-tasks/{id}` | 更新 / 删除定时任务 |
-| POST | `/api/automation/scheduled-tasks/{id}/run` | 立即执行定时任务 |
-| GET | `/api/automation/scheduled-tasks/{id}/runs` | 定时任务运行记录 |
+| GET/POST | `/api/system/scheduled-tasks` | 定时任务列表 / 新建 |
+| PUT/DELETE | `/api/system/scheduled-tasks/{id}` | 更新 / 删除定时任务 |
+| POST | `/api/system/scheduled-tasks/{id}/run` | 立即执行定时任务 |
+| GET | `/api/system/scheduled-tasks/{id}/runs` | 定时任务运行记录 |
 | GET/POST | `/api/config/collectors` | 采集模板列表 / 新建（含多厂商变体） |
 | PUT/DELETE | `/api/config/collectors/{id}` | 更新 / 删除采集模板（保留历史采集结果） |
 | POST | `/api/config/collectors/validate-textfsm` | 校验 TextFSM 模板语法（采集模板保存前调用） |
@@ -862,7 +862,7 @@ API 按菜单分组为多层路径：设备管理（设备管理、定时任务�
 - 系统设置中心（运行期配置 + 公共设置）
 - 日志文件化：应用日志按时间 / 大小轮转，下发 / 采集 / 系统日志按日期目录保存，所有类型统一按保留文件数自动清理
 - 账号中心（修改资料 / 修改密码 / 强制改密 / 旧 Token 失效）
-- 分组侧边菜单（宽度 180px，同一时间只展开一个一级菜单；浏览器宽度 ≤ 768px 时自动隐藏，通过页头菜单按钮以浮层展开）、仪表盘与业务工单 / 设备管理 / 配置管理 / 用户管理 / 系统管理二级菜单；设备管理含设备管理与定时任务，配置管理含配置生成、批量下发、文件传输、信息采集与配置检查；用户管理含本地用户与 AD 域同步用户；3A 认证 / 外部通知 / 报表中心为独立一级菜单
+- 分组侧边菜单（宽度 180px，同一时间只展开一个一级菜单；浏览器宽度 ≤ 768px 时自动隐藏，通过页头菜单按钮以浮层展开）、仪表盘与业务工单 / 设备管理 / 配置管理 / 用户管理 / 系统管理二级菜单；设备管理含设备管理，配置管理含配置生成、批量下发、文件传输、信息采集与配置检查，系统管理含系统设置、定时任务（位于系统设置下方）与系统日志；用户管理含本地用户与 AD 域同步用户；3A 认证 / 外部通知 / 报表中心为独立一级菜单
 - 批量下发通过「新建下发」按钮弹窗填写参数，页面直接展示下发记录，支持批量选择目标设备，设备模糊搜索与批量选择
 - 信息采集通过「新建采集」按钮弹窗填写参数，页面直接展示采集记录，支持多选设备与模板
 - 定时任务：自动备份 / 自动巡检 / 自动保存 / 传输文件清理 / 设备自动发现，自动巡检可多选采集模板，支持多设备目标、定时执行与运行记录

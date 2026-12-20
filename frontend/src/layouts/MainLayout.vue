@@ -93,8 +93,7 @@ const menuGroups: MenuGroup[] = [
     icon: Monitor,
     roles: ['admin'],
     items: [
-      { path: '/automation/devices', title: '设备管理', icon: Monitor },
-      { path: '/automation/scheduled-tasks', title: '定时任务', icon: Timer }
+      { path: '/automation/devices', title: '设备管理', icon: Monitor }
     ]
   },
   {
@@ -124,6 +123,7 @@ const menuGroups: MenuGroup[] = [
     roles: ['admin'],
     items: [
       { path: '/system/settings', title: '系统设置', icon: Tools },
+      { path: '/system/scheduled-tasks', title: '定时任务', icon: Timer },
       { path: '/system/logs', title: '系统日志', icon: Tickets }
     ]
   }

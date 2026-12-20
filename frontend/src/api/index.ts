@@ -791,14 +791,14 @@ export async function batchDeleteSyncUsers(ids: number[]): Promise<{ deleted: nu
 export async function getScheduledTasks(
   params: { page?: number; page_size?: number } = {}
 ): Promise<Paginated<ScheduledTask>> {
-  const { data } = await client.get('/automation/scheduled-tasks', { params })
+  const { data } = await client.get('/system/scheduled-tasks', { params })
   return toPage<ScheduledTask>(data)
 }
 
 export async function createScheduledTask(
   payload: Record<string, any>
 ): Promise<ScheduledTask> {
-  const { data } = await client.post('/automation/scheduled-tasks', payload)
+  const { data } = await client.post('/system/scheduled-tasks', payload)
   return data
 }
 
@@ -806,18 +806,18 @@ export async function updateScheduledTask(
   id: number,
   payload: Record<string, any>
 ): Promise<ScheduledTask> {
-  const { data } = await client.put(`/automation/scheduled-tasks/${id}`, payload)
+  const { data } = await client.put(`/system/scheduled-tasks/${id}`, payload)
   return data
 }
 
 export async function deleteScheduledTask(id: number): Promise<void> {
-  await client.delete(`/automation/scheduled-tasks/${id}`)
+  await client.delete(`/system/scheduled-tasks/${id}`)
 }
 
 export async function runScheduledTask(
   id: number
 ): Promise<{ scheduled_task: ScheduledTask; run: ScheduledTaskRun }> {
-  const { data } = await client.post(`/automation/scheduled-tasks/${id}/run`)
+  const { data } = await client.post(`/system/scheduled-tasks/${id}/run`)
   return data
 }
 
@@ -825,7 +825,7 @@ export async function getScheduledTaskRuns(
   id: number,
   params: { page?: number; page_size?: number } = {}
 ): Promise<Paginated<ScheduledTaskRun>> {
-  const { data } = await client.get(`/automation/scheduled-tasks/${id}/runs`, { params })
+  const { data } = await client.get(`/system/scheduled-tasks/${id}/runs`, { params })
   return toPage<ScheduledTaskRun>(data)
 }
 

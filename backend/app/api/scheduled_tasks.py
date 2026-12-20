@@ -27,7 +27,7 @@ from app.services.discovery_service import (
 )
 from app.services.scheduler_service import execute_scheduled_task
 
-router = APIRouter(prefix="/scheduled-tasks", tags=["网络自动化-定时任务"])
+router = APIRouter(prefix="/scheduled-tasks", tags=["系统管理-定时任务"])
 
 
 def _get_scheduled_task(db: Session, scheduled_task_id: int) -> ScheduledTask:
