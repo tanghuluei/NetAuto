@@ -242,9 +242,9 @@ onBeforeUnmount(() => {
   width: 100%;
   height: 100%;
   overflow: hidden;
-  border: 1px solid #ebeef5;
+  border: 1px solid var(--el-border-color-lighter);
   border-radius: 4px;
-  background: #fff;
+  background: var(--el-bg-color);
 }
 
 .mapping-grid-scroll {
@@ -268,18 +268,18 @@ onBeforeUnmount(() => {
 .mapping-grid-cell {
   height: 44px;
   padding: 5px 8px;
-  border-right: 1px solid #ebeef5;
-  border-bottom: 1px solid #ebeef5;
+  border-right: 1px solid var(--el-border-color-lighter);
+  border-bottom: 1px solid var(--el-border-color-lighter);
   vertical-align: middle;
-  background: #fff;
+  background: var(--el-bg-color);
 }
 
 tr:nth-child(even) .mapping-grid-cell {
-  background: #fafafa;
+  background: var(--el-fill-color-lighter);
 }
 
 tr:hover .mapping-grid-cell {
-  background: #f5f7fa;
+  background: var(--el-fill-color-light);
 }
 
 .mapping-grid-cell:last-child {
@@ -296,7 +296,7 @@ tbody tr:last-child .mapping-grid-cell {
   display: flex;
   align-items: center;
   justify-content: center;
-  color: #909399;
+  color: var(--el-text-color-secondary);
   font-size: 14px;
 }
 
@@ -307,7 +307,7 @@ tbody tr:last-child .mapping-grid-cell {
   font-family: Consolas, Monaco, 'Courier New', monospace;
   font-size: 13px;
   line-height: 32px;
-  color: #606266;
+  color: var(--el-text-color-regular);
   text-align: right;
   text-overflow: ellipsis;
   white-space: nowrap;

@@ -3,9 +3,9 @@ import {
   changePassword as changePasswordApi,
   getMe,
   login as loginApi,
-  TOKEN_KEY,
   updateProfile as updateProfileApi
 } from '../api'
+import { clearToken, getToken, setToken } from '../utils/tokenStorage'
 import type { User } from '../types'
 
 interface AuthState {
@@ -15,7 +15,7 @@ interface AuthState {
 
 export const useAuthStore = defineStore('auth', {
   state: (): AuthState => ({
-    token: localStorage.getItem(TOKEN_KEY) || '',
+    token: getToken(),
     user: null
   }),
   getters: {
@@ -33,7 +33,7 @@ export const useAuthStore = defineStore('auth', {
       const result = await loginApi(username, password)
       this.token = result.access_token
       this.user = result.user
-      localStorage.setItem(TOKEN_KEY, result.access_token)
+      setToken(result.access_token)
     },
     async fetchMe() {
       this.user = await getMe()
@@ -50,13 +50,13 @@ export const useAuthStore = defineStore('auth', {
       })
       this.token = result.access_token
       this.user = result.user
-      localStorage.setItem(TOKEN_KEY, result.access_token)
+      setToken(result.access_token)
       return result
     },
     logout() {
       this.token = ''
       this.user = null
-      localStorage.removeItem(TOKEN_KEY)
+      clearToken()
     }
   }
 })

@@ -59,9 +59,12 @@ TFTP_MIN_BLKSIZE = 8
 TFTP_MAX_BLKSIZE = 65464
 TFTP_DEFAULT_TIMEOUT = 3
 TFTP_MIN_TIMEOUT = 1
-TFTP_MAX_TIMEOUT = 255
+# 单块等待超时上限收敛为 60 秒，避免客户端协商 255 秒导致线程长期占用
+TFTP_MAX_TIMEOUT = 60
 TFTP_MAX_RETRIES = 5
 TFTP_MAX_TRANSFERS = 32
+# 单次 TFTP 会话最长持续时间（秒），防止异常客户端长期占用传输线程
+TFTP_SESSION_MAX_SECONDS = 600
 # 最终块 ACK 发出后短暂等待重传，避免 ACK 丢失导致客户端超时
 TFTP_FINAL_ACK_GRACE_SECONDS = 1.0
 
@@ -79,7 +82,8 @@ _ERR_DISK_FULL = 3
 _ERR_ILLEGAL_OP = 4
 _ERR_UNKNOWN_TID = 5
 
-_FTP_PERMISSIONS = "elradfmwMT"
+# 仅开放目录浏览/切换、下载与上传覆盖；禁止删除、重命名、建目录、改权限与改时间
+_FTP_PERMISSIONS = "elrw"
 
 
 @dataclass
@@ -162,7 +166,11 @@ def load_file_server_config(db: Session | None = None) -> FileServerConfig:
     try:
         rows = (
             session.query(SystemSetting)
-            .filter(SystemSetting.key.like("server_config.file_server.%"))
+            .filter(
+                SystemSetting.key.like(
+                    r"server\_config.file\_server.%", escape="\\"
+                )
+            )
             .all()
         )
         stored = {row.key: row.value for row in rows}
@@ -428,6 +436,10 @@ class TftpServerRuntime:
         self._semaphore = threading.BoundedSemaphore(TFTP_MAX_TRANSFERS)
         self._threads_lock = threading.Lock()
         self._threads: set[threading.Thread] = set()
+        # 同一目标路径的写入串行化，避免两个上传并发 os.replace 互相覆盖
+        self._path_locks_guard = threading.Lock()
+        self._path_locks: dict[str, threading.Lock] = {}
+        self._cleanup_stale_parts()
 
         listener = socket.socket(self._address_family, socket.SOCK_DGRAM)
         try:
@@ -493,11 +505,33 @@ class TftpServerRuntime:
                 self._semaphore.release()
                 logger.exception("创建 TFTP 传输线程失败")
 
+    def _cleanup_stale_parts(self) -> None:
+        """启动时清理异常退出遗留的 TFTP 临时分片文件。"""
+        try:
+            for part in self.root.rglob(".netauto-tftp-*.part"):
+                try:
+                    if part.is_file():
+                        part.unlink()
+                except OSError:
+                    continue
+        except OSError:
+            logger.debug("清理 TFTP 临时文件失败", exc_info=True)
+
+    def _path_lock(self, path: Path) -> threading.Lock:
+        key = str(path)
+        with self._path_locks_guard:
+            lock = self._path_locks.get(key)
+            if lock is None:
+                lock = threading.Lock()
+                self._path_locks[key] = lock
+            return lock
+
     def _run_session(self, payload: bytes, client: tuple[str, int]) -> None:
         session_sock = socket.socket(self._address_family, socket.SOCK_DGRAM)
         try:
             session_sock.bind(("::" if self._address_family == socket.AF_INET6 else "0.0.0.0", 0))
-            self._process_request(session_sock, payload, client)
+            deadline = time.monotonic() + TFTP_SESSION_MAX_SECONDS
+            self._process_request(session_sock, payload, client, deadline)
         except Exception:
             logger.exception("TFTP 传输异常: client=%s:%s", client[0], client[1])
         finally:
@@ -510,7 +544,11 @@ class TftpServerRuntime:
                 self._threads.discard(threading.current_thread())
 
     def _process_request(
-        self, session_sock: socket.socket, payload: bytes, client: tuple[str, int]
+        self,
+        session_sock: socket.socket,
+        payload: bytes,
+        client: tuple[str, int],
+        deadline: float,
     ) -> None:
         try:
             opcode, filename, mode, options = _parse_tftp_request(payload)
@@ -521,9 +559,9 @@ class TftpServerRuntime:
             self._send_error(session_sock, client, _ERR_ILLEGAL_OP, "不支持的传输模式")
             return
         if opcode == _OP_RRQ:
-            self._handle_read(session_sock, client, filename, options)
+            self._handle_read(session_sock, client, filename, options, deadline)
         elif opcode == _OP_WRQ:
-            self._handle_write(session_sock, client, filename, options)
+            self._handle_write(session_sock, client, filename, options, deadline)
 
     def _handle_read(
         self,
@@ -531,6 +569,7 @@ class TftpServerRuntime:
         client: tuple[str, int],
         filename: str,
         options: dict[str, str],
+        deadline: float,
     ) -> None:
         try:
             path = _resolve_tftp_path(self.root, filename)
@@ -552,13 +591,13 @@ class TftpServerRuntime:
         with path.open("rb") as handle:
             if accepted:
                 if not self._send_and_wait_ack(
-                    session_sock, client, _pack_oack(accepted), 0, timeout
+                    session_sock, client, _pack_oack(accepted), 0, timeout, deadline
                 ):
                     logger.warning("TFTP 下载协商失败: file=%s client=%s", filename, client[0])
                     return
             block = 1
             sent_bytes = 0
-            while not self._stop_event.is_set():
+            while not self._stop_event.is_set() and time.monotonic() < deadline:
                 chunk = handle.read(blksize)
                 if not self._send_and_wait_ack(
                     session_sock,
@@ -566,6 +605,7 @@ class TftpServerRuntime:
                     _pack_data(block, chunk),
                     block,
                     timeout,
+                    deadline,
                 ):
                     logger.warning("TFTP 下载中断: file=%s client=%s", filename, client[0])
                     return
@@ -586,6 +626,7 @@ class TftpServerRuntime:
         client: tuple[str, int],
         filename: str,
         options: dict[str, str],
+        deadline: float,
     ) -> None:
         try:
             path = _resolve_tftp_path(self.root, filename)
@@ -605,93 +646,95 @@ class TftpServerRuntime:
             options, is_read=False, file_size=None
         )
         temp_path = path.parent / f".netauto-tftp-{uuid4().hex}.part"
-        handle = None
-        replaced = False
-        try:
-            handle = temp_path.open("wb")
-            if accepted:
-                last_response = _pack_oack(accepted)
-                if not self._send_and_wait_ack(
-                    session_sock, client, last_response, 0, timeout
-                ):
-                    logger.warning("TFTP 上传协商失败: file=%s client=%s", filename, client[0])
-                    return
-            else:
-                last_response = _pack_ack(0)
-                if not self._sendto(session_sock, last_response, client):
-                    return
+        # 同一目标路径同时只允许一个上传在最终替换阶段落盘，避免并发上传互相覆盖
+        with self._path_lock(path):
+            handle = None
+            replaced = False
+            try:
+                handle = temp_path.open("wb")
+                if accepted:
+                    last_response = _pack_oack(accepted)
+                    if not self._send_and_wait_ack(
+                        session_sock, client, last_response, 0, timeout, deadline
+                    ):
+                        logger.warning("TFTP 上传协商失败: file=%s client=%s", filename, client[0])
+                        return
+                else:
+                    last_response = _pack_ack(0)
+                    if not self._sendto(session_sock, last_response, client):
+                        return
 
-            expected_block = 1
-            retries = 0
-            received_bytes = 0
-            while not self._stop_event.is_set():
-                incoming, state = self._recv_from_client(session_sock, client, timeout)
-                if state == "stopped":
-                    return
-                if state == "error":
-                    return
-                if state == "timeout":
-                    retries += 1
-                    if retries > TFTP_MAX_RETRIES:
-                        logger.warning("TFTP 上传超时: file=%s client=%s", filename, client[0])
+                expected_block = 1
+                retries = 0
+                received_bytes = 0
+                while not self._stop_event.is_set() and time.monotonic() < deadline:
+                    incoming, state = self._recv_from_client(session_sock, client, timeout)
+                    if state == "stopped":
                         return
-                    if not self._sendto(session_sock, last_response, client):
+                    if state == "error":
                         return
-                    continue
-                if len(incoming) < 4:
-                    continue
-                incoming_opcode = struct.unpack("!H", incoming[:2])[0]
-                if incoming_opcode == _OP_ERROR:
-                    logger.info("TFTP 客户端取消上传: file=%s client=%s", filename, client[0])
-                    return
-                if incoming_opcode != _OP_DATA:
-                    continue
-                block = struct.unpack("!H", incoming[2:4])[0]
-                chunk = incoming[4:]
-                if block == expected_block:
-                    handle.write(chunk)
-                    received_bytes += len(chunk)
-                    ack = _pack_ack(block)
-                    if len(chunk) < blksize:
-                        # 写入临时文件完成后原子替换，避免失败时破坏原文件
+                    if state == "timeout":
+                        retries += 1
+                        if retries > TFTP_MAX_RETRIES:
+                            logger.warning("TFTP 上传超时: file=%s client=%s", filename, client[0])
+                            return
+                        if not self._sendto(session_sock, last_response, client):
+                            return
+                        continue
+                    if len(incoming) < 4:
+                        continue
+                    incoming_opcode = struct.unpack("!H", incoming[:2])[0]
+                    if incoming_opcode == _OP_ERROR:
+                        logger.info("TFTP 客户端取消上传: file=%s client=%s", filename, client[0])
+                        return
+                    if incoming_opcode != _OP_DATA:
+                        continue
+                    block = struct.unpack("!H", incoming[2:4])[0]
+                    chunk = incoming[4:]
+                    if block == expected_block:
+                        handle.write(chunk)
+                        received_bytes += len(chunk)
+                        ack = _pack_ack(block)
+                        if len(chunk) < blksize:
+                            # 写入临时文件完成后原子替换，避免失败时破坏原文件
+                            handle.close()
+                            handle = None
+                            os.replace(temp_path, path)
+                            replaced = True
+                            self._sendto(session_sock, ack, client)
+                            self._wait_final_duplicate(
+                                session_sock, client, block, ack, timeout
+                            )
+                            logger.info(
+                                "TFTP 上传完成: file=%s client=%s bytes=%s",
+                                filename,
+                                client[0],
+                                received_bytes,
+                            )
+                            return
+                        expected_block = (expected_block + 1) & 0xFFFF
+                        last_response = ack
+                        retries = 0
+                        if not self._sendto(session_sock, last_response, client):
+                            return
+                    elif block == ((expected_block - 1) & 0xFFFF):
+                        # 客户端未收到上一次 ACK 而重传上一块，只补发 ACK，不重复写入
+                        self._sendto(session_sock, _pack_ack(block), client)
+                        retries = 0
+            except OSError:
+                logger.exception("TFTP 写入异常: file=%s", filename)
+                self._send_error(session_sock, client, _ERR_DISK_FULL, "写入文件失败")
+            finally:
+                if handle is not None:
+                    try:
                         handle.close()
-                        handle = None
-                        os.replace(temp_path, path)
-                        replaced = True
-                        self._sendto(session_sock, ack, client)
-                        self._wait_final_duplicate(
-                            session_sock, client, block, ack, timeout
-                        )
-                        logger.info(
-                            "TFTP 上传完成: file=%s client=%s bytes=%s",
-                            filename,
-                            client[0],
-                            received_bytes,
-                        )
-                        return
-                    expected_block = (expected_block + 1) & 0xFFFF
-                    last_response = ack
-                    retries = 0
-                    if not self._sendto(session_sock, last_response, client):
-                        return
-                elif block == ((expected_block - 1) & 0xFFFF):
-                    # 客户端未收到上一次 ACK 而重传上一块，只补发 ACK，不重复写入
-                    self._sendto(session_sock, _pack_ack(block), client)
-                    retries = 0
-        except OSError:
-            logger.exception("TFTP 写入异常: file=%s", filename)
-            self._send_error(session_sock, client, _ERR_DISK_FULL, "写入文件失败")
-        finally:
-            if handle is not None:
-                try:
-                    handle.close()
-                except OSError:
-                    pass
-            if not replaced and temp_path.exists():
-                try:
-                    temp_path.unlink()
-                except OSError:
-                    pass
+                    except OSError:
+                        pass
+                if not replaced and temp_path.exists():
+                    try:
+                        temp_path.unlink()
+                    except OSError:
+                        pass
 
     def _wait_final_duplicate(
         self,
@@ -752,13 +795,22 @@ class TftpServerRuntime:
         packet: bytes,
         expected_block: int,
         timeout: int,
+        session_deadline: float | None = None,
     ) -> bool:
         """发送 OACK / DATA 并在超时后重传，直到收到期望块号的 ACK。"""
         for _ in range(TFTP_MAX_RETRIES + 1):
+            if session_deadline is not None and time.monotonic() >= session_deadline:
+                return False
             if not self._sendto(session_sock, packet, client):
                 return False
             while not self._stop_event.is_set():
-                incoming, state = self._recv_from_client(session_sock, client, timeout)
+                effective_timeout = timeout
+                if session_deadline is not None:
+                    remaining = session_deadline - time.monotonic()
+                    if remaining <= 0:
+                        return False
+                    effective_timeout = min(float(timeout), remaining)
+                incoming, state = self._recv_from_client(session_sock, client, effective_timeout)
                 if state == "stopped":
                     return False
                 if state == "timeout":
@@ -1146,28 +1198,35 @@ def wait_for_file_server_apply(
     if not expected_config_hash:
         return False
     deadline = time.monotonic() + max(float(timeout), 0.0)
-    while True:
-        session = SessionLocal()
-        try:
-            state = session.get(FileServerRuntimeState, 1)
-            if state is not None:
-                heartbeat = _as_utc(state.heartbeat_at)
-                now = utcnow()
-                online = bool(
-                    heartbeat is not None
-                    and (now - heartbeat).total_seconds() <= RUNTIME_ONLINE_SECONDS
-                )
-                if not online:
-                    return False
-                if state.config_hash == expected_config_hash:
-                    return True
-        except Exception:
-            logger.debug("检查文件服务器配置应用状态失败", exc_info=True)
-        finally:
-            session.close()
-        if time.monotonic() >= deadline:
-            return False
-        time.sleep(0.1)
+    # 整个等待期间复用同一个数据库会话，每次轮询前刷新查询缓存，避免高频创建连接
+    session = SessionLocal()
+    try:
+        while True:
+            try:
+                session.expire_all()
+                state = session.get(FileServerRuntimeState, 1)
+                if state is not None:
+                    heartbeat = _as_utc(state.heartbeat_at)
+                    now = utcnow()
+                    online = bool(
+                        heartbeat is not None
+                        and (now - heartbeat).total_seconds() <= RUNTIME_ONLINE_SECONDS
+                    )
+                    if not online:
+                        return False
+                    if state.config_hash == expected_config_hash:
+                        return True
+            except Exception:
+                logger.debug("检查文件服务器配置应用状态失败", exc_info=True)
+                try:
+                    session.rollback()
+                except Exception:
+                    pass
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.15)
+    finally:
+        session.close()
 
 
 def _write_heartbeat(
@@ -1210,6 +1269,7 @@ def run_server() -> None:
     manager = FileServerManager()
     last_config_hash = ""
     last_heartbeat = 0.0
+    failure_count = 0
 
     def _handle_signal(signum, _frame):
         logger.info("收到信号 %s，准备停止文件服务器", signum)
@@ -1253,8 +1313,13 @@ def run_server() -> None:
                         status=manager.get_status(),
                     )
                     last_heartbeat = now
+                failure_count = 0
             except Exception:
-                logger.exception("读取或应用文件服务器配置失败")
+                # 配置读取/服务应用失败时指数退避，避免每秒重复报错刷屏并放大数据库压力
+                failure_count += 1
+                logger.exception("读取或应用文件服务器配置失败（连续第 %s 次）", failure_count)
+                stop_event.wait(min(30.0, CONFIG_POLL_INTERVAL_SECONDS * (2 ** min(failure_count, 5))))
+                continue
             stop_event.wait(CONFIG_POLL_INTERVAL_SECONDS)
     except KeyboardInterrupt:
         pass

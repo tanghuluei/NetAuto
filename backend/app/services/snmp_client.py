@@ -5,6 +5,11 @@ from __future__ import annotations
 import random
 import socket
 import time
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FuturesTimeoutError
+
+# DNS 解析线程池：getaddrinfo 无超时参数，放线程池按请求超时等待避免域名解析拖死扫描线程
+_DNS_EXECUTOR = ThreadPoolExecutor(max_workers=4, thread_name_prefix="snmp-dns")
 
 # MIB-II system 组标量 OID，仅用于获取设备名称、厂商等基础信息
 OID_SYS_DESCR = "1.3.6.1.2.1.1.1.0"
@@ -314,14 +319,21 @@ def _snmp_request_once(
         error_status=error_status,
         error_index=error_index,
     )
+    timeout = max(0.5, float(timeout))
     try:
-        addresses = socket.getaddrinfo(host, port, socket.AF_INET, socket.SOCK_DGRAM)
+        future = _DNS_EXECUTOR.submit(
+            socket.getaddrinfo, host, port, socket.AF_INET, socket.SOCK_DGRAM
+        )
+        try:
+            addresses = future.result(timeout=timeout)
+        except (TimeoutError, FuturesTimeoutError) as exc:
+            future.cancel()
+            raise SnmpError(f"{host}:{port} SNMP 目标地址解析超时") from exc
     except OSError as exc:
         raise SnmpError(f"无法解析 SNMP 目标 {host}：{exc}") from exc
     if not addresses:
         raise SnmpError(f"无法解析 SNMP 目标 {host}")
     address = addresses[0][4]
-    timeout = max(0.5, float(timeout))
     last_error: Exception | None = None
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
         sock.settimeout(timeout)

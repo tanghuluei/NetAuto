@@ -20,7 +20,7 @@ import { useAppSettingsStore } from '../../stores/appSettings'
 import { useAuthStore } from '../../stores/auth'
 import { formatTime, type NetworkRequest } from '../../types'
 import { networkStatusLabel, networkStatusType } from '../../utils/network'
-import { readPageSize, savePageSize } from '../../utils/pageSize'
+import { PAGE_SIZE_OPTIONS, readPageSize, savePageSize } from '../../utils/pageSize'
 
 interface IpForm {
   ip_address: string
@@ -54,7 +54,7 @@ const saving = ref(false)
 const list = ref<NetworkRequest[]>([])
 const total = ref(0)
 const page = ref(1)
-const pageSize = ref(readPageSize('network-ip-binding', 20))
+const pageSize = ref(readPageSize('network-ip-binding', 30, PAGE_SIZE_OPTIONS))
 const filters = reactive({ status: '', keyword: '', campus: '' })
 const bizTypes = ref<string[]>([])
 const campuses = ref<string[]>([])
@@ -451,7 +451,7 @@ onMounted(() => {
         <el-pagination
           v-model:current-page="page"
           v-model:page-size="pageSize"
-          :page-sizes="[30, 100, 200]"
+          :page-sizes="PAGE_SIZE_OPTIONS"
           :total="total"
           layout="total, sizes, prev, pager, next, jumper"
           @current-change="handlePageChange"
@@ -472,7 +472,9 @@ onMounted(() => {
       v-model="dialogVisible"
       :title="editingId ? '编辑被驳回的申请' : 'IP-MAC绑定登记'"
       width="580px"
+      top="6vh"
       destroy-on-close
+      :close-on-click-modal="false"
     >
       <el-alert
         v-if="appSettings.networkApproval('ip_binding')"

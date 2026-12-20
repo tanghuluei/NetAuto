@@ -14,7 +14,7 @@ from openpyxl.styles import Alignment, Font, PatternFill
 from sqlalchemy.orm import Session
 
 from app.core.db import SessionLocal
-from app.core.timeutil import now_local
+from app.core.timeutil import format_local, now_local
 from app.models import (
     Backup,
     Collector,
@@ -65,9 +65,8 @@ def _format_time(value: Any) -> str:
     if value is None:
         return ""
     if isinstance(value, datetime):
-        if value.tzinfo is None:
-            value = value.replace(tzinfo=timezone.utc)
-        return value.astimezone().strftime("%Y-%m-%d %H:%M:%S")
+        # 统一按系统配置时区展示，避免依赖服务器本地时区与页面配置不一致
+        return format_local(value)
     return str(value)
 
 
@@ -532,28 +531,59 @@ def generate_report_content(db: Session, report_type: str, params: dict[str, Any
 
 
 def execute_report(report_id: int) -> None:
-    """后台生成报表并回写状态、汇总与明细内容。"""
+    """后台生成报表并回写状态、汇总与明细内容。
+
+    原子抢占 pending/queued -> running，重复派发时仅一方执行；
+    结果更新使用条件过滤，避免覆盖其他执行者已写入的终态。
+    """
     db = SessionLocal()
     try:
         record = db.get(ReportRecord, report_id)
         if record is None:
             return
-        record.status = "running"
-        record.started_at = utcnow()
-        record.error = ""
+        claimed = (
+            db.query(ReportRecord)
+            .filter(
+                ReportRecord.id == report_id,
+                ReportRecord.status.in_(("pending", "queued")),
+            )
+            .update(
+                {
+                    ReportRecord.status: "running",
+                    ReportRecord.started_at: utcnow(),
+                    ReportRecord.error: "",
+                },
+                synchronize_session=False,
+            )
+            == 1
+        )
         db.commit()
+        if not claimed:
+            return
+        db.refresh(record)
+        values: dict = {}
         try:
             result = generate_report_content(db, record.report_type, record.params or {})
-            record.summary = result.get("summary") or {}
-            record.content = result.get("content") or {}
-            record.status = "success"
+            values = {
+                "summary": result.get("summary") or {},
+                "content": result.get("content") or {},
+                "status": "success",
+                "error": "",
+                "finished_at": utcnow(),
+            }
         except Exception as exc:
             logger.exception("生成报表失败: %s (%s)", report_id, record.report_type)
-            record.status = "failed"
-            record.error = str(exc)
-            record.summary = {}
-            record.content = {}
-        record.finished_at = utcnow()
+            db.rollback()
+            values = {
+                "status": "failed",
+                "error": str(exc),
+                "summary": {},
+                "content": {},
+                "finished_at": utcnow(),
+            }
+        db.query(ReportRecord).filter(
+            ReportRecord.id == report_id, ReportRecord.status == "running"
+        ).update(values, synchronize_session=False)
         db.commit()
     finally:
         db.close()

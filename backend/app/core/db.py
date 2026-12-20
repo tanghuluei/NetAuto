@@ -1,11 +1,19 @@
 import json
+import logging
+import os
+import time
 from collections.abc import Generator
+from contextlib import contextmanager
 from datetime import datetime, timezone
+from pathlib import Path
 
 from sqlalchemy import create_engine, event, inspect, text
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 from app.core.config import get_settings
+
+logger = logging.getLogger(__name__)
 
 settings = get_settings()
 
@@ -22,9 +30,20 @@ _connect_args = (
     else {}
 )
 
+# 连接池参数：多个后台线程（RADIUS/传输/发现/批量任务）与 API 并发使用独立 Session，
+# 显式配置池容量与等待时间，避免依赖默认 pool_size=5 / max_overflow=10 导致提前耗尽。
+DB_POOL_SIZE = 20
+DB_MAX_OVERFLOW = 40
+DB_POOL_TIMEOUT_SECONDS = 30
+DB_POOL_RECYCLE_SECONDS = 1800
+
 engine = create_engine(
     settings.database_url,
     pool_pre_ping=True,
+    pool_size=DB_POOL_SIZE,
+    max_overflow=DB_MAX_OVERFLOW,
+    pool_timeout=DB_POOL_TIMEOUT_SECONDS,
+    pool_recycle=DB_POOL_RECYCLE_SECONDS,
     connect_args=_connect_args,
     future=True,
 )
@@ -77,8 +96,8 @@ def _drop_column(connection, table: str, column: str) -> None:
     try:
         connection.execute(text(f"ALTER TABLE {table} DROP COLUMN {column}"))
     except Exception:
-        # SQLite 对参与外键的列可能拒绝 DROP；后续重建表时会处理
-        pass
+        # SQLite 对参与外键的列可能拒绝 DROP；后续重建表时会处理，但需记录而非静默
+        logger.warning("删除旧列失败，稍后由重建表迁移兜底: %s.%s", table, column)
 
 
 def _drop_table(connection, table: str, cascade: bool = False) -> None:
@@ -604,6 +623,8 @@ def _migrate_system_settings(connection) -> None:
     """设置项随模块重命名：下发任务 -> 批量下发；旧 SSH 兼容开关已内置，清理旧配置。"""
     if "system_settings" not in _table_names(connection):
         return
+    # 使用保存点隔离设置迁移，失败时只回滚本段并记录错误，不影响其余迁移且不再静默吞错
+    savepoint = connection.begin_nested()
     try:
         connection.execute(
             text(
@@ -688,8 +709,10 @@ def _migrate_system_settings(connection) -> None:
                     ),
                     {"new_key": new_key, "old_key": old_key},
                 )
+        savepoint.commit()
     except Exception:
-        pass
+        savepoint.rollback()
+        logger.exception("迁移 system_settings 旧配置失败，已跳过该迁移段")
 
 
 def _migrate_radius_modules(connection, is_sqlite: bool) -> None:
@@ -1318,9 +1341,91 @@ def _migrate_legacy_schema() -> None:
                 connection.exec_driver_sql("PRAGMA foreign_keys=ON")
 
 
+_INIT_LOCK_FILE_NAME = "netauto.init.lock"
+_init_done = False
+
+
+@contextmanager
+def _init_db_process_lock():
+    """跨进程初始化互斥锁：API 多 worker、RADIUS、文件服务器可能同时启动并执行 DDL/迁移。"""
+    lock_path = Path(settings.data_path) / _INIT_LOCK_FILE_NAME
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    handle = lock_path.open("a+b")
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            # Windows 使用文件首字节字节范围锁；阻塞等待其他进程完成初始化
+            handle.seek(0, os.SEEK_END)
+            if handle.tell() == 0:
+                handle.write(b"0")
+                handle.flush()
+            deadline = time.monotonic() + 120
+            while True:
+                try:
+                    handle.seek(0)
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError:
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError("等待数据库初始化文件锁超时")
+                    time.sleep(0.2)
+            try:
+                yield
+            finally:
+                try:
+                    handle.seek(0)
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+                except OSError:
+                    logger.warning("释放数据库初始化文件锁失败", exc_info=True)
+        else:
+            import fcntl
+
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                try:
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+                except OSError:
+                    logger.warning("释放数据库初始化文件锁失败", exc_info=True)
+    finally:
+        handle.close()
+
+
 def init_db() -> None:
+    """初始化数据库结构与旧库迁移。
+
+    - 同一进程内只执行一次（_init_done）；
+    - 跨进程通过数据目录文件锁互斥，避免多 worker / 独立服务并发执行 DDL 与重建表；
+    - SQLite 锁冲突时有限重试，避免启动瞬间并发访问导致 database is locked 直接失败。
+    """
+    global _init_done
+    if _init_done:
+        return
     from app import models  # noqa: F401  确保模型已注册
 
-    Base.metadata.create_all(bind=engine)
-    _ensure_columns()
-    _migrate_legacy_schema()
+    last_error: Exception | None = None
+    with _init_db_process_lock():
+        # 拿到跨进程锁后再次检查，避免同进程并发调用重复初始化
+        if _init_done:
+            return
+        for attempt in range(1, 6):
+            try:
+                Base.metadata.create_all(bind=engine)
+                _ensure_columns()
+                _migrate_legacy_schema()
+                _init_done = True
+                last_error = None
+                break
+            except OperationalError as exc:
+                last_error = exc
+                message = str(exc).lower()
+                if "locked" not in message and "busy" not in message:
+                    raise
+                logger.warning(
+                    "数据库初始化遇到锁冲突，第 %s/5 次重试: %s", attempt, exc
+                )
+                time.sleep(0.5 * attempt)
+        if last_error is not None:
+            raise last_error

@@ -38,8 +38,9 @@ export function setupLabelTextWrapper() {
       // 只处理直接包含文本节点的 label（非 slot label）
       const textNodes: Text[] = []
       label.childNodes.forEach((node) => {
+        // 仅收集非空文本节点；按 Node.TEXT_NODE 过滤后收窄类型，避免 TS 将 ChildNode 误判为 Text
         if (node.nodeType === Node.TEXT_NODE && node.textContent?.trim()) {
-          textNodes.push(node)
+          textNodes.push(node as Text)
         }
       })
 

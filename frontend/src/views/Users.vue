@@ -12,7 +12,7 @@ import {
 import { formatTime, type Role, type User } from '../types'
 import { useAuthStore } from '../stores/auth'
 import { useAppSettingsStore } from '../stores/appSettings'
-import { readPageSize, savePageSize } from '../utils/pageSize'
+import { PAGE_SIZE_OPTIONS, readPageSize, savePageSize } from '../utils/pageSize'
 import MaskedPasswordInput from '../components/MaskedPasswordInput.vue'
 import { validatePasswordPolicy } from '../utils/password'
 
@@ -25,7 +25,7 @@ const loading = ref(false)
 const users = ref<User[]>([])
 const total = ref(0)
 const page = ref(1)
-const pageSize = ref(readPageSize('users', 30))
+const pageSize = ref(readPageSize('users', 30, PAGE_SIZE_OPTIONS))
 const keyword = ref('')
 
 const dialogVisible = ref(false)
@@ -294,7 +294,7 @@ onMounted(() => {
         <el-pagination
           v-model:current-page="page"
           v-model:page-size="pageSize"
-          :page-sizes="[30, 100, 200]"
+          :page-sizes="PAGE_SIZE_OPTIONS"
           :total="total"
           layout="total, sizes, prev, pager, next, jumper"
           @current-change="handlePageChange"
@@ -307,6 +307,7 @@ onMounted(() => {
       v-model="dialogVisible"
       :title="dialogMode === 'create' ? '新增用户' : '编辑用户'"
       width="640px"
+      top="6vh"
       destroy-on-close
       :close-on-click-modal="false"
     >
@@ -383,7 +384,7 @@ onMounted(() => {
 .field-hint {
   width: 100%;
   margin-top: 2px;
-  color: #909399;
+  color: var(--el-text-color-secondary);
   font-size: 12px;
   line-height: 1.4;
 }

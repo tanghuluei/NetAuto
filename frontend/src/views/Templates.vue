@@ -16,13 +16,13 @@ import {
   type TemplateDetail,
   type TemplateItem
 } from '../types'
-import { readPageSize, savePageSize } from '../utils/pageSize'
+import { PAGE_SIZE_OPTIONS, readPageSize, savePageSize } from '../utils/pageSize'
 
 const loading = ref(false)
 const templates = ref<TemplateItem[]>([])
 const total = ref(0)
 const page = ref(1)
-const pageSize = ref(readPageSize('templates', 20))
+const pageSize = ref(readPageSize('templates', 30, PAGE_SIZE_OPTIONS))
 const filters = reactive({ q: '' })
 
 const createVisible = ref(false)
@@ -377,7 +377,7 @@ onMounted(() => {
         <el-pagination
           v-model:current-page="page"
           v-model:page-size="pageSize"
-          :page-sizes="[30, 100, 200]"
+          :page-sizes="PAGE_SIZE_OPTIONS"
           :total="total"
           layout="total, sizes, prev, pager, next, jumper"
           @current-change="handlePageChange"
@@ -526,7 +526,7 @@ onMounted(() => {
 .section-title {
   margin: 0 0 8px;
   font-weight: 600;
-  color: #303133;
+  color: var(--el-text-color-primary);
 }
 
 .variable-grid {
@@ -541,7 +541,7 @@ onMounted(() => {
 .variable-label {
   margin-bottom: 4px;
   font-size: 13px;
-  color: #606266;
+  color: var(--el-text-color-regular);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -556,7 +556,7 @@ onMounted(() => {
 
 .render-tip {
   font-size: 12px;
-  color: #909399;
+  color: var(--el-text-color-secondary);
 }
 
 .output-header {

@@ -20,7 +20,7 @@ import {
 } from '../types'
 import DevicePicker from '../components/DevicePicker.vue'
 import { useAppSettingsStore } from '../stores/appSettings'
-import { readPageSize, savePageSize } from '../utils/pageSize'
+import { DIALOG_PAGE_SIZE_OPTIONS, PAGE_SIZE_OPTIONS, readPageSize, savePageSize } from '../utils/pageSize'
 import { useSingleExpand } from '../utils/singleExpand'
 
 type TagType = 'primary' | 'success' | 'info' | 'warning' | 'danger'
@@ -30,7 +30,7 @@ const appSettings = useAppSettingsStore()
 const tasks = ref<BatchDeployTask[]>([])
 const total = ref(0)
 const page = ref(1)
-const pageSize = ref(readPageSize('batch-deploy', 20))
+const pageSize = ref(readPageSize('batch-deploy', 30, PAGE_SIZE_OPTIONS))
 const statusFilter = ref('')
 const loading = ref(false)
 const DEFAULT_MAX_CONCURRENCY = 20
@@ -57,7 +57,7 @@ const detailVisible = ref(false)
 const detailLoading = ref(false)
 const detail = ref<BatchDeployDetail | null>(null)
 const targetPage = ref(1)
-const targetPageSize = ref(readPageSize('batch-deploy-target', 20))
+const targetPageSize = ref(readPageSize('batch-deploy-target', 20, DIALOG_PAGE_SIZE_OPTIONS))
 const targetTotal = computed(() => detail.value?.targets?.length || 0)
 const pagedTargets = computed(() => {
   const targets = detail.value?.targets || []
@@ -488,7 +488,7 @@ onMounted(async () => {
         <el-pagination
           v-model:current-page="page"
           v-model:page-size="pageSize"
-          :page-sizes="[30, 100, 200]"
+          :page-sizes="PAGE_SIZE_OPTIONS"
           :total="total"
           layout="total, sizes, prev, pager, next, jumper"
           @current-change="handlePageChange"
@@ -599,7 +599,7 @@ onMounted(async () => {
             <el-pagination
               v-model:current-page="targetPage"
               v-model:page-size="targetPageSize"
-              :page-sizes="[10, 20, 50, 100]"
+              :page-sizes="DIALOG_PAGE_SIZE_OPTIONS"
               :total="targetTotal"
               layout="total, sizes, prev, pager, next, jumper"
               @size-change="handleTargetSizeChange"
@@ -613,10 +613,6 @@ onMounted(async () => {
 </template>
 
 <style scoped>
-.mb-16 {
-  margin-bottom: 10px;
-}
-
 .card-header-row {
   display: flex;
   align-items: center;
@@ -624,14 +620,10 @@ onMounted(async () => {
   font-weight: 600;
 }
 
-.card-header {
-  font-weight: 600;
-}
-
 .form-tip {
   margin-left: 12px;
   font-size: 12px;
-  color: #909399;
+  color: var(--el-text-color-secondary);
 }
 
 .progress-text {
@@ -642,7 +634,7 @@ onMounted(async () => {
 .switch-tip {
   margin-left: 8px;
   font-size: 12px;
-  color: #909399;
+  color: var(--el-text-color-secondary);
 }
 
 .batch-detail-drawer :deep(.el-drawer__body) {
@@ -703,7 +695,7 @@ onMounted(async () => {
 .expand-section h4 {
   margin: 0 0 6px;
   font-size: 13px;
-  color: #606266;
+  color: var(--el-text-color-regular);
 }
 
 .log-view {

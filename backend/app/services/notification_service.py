@@ -133,6 +133,32 @@ def _normalize_headers(value: Any) -> str:
     return json.dumps(parsed, ensure_ascii=False)
 
 
+def _validate_outbound_url(url: str) -> None:
+    """校验出站 Webhook 地址：仅允许 http/https，拒绝回环/链路本地/组播/保留地址，降低 SSRF 风险。
+
+    内网私有地址（10/172.16/192.168）保留放行以兼容企业内网 Webhook。
+    """
+    text = str(url or "").strip()
+    parsed = urlparse(text)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise ValueError("Webhook 地址必须以 http:// 或 https:// 开头且包含主机名")
+    host = parsed.hostname
+    try:
+        infos = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == "https" else 80))
+    except OSError as exc:
+        raise ValueError(f"Webhook 地址主机无法解析：{host}") from exc
+    for family, _, _, _, sockaddr in infos:
+        ip = ipaddress.ip_address(sockaddr[0])
+        if (
+            ip.is_loopback
+            or ip.is_link_local
+            or ip.is_multicast
+            or ip.is_unspecified
+            or ip.is_reserved
+        ):
+            raise ValueError(f"Webhook 地址不允许指向受限地址：{ip}")
+
+
 def normalize_channel_config(
     channel_type: str,
     incoming: dict[str, Any] | None,
@@ -437,40 +463,98 @@ def create_send_log(
 
 
 def execute_send_log(log_id: int) -> None:
-    """后台执行通知发送并回写发送记录。"""
+    """后台执行通知发送并回写发送记录。
+
+    原子抢占 pending/queued -> running，重复派发时仅发送一次；
+    异常处理先回滚失效事务，再使用独立更新把失败状态落库，避免记录长期停留 pending。
+    """
     db = SessionLocal()
     try:
         log = db.get(NotificationLog, log_id)
         if log is None:
             return
+        claimed = (
+            db.query(NotificationLog)
+            .filter(
+                NotificationLog.id == log_id,
+                NotificationLog.status.in_(("pending", "queued")),
+            )
+            .update(
+                {NotificationLog.status: "running", NotificationLog.error: ""},
+                synchronize_session=False,
+            )
+            == 1
+        )
+        db.commit()
+        if not claimed:
+            return
+        db.refresh(log)
         channel = db.get(NotificationChannel, log.channel_id) if log.channel_id else None
         if channel is None:
-            log.status = "failed"
-            log.error = "通知渠道不存在或已被删除"
-            log.finished_at = utcnow()
+            db.query(NotificationLog).filter(
+                NotificationLog.id == log_id, NotificationLog.status == "running"
+            ).update(
+                {
+                    NotificationLog.status: "failed",
+                    NotificationLog.error: "通知渠道不存在或已被删除",
+                    NotificationLog.finished_at: utcnow(),
+                },
+                synchronize_session=False,
+            )
             db.commit()
             return
         if not channel.enabled:
-            log.status = "failed"
-            log.error = "通知渠道已停用"
-            log.finished_at = utcnow()
+            db.query(NotificationLog).filter(
+                NotificationLog.id == log_id, NotificationLog.status == "running"
+            ).update(
+                {
+                    NotificationLog.status: "failed",
+                    NotificationLog.error: "通知渠道已停用",
+                    NotificationLog.finished_at: utcnow(),
+                },
+                synchronize_session=False,
+            )
             db.commit()
             return
-        ok, response, error = send_channel_message(channel, log.title, log.content)
-        log.status = "success" if ok else "failed"
-        log.response = str(response or "")[:4000]
-        log.error = str(error or "")[:4000]
-        log.finished_at = utcnow()
+        # 发送前二次校验目标地址，防止渠道配置保存后被修改为受限地址
+        try:
+            config = decrypt_channel_config(channel)
+            if channel.channel_type == "webhook":
+                _validate_outbound_url(str(config.get("url") or ""))
+            elif channel.channel_type in ("wecom", "dingtalk", "feishu"):
+                _validate_outbound_url(str(config.get("webhook_url") or ""))
+        except ValueError as exc:
+            ok, response, error = False, "", str(exc)
+        else:
+            ok, response, error = send_channel_message(channel, log.title, log.content)
+        db.query(NotificationLog).filter(
+            NotificationLog.id == log_id, NotificationLog.status == "running"
+        ).update(
+            {
+                NotificationLog.status: "success" if ok else "failed",
+                NotificationLog.response: str(response or "")[:4000],
+                NotificationLog.error: str(error or "")[:4000],
+                NotificationLog.finished_at: utcnow(),
+            },
+            synchronize_session=False,
+        )
         db.commit()
     except Exception as exc:
         logger.exception("执行外部通知发送任务失败: %s", log_id)
         try:
-            log = db.get(NotificationLog, log_id)
-            if log is not None:
-                log.status = "failed"
-                log.error = str(exc)
-                log.finished_at = utcnow()
-                db.commit()
+            db.rollback()
+            db.query(NotificationLog).filter(
+                NotificationLog.id == log_id,
+                func.coalesce(NotificationLog.status, "") == "running",
+            ).update(
+                {
+                    NotificationLog.status: "failed",
+                    NotificationLog.error: str(exc)[:4000],
+                    NotificationLog.finished_at: utcnow(),
+                },
+                synchronize_session=False,
+            )
+            db.commit()
         except Exception:
             db.rollback()
     finally:

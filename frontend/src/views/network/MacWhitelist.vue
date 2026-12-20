@@ -19,7 +19,7 @@ import { useAppSettingsStore } from '../../stores/appSettings'
 import { useAuthStore } from '../../stores/auth'
 import { formatTime, type NetworkRequest } from '../../types'
 import { networkStatusLabel, networkStatusType } from '../../utils/network'
-import { readPageSize, savePageSize } from '../../utils/pageSize'
+import { PAGE_SIZE_OPTIONS, readPageSize, savePageSize } from '../../utils/pageSize'
 
 interface MacForm {
   mac_address: string
@@ -46,7 +46,7 @@ const saving = ref(false)
 const list = ref<NetworkRequest[]>([])
 const total = ref(0)
 const page = ref(1)
-const pageSize = ref(readPageSize('network-mac-whitelist', 20))
+const pageSize = ref(readPageSize('network-mac-whitelist', 30, PAGE_SIZE_OPTIONS))
 const filters = reactive({ status: '', keyword: '' })
 const locations = ref<string[]>([])
 const bizTypes = ref<string[]>([])
@@ -412,7 +412,7 @@ onMounted(() => {
         <el-pagination
           v-model:current-page="page"
           v-model:page-size="pageSize"
-          :page-sizes="[30, 100, 200]"
+          :page-sizes="PAGE_SIZE_OPTIONS"
           :total="total"
           layout="total, sizes, prev, pager, next, jumper"
           @current-change="handlePageChange"
@@ -433,7 +433,9 @@ onMounted(() => {
       v-model="dialogVisible"
       :title="editingId ? '编辑被驳回的申请' : 'MAC白名单登记'"
       width="540px"
+      top="6vh"
       destroy-on-close
+      :close-on-click-modal="false"
     >
       <el-alert
         v-if="appSettings.networkApproval('mac_whitelist')"

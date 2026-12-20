@@ -1,6 +1,7 @@
 """任务分发：生产走 Celery，开发模式或 Celery 不可用时退回本地线程。"""
 
 import logging
+import queue
 import socket
 import threading
 import time
@@ -19,17 +20,65 @@ CELERY_BEAT_HEARTBEAT_INTERVAL_SECONDS = 10
 CELERY_BEAT_HEARTBEAT_TTL_SECONDS = 30
 _CELERY_BEAT_HEARTBEAT_KEY = "netauto:celery:beat:heartbeat"
 
+# 本地回退任务池：固定 worker 数 + 有界队列，替代"每个任务新建线程"的无界模式
+_FALLBACK_WORKERS = 8
+_FALLBACK_QUEUE_SIZE = 128
+
 _celery_ready: bool | None = None
 _celery_checked_at = 0.0
 _celery_last_reason = ""
 _celery_probe_lock = threading.Lock()
+_celery_probe_running = False
 _last_fallback_log_at = 0.0
 _fallback_log_lock = threading.Lock()
+_fallback_queue: queue.Queue | None = None
+_fallback_queue_lock = threading.Lock()
+_fallback_workers_started = 0
+
+
+def _fallback_worker() -> None:
+    """本地回退 worker：串行消费队列中的后台任务。"""
+    task_queue = _fallback_queue
+    assert task_queue is not None
+    while True:
+        target, args = task_queue.get()
+        try:
+            target(*args)
+        except Exception:
+            logger.exception("本地回退后台任务执行失败: %s", getattr(target, "__name__", target))
+        finally:
+            task_queue.task_done()
+
+
+def _get_fallback_queue() -> queue.Queue:
+    """惰性创建全局有界队列与固定数量的 daemon worker。"""
+    global _fallback_queue, _fallback_workers_started
+    with _fallback_queue_lock:
+        if _fallback_queue is None:
+            _fallback_queue = queue.Queue(maxsize=_FALLBACK_QUEUE_SIZE)
+        while _fallback_workers_started < _FALLBACK_WORKERS:
+            worker = threading.Thread(
+                target=_fallback_worker,
+                name=f"netauto-fallback-{_fallback_workers_started + 1}",
+                daemon=True,
+            )
+            worker.start()
+            _fallback_workers_started += 1
+        return _fallback_queue
 
 
 def _run_in_thread(target, *args) -> None:
-    thread = threading.Thread(target=target, args=args, daemon=True)
-    thread.start()
+    """提交任务到全局有界线程池；队列满时抛错由调用方处理，避免线程无限增长。"""
+    task_queue = _get_fallback_queue()
+    try:
+        task_queue.put_nowait((target, args))
+    except queue.Full as exc:
+        logger.error(
+            "本地后台任务队列已满（上限 %s），拒绝任务: %s",
+            _FALLBACK_QUEUE_SIZE,
+            getattr(target, "__name__", target),
+        )
+        raise RuntimeError("后台任务队列已满，请稍后重试") from exc
 
 
 def _redis_endpoint(url: str) -> tuple[str, int]:
@@ -74,20 +123,16 @@ def _probe_celery_available(timeout: float = 1.0) -> tuple[bool, str]:
 
 
 def celery_runtime_status(refresh: bool = False) -> tuple[bool, str]:
-    """返回 Celery 是否可用及不可用原因；结果短时缓存，投递失败时会立即失效。"""
-    global _celery_ready, _celery_checked_at, _celery_last_reason
+    """返回 Celery 是否可用及不可用原因；结果短时缓存，投递失败时会立即失效。
+
+    同一时刻只允许一个探测执行，并发调用方直接返回最近一次缓存结果，
+    避免请求线程串行等待 ping。
+    """
+    global _celery_ready, _celery_checked_at, _celery_last_reason, _celery_probe_running
     settings = get_settings()
     if settings.task_mode != "celery":
         return False, "未启用 Celery 任务模式"
-    now = time.monotonic()
-    if (
-        not refresh
-        and _celery_ready is not None
-        and now - _celery_checked_at < _CELERY_READY_TTL_SECONDS
-    ):
-        return _celery_ready, _celery_last_reason
     with _celery_probe_lock:
-        # 并发请求只探测一次
         now = time.monotonic()
         if (
             not refresh
@@ -95,11 +140,27 @@ def celery_runtime_status(refresh: bool = False) -> tuple[bool, str]:
             and now - _celery_checked_at < _CELERY_READY_TTL_SECONDS
         ):
             return _celery_ready, _celery_last_reason
-        ready, reason = _probe_celery_available()
+        if _celery_probe_running and not refresh:
+            # 已有探测在执行时不阻塞请求线程，复用旧结果
+            if _celery_ready is not None:
+                return _celery_ready, _celery_last_reason
+            return False, "Celery 状态探测中"
+        _celery_probe_running = True
+    try:
+        # 请求路径上的探测使用更短超时，降低最坏阻塞时间
+        ready, reason = _probe_celery_available(
+            timeout=1.0 if refresh else 0.5
+        )
+    except Exception as exc:
+        ready, reason = False, f"探测 Celery 异常（{type(exc).__name__}）"
+    finally:
+        with _celery_probe_lock:
+            _celery_probe_running = False
+    with _celery_probe_lock:
         _celery_ready = ready
         _celery_last_reason = reason
         _celery_checked_at = time.monotonic()
-        return ready, reason
+    return ready, reason
 
 
 def celery_runtime_ready(refresh: bool = False) -> bool:
@@ -109,9 +170,10 @@ def celery_runtime_ready(refresh: bool = False) -> bool:
 def _mark_celery_unavailable(reason: str = "Celery 任务投递失败") -> None:
     """投递失败后立即标记 Celery 不可用，后续任务直接走本地回退。"""
     global _celery_ready, _celery_checked_at, _celery_last_reason
-    _celery_ready = False
-    _celery_last_reason = reason
-    _celery_checked_at = time.monotonic()
+    with _celery_probe_lock:
+        _celery_ready = False
+        _celery_last_reason = reason
+        _celery_checked_at = time.monotonic()
 
 
 def _log_local_fallback(reason: str) -> None:

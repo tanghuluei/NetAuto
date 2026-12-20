@@ -1,4 +1,5 @@
 import axios from 'axios'
+import { clearToken, getToken, TOKEN_KEY } from '../utils/tokenStorage'
 import type {
   SystemLog,
   Backup,
@@ -61,7 +62,7 @@ import type {
   Vendor
 } from '../types'
 
-export const TOKEN_KEY = 'netauto_token'
+export { TOKEN_KEY }
 
 const client = axios.create({
   baseURL: '/api',
@@ -69,7 +70,7 @@ const client = axios.create({
 })
 
 client.interceptors.request.use((config) => {
-  const token = localStorage.getItem(TOKEN_KEY)
+  const token = getToken()
   if (token) {
     config.headers.set('Authorization', `Bearer ${token}`)
   }
@@ -80,7 +81,7 @@ client.interceptors.response.use(
   (response) => response,
   (error) => {
     if (error?.response?.status === 401) {
-      localStorage.removeItem(TOKEN_KEY)
+      clearToken()
       if (window.location.pathname !== '/login') {
         window.location.href = '/login'
       }
@@ -256,7 +257,7 @@ export async function batchUpdateDevices(payload: {
 
 export async function execDevice(
   id: number,
-  payload: { commands: string[] }
+  payload: { commands: string[]; allow_dangerous?: boolean }
 ): Promise<DeviceExecResult> {
   const { data } = await client.post(`/automation/devices/${id}/exec`, payload, {
     timeout: 190000

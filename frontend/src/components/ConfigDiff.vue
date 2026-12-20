@@ -94,10 +94,10 @@ function scrollToRow(index: number) {
   flex-direction: column;
   height: 100%;
   min-height: 0;
-  border: 1px solid #dcdfe6;
+  border: 1px solid var(--el-border-color);
   border-radius: 4px;
   overflow: hidden;
-  background: #fff;
+  background: var(--el-bg-color);
 }
 
 .diff-toolbar {
@@ -107,8 +107,8 @@ function scrollToRow(index: number) {
   gap: 12px;
   flex-wrap: wrap;
   padding: 4px 8px;
-  border-bottom: 1px solid #ebeef5;
-  background: #fafafa;
+  border-bottom: 1px solid var(--el-border-color-lighter);
+  background: var(--el-fill-color-lighter);
 }
 
 .diff-stats {
@@ -151,13 +151,13 @@ function scrollToRow(index: number) {
   position: sticky;
   top: 0;
   z-index: 2;
-  background: #f5f7fa;
-  border-bottom: 1px solid #dcdfe6;
+  background: var(--el-fill-color-light);
+  border-bottom: 1px solid var(--el-border-color);
 }
 
 .head-cell {
   padding: 2px 8px;
-  color: #606266;
+  color: var(--el-text-color-regular);
   font-weight: 600;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -165,13 +165,13 @@ function scrollToRow(index: number) {
 }
 
 .head-cell + .head-cell {
-  border-left: 1px solid #dcdfe6;
+  border-left: 1px solid var(--el-border-color);
 }
 
 .diff-row {
   display: grid;
   grid-template-columns: 8px 48px minmax(0, 1fr) 48px minmax(0, 1fr);
-  border-bottom: 1px solid #f2f3f5;
+  border-bottom: 1px solid var(--el-border-color-extra-light);
 }
 
 .diff-gutter {
@@ -182,14 +182,14 @@ function scrollToRow(index: number) {
 .line-no {
   padding: 0 4px;
   text-align: right;
-  color: #a8abb2;
-  background: #fafafa;
+  color: var(--el-text-color-placeholder);
+  background: var(--el-fill-color-lighter);
   user-select: none;
-  border-right: 1px solid #ebeef5;
+  border-right: 1px solid var(--el-border-color-lighter);
 }
 
 .line-no.right {
-  border-left: 1px solid #ebeef5;
+  border-left: 1px solid var(--el-border-color-lighter);
 }
 
 .line-cell {
@@ -239,7 +239,7 @@ function scrollToRow(index: number) {
   flex: 1;
   padding: 40px;
   text-align: center;
-  color: #909399;
+  color: var(--el-text-color-secondary);
 }
 
 .mb-8 {

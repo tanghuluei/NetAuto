@@ -198,8 +198,11 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="page" v-loading="loading">
+  <div class="page page-fill" v-loading="loading">
     <div class="page-header">
+      <div class="header-filters">
+        <span class="muted">运行参数修改后立即生效，无需重启服务</span>
+      </div>
       <div class="header-actions">
         <el-button :icon="Refresh" @click="load">刷新</el-button>
         <el-button type="primary" :loading="saving" @click="save">保存设置</el-button>
@@ -241,7 +244,7 @@ onMounted(() => {
     </el-card>
 
     <el-card shadow="never">
-      <el-tabs v-model="activeTab">
+      <el-tabs v-model="activeTab" class="page-tabs">
         <el-tab-pane
           v-for="group in groups"
           :key="group.key"
@@ -357,19 +360,6 @@ onMounted(() => {
   white-space: nowrap;
 }
 
-.mb-16 {
-  margin-bottom: 10px;
-}
-
-.card-header {
-  font-weight: 600;
-}
-
-.header-actions {
-  display: flex;
-  gap: 8px;
-}
-
 .setting-form {
   max-width: none;
 }
@@ -385,7 +375,7 @@ onMounted(() => {
 .setting-tip {
   flex: 1;
   min-width: 0;
-  color: #909399;
+  color: var(--el-text-color-secondary);
   font-size: 12px;
   line-height: 1.5;
   white-space: nowrap;

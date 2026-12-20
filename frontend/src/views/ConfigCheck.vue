@@ -24,7 +24,7 @@ import {
   type ConfigCheckStep
 } from '../types'
 import DevicePicker from '../components/DevicePicker.vue'
-import { readPageSize, savePageSize } from '../utils/pageSize'
+import { DIALOG_PAGE_SIZE_OPTIONS, PAGE_SIZE_OPTIONS, readPageSize, savePageSize } from '../utils/pageSize'
 import { useSingleExpand } from '../utils/singleExpand'
 import { useTabQuery } from '../utils/tabQuery'
 
@@ -59,7 +59,7 @@ const activeTab = useTabQuery<'runs' | 'rules'>(['runs', 'rules'], 'runs')
 const runs = ref<ConfigCheckRun[]>([])
 const runTotal = ref(0)
 const runPage = ref(1)
-const runPageSize = ref(readPageSize('config_check_runs', 10))
+const runPageSize = ref(readPageSize('config_check_runs', 30, PAGE_SIZE_OPTIONS))
 const runLoading = ref(false)
 const runStatus = ref('')
 const runKeyword = ref('')
@@ -69,7 +69,7 @@ const detailLoading = ref(false)
 const detail = ref<ConfigCheckRunDetail | null>(null)
 const detailId = ref<number | null>(null)
 const resultPage = ref(1)
-const resultPageSize = ref(readPageSize('config_check_results', 20))
+const resultPageSize = ref(readPageSize('config_check_results', 20, DIALOG_PAGE_SIZE_OPTIONS))
 const resultTotal = computed(() => detail.value?.results?.length || 0)
 const pagedResults = computed(() => {
   const results = detail.value?.results || []
@@ -664,7 +664,6 @@ onMounted(() => {
           placeholder="搜索规则名称 / 创建人"
           clearable
           :prefix-icon="Search"
-          style="width: 150px"
           @keyup.enter="searchRuns"
           @clear="searchRuns"
         />
@@ -672,7 +671,7 @@ onMounted(() => {
           v-model="runStatus"
           placeholder="检查状态"
           clearable
-          style="width: 120px"
+          class="status-select"
           @change="searchRuns"
           @clear="searchRuns"
         >
@@ -690,7 +689,6 @@ onMounted(() => {
           placeholder="搜索规则名称"
           clearable
           :prefix-icon="Search"
-          style="width: 150px"
           @keyup.enter="searchRules"
           @clear="searchRules"
         />
@@ -765,7 +763,7 @@ onMounted(() => {
             <el-pagination
               v-model:current-page="runPage"
               v-model:page-size="runPageSize"
-              :page-sizes="[30, 100, 200]"
+              :page-sizes="PAGE_SIZE_OPTIONS"
               :total="runTotal"
               layout="total, sizes, prev, pager, next, jumper"
               @current-change="handleRunPageChange"
@@ -822,7 +820,7 @@ onMounted(() => {
       v-model="runVisible"
       :title="editRunId != null ? `编辑并重新检查 #${editRunId}` : '新建配置检查'"
       width="720px"
-      top="8vh"
+      top="6vh"
       destroy-on-close
       :close-on-click-modal="false"
     >
@@ -862,7 +860,7 @@ onMounted(() => {
       v-model="ruleVisible"
       :title="editingId ? '编辑检查规则' : '新建检查规则'"
       width="880px"
-      top="5vh"
+      top="6vh"
       destroy-on-close
       :close-on-click-modal="false"
     >
@@ -1380,7 +1378,7 @@ onMounted(() => {
             <el-pagination
               v-model:current-page="resultPage"
               v-model:page-size="resultPageSize"
-              :page-sizes="[10, 20, 50, 100]"
+              :page-sizes="DIALOG_PAGE_SIZE_OPTIONS"
               :total="resultTotal"
               layout="total, sizes, prev, pager, next, jumper"
               @size-change="handleResultSizeChange"

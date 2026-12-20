@@ -30,6 +30,10 @@ celery_app.conf.update(
     # 不设置任务级总超时（task_time_limit / task_soft_time_limit），
     # 长耗时批量任务允许跑完；单设备连接/命令超时由 device.*_timeout 配置兜底。
     worker_max_tasks_per_child=200,
+    # 每个 worker 进程一次只预取一个任务，避免大量长任务堆积在同一进程内存中
+    worker_prefetch_multiplier=1,
+    # Redis 可见性超时放宽到 6 小时，长耗时批量任务不会因超时被重复投递
+    broker_transport_options={"visibility_timeout": 6 * 3600},
     broker_connection_retry_on_startup=True,
     beat_schedule={
         # Beat 心跳：每 10 秒投递一次，供后端监控线程判断 Beat 是否存活

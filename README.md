@@ -8,7 +8,7 @@
 - 开发环境由 Vite 提供页面和热更新。
 - 生产环境由独立 Nginx 容器托管构建产物，并反向代理 `/api` 到后端。
 
-平台不再自动生成演示数据，也不再内置“一键演示”流程。首次启动只创建初始管理员（账号 `admin`，初始密码 `admin123`），首次登录强制修改密码。Mock 驱动默认关闭，仅用于测试。
+平台不再自动生成演示数据，也不再内置“一键演示”流程。首次启动只创建初始管理员（账号 `admin`，初始密码由 `INITIAL_ADMIN_PASSWORD` 配置，未配置时开发环境默认 `admin123`；`APP_ENV=production` 时必须显式配置非弱密码，否则拒绝启动），首次登录强制修改密码。Mock 驱动默认关闭，仅用于测试。
 
 ---
 
@@ -205,9 +205,9 @@ docker compose up -d --build
 - 前端页面：<http://localhost:8080>（可用 `WEB_PORT` 修改宿主机端口）
 - API 文档：<http://localhost:8080/api/docs>
 
-首次使用 `admin / admin123` 登录，系统会强制修改密码。
+首次使用 `admin / <INITIAL_ADMIN_PASSWORD>` 登录（生产环境必须在根目录 `.env` 中设置 `INITIAL_ADMIN_PASSWORD`，不能使用 `admin123` 等弱密码，否则后端拒绝启动），系统会强制修改密码。
 
-> `APP_ENV=production` 时，后端会检查 `SECRET_KEY`、`CREDENTIAL_KEY`、CORS 和 Mock 开关。检测到默认值或不安全配置会直接拒绝启动。
+> `APP_ENV=production` 时，后端会检查 `SECRET_KEY`、`CREDENTIAL_KEY`、CORS、Mock 开关与 `INITIAL_ADMIN_PASSWORD`。检测到默认值或不安全配置会直接拒绝启动。
 >
 > `POSTGRES_PASSWORD` 不填时 `docker-compose.yml` 内置默认值 `netauto`，也可以在根目录 `.env` 中填写强密码覆盖；它只在数据库数据目录首次初始化时生效，`./data/postgres` 已有数据时修改环境变量不会自动改数据库密码。
 >
@@ -292,7 +292,7 @@ python -m scripts.reset_database --yes
 
 - 删除全部表和数据。
 - 重新建表。
-- 重新创建初始管理员 `admin`（初始密码 `admin123`，首次登录需修改）。
+- 重新创建初始管理员 `admin`（初始密码取 `INITIAL_ADMIN_PASSWORD`，未配置时开发环境默认 `admin123`，首次登录需修改）。
 - 不会生成任何演示业务数据。
 
 如需同时清理 `logs/` 日志目录：
@@ -342,7 +342,7 @@ ENABLE_MOCK_DRIVER=false
 | `SECRET_KEY` | 登录 Token（JWT）签名密钥 | 每次登录、校验 Token 时使用 | 一个不安全的开发默认值 | **生产必填**，至少 32 位随机字符串 |
 | `ACCESS_TOKEN_EXPIRE_MINUTES` | 登录 Token 有效期（分钟） | 登录签发 Token 时使用 | `720`（12 小时） | 可选 |
 | `DATABASE_URL` | 数据库连接地址 | 启动时连接数据库 | 本地 SQLite：`backend/data/netauto.db` | 本地可选；Compose 会自动覆盖为 PostgreSQL |
-| `REDIS_URL` | Redis 地址，用于 Celery 任务队列和跨进程锁；Celery 模式启动时会探测端口连通性 | 仅 `TASK_MODE=celery` 时使用 | `redis://localhost:6379/0` | `eager` 开发模式可不配；`celery` 模式需要（不可用时自动回退本地线程） |
+| `REDIS_URL` | Redis 地址，用于 Celery 任务队列和跨进程设备锁；Celery 模式启动时会探测端口连通性 | 仅 `TASK_MODE=celery` 时使用 | `redis://localhost:6379/0` | `eager` 开发模式可不配；`celery` 模式需要（任务派发在启动探测不可用时回退本地线程；设备锁在 Redis 不可用时直接失败，不再降级为进程内锁） |
 | `TASK_MODE` | 任务执行模式：`eager` 单进程线程；`celery` 独立 Worker/Beat（启动探测不可用时回退本地线程与本地定时调度） | 启动时决定任务执行方式 | `eager` | 可选；生产 Compose 用 `celery` |
 | `DATA_DIR` | 运行数据目录，存放上传/下载中转文件、FTP/TFTP 共享根目录（默认其下的 `file_server`）等 | 启动时初始化目录 | `./backend/data`（相对项目根目录） | 可选；Compose 设为 `/app/data` |
 | `CREDENTIAL_KEY` | 设备密码、网络设备密码、传输作业密码的 Fernet 加密密钥 | 保存/读取加密凭据时使用 | 空字符串；为空时开发环境会从 `SECRET_KEY` 派生 | **生产必填**，且必须显式配置 |
@@ -351,6 +351,8 @@ ENABLE_MOCK_DRIVER=false
 | `DEVICE_REGIONS` | 设备管理「设备区域」下拉选项，英文逗号分隔；分区域导出时作为 Excel 文件名 | 启动时读取并校验，接口返回给前端 | `华东,华南,华北` | 可选，但必须至少一个合法选项 |
 | `DEVICE_TYPES` | 设备管理「设备类型」下拉选项，英文逗号分隔；分区域导出时作为 sheet 名 | 同上 | `核心交换机,接入交换机,路由器` | 可选，但必须至少一个合法选项 |
 | `CORS_ORIGINS` | 允许跨域访问后端的前端地址，逗号分隔 | 浏览器跨域请求时使用 | `http://localhost:5173,http://127.0.0.1:5173` | 可选；生产要填实际访问地址且不能含 `*` |
+| `TRUSTED_PROXIES` | 受信任反向代理地址（逗号分隔，支持 CIDR）；仅直连来源命中时才采信 `X-Forwarded-For` 作为客户端 IP，否则使用直连地址 | 系统日志 / 登录审计记录来源 IP 时使用 | 空（不信任任何代理头） | 可选；部署在 Nginx 等反向代理后建议配置为代理地址 |
+| `INITIAL_ADMIN_PASSWORD` | 首次初始化时创建管理员 `admin` 的初始密码（仅在管理员不存在时生效），首次登录强制改密 | 首次建库 / 重置数据库时使用 | `admin123`（仅开发可用） | 生产必填，必须显式配置非弱密码 |
 | `POSTGRES_PASSWORD` | Docker Compose 里 PostgreSQL 的密码 | 仅使用 `docker-compose.yml` 时生效 | Compose 默认 `netauto` | 可选但生产强烈建议设置强密码 |
 
 设备选项说明：
@@ -389,7 +391,7 @@ ENABLE_MOCK_DRIVER=false
 | `LOG_DIR` | 日志目录 | `./logs` | 代码支持；Compose 覆盖为 `/app/logs` |
 | `API_PREFIX` | API 路径前缀 | `/api` | 代码支持的高级项，一般不用改 |
 
-生产环境启动时会强制检查 `SECRET_KEY`、`CREDENTIAL_KEY`、`CORS_ORIGINS` 和 `ENABLE_MOCK_DRIVER`；`SECRET_KEY`、`CREDENTIAL_KEY` 上线后不要随意修改，否则会导致已登录 Token 失效或已加密密码无法解密。
+生产环境启动时会强制检查 `SECRET_KEY`、`CREDENTIAL_KEY`、`CORS_ORIGINS`、`ENABLE_MOCK_DRIVER` 和 `INITIAL_ADMIN_PASSWORD`（不能为空或使用 `admin123` 等弱密码）；`SECRET_KEY`、`CREDENTIAL_KEY` 上线后不要随意修改，否则会导致已登录 Token 失效或已加密密码无法解密。
 
 ---
 
@@ -423,9 +425,10 @@ ENABLE_MOCK_DRIVER=false
 
 - `SECRET_KEY`、`CREDENTIAL_KEY`、`DATABASE_URL` 等启动级配置仍由 `.env` 管理，页面不提供修改；设备区域 / 设备类型下拉选项由 `.env` 中 `DEVICE_REGIONS` / `DEVICE_TYPES` 维护；设备交互和日志轮转配置无需写入 `.env`。
 - 设置页面还提供“系统信息”面板：版本、运行环境、任务模式、数据库类型、时区、设备数、备份数、Mock 开关、日志目录；面板内表格紧贴卡片边框左右铺满并压缩单元格上下留白，保持紧凑易读。
-- FTP/TFTP 文件服务器以独立进程运行（`python -m app.servers.file_server`，`pyftpdlib` FTP + 自研 UDP TFTP，兼容 RFC 1350 与 `blksize` / `timeout` / `tsize` 选项协商），不与 API 进程耦合，支持多 worker 部署。服务共用共享根目录，支持上传、下载和覆盖；FTP 必须账号密码认证，禁止匿名访问；TFTP 协议本身无认证，仅能访问共享根目录内的文件（拒绝目录穿越）。文件服务器进程每秒轮询数据库配置，保存后自动按最新配置启停对应服务并写入运行心跳（每 10 秒一次，超过 45 秒未收到心跳视为离线）；进程启动时按已保存的开关状态自动恢复，退出时停止服务。「服务器配置 → 文件服务器」页面展示进程在线状态、心跳、共享根目录、FTP/TFTP 运行状态与错误原因（如端口占用、密码未设置、共享根目录不可用）；保存配置时即使服务启动失败也不会阻断配置保存，错误会显示在状态面板中。
+- FTP/TFTP 文件服务器以独立进程运行（`python -m app.servers.file_server`，`pyftpdlib` FTP + 自研 UDP TFTP，兼容 RFC 1350 与 `blksize` / `timeout` / `tsize` 选项协商），不与 API 进程耦合，支持多 worker 部署。服务共用共享根目录，支持上传、下载和覆盖；FTP 必须账号密码认证，禁止匿名访问，FTP 账号权限固定为浏览 / 下载 / 上传 / 覆盖（`elrw`），不开放删除与重命名；TFTP 协议本身无认证，仅能访问共享根目录内的文件（拒绝目录穿越），单块超时上限 60 秒、单会话最长 600 秒，启动时清理遗留的 `.part` 临时文件，同一路径上传串行写入。文件服务器进程每秒轮询数据库配置，保存后自动按最新配置启停对应服务并写入运行心跳（每 10 秒一次，超过 45 秒未收到心跳视为离线）；进程启动时按已保存的开关状态自动恢复，退出时停止服务。「服务器配置 → 文件服务器」页面展示进程在线状态、心跳、共享根目录、FTP/TFTP 运行状态与错误原因（如端口占用、密码未设置、共享根目录不可用）；保存配置时即使服务启动失败也不会阻断配置保存，错误会显示在状态面板中。
 - FTP/TFTP 服务仅建议在受信任内网使用，不要在公网直接暴露端口；服务运行在独立的 `app.servers.file_server` 进程中，同一时间只应启动一个文件服务器进程，Docker Compose 部署时由 `servers` 容器统一管理并在 `.env` 中按需调整端口映射，与页面配置保持一致。
 - 平台内嵌 RADIUS 服务以独立进程运行（`python -m app.servers.radius_server`，Docker 中与文件服务器同处 `servers` 容器），UDP 监听认证（默认 1812）与计费（默认 1813）端口，由管理页面「服务器配置 → RADIUS 服务器」维护；原「服务端配置」统一更名为「内置 RADIUS」（数据表 `radius_builtin_configs`，旧表 `radius_server_configs` 启动时自动迁移并删除），配置全局开关、监听地址 / 端口、全局默认共享密钥（Fernet 加密保存，不回显明文）、默认厂商与认证源（本地用户 / AD 域及顺序）；「NAS 客户端」按单台 IP 或 CIDR 网段配置独立共享密钥与交换机厂商（网段重叠时更具体前缀优先，未匹配时回退全局默认密钥）。Access-Request 支持 PAP（User-Password）与 RFC 3579 Message-Authenticator，Accounting-Request 校验 Request Authenticator；认证源可复用平台 `users` 本地账号或 `ldap.*` 配置的任意 AD 域账号（绑定校验）。授权策略按优先级匹配全部用户 / 用户名 / AD 组 / 平台角色，放行时下发权限等级、动态 VLAN（RFC 3580 Tunnel 属性）、Filter-Id、Session-Timeout / Idle-Timeout 与厂商属性（Cisco `AVPair shell:priv-lvl`、华为 `Exec-Privilege` + `AVPair`、H3C `Exec-Privilege` + `User-Role`，锐捷按 `AVPair` 兜底并支持策略自定义厂商属性覆盖），未命中任何策略默认拒绝。当前审计范围为 RADIUS 认证 / 授权、计费会话与平台登录，逐命令审计需 TACACS+，不在本期范围。
+- RADIUS 服务端并发与限流：共享并发信号量上限 64 个在途请求，单 IP 固定窗口限流 200 次/秒，停机时等待在途请求结束；外部服务器探测独立线程池并发上限 8 并复用短连接；内置配置与 NAS 客户端读取带 2 秒缓存，写入后立即失效。
 - 外部 RADIUS 与主备回退：在「服务器配置 → RADIUS 服务器 → 外部 RADIUS」维护多台外部 RADIUS 服务器（名称、IP / 域名、认证 / 计费端口、共享密钥 Fernet 加密保存、优先级数值越小越优先、启停与描述）以及当前主用侧（内置 RADIUS / 外部 RADIUS，另一侧自动作为备用）、主动心跳探测间隔 / 超时与转发等待超时；交换机仍统一指向平台 RADIUS 端口，平台作为 UDP 前置代理按当前主用侧分发。独立 RADIUS 进程的后台心跳线程周期向已启用外部服务器认证端口发送 RFC 5997 Status-Server（Code 12，携带 Message-Authenticator）主动探测，记录在线状态、延迟、最近心跳时间、连续失败次数与最近错误，管理页面支持手动提交后台探测任务（Celery / 本地线程）。主用内置时若内置停用、缺少可用认证源 / 匹配该 NAS 的共享密钥或处理异常则自动回退外部；主用外部时优先按优先级尝试心跳在线的外部服务器，全部不可用或超时后自动回退内置（登录失败 / 策略拒绝不触发回退，主用恢复后自动切回）。Access-Request 转发用入站共享密钥解密 PAP User-Password、以外部密钥与新 Request Authenticator 重新加密并按需重算 Message-Authenticator，Accounting-Request 用外部密钥重算 Request Authenticator，校验外部响应后以入站密钥重新签名返回交换机（转发计费同时维护本地计费会话）；审计详情记录 `backend`（builtin / external）、`primary_source`、`fallback_from`、`fallback_reason` 与外部尝试记录。业务请求失败不会改写主动探测得到的在线状态。
 - 时间存储与展示：数据库统一按 UTC 保存时间，前端展示自动转换为浏览器本地时间；后端生成的文件名、导出文件时间、日志时间戳及定时任务 cron 调度统一按 `.env` 中 `TIMEZONE`（默认 `Asia/Shanghai`）转换。
 - `GET /api/system/settings/public` 返回前端需要的密码策略、高危命令检查开关与业务工单公开配置（不再包含轮询间隔）；`GET/PUT /api/system/settings` 仅管理员可用。
@@ -492,11 +495,12 @@ logs/
 - 右上角头像菜单提供“账号设置”，本地账号可修改姓名、邮箱和密码。
 - 修改密码后 `token_version` 递增，其他设备上的旧 JWT 立即失效。
 - 管理员新建用户或重置密码后，用户下次登录会被要求修改密码（可在系统设置中关闭新用户强制改密）。
-- 初始管理员固定为账号 `admin`、初始密码 `admin123`，首次登录必须修改密码；管理员新增 / 重置密码、用户自行修改密码及重置脚本均要求密码至少包含大写字母、小写字母、数字、特殊符号中的 2 种类型。
-- 密码使用 PBKDF2-SHA256（260,000 次迭代）哈希存储。
+- 初始管理员固定为账号 `admin`，初始密码由 `INITIAL_ADMIN_PASSWORD` 指定（开发环境未配置时默认 `admin123`，生产环境必须显式配置非弱密码，且首次创建的管理员首次登录必须修改密码）；管理员新增 / 重置密码、用户自行修改密码及重置脚本均要求密码至少包含大写字母、小写字母、数字、特殊符号中的 2 种类型。
+- 密码使用 PBKDF2-SHA256（260,000 次迭代）哈希存储；校验历史哈希时限制迭代次数在 10,000 ~ 2,000,000 之间，防止异常数据导致 CPU 长时间占用。
 - 设备密码使用 Fernet 对称加密存储，接口不回传密码；设备清单与设备管理编辑时密码框仅以 `********` 掩码提示已配置，不提供查看明文入口。全站所有密码输入框统一以 `*` 掩码展示输入内容且不显示查看按钮，仅「服务器配置 → 文件服务器」的 FTP 密码与「用户管理 → 同步用户 → AD 域配置」的绑定密码保留眼睛图标，按住显示明文、松开隐藏；AD 域配置已有密码时以 `*` 掩码展示已保存密码（可按住眼睛查看），输入框为空时显示占位提示；定时任务已有密码时只显示 `********`，不附带其他提示文字。
 - 配置下载仅管理员可用，并写入系统日志。
-- 生产环境启动前会校验默认密钥、通配符 CORS 和 Mock 开关。
+- 生产环境启动前会校验默认密钥、通配符 CORS、Mock 开关与默认初始管理员密码。
+- 客户端来源 IP 默认取直连地址；仅当直连来源命中 `TRUSTED_PROXIES` 时采信 `X-Forwarded-For`，避免客户端伪造代理头污染审计日志。
 
 ---
 
@@ -547,7 +551,7 @@ send_command / send_config / save_config / get_config
 - **执行日志**：目标设备列表展示设备名称与设备 IP（`device_ip`，旧记录从设备表回填）并支持分页，分页条固定在详情抽屉底部；展开目标设备仅展示执行日志、不再展示消息与下发配置内容；日志去除任务 / 设备 / 开始时间等头部信息（旧日志按 `------` 分隔线自动截取），带时间戳的下发命令以 `> ` 开头用蓝色高亮显示，失败 / 错误等带时间戳的日志行红色高亮显示（连接、备份等普通信息保持常规颜色），设备命令回显原样展示不添加时间戳；日志黑框随内容自适应高度、不出现内部滚动；开启失败即停且命令失败时，结束日志 `执行结束，状态: failed` 后追加「由于开启了失败即停，后续命令不会执行。」，未开启失败即停不追加；刷新时保留已展开的目标设备日志，不会自动收起；同一时间只允许展开一行，展开新行时自动收起其他行。目标设备表格支持「条/页」与「跳转」分页。
 - **并发**：按记录设置的并发数执行，并受全局最大设备并发限制。
 - **失败即停**：`stop_on_error=true` 时，设备返回常见命令报错（如 `% Invalid input`、`Error: Unrecognized command`、`Wrong parameter`、`syntax error`）或命令超时后，立即停止下发该设备的后续命令并标记失败；`stop_on_error=false` 时继续执行剩余命令，但设备仍标记失败并记录首个错误。连接失败 / 超时只影响当前设备，不会跳过其他设备；失败日志仅记录简明错误信息和对应命令输出，不再输出完整 Traceback。
-- **设备锁**：Celery 模式使用 Redis，eager 模式使用进程内锁。锁默认 5 分钟过期，持锁期间后台心跳自动续期；未抢到锁时等待一个锁周期后重试，最多重试 2 次，仍失败则报「设备正在被其他任务操作」；释放 / 续期均校验 token，避免误删其他任务的锁。
+- **设备锁**：Celery 模式使用 Redis（Redis 连接 / 读写超时 3 秒，Redis 不可用时直接报错，不再静默退化为进程内锁），eager 模式使用进程内锁。锁默认 5 分钟过期，持锁期间后台心跳自动续期；未抢到锁时单次等待 15 秒（原 300 秒），最多重试 2 次，仍失败则报「设备正在被其他任务操作」；释放 / 续期均校验 token，避免误删其他任务的锁。
 - **系统日志**：创建 / 编辑 / 删除、手工执行命令、备份、模板变更等都会写系统日志。
 
 ### 4. 信息采集
@@ -650,7 +654,7 @@ send_command / send_config / save_config / get_config
 - `save`：定时保存设备配置
 - `transfer_cleanup`：传输文件清理，按 cron 周期删除超过保留天数（默认 3 天，可配置）的已完成上传 / 下载中转文件；不面向设备，无需选择目标设备
 - `ldap_sync`：AD 域同步，按「用户管理 → 同步用户 → AD 域配置」中保存的服务器、同步范围与角色策略同步域用户，执行结果回写运行记录；不面向设备，无需选择目标设备
-- `discover`：设备自动发现，配置扫描目标（单个 IP、CIDR 网段、IP 范围或主机名，支持换行 / 逗号分隔，不限制目标数量，网段按窗口惰性展开）、协议与端口（SSH 默认 22 / Telnet 默认 23 使用登录账号、密码与可选特权密码；SNMP 默认 161 使用团体名，字段 `discover_community`，加密保存且接口不回显）、以及并发数（字段 `discover_concurrency`，默认 32，内置上限 64；填写超过 64 时前后端都会自动按 64 保存和执行）。所有协议都必须选择设备区域（`discover_region`）与设备类型（`discover_device_type`），且必须属于环境变量配置的可选范围。SSH / Telnet 扫描成功后直接加入设备管理，设备管理登录协议、端口、账号、密码与特权密码沿用扫描字段；SNMP 需在任务中额外填写设备管理登录协议（`discover_login_protocol`，SSH / Telnet，默认 SSH）、端口（`discover_login_port`，默认 22）、登录账号（`discover_login_username`，必填）、登录密码（`discover_login_password`，必填，加密保存且接口不回显）与可选特权密码（`discover_login_enable_password`，加密保存且接口不回显）。协议还支持 `snmp+cli`（界面显示「SNMP + CLI」）：按 SNMP → SSH → Telnet 顺序逐级回退，任一级成功即停止；SNMP 阶段使用团体名（`discover_community`）和 SNMP 端口（沿用 `discover_port`，`snmp+cli` 下默认 161），SSH / Telnet 阶段共用同一套登录账号 / 密码 / 可选特权密码（`discover_username` / `discover_password` / `discover_enable_password`），相应的 SSH / Telnet 端口分别为 `discover_ssh_port`（默认 22）与 `discover_telnet_port`（默认 23），既用于对应阶段扫描，也作为命中后写入设备管理的登录端口。SNMP 报错、超时、无可用信息或返回信息但无法识别厂商均视为 SNMP 阶段失败并继续回退。设备加入设备管理时按实际成功通道保存登录方式：SNMP 命中与 SSH 命中均为 `ssh` + `discover_ssh_port`；Telnet 命中为 `telnet` + `discover_telnet_port`；`snmp+cli` 不再使用任务单独选择的 `discover_login_protocol` / `discover_login_port`（界面不展示该组字段，旧任务残留值执行时忽略）；三级全部失败时运行记录汇总三级失败原因。执行前仅按 IP 比对设备管理（`devices`），已存在的 IP 直接跳过、不再探测，主机名不参与比对；其余目标按并发数同时探测，SSH 通过 paramiko 交互式 shell、Telnet 通过原生 socket Telnet 会话登录，登录后根据 banner / 版本回显自动识别厂商（banner 无法识别时依次探测 `display version` / `show version`）；每次执行 SSH / Telnet（含 `snmp+cli` 在 SNMP 阶段失败后每次回退 SSH / Telnet 前）先通过原生 ICMP 原始套接字发送 3 个 ICMP Echo 包探测连通性（无法创建原始套接字时回退系统 `ping`），任一响应才继续后续端口探测与登录，3 个包均不通直接失败并返回 `<host> IP不通`、不再执行后续 SSH / Telnet，纯 SNMP 阶段不做 ping 检查；SNMP 读取 MIB-II 基础信息并遍历 ENTITY-MIB 实体表，识别厂商并获取设备名称、设备厂商、设备型号（型号优先取 chassis 实体）；不面向已登记设备，无需选择目标设备。扫描成功后直接把设备写入设备管理（`source=discovery`），识别不到厂商的设备记为加入失败；设备名称与已有设备重名时自动追加 `-重名` 后缀（如 `SW-01` → `SW-01-重名`，仍冲突递增 `-重名2`、`-重名3`…），不因重名丢弃设备；所有扫描失败与加入失败原因全部写入任务运行记录消息，不再截断条数
+- `discover`：设备自动发现，配置扫描目标（单个 IP、CIDR 网段、IP 范围或主机名，支持换行 / 逗号分隔，目标上限 65536 个，网段按窗口惰性展开）、协议与端口（SSH 默认 22 / Telnet 默认 23 使用登录账号、密码与可选特权密码；SNMP 默认 161 使用团体名，字段 `discover_community`，加密保存且接口不回显）、以及并发数（字段 `discover_concurrency`，默认 32，内置上限 64；填写超过 64 时前后端都会自动按 64 保存和执行）。所有协议都必须选择设备区域（`discover_region`）与设备类型（`discover_device_type`），且必须属于环境变量配置的可选范围。SSH / Telnet 扫描成功后直接加入设备管理，设备管理登录协议、端口、账号、密码与特权密码沿用扫描字段；SNMP 需在任务中额外填写设备管理登录协议（`discover_login_protocol`，SSH / Telnet，默认 SSH）、端口（`discover_login_port`，默认 22）、登录账号（`discover_login_username`，必填）、登录密码（`discover_login_password`，必填，加密保存且接口不回显）与可选特权密码（`discover_login_enable_password`，加密保存且接口不回显）。协议还支持 `snmp+cli`（界面显示「SNMP + CLI」）：按 SNMP → SSH → Telnet 顺序逐级回退，任一级成功即停止；SNMP 阶段使用团体名（`discover_community`）和 SNMP 端口（沿用 `discover_port`，`snmp+cli` 下默认 161），SSH / Telnet 阶段共用同一套登录账号 / 密码 / 可选特权密码（`discover_username` / `discover_password` / `discover_enable_password`），相应的 SSH / Telnet 端口分别为 `discover_ssh_port`（默认 22）与 `discover_telnet_port`（默认 23），既用于对应阶段扫描，也作为命中后写入设备管理的登录端口。SNMP 报错、超时、无可用信息或返回信息但无法识别厂商均视为 SNMP 阶段失败并继续回退。设备加入设备管理时按实际成功通道保存登录方式：SNMP 命中与 SSH 命中均为 `ssh` + `discover_ssh_port`；Telnet 命中为 `telnet` + `discover_telnet_port`；`snmp+cli` 不再使用任务单独选择的 `discover_login_protocol` / `discover_login_port`（界面不展示该组字段，旧任务残留值执行时忽略）；三级全部失败时运行记录汇总三级失败原因。执行前仅按 IP 比对设备管理（`devices`），已存在的 IP 直接跳过、不再探测，主机名不参与比对；其余目标按并发数同时探测，SSH 通过 paramiko 交互式 shell、Telnet 通过原生 socket Telnet 会话登录，登录后根据 banner / 版本回显自动识别厂商（banner 无法识别时依次探测 `display version` / `show version`）；每次执行 SSH / Telnet（含 `snmp+cli` 在 SNMP 阶段失败后每次回退 SSH / Telnet 前）先通过原生 ICMP 原始套接字发送 3 个 ICMP Echo 包探测连通性（无法创建原始套接字时回退系统 `ping`），任一响应才继续后续端口探测与登录，3 个包均不通直接失败并返回 `<host> IP不通`、不再执行后续 SSH / Telnet，纯 SNMP 阶段不做 ping 检查；SNMP 读取 MIB-II 基础信息并遍历 ENTITY-MIB 实体表，识别厂商并获取设备名称、设备厂商、设备型号（型号优先取 chassis 实体）；不面向已登记设备，无需选择目标设备。扫描成功后直接把设备写入设备管理（`source=discovery`），识别不到厂商的设备记为加入失败；设备名称与已有设备重名时自动追加 `-重名` 后缀（如 `SW-01` → `SW-01-重名`，仍冲突递增 `-重名2`、`-重名3`…），不因重名丢弃设备；所有扫描失败与加入失败原因全部写入任务运行记录消息，不再截断条数
 
 定时任务统一使用 cron 表达式配置执行周期，不再提供「执行周期」预设下拉及其相关逻辑；数据库中仅保存 cron 表达式字段，无独立周期字段。
 
@@ -710,7 +714,7 @@ Celery 模式（消息代理、在线 Worker 与 Beat 心跳均正常）下由 b
 ### 11. 设备自动发现
 
 - 自动发现仅通过「定时任务」中的「设备自动发现」类型配置和执行，设备管理页不再提供自动发现标签页，也不再有手动批量加入弹窗。
-- 扫描目标不限数量，CIDR 网段与 IP 范围按配置的并发数 N（默认 32，最大 64）并探测，最多保留 2N 个待处理任务的滑动窗口惰性展开，不会预先生成完整 IP 列表，填写超大网段时扫描耗时相应增加。
+- 扫描目标总数上限 65536 个（超出直接报错要求缩小网段），CIDR 网段与 IP 范围按配置的并发数 N（默认 32，最大 64）并探测，最多保留 2N 个待处理任务的滑动窗口惰性展开，不会预先生成完整 IP 列表；扫描超时使用单调时钟计算，避免系统时间跳变影响。
 - 扫描前仅按 IP 比对设备管理（`devices`）中的管理地址；目标 IP 已存在时直接跳过不探测，主机名不参与比对，任务结果消息中会显示跳过的数量。
 - 扫描支持 SSH（paramiko 交互式 shell，登录后根据 banner / 版本回显自动识别厂商，配置特权密码时先进入 enable 模式）、Telnet（原生 socket Telnet 会话，复用同一套厂商识别与命令探测逻辑；banner 无法识别厂商时依次探测 `display version` / `show version`）与 SNMP v2c（标准库实现 GET / GETNEXT / GETBULK，不新增依赖；通过通用设备名称 OID（SNMPv2-MIB::sysName.0，`1.3.6.1.2.1.1.5.0`）获取设备名称，同时读取 sysDescr / sysObjectID，并遍历 ENTITY-MIB entPhysicalTable（entPhysicalClass / entPhysicalModelName / entPhysicalDescr / entPhysicalName / entPhysicalContainedIn）按实体索引合并，优先选择 entPhysicalClass=3（chassis）实体获取设备型号并过滤 N/A、unknown 等占位值，chassis 实体型号为空时支持从各厂商实体描述与 sysDescr 首行解析完整型号（覆盖华为（含 YunShan OS / CloudEngine）、H3C、思科 IOS / NX-OS、锐捷、中兴、Juniper，如 Cisco WS-C4500X-16、华为 S5735-L48T4X-A2、CloudEngine S8700-6）；型号回退顺序为 chassis 实体型号 → sysDescr / 实体描述解析 → 背板/容器/堆叠实体型号 → 旧版索引 1 的 entPhysicalModelName；遍历优先使用 GETBULK，设备返回错误状态（如不支持 GETBULK）时回退 GETNEXT，ENTITY-MIB 遍历失败或超时不影响基础信息发现；按 sysDescr / 主实体描述关键字或 sysObjectID 企业编号识别厂商；自动发现仅获取设备名称、设备厂商、设备型号，不再采集序列号；批量 GET 遇到设备返回错误状态（如 genErr）时自动降级为逐个 OID 查询并忽略不支持的可选 OID，避免 ENTITY-MIB 缺失导致整批失败）；支持厂商与设备管理内置驱动一致（华为 VRP、华三 Comware、思科 IOS / NX-OS、锐捷 RGOS、中兴 ZXROS、Juniper Junos）。
 - SSH / Telnet 自动发现（含 `snmp+cli` 在 SNMP 阶段失败后每次回退 SSH / Telnet 前）每次建立连接前先通过原生 ICMP 原始套接字发送 3 个 ICMP Echo 包探测 IP 连通性（无法创建原始套接字时回退系统 `ping`，避免低完整性进程调用 `ping` 子进程被系统拒绝而误报不通），任一包有响应才执行后续端口探测与登录；3 个包均无响应时直接失败并返回 `<host> IP不通`，不再执行 SSH / Telnet 连接。纯 SNMP 阶段不执行该 ping 检查；Docker 后端镜像已安装 `iputils-ping` 作为回退，非 Docker 部署需保证系统 `PATH` 中可执行 `ping` 命令。

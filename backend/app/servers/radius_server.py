@@ -41,6 +41,69 @@ logger = logging.getLogger(__name__)
 
 # 心跳刷新间隔（秒），管理页面超过 RUNTIME_ONLINE_SECONDS 未收到心跳视为离线
 HEARTBEAT_INTERVAL_SECONDS = 10
+# RADIUS 认证/计费共享的并发处理上限，避免突发 UDP 请求打满线程与数据库连接池
+MAX_CONCURRENT_REQUESTS = 64
+# 单个来源 IP 每秒允许的请求数上限（固定窗口限流）
+MAX_REQUESTS_PER_IP_PER_SECOND = 200
+
+
+class ConcurrencyLimiter:
+    """跨认证/计费服务共享的并发槽位与单 IP 限流器。"""
+
+    def __init__(self, max_concurrent: int = MAX_CONCURRENT_REQUESTS) -> None:
+        self._semaphore = threading.BoundedSemaphore(max(1, max_concurrent))
+        self._active = 0
+        self._active_cond = threading.Condition()
+        self._rate_lock = threading.Lock()
+        self._rate_windows: dict[str, tuple[int, int]] = {}
+        self.dropped_overload = 0
+        self.dropped_rate_limit = 0
+
+    def try_acquire(self) -> bool:
+        if not self._semaphore.acquire(blocking=False):
+            with self._active_cond:
+                self.dropped_overload += 1
+            return False
+        with self._active_cond:
+            self._active += 1
+        return True
+
+    def release(self) -> None:
+        with self._active_cond:
+            if self._active > 0:
+                self._active -= 1
+            self._active_cond.notify_all()
+        self._semaphore.release()
+
+    def allow_source(self, source_ip: str) -> bool:
+        """按秒级固定窗口限制单个来源 IP，拒绝时返回 False。"""
+        now = int(time.monotonic())
+        with self._rate_lock:
+            # 定期清理过期窗口，防止来源 IP 字典无限增长
+            if len(self._rate_windows) > 1024:
+                expired = [ip for ip, (window, _) in self._rate_windows.items() if window != now]
+                for ip in expired[:512]:
+                    self._rate_windows.pop(ip, None)
+            window, count = self._rate_windows.get(source_ip, (now, 0))
+            if window != now:
+                window, count = now, 0
+            count += 1
+            self._rate_windows[source_ip] = (window, count)
+            if count > MAX_REQUESTS_PER_IP_PER_SECOND:
+                self.dropped_rate_limit += 1
+                return False
+            return True
+
+    def wait_idle(self, timeout: float = 5.0) -> bool:
+        """停机时等待在途请求处理完成，返回是否全部结束。"""
+        deadline = time.monotonic() + timeout
+        with self._active_cond:
+            while self._active > 0:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return False
+                self._active_cond.wait(min(remaining, 0.2))
+            return True
 
 
 class RuntimeStats:
@@ -87,41 +150,64 @@ class RadiusUDPHandler(socketserver.BaseRequestHandler):
         server: Any = self.server
         kind = server.kind
         stats: RuntimeStats = server.stats
-        response: bytes | None = None
-        db = SessionLocal()
+        limiter: ConcurrencyLimiter = server.limiter
+        # 单 IP 请求速率过高或共享并发槽位已满时直接丢弃请求，由 NAS 侧按 RADIUS 重传策略重试
+        if not limiter.allow_source(source_ip):
+            logger.warning("RADIUS %s 请求被限流丢弃（来源 %s）", kind, source_ip)
+            return
+        if not limiter.try_acquire():
+            logger.warning("RADIUS %s 并发已达上限，丢弃请求（来源 %s）", kind, source_ip)
+            return
         try:
-            if kind == "auth":
-                stats.inc_auth_request()
-                # 分发入口按当前主用侧转发外部或交给内置处理，不可用时自动回退
-                response = process_radius_access_request(db, data, source_ip)
-                if response:
-                    stats.inc_auth_result(response[0] == RADIUS_ACCESS_ACCEPT)
-            else:
-                stats.inc_acct_request()
-                response = process_radius_accounting_request(db, data, source_ip)
-        except Exception:
-            logger.exception("处理 RADIUS %s 请求失败（来源 %s）", kind, source_ip)
+            response: bytes | None = None
+            db = SessionLocal()
             try:
-                db.rollback()
+                if kind == "auth":
+                    stats.inc_auth_request()
+                    # 分发入口按当前主用侧转发外部或交给内置处理，不可用时自动回退
+                    response = process_radius_access_request(db, data, source_ip)
+                    if response:
+                        stats.inc_auth_result(response[0] == RADIUS_ACCESS_ACCEPT)
+                else:
+                    stats.inc_acct_request()
+                    response = process_radius_accounting_request(db, data, source_ip)
             except Exception:
-                pass
-            response = None
+                logger.exception("处理 RADIUS %s 请求失败（来源 %s）", kind, source_ip)
+                try:
+                    db.rollback()
+                except Exception:
+                    pass
+                response = None
+            finally:
+                db.close()
+            if response:
+                try:
+                    sock.sendto(response, self.client_address)
+                except OSError:
+                    logger.exception("发送 RADIUS %s 响应失败（目标 %s）", kind, source_ip)
         finally:
-            db.close()
-        if response:
-            try:
-                sock.sendto(response, self.client_address)
-            except OSError:
-                logger.exception("发送 RADIUS %s 响应失败（目标 %s）", kind, source_ip)
+            limiter.release()
 
 
 class ThreadedRadiusUDPServer(socketserver.ThreadingUDPServer):
-    allow_reuse_address = True
+    # Windows 上 SO_REUSEADDR 语义会允许端口被重复占用，仅非 Windows 平台启用快速复用
+    allow_reuse_address = os.name != "nt"
     daemon_threads = True
+    # 控制请求线程队列长度，避免突发流量无限创建线程
+    request_queue_size = 128
 
-    def __init__(self, server_address, handler_cls, *, kind: str, stats: RuntimeStats):
+    def __init__(
+        self,
+        server_address,
+        handler_cls,
+        *,
+        kind: str,
+        stats: RuntimeStats,
+        limiter: ConcurrencyLimiter,
+    ):
         self.kind = kind
         self.stats = stats
+        self.limiter = limiter
         super().__init__(server_address, handler_cls)
 
 
@@ -228,14 +314,23 @@ def run_server() -> None:
     host, auth_port, acct_port = _read_listen_config()
     server_cls = ThreadedRadiusUDPv6Server if ":" in host else ThreadedRadiusUDPServer
     stats = RuntimeStats()
+    limiter = ConcurrencyLimiter()
     auth_server: ThreadedRadiusUDPServer | None = None
     acct_server: ThreadedRadiusUDPServer | None = None
     try:
         auth_server = server_cls(
-            (host, auth_port), RadiusUDPHandler, kind="auth", stats=stats
+            (host, auth_port),
+            RadiusUDPHandler,
+            kind="auth",
+            stats=stats,
+            limiter=limiter,
         )
         acct_server = server_cls(
-            (host, acct_port), RadiusUDPHandler, kind="acct", stats=stats
+            (host, acct_port),
+            RadiusUDPHandler,
+            kind="acct",
+            stats=stats,
+            limiter=limiter,
         )
     except OSError as exc:
         if auth_server is not None:
@@ -329,6 +424,9 @@ def run_server() -> None:
                 server.server_close()
             except Exception:
                 pass
+        # 等待在途请求处理完成，避免停机时直接关闭数据库会话
+        if not limiter.wait_idle(timeout=5.0):
+            logger.warning("RADIUS 停机时仍有在途请求未结束")
         # 刷新最终计数并清除在线心跳
         _write_heartbeat(
             instance_id=instance_id,

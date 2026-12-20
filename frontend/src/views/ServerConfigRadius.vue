@@ -38,6 +38,7 @@ import {
   type RadiusSession,
   type RadiusVendor
 } from '../types'
+import { LOG_PAGE_SIZE_OPTIONS, PAGE_SIZE_OPTIONS, readPageSize, savePageSize } from '../utils/pageSize'
 
 type TagType = 'primary' | 'success' | 'info' | 'warning' | 'danger'
 
@@ -643,7 +644,7 @@ const sessions = ref<RadiusSession[]>([])
 const sessionsLoading = ref(false)
 const sessionsTotal = ref(0)
 const sessionsPage = ref(1)
-const sessionsPageSize = ref(30)
+const sessionsPageSize = ref(readPageSize('radius.sessions', 30, PAGE_SIZE_OPTIONS))
 const sessionFilters = reactive({ q: '', status: '' })
 
 async function loadSessions(showLoading = true) {
@@ -678,6 +679,7 @@ function resetSessionFilters() {
 
 function onSessionsSizeChange(size: number) {
   sessionsPageSize.value = size
+  savePageSize('radius.sessions', size)
   sessionsPage.value = 1
   loadSessions()
 }
@@ -695,7 +697,7 @@ const logs = ref<RadiusAuditLog[]>([])
 const logsLoading = ref(false)
 const logsTotal = ref(0)
 const logsPage = ref(1)
-const logsPageSize = ref(30)
+const logsPageSize = ref(readPageSize('radius.audit', 30, LOG_PAGE_SIZE_OPTIONS))
 const logFilters = reactive({ q: '', event_type: '', status: '' })
 
 async function loadAuditLogs(showLoading = true) {
@@ -732,6 +734,7 @@ function resetLogFilters() {
 
 function onLogsSizeChange(size: number) {
   logsPageSize.value = size
+  savePageSize('radius.audit', size)
   logsPage.value = 1
   loadAuditLogs()
 }
@@ -805,7 +808,7 @@ onMounted(() => {
     </div>
 
     <el-card shadow="never">
-      <el-tabs v-model="activeTab" class="radius-tabs">
+      <el-tabs v-model="activeTab" class="page-tabs">
         <el-tab-pane label="内置 RADIUS" name="server">
           <el-form ref="configFormRef" v-loading="configLoading" :model="configForm" label-width="140px" class="form-card config-form">
             <el-divider content-position="left">服务运行状态</el-divider>
@@ -1097,9 +1100,9 @@ onMounted(() => {
         </el-tab-pane>
 
         <el-tab-pane label="计费会话" name="sessions">
-          <div class="header-filters audit-filters">
+          <div class="toolbar audit-filters">
             <el-input v-model="sessionFilters.q" placeholder="搜索用户名 / 会话 ID / NAS / 帧 IP" clearable :prefix-icon="Search" @keyup.enter="searchSessions" @clear="searchSessions" />
-            <el-select v-model="sessionFilters.status" placeholder="会话状态" clearable style="width: 130px" @change="searchSessions">
+            <el-select v-model="sessionFilters.status" placeholder="会话状态" clearable @change="searchSessions">
               <el-option label="在线" value="active" />
               <el-option label="已停止" value="stopped" />
             </el-select>
@@ -1154,7 +1157,7 @@ onMounted(() => {
             <el-pagination
               v-model:current-page="sessionsPage"
               v-model:page-size="sessionsPageSize"
-              :page-sizes="[30, 100, 200]"
+              :page-sizes="PAGE_SIZE_OPTIONS"
               :total="sessionsTotal"
               layout="total, sizes, prev, pager, next"
               @current-change="() => loadSessions()"
@@ -1164,14 +1167,14 @@ onMounted(() => {
         </el-tab-pane>
 
         <el-tab-pane label="审计日志" name="audit">
-          <div class="header-filters audit-filters">
+          <div class="toolbar audit-filters">
             <el-input v-model="logFilters.q" placeholder="搜索用户名 / NAS / 结果消息" clearable :prefix-icon="Search" @keyup.enter="searchLogs" @clear="searchLogs" />
-            <el-select v-model="logFilters.event_type" placeholder="事件类型" clearable style="width: 140px" @change="searchLogs">
+            <el-select v-model="logFilters.event_type" placeholder="事件类型" clearable @change="searchLogs">
               <el-option label="认证 / 授权" value="auth" />
               <el-option label="计费" value="accounting" />
               <el-option label="平台登录" value="platform" />
             </el-select>
-            <el-select v-model="logFilters.status" placeholder="状态" clearable style="width: 130px" @change="searchLogs">
+            <el-select v-model="logFilters.status" placeholder="状态" clearable @change="searchLogs">
               <el-option label="认证通过 / 成功" value="accept" />
               <el-option label="认证拒绝" value="reject" />
               <el-option label="异常 / 失败" value="error" />
@@ -1222,7 +1225,7 @@ onMounted(() => {
             <el-pagination
               v-model:current-page="logsPage"
               v-model:page-size="logsPageSize"
-              :page-sizes="[30, 100, 200]"
+              :page-sizes="LOG_PAGE_SIZE_OPTIONS"
               :total="logsTotal"
               layout="total, sizes, prev, pager, next"
               @current-change="() => loadAuditLogs()"
@@ -1233,7 +1236,14 @@ onMounted(() => {
       </el-tabs>
     </el-card>
 
-    <el-dialog v-model="nasDialogVisible" :title="nasForm.id ? '编辑 NAS 客户端' : '新增 NAS 客户端'" width="560px">
+    <el-dialog
+      v-model="nasDialogVisible"
+      :title="nasForm.id ? '编辑 NAS 客户端' : '新增 NAS 客户端'"
+      width="560px"
+      top="6vh"
+      destroy-on-close
+      :close-on-click-modal="false"
+    >
       <el-form ref="nasFormRef" :model="nasForm" :rules="nasRules" label-width="110px">
         <el-form-item label="名称" prop="name">
           <el-input v-model="nasForm.name" placeholder="例如 核心交换机 / A 栋接入网段" />
@@ -1267,7 +1277,14 @@ onMounted(() => {
       </template>
     </el-dialog>
 
-    <el-dialog v-model="policyDialogVisible" :title="policyForm.id ? '编辑授权策略' : '新增授权策略'" width="640px">
+    <el-dialog
+      v-model="policyDialogVisible"
+      :title="policyForm.id ? '编辑授权策略' : '新增授权策略'"
+      width="640px"
+      top="6vh"
+      destroy-on-close
+      :close-on-click-modal="false"
+    >
       <el-form ref="policyFormRef" :model="policyForm" :rules="policyRules" label-width="120px">
         <el-form-item label="策略名称" prop="name">
           <el-input v-model="policyForm.name" placeholder="请输入策略名称" />
@@ -1343,7 +1360,14 @@ onMounted(() => {
       </template>
     </el-dialog>
 
-    <el-dialog v-model="externalDialogVisible" :title="externalForm.id ? '编辑外部 RADIUS 服务器' : '新增外部 RADIUS 服务器'" width="560px">
+    <el-dialog
+      v-model="externalDialogVisible"
+      :title="externalForm.id ? '编辑外部 RADIUS 服务器' : '新增外部 RADIUS 服务器'"
+      width="560px"
+      top="6vh"
+      destroy-on-close
+      :close-on-click-modal="false"
+    >
       <el-form ref="externalFormRef" :model="externalForm" :rules="externalRules" label-width="120px">
         <el-form-item label="名称" prop="name">
           <el-input v-model="externalForm.name" placeholder="例如 总部 RADIUS / 灾备 RADIUS" />
@@ -1385,32 +1409,12 @@ onMounted(() => {
 </template>
 
 <style scoped>
-.radius-tabs {
-  height: 100%;
-  display: flex;
-  flex-direction: column;
-}
-
-.radius-tabs :deep(.el-tabs__content) {
-  flex: 1;
-  min-height: 0;
-}
-
-.radius-tabs :deep(.el-tab-pane) {
-  height: 100%;
-  display: flex;
-  flex-direction: column;
-}
-
-.tab-toolbar {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  margin-bottom: 12px;
-}
-
 .audit-filters {
-  margin-bottom: 12px;
+  margin-bottom: 10px;
+}
+
+.audit-filters .el-select {
+  width: 150px;
 }
 
 .form-card {
@@ -1439,15 +1443,11 @@ onMounted(() => {
   padding: 12px;
   max-height: 260px;
   overflow: auto;
-  background: #f5f7fa;
+  background: var(--el-fill-color-light);
   border-radius: 4px;
   font-size: 12px;
   white-space: pre-wrap;
   word-break: break-all;
 }
 
-.table-wrap {
-  flex: 1;
-  min-height: 0;
-}
 </style>

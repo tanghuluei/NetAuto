@@ -74,7 +74,9 @@ defineExpose({ open })
     v-model="visible"
     :title="`下发确认 - ${moduleLabel}命令预览`"
     width="760px"
+    top="6vh"
     destroy-on-close
+    :close-on-click-modal="false"
     @open="loadPreview"
   >
     <div v-loading="loading">
@@ -145,7 +147,7 @@ defineExpose({ open })
 
 .dev-cmd-title {
   font-weight: 600;
-  color: #303133;
+  color: var(--el-text-color-primary);
   margin-bottom: 6px;
   display: flex;
   align-items: center;
@@ -157,7 +159,7 @@ defineExpose({ open })
 }
 
 .cmd-tpl {
-  color: #909399;
+  color: var(--el-text-color-secondary);
   font-size: 12px;
   margin-bottom: 2px;
 }

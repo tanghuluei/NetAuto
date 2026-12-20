@@ -8,6 +8,7 @@ import {
   getVendors
 } from '../api'
 import type { Device, Vendor } from '../types'
+import { DIALOG_PAGE_SIZE_OPTIONS, readPageSize, savePageSize } from '../utils/pageSize'
 
 const props = withDefaults(
   defineProps<{
@@ -29,7 +30,7 @@ const loading = ref(false)
 const devices = ref<Device[]>([])
 const total = ref(0)
 const page = ref(1)
-const pageSize = ref(10)
+const pageSize = ref(readPageSize('device-picker', 20, DIALOG_PAGE_SIZE_OPTIONS))
 const filters = reactive({
   q: '',
   vendor: ''
@@ -140,6 +141,7 @@ function handlePageChange(value: number) {
 
 function handleSizeChange(value: number) {
   pageSize.value = value
+  savePageSize('device-picker', value)
   page.value = 1
   loadDevices()
 }
@@ -159,7 +161,7 @@ onMounted(() => {
       v-model="dialogVisible"
       title="选择目标设备"
       width="1000px"
-      top="5vh"
+      top="6vh"
       destroy-on-close
       :close-on-click-modal="false"
     >
@@ -219,7 +221,7 @@ onMounted(() => {
         <el-pagination
           v-model:current-page="page"
           v-model:page-size="pageSize"
-          :page-sizes="[30, 100, 200]"
+          :page-sizes="DIALOG_PAGE_SIZE_OPTIONS"
           :total="total"
           layout="total, sizes, prev, pager, next, jumper"
           @current-change="handlePageChange"
@@ -258,7 +260,7 @@ onMounted(() => {
 
 .picker-count {
   margin-left: auto;
-  color: #606266;
+  color: var(--el-text-color-regular);
   font-size: 13px;
 }
 

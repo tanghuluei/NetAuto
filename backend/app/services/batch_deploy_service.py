@@ -10,7 +10,7 @@ from app.drivers import DriverError
 from app.models import BatchDeployTarget, BatchDeployTask, Device
 from app.models.base import utcnow
 from app.services.backup_service import store_backup
-from app.services.device_service import open_driver, run_commands
+from app.services.device_service import _safe_disconnect, open_driver, run_commands
 from app.services.locks import device_lock
 from app.services.settings_service import get_runtime_settings
 
@@ -72,33 +72,50 @@ def create_batch_deploy(db: Session, payload, username: str) -> BatchDeployTask:
 
 
 def refresh_task_counts(db: Session, task_id: int) -> None:
-    task = db.get(BatchDeployTask, task_id)
-    if task is None:
-        return
+    """按目标状态聚合刷新任务计数与终态。
+
+    使用聚合查询 + 单条条件更新，避免多线程各自读取整行后提交相互覆盖；
+    任务已取消时不会把状态改回成功/失败。
+    """
     rows = (
         db.query(BatchDeployTarget.status, func.count(BatchDeployTarget.id))
         .filter(BatchDeployTarget.task_id == task_id)
         .group_by(BatchDeployTarget.status)
         .all()
     )
-    counts = {status: count for status, count in rows}
-    task.succeeded = counts.get("success", 0)
-    task.failed = counts.get("failed", 0)
-    task.skipped = counts.get("skipped", 0)
-    task.total = sum(counts.values())
-
+    if not rows:
+        return
+    counts = {status: int(count or 0) for status, count in rows}
+    succeeded = counts.get("success", 0)
+    failed = counts.get("failed", 0)
+    skipped = counts.get("skipped", 0)
     pending = counts.get("pending", 0)
     running = counts.get("running", 0)
-    if task.status != "cancelled" and pending == 0 and running == 0:
-        if task.failed > 0 and task.succeeded > 0:
-            task.status = "partial"
-        elif task.failed > 0:
-            task.status = "failed"
-        elif task.succeeded > 0:
-            task.status = "success"
+
+    values: dict = {
+        "succeeded": succeeded,
+        "failed": failed,
+        "skipped": skipped,
+        "total": sum(counts.values()),
+    }
+    completed = pending == 0 and running == 0
+    if completed:
+        if failed > 0 and succeeded > 0:
+            new_status = "partial"
+        elif failed > 0:
+            new_status = "failed"
+        elif succeeded > 0:
+            new_status = "success"
         else:
-            task.status = "failed"
-        task.finished_at = task.finished_at or utcnow()
+            new_status = "failed"
+        values["status"] = new_status
+        values["finished_at"] = func.coalesce(BatchDeployTask.finished_at, utcnow())
+
+    query = db.query(BatchDeployTask).filter(BatchDeployTask.id == task_id)
+    if completed:
+        # 已取消任务保持 cancelled，不回写终态与完成时间
+        query = query.filter(BatchDeployTask.status != "cancelled")
+    query.update(values, synchronize_session=False)
     db.commit()
 
 
@@ -106,18 +123,33 @@ def execute_target(target_id: int) -> None:
     db = SessionLocal()
     runtime = get_runtime_settings(db)
     target: BatchDeployTarget | None = None
+    claimed = False
     driver = None
-    stop_notice = False
     try:
         target = db.get(BatchDeployTarget, target_id)
-        if target is None or target.status != "pending":
+        if target is None:
             return
         task = db.get(BatchDeployTask, target.task_id)
         if task is None:
+            # 任务已删除而目标仍存在时直接标记失败，避免目标长期停留在 pending
+            db.query(BatchDeployTarget).filter(
+                BatchDeployTarget.id == target_id,
+                BatchDeployTarget.status == "pending",
+            ).update(
+                {"status": "failed", "message": "下发任务不存在或已删除", "finished_at": utcnow()},
+                synchronize_session=False,
+            )
+            db.commit()
             return
         if task.status == "cancelled":
-            target.status = "skipped"
-            target.message = "任务已取消"
+            # 原子跳过 pending 目标，避免被并发执行者继续下发
+            db.query(BatchDeployTarget).filter(
+                BatchDeployTarget.id == target_id,
+                BatchDeployTarget.status == "pending",
+            ).update(
+                {"status": "skipped", "message": "任务已取消"},
+                synchronize_session=False,
+            )
             db.commit()
             return
 
@@ -125,39 +157,64 @@ def execute_target(target_id: int) -> None:
         if device is None:
             raise DriverError("目标设备不存在或已被删除")
 
-        target.status = "running"
-        target.started_at = utcnow()
-        target.log = ""
-        target.log_path = task_log_relpath(task.id, target.id)
-        # 执行日志只保留执行过程（不再写任务 / 设备 / 开始时间等头部信息）
-        write_log(target.log_path, "", append=False)
+        log_path = task_log_relpath(task.id, target.id)
+        # 原子抢占目标：仅 pending -> running 成功的一方允许访问设备，防止重复派发并发下发
+        claimed = (
+            db.query(BatchDeployTarget)
+            .filter(
+                BatchDeployTarget.id == target_id,
+                BatchDeployTarget.status == "pending",
+            )
+            .update(
+                {
+                    BatchDeployTarget.status: "running",
+                    BatchDeployTarget.started_at: utcnow(),
+                    BatchDeployTarget.log: "",
+                    BatchDeployTarget.log_path: log_path,
+                },
+                synchronize_session=False,
+            )
+            == 1
+        )
         db.commit()
+        if not claimed:
+            return
+        db.refresh(target)
+        # 执行日志只保留执行过程（不再写任务 / 设备 / 开始时间等头部信息）
+        write_log(log_path, "", append=False)
 
         rendered = task.raw_config or ""
+        backup_before_deploy = bool(task.backup_before_deploy)
+        stop_on_error = bool(task.stop_on_error)
+        created_by = task.created_by
+        stop_notice = False
+        final_status = "failed"
+        final_message = ""
+        backup_id = target.backup_id
 
-        with device_lock(device.id):
-            try:
+        try:
+            # 仅在设备网络操作期间持有设备锁，数据库更新与日志收尾放在锁外
+            with device_lock(device.id):
                 driver = open_driver(device)
                 driver.connect()
-                append_log(target.log_path, f"已连接设备 {device.host}:{device.port}")
+                append_log(log_path, f"已连接设备 {device.host}:{device.port}")
 
                 # 按任务开关在下发前保存现网配置；不再生成配置差异对比
-                if task.backup_before_deploy:
+                if backup_before_deploy:
                     try:
                         current = driver.get_config()
                     except Exception as exc:
                         current = ""
                         append_log(
-                            target.log_path,
+                            log_path,
                             f"读取当前配置失败，跳过下发前备份：{exc}",
                         )
                     if current:
                         backup = store_backup(
-                            db, device, current, "pre_deploy", task.created_by
+                            db, device, current, "pre_deploy", created_by
                         )
-                        target.backup_id = backup.id
-                        db.commit()
-                        append_log(target.log_path, f"已创建下发前备份 #{backup.id}")
+                        backup_id = backup.id
+                        append_log(log_path, f"已创建下发前备份 #{backup.id}")
 
                 # 与设备管理「执行命令」保持同一逻辑：逐行原样下发并检测报错/超时
                 commands = [
@@ -166,94 +223,121 @@ def execute_target(target_id: int) -> None:
                     if line.strip() and not line.strip().startswith(("!", "#"))
                 ]
                 if not commands:
-                    append_log(target.log_path, "没有可下发的配置行")
-                    target.status = "success"
-                    target.message = "没有可下发的配置行"
-                    target.finished_at = utcnow()
-                    db.commit()
-                    return
-
-                append_log(
-                    target.log_path,
-                    f"开始下发配置，共 {len(commands)} 条命令",
-                )
-
-                def _log_command(_index, _total, command, output):
-                    # 下发命令带时间戳并供前端高亮；设备回显原样写入，不添加时间戳
-                    append_log(target.log_path, f"> {command}")
-                    append_raw_log(
-                        target.log_path,
-                        f"{(output or '').strip() or '(无输出)'}\n",
+                    append_log(log_path, "没有可下发的配置行")
+                    final_status = "success"
+                    final_message = "没有可下发的配置行"
+                else:
+                    append_log(
+                        log_path,
+                        f"开始下发配置，共 {len(commands)} 条命令",
                     )
 
-                _, failures = run_commands(
-                    driver,
-                    commands,
-                    stop_on_error=task.stop_on_error,
-                    on_output=_log_command,
-                )
-                if failures:
-                    first = failures[0]
-                    if task.stop_on_error:
-                        message = (
-                            f"第 {first['index']}/{first['total']} 条命令报错或超时"
-                            f"（{first['error']}），错误命令：{first['command']}"
+                    def _log_command(_index, _total, command, output):
+                        # 下发命令带时间戳并供前端高亮；设备回显原样写入，不添加时间戳
+                        append_log(log_path, f"> {command}")
+                        append_raw_log(
+                            log_path,
+                            f"{(output or '').strip() or '(无输出)'}\n",
                         )
+
+                    _, failures = run_commands(
+                        driver,
+                        commands,
+                        stop_on_error=stop_on_error,
+                        on_output=_log_command,
+                    )
+                    if failures:
+                        first = failures[0]
+                        if stop_on_error:
+                            message = (
+                                f"第 {first['index']}/{first['total']} 条命令报错或超时"
+                                f"（{first['error']}），错误命令：{first['command']}"
+                            )
+                        else:
+                            message = (
+                                f"共 {len(failures)} 条命令报错或超时，首个错误"
+                                f"（第 {first['index']}/{first['total']} 条）："
+                                f"{first['command']}（{first['error']}）"
+                            )
+                        final_status = "failed"
+                        final_message = message
+                        # 仅开启失败即停且确实因命令报错停止时，结束日志追加说明
+                        stop_notice = bool(stop_on_error)
+                        append_log(log_path, f"执行失败：{message}")
                     else:
-                        message = (
-                            f"共 {len(failures)} 条命令报错或超时，首个错误"
-                            f"（第 {first['index']}/{first['total']} 条）："
-                            f"{first['command']}（{first['error']}）"
-                        )
-                    target.status = "failed"
-                    target.message = message
-                    target.finished_at = utcnow()
-                    # 仅开启失败即停且确实因命令报错停止时，结束日志追加说明
-                    stop_notice = bool(task.stop_on_error)
-                    append_log(target.log_path, f"执行失败：{message}")
-                    db.commit()
-                else:
-                    target.status = "success"
-                    target.message = "下发成功"
-                    target.finished_at = utcnow()
-                    append_log(target.log_path, "下发完成")
-                    db.commit()
-            except DriverError as exc:
-                target.status = "failed"
-                target.message = str(exc)
-                target.finished_at = utcnow()
-                append_log(target.log_path, f"执行失败：{exc}")
-                db.commit()
-            except Exception as exc:
-                target.status = "failed"
-                target.message = str(exc)
-                target.finished_at = utcnow()
-                append_log(target.log_path, "执行异常：\n" + traceback.format_exc())
-                db.commit()
-            finally:
-                if driver is not None:
-                    driver.disconnect()
-    except Exception as exc:
+                        final_status = "success"
+                        final_message = "下发成功"
+                        append_log(log_path, "下发完成")
+        except DriverError as exc:
+            final_status = "failed"
+            final_message = str(exc)
+            append_log(log_path, f"执行失败：{exc}")
+        except Exception as exc:
+            final_status = "failed"
+            final_message = str(exc)
+            append_log(log_path, "执行异常：\n" + traceback.format_exc())
+
+        values: dict = {
+            "status": final_status,
+            "message": final_message,
+            "finished_at": utcnow(),
+        }
+        if backup_id:
+            values["backup_id"] = backup_id
+        db.query(BatchDeployTarget).filter(
+            BatchDeployTarget.id == target_id
+        ).update(values, synchronize_session=False)
+        db.commit()
+        target = db.get(BatchDeployTarget, target_id)
         if target is not None:
+            db.refresh(target)
+    except Exception as exc:
+        if target is not None and claimed:
             try:
-                target.status = "failed"
-                target.message = str(exc)
-                target.finished_at = utcnow()
-                if isinstance(exc, DriverError):
-                    detail = f"执行失败：{exc}"
-                else:
-                    detail = "执行异常：\n" + traceback.format_exc()
-                if target.log_path:
-                    append_log(target.log_path, detail)
-                else:
-                    target.log = _limit(detail, runtime.log_max_chars)
+                detail = (
+                    f"执行失败：{exc}"
+                    if isinstance(exc, DriverError)
+                    else "执行异常：\n" + traceback.format_exc()
+                )
+                log_path = target.log_path
+                if log_path:
+                    append_log(log_path, detail)
+                values = {
+                    "status": "failed",
+                    "message": str(exc),
+                    "finished_at": utcnow(),
+                }
+                if not log_path:
+                    values["log"] = _limit(detail, runtime.log_max_chars)
+                db.query(BatchDeployTarget).filter(
+                    BatchDeployTarget.id == target_id
+                ).update(values, synchronize_session=False)
+                db.commit()
+            except Exception:
+                db.rollback()
+        elif target is not None:
+            # 未成功抢占（设备不存在等前置失败）时也要落库失败状态，避免目标卡在 pending
+            try:
+                db.query(BatchDeployTarget).filter(
+                    BatchDeployTarget.id == target_id,
+                    BatchDeployTarget.status == "pending",
+                ).update(
+                    {
+                        "status": "failed",
+                        "message": str(exc),
+                        "finished_at": utcnow(),
+                    },
+                    synchronize_session=False,
+                )
                 db.commit()
             except Exception:
                 db.rollback()
     finally:
+        # 断开连接异常不影响下发结果
+        _safe_disconnect(driver)
         if target is not None:
             try:
-                if target.log_path:
+                if claimed and target.log_path and target.status in ("success", "failed"):
                     end_line = f"执行结束，状态: {target.status}"
                     if stop_notice:
                         end_line += "。由于开启了失败即停，后续命令不会执行。"
@@ -268,12 +352,31 @@ def run_batch_deploy(task_id: int) -> None:
     db = SessionLocal()
     try:
         task = db.get(BatchDeployTask, task_id)
-        if task is None or task.status == "cancelled":
+        if task is None:
             return
-        if task.status != "running":
-            task.status = "running"
-            task.started_at = task.started_at or utcnow()
-            db.commit()
+        # 原子抢占任务：pending/queued -> running；重复派发不会重置任务状态与开始时间
+        claimed = (
+            db.query(BatchDeployTask)
+            .filter(
+                BatchDeployTask.id == task_id,
+                BatchDeployTask.status.in_(("pending", "queued")),
+            )
+            .update(
+                {
+                    BatchDeployTask.status: "running",
+                    BatchDeployTask.started_at: func.coalesce(
+                        BatchDeployTask.started_at, utcnow()
+                    ),
+                },
+                synchronize_session=False,
+            )
+            == 1
+        )
+        db.commit()
+        db.refresh(task)
+        if not claimed:
+            # 非 pending/queued 的任务（运行中/已完成/失败/已取消）不重复执行
+            return
 
         target_ids = [
             row[0]
@@ -288,7 +391,7 @@ def run_batch_deploy(task_id: int) -> None:
             refresh_task_counts(db, task_id)
             return
 
-        concurrency = max(1, task.max_concurrency)
+        concurrency = max(1, int(task.max_concurrency or 1))
         with ThreadPoolExecutor(
             max_workers=concurrency, thread_name_prefix="batch-deploy-" + str(task_id)
         ) as pool:
@@ -297,7 +400,12 @@ def run_batch_deploy(task_id: int) -> None:
                 try:
                     future.result()
                 except Exception:
-                    pass
+                    # 记录未被 future 内部捕获的异常，不再静默 pass
+                    import logging
+
+                    logging.getLogger(__name__).exception(
+                        "批量下发目标线程异常: task=%s", task_id
+                    )
         refresh_task_counts(db, task_id)
     finally:
         db.close()

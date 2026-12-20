@@ -128,6 +128,10 @@ class Settings(BaseSettings):
     credential_key: str = ""
     auto_create_tables: bool = True
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
+    # 受信任的反向代理地址（逗号分隔，支持 CIDR）；仅这些地址的 X-Forwarded-For 会被采信
+    trusted_proxies: str = ""
+    # 首次初始化时创建管理员 admin 使用的密码，生产环境必须通过环境变量覆盖默认值
+    initial_admin_password: str = "admin123"
 
     # 日志文件目录：部署路径，可由环境变量覆盖（Docker 中为 /app/logs）
     log_dir: str = "./logs"

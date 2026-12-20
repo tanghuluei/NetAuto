@@ -10,9 +10,9 @@ from app.models import ScheduledTask, SystemSetting, User
 
 logger = logging.getLogger(__name__)
 
-# 初始管理员固定账号密码，仅首次初始化且账号不存在时创建
+# 初始管理员账号，仅首次初始化且账号不存在时创建；密码可通过 INITIAL_ADMIN_PASSWORD 覆盖
 INITIAL_ADMIN_USERNAME = "admin"
-INITIAL_ADMIN_PASSWORD = "admin123"
+DEFAULT_INITIAL_ADMIN_PASSWORD = "admin123"
 
 _INSECURE_SECRETS = {
     "",
@@ -36,6 +36,8 @@ def validate_production_settings() -> None:
         problems.append("生产环境不能使用通配符 CORS_ORIGINS")
     if settings.enable_mock_driver:
         problems.append("生产环境不能启用 ENABLE_MOCK_DRIVER")
+    if (settings.initial_admin_password or "").strip() in {"", "admin123", "change-me", "password"}:
+        problems.append("生产环境必须通过 INITIAL_ADMIN_PASSWORD 设置强初始管理员密码，不能使用默认密码")
     if problems:
         raise RuntimeError("生产环境配置不安全：\n- " + "\n- ".join(problems))
 
@@ -124,12 +126,13 @@ def ensure_admin() -> None:
             .first()
         )
         if exists is None:
-            force_change = _should_force_password_change(INITIAL_ADMIN_PASSWORD)
+            initial_password = get_settings().initial_admin_password or DEFAULT_INITIAL_ADMIN_PASSWORD
+            force_change = _should_force_password_change(initial_password)
             db.add(
                 User(
                     username=INITIAL_ADMIN_USERNAME,
                     full_name="系统管理员",
-                    hashed_password=hash_password(INITIAL_ADMIN_PASSWORD),
+                    hashed_password=hash_password(initial_password),
                     role="admin",
                     is_active=True,
                     must_change_password=force_change,

@@ -25,12 +25,13 @@ import {
   type CollectionTask,
   type CollectionTaskDetail,
   type Collector,
+  type CollectorRun,
   type CollectorVariant,
   type Vendor
 } from '../types'
 import DevicePicker from '../components/DevicePicker.vue'
 import ResizableMappingTable, { type MappingCell } from '../components/ResizableMappingTable.vue'
-import { readPageSize, savePageSize } from '../utils/pageSize'
+import { DIALOG_PAGE_SIZE_OPTIONS, PAGE_SIZE_OPTIONS, readPageSize, savePageSize } from '../utils/pageSize'
 import { useSingleExpand } from '../utils/singleExpand'
 import { useTabQuery } from '../utils/tabQuery'
 
@@ -51,7 +52,7 @@ const collKeyword = ref('')
 const appliedKeyword = ref('')
 // 采集模板前端分页，筛选后只展示当前页，避免模板较多时纵向撑满页面
 const tplPage = ref(1)
-const tplPageSize = ref(readPageSize('collectors.templates', 30))
+const tplPageSize = ref(readPageSize('collectors.templates', 30, PAGE_SIZE_OPTIONS))
 
 const filteredCollectors = computed(() => {
   const keyword = appliedKeyword.value.trim().toLowerCase()
@@ -373,7 +374,7 @@ async function handleDelete(row: Collector) {
 // 自动汇总所有采集模板的 TextFSM 表头字段，用户只需填写对应的中文名称，不绑定具体模板 / 厂商
 // 中英映射按表头字段分页，默认每页 30 个字段（每行 5 组，即 6 行）
 const mappingPage = ref(1)
-const mappingPageSize = ref(readPageSize('collectors.mapping', 30))
+const mappingPageSize = ref(readPageSize('collectors.mapping', 30, PAGE_SIZE_OPTIONS))
 const mappingRows = ref<MappingCell[]>([])
 const mappingTotal = computed(() => mappingRows.value.length)
 // 当前页字段交给无表头可拖拽表格渲染，每行 5 组字段
@@ -455,7 +456,7 @@ const collLoading = ref(false)
 const collTasks = ref<CollectionTask[]>([])
 const collTotal = ref(0)
 const collPage = ref(1)
-const collPageSize = ref(readPageSize('collectors.tasks', 10))
+const collPageSize = ref(readPageSize('collectors.tasks', 30, PAGE_SIZE_OPTIONS))
 const collStatus = ref('')
 
 const runName = ref('')
@@ -471,7 +472,7 @@ const detailLoading = ref(false)
 const collDetail = ref<CollectionTaskDetail | null>(null)
 const collDetailId = ref<number | null>(null)
 const detailRunPage = ref(1)
-const detailRunPageSize = ref(readPageSize('collectors.runs', 20))
+const detailRunPageSize = ref(readPageSize('collectors.runs', 20, DIALOG_PAGE_SIZE_OPTIONS))
 const detailRunTotal = computed(() => collDetail.value?.runs?.length || 0)
 const pagedDetailRuns = computed(() => {
   const runs = collDetail.value?.runs || []
@@ -484,7 +485,19 @@ function handleDetailRunSizeChange(value: number) {
   detailRunPage.value = 1
 }
 const detailTableRef = ref()
-const handleDetailExpandChange = useSingleExpand(detailTableRef)
+const expandedDetailRunId = ref<number | null>(null)
+const handleDetailExpandChange = (row: CollectorRun, expandedRows: CollectorRun[]) => {
+  expandedDetailRunId.value = expandedRows.length ? row.id : null
+  useSingleExpand(detailTableRef)(row, expandedRows)
+}
+
+// 采集详情按前端分页，切页时收起当前页已展开的行，避免展开行跨页残留
+function handleDetailRunPageChange(value: number) {
+  const expanded = collDetail.value?.runs?.find((row) => row.id === expandedDetailRunId.value)
+  if (expanded) detailTableRef.value?.toggleRowExpansion?.(expanded, false)
+  expandedDetailRunId.value = null
+  detailRunPage.value = value
+}
 
 const statusMap: Record<string, { label: string; type: TagType }> = {
   pending: { label: '等待中', type: 'info' },
@@ -913,7 +926,7 @@ onMounted(async () => {
             <el-pagination
               v-model:current-page="collPage"
               v-model:page-size="collPageSize"
-              :page-sizes="[30, 100, 200]"
+              :page-sizes="PAGE_SIZE_OPTIONS"
               :total="collTotal"
               layout="total, sizes, prev, pager, next, jumper"
               @current-change="handleCollPageChange"
@@ -964,7 +977,7 @@ onMounted(async () => {
             <el-pagination
               v-model:current-page="tplPage"
               v-model:page-size="tplPageSize"
-              :page-sizes="[30, 100, 200]"
+              :page-sizes="PAGE_SIZE_OPTIONS"
               :total="filteredCollectors.length"
               layout="total, sizes, prev, pager, next, jumper"
               @current-change="handleTplPageChange"
@@ -989,7 +1002,7 @@ onMounted(async () => {
             <el-pagination
               v-model:current-page="mappingPage"
               v-model:page-size="mappingPageSize"
-              :page-sizes="[30, 100, 200]"
+              :page-sizes="PAGE_SIZE_OPTIONS"
               :total="mappingTotal"
               layout="total, sizes, prev, pager, next, jumper"
               @current-change="handleMappingPageChange"
@@ -1004,7 +1017,7 @@ onMounted(async () => {
       v-model="dialogVisible"
       :title="dialogMode === 'create' ? '新建采集模板' : '编辑采集模板'"
       width="900px"
-      top="5vh"
+      top="6vh"
       destroy-on-close
       :close-on-click-modal="false"
     >
@@ -1161,9 +1174,10 @@ onMounted(async () => {
             <el-pagination
               v-model:current-page="detailRunPage"
               v-model:page-size="detailRunPageSize"
-              :page-sizes="[10, 20, 50, 100]"
+              :page-sizes="DIALOG_PAGE_SIZE_OPTIONS"
               :total="detailRunTotal"
               layout="total, sizes, prev, pager, next, jumper"
+              @current-change="handleDetailRunPageChange"
               @size-change="handleDetailRunSizeChange"
             />
           </div>
@@ -1175,20 +1189,8 @@ onMounted(async () => {
 </template>
 
 <style scoped>
-.page-tabs {
-  margin-top: -4px;
-}
-
 .detail-pagination {
   margin-top: 10px;
-}
-
-.mb-16 {
-  margin-bottom: 10px;
-}
-
-.card-header {
-  font-weight: 600;
 }
 
 .progress-text {
@@ -1204,7 +1206,7 @@ onMounted(async () => {
   width: 100%;
   margin-top: 6px;
   font-size: 12px;
-  color: #909399;
+  color: var(--el-text-color-secondary);
   line-height: 1.5;
 }
 
@@ -1226,7 +1228,7 @@ onMounted(async () => {
   overflow: hidden;
   font-size: 12px;
   font-weight: normal;
-  color: #909399;
+  color: var(--el-text-color-secondary);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -1234,9 +1236,9 @@ onMounted(async () => {
 .variant-card {
   margin-bottom: 10px;
   padding: 12px;
-  border: 1px solid #ebeef5;
+  border: 1px solid var(--el-border-color-lighter);
   border-radius: 6px;
-  background: #fafafa;
+  background: var(--el-fill-color-light);
 }
 
 .detail-body {
@@ -1252,7 +1254,7 @@ onMounted(async () => {
   font-weight: 600;
 }
 
-.header-actions {
+.section-title .header-actions {
   display: flex;
   align-items: center;
   gap: 4px;
@@ -1269,6 +1271,6 @@ onMounted(async () => {
 .expand-section h4 {
   margin: 0 0 6px;
   font-size: 13px;
-  color: #606266;
+  color: var(--el-text-color-regular);
 }
 </style>

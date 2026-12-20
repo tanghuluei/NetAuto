@@ -139,8 +139,11 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="page" v-loading="loading">
+  <div class="page page-fill" v-loading="loading">
     <div class="page-header">
+      <div class="header-filters">
+        <span class="muted">FTP / TFTP 独立进程运行参数，保存后自动应用</span>
+      </div>
       <div class="header-actions">
         <el-button :icon="Refresh" @click="load()">刷新</el-button>
         <el-button type="primary" :loading="saving" @click="save">保存配置</el-button>
@@ -243,10 +246,6 @@ onMounted(() => {
 </template>
 
 <style scoped>
-.mb-16 {
-  margin-bottom: 10px;
-}
-
 .server-status-row {
   display: flex;
   align-items: center;
@@ -256,19 +255,10 @@ onMounted(() => {
 
 .server-error {
   margin-top: 6px;
-  color: #f56c6c;
+  color: var(--el-color-danger);
   font-size: 12px;
   line-height: 1.5;
   word-break: break-all;
-}
-
-.card-header {
-  font-weight: 600;
-}
-
-.header-actions {
-  display: flex;
-  gap: 8px;
 }
 
 .setting-form {
@@ -286,7 +276,7 @@ onMounted(() => {
 .setting-tip {
   flex: 1;
   min-width: 0;
-  color: #909399;
+  color: var(--el-text-color-secondary);
   font-size: 12px;
   line-height: 1.5;
   white-space: nowrap;

@@ -331,10 +331,19 @@ function handleCommand(command: string) {
 <style scoped>
 .layout {
   height: 100vh;
+  /* 侧边栏深色主题变量：集中管理颜色，避免样式多处散落硬编码 */
+  --sidebar-bg: #1f2d3d;
+  --sidebar-sub-bg: #182330;
+  --sidebar-hover-bg: #263445;
+  --sidebar-active-bg: #22364a;
+  --sidebar-active-text: #5aa9ff;
+  --sidebar-text: #bfcbd9;
+  --sidebar-text-strong: #e6edf5;
+  --sidebar-sub-text: #7c8a9a;
 }
 
 .aside {
-  background: #1f2d3d;
+  background: var(--sidebar-bg);
   overflow-x: hidden;
 }
 
@@ -352,7 +361,7 @@ function handleCommand(command: string) {
 
 .logo-sub {
   padding: 0 14px 10px;
-  color: #7c8a9a;
+  color: var(--sidebar-sub-text);
   font-size: 12px;
   letter-spacing: 2px;
 }
@@ -376,8 +385,8 @@ function handleCommand(command: string) {
   --el-menu-level-padding: 14px;
   --el-menu-icon-width: 22px;
   --el-menu-item-font-size: 14px;
-  --el-menu-bg-color: #1f2d3d;
-  --el-menu-hover-bg-color: #263445;
+  --el-menu-bg-color: var(--sidebar-bg);
+  --el-menu-hover-bg-color: var(--sidebar-hover-bg);
 }
 
 .side-menu :deep(.el-menu-item),
@@ -386,22 +395,22 @@ function handleCommand(command: string) {
 }
 
 .side-menu :deep(.el-sub-menu .el-menu) {
-  background: #182330;
+  background: var(--sidebar-sub-bg);
 }
 
 .side-menu :deep(.el-sub-menu .el-menu-item) {
-  background: #182330;
+  background: var(--sidebar-sub-bg);
 }
 
 .side-menu :deep(.el-menu-item:hover),
 .side-menu :deep(.el-sub-menu__title:hover) {
-  background: #263445;
-  color: #e6edf5;
+  background: var(--sidebar-hover-bg);
+  color: var(--sidebar-text-strong);
 }
 
 .side-menu :deep(.el-sub-menu.is-opened > .el-sub-menu__title) {
-  background: #263445;
-  color: #e6edf5;
+  background: var(--sidebar-hover-bg);
+  color: var(--sidebar-text-strong);
   font-weight: 600;
 }
 
@@ -413,8 +422,8 @@ function handleCommand(command: string) {
 
 .side-menu :deep(.el-menu-item.is-active) {
   position: relative;
-  background: #22364a;
-  color: #5aa9ff;
+  background: var(--sidebar-active-bg);
+  color: var(--sidebar-active-text);
   font-weight: 500;
 }
 
@@ -427,7 +436,7 @@ function handleCommand(command: string) {
   bottom: 8px;
   width: 3px;
   border-radius: 0 2px 2px 0;
-  background: #409eff;
+  background: var(--el-color-primary);
 }
 
 .right-container {
@@ -438,8 +447,8 @@ function handleCommand(command: string) {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  background: #fff;
-  border-bottom: 1px solid #e4e7ed;
+  background: var(--el-bg-color);
+  border-bottom: 1px solid var(--el-border-color-light);
   padding: 0 20px;
 }
 
@@ -453,13 +462,13 @@ function handleCommand(command: string) {
 .page-name {
   font-size: 16px;
   font-weight: 600;
-  color: #303133;
+  color: var(--el-text-color-primary);
   white-space: nowrap;
 }
 
 .page-desc {
   font-size: 13px;
-  color: #909399;
+  color: var(--el-text-color-secondary);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -471,7 +480,7 @@ function handleCommand(command: string) {
   gap: 8px;
   cursor: pointer;
   outline: none;
-  color: #303133;
+  color: var(--el-text-color-primary);
 }
 
 .username {
@@ -483,7 +492,7 @@ function handleCommand(command: string) {
   flex-direction: column;
   padding: 8px 10px 10px;
   overflow: hidden;
-  background: #f5f7fa;
+  background: var(--el-bg-color-page);
 }
 
 /* 浏览器窗口很小时自动隐藏侧边菜单，释放右侧内容宽度 */

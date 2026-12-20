@@ -237,7 +237,7 @@ useAutoRefresh(() => load(false))
               <span class="muted">{{ network.scope === 'all' ? '全部工单' : '本人工单' }}</span>
             </div>
           </template>
-          <el-table :data="networkPendingTasks" size="small" empty-text="暂无待办事项">
+          <el-table :data="networkPendingTasks" size="small" border stripe empty-text="暂无待办事项">
             <el-table-column prop="type_label" label="任务类型" width="140" />
             <el-table-column prop="title" label="内容" min-width="150" show-overflow-tooltip />
             <el-table-column prop="biz_type" label="业务类型" width="95">
@@ -267,7 +267,7 @@ useAutoRefresh(() => load(false))
               <span>我的工单申请</span>
             </div>
           </template>
-          <el-table :data="networkMyRequests" size="small" empty-text="暂无申请记录">
+          <el-table :data="networkMyRequests" size="small" border stripe empty-text="暂无申请记录">
             <el-table-column prop="type_label" label="类型" width="120" />
             <el-table-column prop="title" label="内容" min-width="150" show-overflow-tooltip />
             <el-table-column prop="location" label="位置 / 园区" width="120" show-overflow-tooltip>
@@ -326,7 +326,7 @@ useAutoRefresh(() => load(false))
               <span>最近备份</span>
             </div>
           </template>
-          <el-table :data="recentBackups" size="small" empty-text="暂无备份记录">
+          <el-table :data="recentBackups" size="small" border stripe empty-text="暂无备份记录">
             <el-table-column prop="device_name" label="设备" min-width="130">
               <template #default="{ row }">{{ row.device_name || row.device_id }}</template>
             </el-table-column>
@@ -357,7 +357,7 @@ useAutoRefresh(() => load(false))
           <router-link to="/config/batch-deploy" class="more-link">查看全部</router-link>
         </div>
       </template>
-      <el-table :data="recentTasks" size="small" empty-text="暂无下发记录">
+      <el-table :data="recentTasks" size="small" border stripe empty-text="暂无下发记录">
         <el-table-column prop="name" label="下发名称" min-width="180" show-overflow-tooltip />
         <el-table-column label="状态" width="100">
           <template #default="{ row }">
@@ -400,7 +400,7 @@ useAutoRefresh(() => load(false))
 
 .stat-label {
   font-size: 14px;
-  color: #606266;
+  color: var(--el-text-color-regular);
 }
 
 .stat-icon {
@@ -435,26 +435,26 @@ useAutoRefresh(() => load(false))
 }
 
 .stat-card.network-card .stat-value.warning {
-  color: #e6a23c;
+  color: var(--el-color-warning);
 }
 
 .stat-card.network-card .stat-value.primary {
-  color: #409eff;
+  color: var(--el-color-primary);
 }
 
 .stat-card.network-card .stat-value.success {
-  color: #16a34a;
+  color: var(--el-color-success);
 }
 
 .stat-card.network-card .stat-value.danger {
-  color: #f56c6c;
+  color: var(--el-color-danger);
 }
 
 .stat-value {
   margin-top: 8px;
   font-size: 32px;
   font-weight: 700;
-  color: #1f2d3d;
+  color: var(--el-text-color-primary);
   line-height: 1.1;
 }
 
@@ -469,7 +469,7 @@ useAutoRefresh(() => load(false))
   gap: 12px;
   margin-top: 6px;
   font-size: 12px;
-  color: #909399;
+  color: var(--el-text-color-secondary);
 }
 
 .panel-card {
@@ -485,7 +485,7 @@ useAutoRefresh(() => load(false))
 
 .more-link {
   font-size: 12px;
-  color: #409eff;
+  color: var(--el-color-primary);
   text-decoration: none;
   font-weight: 400;
 }

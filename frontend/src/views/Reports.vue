@@ -11,6 +11,7 @@ import {
   getReports
 } from '../api'
 import { formatTime, type ReportRecord, type ReportSection } from '../types'
+import { PAGE_SIZE_OPTIONS, readPageSize, savePageSize } from '../utils/pageSize'
 
 type TagType = 'primary' | 'success' | 'info' | 'warning' | 'danger'
 type ReportType = 'config' | 'compliance' | 'audit' | 'inspection'
@@ -47,7 +48,7 @@ const loading = ref(false)
 const reports = ref<ReportRecord[]>([])
 const total = ref(0)
 const page = ref(1)
-const pageSize = ref(30)
+const pageSize = ref(readPageSize('reports', 30, PAGE_SIZE_OPTIONS))
 const filters = reactive({
   q: '',
   report_type: '',
@@ -93,6 +94,7 @@ function handlePageChange(value: number) {
 
 function handleSizeChange(value: number) {
   pageSize.value = value
+  savePageSize('reports', value)
   page.value = 1
   loadReports()
 }
@@ -223,10 +225,10 @@ onMounted(() => {
           @keyup.enter="search"
           @clear="search"
         />
-        <el-select v-model="filters.report_type" placeholder="报表类型" clearable style="width: 140px" @change="search">
+        <el-select v-model="filters.report_type" placeholder="报表类型" clearable @change="search">
           <el-option v-for="item in reportTypes" :key="item.value" :label="item.label" :value="item.value" />
         </el-select>
-        <el-select v-model="filters.status" placeholder="生成状态" clearable style="width: 130px" @change="search">
+        <el-select v-model="filters.status" placeholder="生成状态" clearable @change="search">
           <el-option label="排队中" value="pending" />
           <el-option label="生成中" value="running" />
           <el-option label="已完成" value="success" />
@@ -290,7 +292,7 @@ onMounted(() => {
         <el-pagination
           v-model:current-page="page"
           v-model:page-size="pageSize"
-          :page-sizes="[30, 100, 200]"
+          :page-sizes="PAGE_SIZE_OPTIONS"
           :total="total"
           layout="total, sizes, prev, pager, next"
           @current-change="handlePageChange"
@@ -299,7 +301,14 @@ onMounted(() => {
       </div>
     </el-card>
 
-    <el-dialog v-model="createVisible" title="新建报表" width="520px">
+    <el-dialog
+      v-model="createVisible"
+      title="新建报表"
+      width="520px"
+      top="6vh"
+      destroy-on-close
+      :close-on-click-modal="false"
+    >
       <el-form ref="createFormRef" :model="createForm" :rules="createRules" label-width="100px">
         <el-form-item label="报表类型" required>
           <el-select v-model="createForm.report_type" style="width: 100%">
@@ -321,7 +330,14 @@ onMounted(() => {
       </template>
     </el-dialog>
 
-    <el-dialog v-model="detailVisible" :title="detail?.name ? '报表详情 - ' + detail.name : '报表详情'" width="86%" top="5vh">
+    <el-dialog
+      v-model="detailVisible"
+      :title="detail?.name ? '报表详情 - ' + detail.name : '报表详情'"
+      width="86%"
+      top="6vh"
+      destroy-on-close
+      :close-on-click-modal="false"
+    >
       <div v-loading="detailLoading" class="report-detail">
         <template v-if="detail">
           <div class="detail-meta">
@@ -376,11 +392,6 @@ onMounted(() => {
 </template>
 
 <style scoped>
-.table-wrap {
-  height: calc(100vh - 280px);
-  min-height: 260px;
-}
-
 .report-detail {
   min-height: 220px;
   max-height: 72vh;
@@ -402,7 +413,7 @@ onMounted(() => {
   gap: 12px;
   margin: 18px 0 10px;
   font-weight: 600;
-  color: #303133;
+  color: var(--el-text-color-primary);
 }
 
 .summary-desc {
@@ -412,11 +423,11 @@ onMounted(() => {
 .type-tip {
   margin-top: 6px;
   font-size: 12px;
-  color: #909399;
+  color: var(--el-text-color-secondary);
   line-height: 1.5;
 }
 
 .error-text {
-  color: #f56c6c;
+  color: var(--el-color-danger);
 }
 </style>

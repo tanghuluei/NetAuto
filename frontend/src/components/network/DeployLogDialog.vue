@@ -21,13 +21,20 @@ defineExpose({ open })
 </script>
 
 <template>
-  <el-dialog v-model="visible" title="下发执行详情" width="760px" destroy-on-close>
+  <el-dialog
+    v-model="visible"
+    title="下发执行详情"
+    width="760px"
+    top="6vh"
+    destroy-on-close
+    :close-on-click-modal="false"
+  >
     <template v-if="log">
       <el-alert
         :type="allSuccess ? 'success' : 'error'"
         :closable="false"
         show-icon
-        class="mb-3"
+        class="deploy-alert"
         :title="allSuccess ? '全部设备下发成功' : '部分或全部设备下发失败, 详见下方逐台结果'"
       />
       <div v-for="(item, index) in log" :key="index" class="deploy-item">
@@ -35,17 +42,17 @@ defineExpose({ open })
           <el-tag :type="item.status === 'success' ? 'success' : 'danger'" size="small">
             {{ item.status === 'success' ? '成功' : '失败' }}
           </el-tag>
-          <span class="font-medium">{{ item.device_name || '目标设备' }}</span>
-          <span v-if="item.template_name" class="text-xs text-gray-500 ml-2">
+          <span class="deploy-device">{{ item.device_name || '目标设备' }}</span>
+          <span v-if="item.template_name" class="deploy-meta">
             模板: {{ item.template_name }}
           </span>
         </div>
         <div v-if="item.command" class="deploy-block">
-          <div class="text-xs text-gray-500 mb-1">下发命令</div>
+          <div class="deploy-caption">下发命令</div>
           <pre class="cmd-pre">{{ item.command }}</pre>
         </div>
         <div class="deploy-block">
-          <div class="text-xs text-gray-500 mb-1">执行结果{{ item.message ? '' : '(无回显)' }}</div>
+          <div class="deploy-caption">执行结果{{ item.message ? '' : '(无回显)' }}</div>
           <pre class="cmd-pre">{{ item.message || '-' }}</pre>
         </div>
       </div>
@@ -76,8 +83,29 @@ defineExpose({ open })
   margin-top: 6px;
 }
 
+.deploy-alert {
+  margin-bottom: 12px;
+}
+
+.deploy-device {
+  font-weight: 500;
+  color: var(--el-text-color-primary);
+}
+
+.deploy-meta {
+  margin-left: 4px;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+}
+
+.deploy-caption {
+  margin-bottom: 4px;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+}
+
 .cmd-pre {
-  background: #f5f7fa;
+  background: var(--el-fill-color-light);
   border-radius: 4px;
   padding: 8px 10px;
   font-size: 12px;
@@ -89,7 +117,4 @@ defineExpose({ open })
   margin: 0;
 }
 
-.mb-3 {
-  margin-bottom: 12px;
-}
 </style>

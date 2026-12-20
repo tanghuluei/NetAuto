@@ -1,4 +1,5 @@
 import base64
+import binascii
 import hashlib
 import hmac
 import os
@@ -11,6 +12,9 @@ from app.core.config import get_settings
 _ALGORITHM = "HS256"
 _HASH_ALGO = "pbkdf2_sha256"
 _ITERATIONS = 260_000
+# 校验历史哈希时限制迭代次数上下限，防止异常数据导致 CPU 长时间占用
+_MIN_ITERATIONS = 10_000
+_MAX_ITERATIONS = 2_000_000
 
 
 def password_character_type_count(password: str) -> int:
@@ -47,18 +51,28 @@ def hash_password(password: str) -> str:
     return _HASH_ALGO + "$" + str(_ITERATIONS) + "$" + salt_b64 + "$" + digest_b64
 
 
-def verify_password(password: str, hashed: str) -> bool:
+def verify_password(password: str, hashed: str | None) -> bool:
+    if not hashed or not isinstance(hashed, str):
+        return False
     try:
-        algo, iterations, salt_b64, digest_b64 = hashed.split("$")
+        parts = hashed.split("$")
+        if len(parts) != 4:
+            return False
+        algo, iterations_raw, salt_b64, digest_b64 = parts
         if algo != _HASH_ALGO:
             return False
-        salt = base64.b64decode(salt_b64)
-        expected = base64.b64decode(digest_b64)
+        iterations = int(iterations_raw)
+        if iterations < _MIN_ITERATIONS or iterations > _MAX_ITERATIONS:
+            return False
+        salt = base64.b64decode(salt_b64, validate=True)
+        expected = base64.b64decode(digest_b64, validate=True)
+        if not salt or not expected:
+            return False
         actual = hashlib.pbkdf2_hmac(
-            "sha256", password.encode(), salt, int(iterations)
+            "sha256", password.encode(), salt, iterations
         )
         return hmac.compare_digest(actual, expected)
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, binascii.Error):
         return False
 
 

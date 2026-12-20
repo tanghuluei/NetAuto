@@ -21,6 +21,7 @@ import logging
 import re
 from typing import Any
 
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.core.db import SessionLocal
@@ -1106,11 +1107,13 @@ def load_device_config(db: Session, device: Device, source: str) -> tuple[str, s
         if backup is not None:
             return backup.content or "", "backup", ""
         try:
+            # fetch_config 内部已获取设备锁，避免与下发/备份/采集并发访问同一设备
             return fetch_config(db, device), "live", "该设备暂无备份记录，已回退到实时抓取"
         except Exception as exc:
             raise RuntimeError(f"暂无备份记录，实时抓取也失败: {exc}") from exc
 
     try:
+        # fetch_config 内部已获取设备锁，避免与下发/备份/采集并发访问同一设备
         return fetch_config(db, device), "live", ""
     except Exception as live_exc:
         backup = _latest_backup(db, device)
@@ -1162,15 +1165,28 @@ def create_config_check_run(
 
 
 def _finish_with_error(db: Session, run: ConfigCheckRun, message: str) -> None:
-    for result in run.results or []:
-        result.status = "error"
-        result.message = message
-        result.finished_at = utcnow()
-    run.status = "failed"
-    run.failed = run.total
-    run.passed = 0
-    run.message = message
-    run.finished_at = utcnow()
+    """标记整次检查失败：仅当运行记录仍为 running 时更新，避免覆盖并发执行结果。"""
+    finished_at = utcnow()
+    db.query(ConfigCheckResult).filter(ConfigCheckResult.run_id == run.id).update(
+        {
+            ConfigCheckResult.status: "error",
+            ConfigCheckResult.message: message,
+            ConfigCheckResult.finished_at: finished_at,
+        },
+        synchronize_session=False,
+    )
+    db.query(ConfigCheckRun).filter(
+        ConfigCheckRun.id == run.id, ConfigCheckRun.status == "running"
+    ).update(
+        {
+            ConfigCheckRun.status: "failed",
+            ConfigCheckRun.failed: ConfigCheckRun.total,
+            ConfigCheckRun.passed: 0,
+            ConfigCheckRun.message: message,
+            ConfigCheckRun.finished_at: finished_at,
+        },
+        synchronize_session=False,
+    )
     db.commit()
 
 
@@ -1180,11 +1196,28 @@ def execute_run(run_id: int) -> None:
     run: ConfigCheckRun | None = None
     try:
         run = db.get(ConfigCheckRun, run_id)
-        if run is None or run.status != "pending":
+        if run is None:
             return
-        run.status = "running"
-        run.started_at = utcnow()
+        # 原子抢占 queued/pending -> running，重复派发或 Celery 重投时仅一方执行
+        claimed = (
+            db.query(ConfigCheckRun)
+            .filter(
+                ConfigCheckRun.id == run_id,
+                ConfigCheckRun.status.in_(("pending", "queued")),
+            )
+            .update(
+                {
+                    ConfigCheckRun.status: "running",
+                    ConfigCheckRun.started_at: utcnow(),
+                },
+                synchronize_session=False,
+            )
+        )
+        if claimed != 1:
+            db.rollback()
+            return
         db.commit()
+        db.refresh(run)
 
         rule = db.get(ConfigCheckRule, run.rule_id) if run.rule_id else None
         if rule is None:
@@ -1206,52 +1239,103 @@ def execute_run(run_id: int) -> None:
 
         passed = 0
         failed = 0
-        for result in run.results or []:
-            result.started_at = utcnow()
-            device = db.get(Device, result.device_id) if result.device_id else None
+        results = (
+            db.query(ConfigCheckResult)
+            .filter(ConfigCheckResult.run_id == run_id)
+            .order_by(ConfigCheckResult.id)
+            .all()
+        )
+        for result in results:
+            # 每台设备以短事务读取设备并更新结果，避免网络 IO 期间长期占用数据库连接
+            result_id = result.id
+            device_id = result.device_id
+            device_name = result.device_name
+            device = db.get(Device, device_id) if device_id else None
+            started = utcnow()
+            detail: dict[str, Any] | None = None
+            status = "error"
+            message = ""
+            updated_device_name = None
             if device is None:
-                result.status = "error"
-                result.message = "设备已被删除"
+                status = "error"
+                message = "设备已被删除"
             else:
+                updated_device_name = None
                 try:
-                    config, actual_source, fallback = load_device_config(db, device, run.source)
+                    config, actual_source, fallback = load_device_config(
+                        db, device, run.source
+                    )
                 except (DriverError, RuntimeError) as exc:
-                    result.status = "error"
-                    result.message = f"读取配置失败: {exc}"
+                    status = "error"
+                    message = f"读取配置失败: {exc}"
                 except Exception as exc:  # 单台设备异常不影响其它设备
-                    logger.exception("配置检查读取配置失败: device=%s", result.device_name)
-                    result.status = "error"
-                    result.message = f"读取配置失败: {exc}"
+                    logger.exception("配置检查读取配置失败: device=%s", device_name)
+                    status = "error"
+                    message = f"读取配置失败: {exc}"
                 else:
                     detail = evaluate_unified(config, steps, branches, block_config)
                     # 记录实际使用的配置来源与回退原因，前端据此提示
                     detail["source"] = actual_source
                     detail["fallback"] = fallback
-                    result.status = "passed" if detail["passed"] else "failed"
-                    result.detail = detail
+                    status = "passed" if detail["passed"] else "failed"
                     summary = summarize_result(detail)
-                    result.message = f"[回退] {fallback}；{summary}" if fallback else summary
-            result.finished_at = utcnow()
-            if result.status == "passed":
+                    message = f"[回退] {fallback}；{summary}" if fallback else summary
+            finished = utcnow()
+            if status == "passed":
                 passed += 1
             else:
                 failed += 1
-            run.passed = passed
-            run.failed = failed
+            values: dict[str, Any] = {
+                "status": status,
+                "message": message,
+                "started_at": started,
+                "finished_at": finished,
+            }
+            if detail is not None:
+                values["detail"] = detail
+            # 条件更新仅在运行记录仍为 running 时推进，避免覆盖已失败/已完成记录
+            db.query(ConfigCheckResult).filter(
+                ConfigCheckResult.id == result_id,
+                ConfigCheckResult.run_id == run_id,
+            ).update(values, synchronize_session=False)
+            db.query(ConfigCheckRun).filter(
+                ConfigCheckRun.id == run_id, ConfigCheckRun.status == "running"
+            ).update(
+                {
+                    "passed": passed,
+                    "failed": failed,
+                },
+                synchronize_session=False,
+            )
             db.commit()
 
-        run.status = "success" if failed == 0 else "failed"
-        run.message = f"通过 {passed} 台，未通过 {failed} 台"
-        run.finished_at = utcnow()
+        final_status = "success" if failed == 0 else "failed"
+        db.query(ConfigCheckRun).filter(
+            ConfigCheckRun.id == run_id, ConfigCheckRun.status == "running"
+        ).update(
+            {
+                ConfigCheckRun.status: final_status,
+                ConfigCheckRun.message: f"通过 {passed} 台，未通过 {failed} 台",
+                ConfigCheckRun.finished_at: utcnow(),
+            },
+            synchronize_session=False,
+        )
         db.commit()
     except Exception as exc:  # 兜底：避免后台线程静默失败
         logger.exception("配置检查执行失败: run=%s", run_id)
         try:
-            if run is not None:
-                run.status = "failed"
-                run.message = f"执行失败: {exc}"
-                run.finished_at = utcnow()
-                db.commit()
+            db.rollback()
+            db.query(ConfigCheckRun).filter(
+                ConfigCheckRun.id == run_id, ConfigCheckRun.status == "running"
+            ).update(
+                {
+                    ConfigCheckRun.status: "failed",
+                    ConfigCheckRun.message: f"执行失败: {exc}",
+                    ConfigCheckRun.finished_at: utcnow(),
+                },
+                synchronize_session=False,
+            )
+            db.commit()
         except Exception:  # pragma: no cover - 数据库不可用时无需再抛错
             db.rollback()
     finally:

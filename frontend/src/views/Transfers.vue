@@ -14,7 +14,7 @@ import {
 import type { TransferDetail, TransferJob, TransferTarget } from '../types'
 import DevicePicker from '../components/DevicePicker.vue'
 import MaskedPasswordInput from '../components/MaskedPasswordInput.vue'
-import { readPageSize, savePageSize } from '../utils/pageSize'
+import { DIALOG_PAGE_SIZE_OPTIONS, PAGE_SIZE_OPTIONS, readPageSize, savePageSize } from '../utils/pageSize'
 
 type TagType = 'primary' | 'success' | 'info' | 'warning' | 'danger'
 
@@ -28,7 +28,7 @@ const PROTOCOLS = [
 const jobs = ref<TransferJob[]>([])
 const total = ref(0)
 const page = ref(1)
-const pageSize = ref(readPageSize('transfers', 10))
+const pageSize = ref(readPageSize('transfers', 30, PAGE_SIZE_OPTIONS))
 const keyword = ref('')
 const statusFilter = ref('')
 const loading = ref(false)
@@ -65,7 +65,7 @@ const detailVisible = ref(false)
 const detailLoading = ref(false)
 const detail = ref<TransferDetail | null>(null)
 const targetPage = ref(1)
-const targetPageSize = ref(readPageSize('transfers.targets', 20))
+const targetPageSize = ref(readPageSize('transfers.targets', 20, DIALOG_PAGE_SIZE_OPTIONS))
 const targetTotal = computed(() => detail.value?.targets?.length || 0)
 const pagedTargets = computed(() => {
   const targets = detail.value?.targets || []
@@ -604,7 +604,7 @@ onMounted(() => {
         <el-pagination
           v-model:current-page="page"
           v-model:page-size="pageSize"
-          :page-sizes="[30, 100, 200]"
+          :page-sizes="PAGE_SIZE_OPTIONS"
           :total="total"
           layout="total, sizes, prev, pager, next, jumper"
           @current-change="handlePageChange"
@@ -712,7 +712,7 @@ onMounted(() => {
             <el-pagination
               v-model:current-page="targetPage"
               v-model:page-size="targetPageSize"
-              :page-sizes="[10, 20, 50, 100]"
+              :page-sizes="DIALOG_PAGE_SIZE_OPTIONS"
               :total="targetTotal"
               layout="total, sizes, prev, pager, next, jumper"
               @size-change="handleTargetSizeChange"
@@ -726,18 +726,10 @@ onMounted(() => {
 </template>
 
 <style scoped>
-.mb-16 {
-  margin-bottom: 10px;
-}
-
-.card-header {
-  font-weight: 600;
-}
-
 .form-tip {
   margin-left: 12px;
   font-size: 12px;
-  color: #909399;
+  color: var(--el-text-color-secondary);
 }
 
 .upload-box {

@@ -12,8 +12,8 @@ body,
 body {
   font-family: 'Helvetica Neue', Helvetica, 'PingFang SC', 'Hiragino Sans GB',
     'Microsoft YaHei', Arial, sans-serif;
-  background: #f5f7fa;
-  color: #303133;
+  background: var(--el-fill-color-light);
+  color: var(--el-text-color-primary);
   -webkit-font-smoothing: antialiased;
 }
 
@@ -41,6 +41,23 @@ select {
   margin-top: -4px;
 }
 
+/* 通用间距与卡片标题 */
+.mb-16 {
+  margin-bottom: 10px;
+}
+
+.card-header {
+  font-weight: 600;
+}
+
+/* 标签页顶部工具栏 */
+.tab-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
 /* 标签栏与下方卡片头部 / 内容保持一致的左侧间距，避免标签文字紧贴页面左边缘 */
 .page-tabs > .el-tabs__header {
   padding: 0 14px;
@@ -62,7 +79,7 @@ select {
 }
 
 .page-header .subtitle {
-  color: #909399;
+  color: var(--el-text-color-secondary);
   font-size: 13px;
   margin-top: 4px;
 }
@@ -222,7 +239,7 @@ select {
 }
 
 .muted {
-  color: #909399;
+  color: var(--el-text-color-secondary);
 }
 
 .mt-8 {
@@ -240,7 +257,7 @@ select {
   word-break: break-all;
   font-family: Consolas, Monaco, 'Courier New', monospace;
   font-size: 12px;
-  color: #606266;
+  color: var(--el-text-color-regular);
 }
 
 .el-card {

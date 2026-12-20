@@ -25,7 +25,21 @@ from app.core.timeutil import local_tz, now_local
 _APP_HANDLER_FLAG = "_netauto_app_file_handler"
 _CONSOLE_FLAG = "_netauto_console_handler"
 _LOCK = threading.Lock()
+# 任务/采集日志文件写入锁：同一进程内多线程追加避免内容交错；
+# 截断写（append=False）也在此锁内执行，避免并发写入时互相截断丢失内容
+_LOG_FILE_LOCKS: dict[str, threading.Lock] = {}
+_LOG_FILE_LOCKS_GUARD = threading.Lock()
 _FORMAT = "%(asctime)s %(levelname)s %(name)s - %(message)s"
+
+
+def _log_file_lock(path: Path) -> threading.Lock:
+    key = str(path)
+    with _LOG_FILE_LOCKS_GUARD:
+        lock = _LOG_FILE_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _LOG_FILE_LOCKS[key] = lock
+        return lock
 
 
 def _effective_settings(runtime: bool = False):
@@ -219,17 +233,31 @@ def collector_log_relpath(collector_id: int, run_id: int) -> str:
 
 
 def resolve_log_path(relpath: str) -> Path:
+    """把相对日志路径解析到日志根目录内；绝对路径与越界路径一律限制在日志根目录下。"""
+    root = _log_root().resolve()
     path = Path(relpath)
     if path.is_absolute():
-        return path
-    return _log_root() / path
+        resolved = path.resolve()
+        try:
+            resolved.relative_to(root)
+        except ValueError as exc:
+            raise ValueError("日志路径必须位于日志根目录内") from exc
+        return resolved
+    resolved = (root / path).resolve()
+    try:
+        resolved.relative_to(root)
+    except ValueError as exc:
+        raise ValueError("日志路径不能越出日志根目录") from exc
+    return resolved
 
 
 def write_log(relpath: str, text: str, append: bool = True) -> str:
     path = resolve_log_path(relpath)
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a" if append else "w", encoding="utf-8") as handle:
-        handle.write(text)
+    # 同一文件写入串行化，避免并发追加交错与截断覆盖
+    with _log_file_lock(path):
+        with path.open("a" if append else "w", encoding="utf-8") as handle:
+            handle.write(text)
     return relpath
 
 
@@ -276,8 +304,12 @@ def _prune_files(files: list[Path], keep: int) -> int:
 
     files.sort(key=_mtime, reverse=True)
     removed = 0
+    now = time.time()
     for path in files[keep:]:
         try:
+            # 跳过 1 分钟内仍在写入的活跃日志，避免清理并发任务正在追加的文件
+            if now - _mtime(path) < 60:
+                continue
             path.unlink()
             removed += 1
         except OSError:
@@ -309,5 +341,8 @@ def cleanup_old_logs(runtime: bool = True) -> int:
     for subdir in ("tasks", "collectors", "system_logs"):
         base = root / subdir
         removed += _prune_files(_iter_files(base), keep)
-        _remove_empty_dirs(base)
+        # 清理空目录前稍微等待，避免与正在创建子目录的写入线程竞争
+        if time.time() - getattr(cleanup_old_logs, "_last_dir_prune", 0.0) > 300:
+            _remove_empty_dirs(base)
+            cleanup_old_logs._last_dir_prune = time.time()
     return removed

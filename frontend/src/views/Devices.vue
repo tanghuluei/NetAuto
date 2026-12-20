@@ -34,7 +34,7 @@ import {
 } from '../api'
 import ConfigDiff from '../components/ConfigDiff.vue'
 import MaskedPasswordInput from '../components/MaskedPasswordInput.vue'
-import { readPageSize, savePageSize } from '../utils/pageSize'
+import { DIALOG_PAGE_SIZE_OPTIONS, PAGE_SIZE_OPTIONS, readPageSize, savePageSize } from '../utils/pageSize'
 import {
   formatTime,
   type Backup,
@@ -66,7 +66,7 @@ const loading = ref(false)
 const devices = ref<Device[]>([])
 const total = ref(0)
 const page = ref(1)
-const pageSize = ref(readPageSize('devices', 20))
+const pageSize = ref(readPageSize('devices', 30, PAGE_SIZE_OPTIONS))
 const pageHeader = usePageHeaderStore()
 const route = useRoute()
 // 设备管理下的全部设备数量（不受列表筛选条件影响），用于页头副标题展示
@@ -160,7 +160,7 @@ const selectedBackups = ref<Backup[]>([])
 const backupLoading = ref(false)
 const backupTableRef = ref()
 const backupPage = ref(1)
-const backupPageSize = ref(readPageSize('devices.backups', 20))
+const backupPageSize = ref(readPageSize('devices.backups', 20, DIALOG_PAGE_SIZE_OPTIONS))
 const backupTotal = computed(() => backupRows.value.length)
 const pagedBackupRows = computed(() => {
   const start = (backupPage.value - 1) * backupPageSize.value
@@ -179,7 +179,7 @@ const compareLoading = ref(false)
 const compareKeyword = ref('')
 const compareTableRef = ref()
 const comparePage = ref(1)
-const comparePageSize = ref(readPageSize('devices.compare', 20))
+const comparePageSize = ref(readPageSize('devices.compare', 20, DIALOG_PAGE_SIZE_OPTIONS))
 const filteredCompareRows = computed(() => {
   const keyword = compareKeyword.value.trim().toLowerCase()
   if (!keyword) return compareRows.value
@@ -665,6 +665,7 @@ async function runCommands() {
   execLoading.value = true
   execOutputs.value = []
   try {
+    let allowDangerous = false
     if (appSettings.dangerCheckEnabled) {
       const check = await checkDeviceCommands(commands)
       if (check.findings?.length) {
@@ -684,12 +685,16 @@ async function runCommands() {
               cancelButtonText: '取消'
             }
           )
+          allowDangerous = true
         } catch {
           return
         }
       }
     }
-    const result = await execDevice(execTarget.value.id, { commands })
+    const result = await execDevice(execTarget.value.id, {
+      commands,
+      allow_dangerous: allowDangerous
+    })
     execOutputs.value = result.outputs || []
     if (result.ok) {
       ElMessage.success('命令执行完成')
@@ -930,7 +935,7 @@ onMounted(async () => {
         <el-pagination
           v-model:current-page="page"
           v-model:page-size="pageSize"
-          :page-sizes="[30, 100, 200]"
+          :page-sizes="PAGE_SIZE_OPTIONS"
           :total="total"
           layout="total, sizes, prev, pager, next, jumper"
           @current-change="handlePageChange"
@@ -943,6 +948,7 @@ onMounted(async () => {
       v-model="dialogVisible"
       :title="dialogMode === 'create' ? '新增设备' : '编辑设备'"
       width="720px"
+      top="6vh"
       destroy-on-close
       :close-on-click-modal="false"
     >
@@ -1089,6 +1095,7 @@ onMounted(async () => {
       v-model="batchEditVisible"
       title="批量修改设备"
       width="520px"
+      top="6vh"
       destroy-on-close
       :close-on-click-modal="false"
     >
@@ -1153,6 +1160,7 @@ onMounted(async () => {
       v-model="importVisible"
       title="导入设备"
       width="720px"
+      top="6vh"
       destroy-on-close
       :close-on-click-modal="false"
     >
@@ -1315,7 +1323,7 @@ show running-config"
         <el-pagination
           v-model:current-page="backupPage"
           v-model:page-size="backupPageSize"
-          :page-sizes="[10, 20, 50, 100]"
+          :page-sizes="DIALOG_PAGE_SIZE_OPTIONS"
           :total="backupTotal"
           layout="total, sizes, prev, pager, next, jumper"
           @size-change="handleBackupSizeChange"
@@ -1327,7 +1335,7 @@ show running-config"
       v-model="compareVisible"
       title="配置比对"
       width="92%"
-      top="5vh"
+      top="6vh"
       destroy-on-close
       :close-on-click-modal="false"
     >
@@ -1391,7 +1399,7 @@ show running-config"
         <el-pagination
           v-model:current-page="comparePage"
           v-model:page-size="comparePageSize"
-          :page-sizes="[10, 20, 50, 100]"
+          :page-sizes="DIALOG_PAGE_SIZE_OPTIONS"
           :total="compareTotal"
           layout="total, sizes, prev, pager, next, jumper"
           @size-change="handleCompareSizeChange"
@@ -1403,9 +1411,10 @@ show running-config"
       v-model="diffVisible"
       title="配置对比"
       width="96%"
-      top="2vh"
+      top="6vh"
       class="diff-dialog"
       destroy-on-close
+      :close-on-click-modal="false"
     >
       <div v-loading="diffLoading" class="diff-dialog-body">
         <template v-if="diffResult">
@@ -1463,10 +1472,10 @@ show running-config"
 .import-tip {
   padding: 10px 12px;
   margin-bottom: 12px;
-  background: #f4f8ff;
-  border: 1px solid #d9ecff;
+  background: var(--el-color-primary-light-9);
+  border: 1px solid var(--el-color-primary-light-8);
   border-radius: 4px;
-  color: #606266;
+  color: var(--el-text-color-regular);
   font-size: 13px;
   line-height: 1.7;
 }
@@ -1527,7 +1536,7 @@ show running-config"
   justify-content: space-between;
   gap: 12px;
   padding-bottom: 10px;
-  border-bottom: 1px solid #ebeef5;
+  border-bottom: 1px solid var(--el-border-color-lighter);
 }
 
 .exec-header .muted {
@@ -1584,9 +1593,9 @@ show running-config"
 .output-command {
   font-family: Consolas, Monaco, monospace;
   font-size: 12px;
-  color: #409eff;
+  color: var(--el-color-primary);
   padding: 6px 10px;
-  background: #ecf5ff;
+  background: var(--el-color-primary-light-9);
   border-radius: 4px;
 }
 
@@ -1602,9 +1611,9 @@ show running-config"
   flex: 1;
   min-width: 260px;
   padding: 4px 8px;
-  border: 1px solid #ebeef5;
+  border: 1px solid var(--el-border-color-lighter);
   border-radius: 6px;
-  background: #fafafa;
+  background: var(--el-fill-color-lighter);
 }
 
 .diff-side.right {

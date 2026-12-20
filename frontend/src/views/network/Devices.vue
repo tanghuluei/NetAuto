@@ -439,7 +439,6 @@ onMounted(() => {
           placeholder="设备名称 / 管理IP"
           clearable
           :prefix-icon="Search"
-          style="width: 150px"
           @keyup.enter="loadDevices"
           @clear="loadDevices"
         />
@@ -448,7 +447,6 @@ onMounted(() => {
           placeholder="业务类型"
           clearable
           filterable
-          style="width: 120px"
           @change="loadDevices"
         >
           <el-option v-for="item in deviceBizTypes" :key="item" :label="item" :value="item" />
@@ -458,7 +456,6 @@ onMounted(() => {
           placeholder="楼栋/位置"
           clearable
           filterable
-          style="width: 120px"
           @change="loadDevices"
         >
           <el-option v-for="item in locationTags" :key="item" :label="item" :value="item" />
@@ -472,7 +469,6 @@ onMounted(() => {
           placeholder="服务器名称 / IP"
           clearable
           :prefix-icon="Search"
-          style="width: 150px"
           @keyup.enter="loadDhcpServers"
           @clear="loadDhcpServers"
         />
@@ -480,7 +476,6 @@ onMounted(() => {
           v-model="dhcpQuery.campus"
           placeholder="所属园区"
           clearable
-          style="width: 120px"
           @change="loadDhcpServers"
         >
           <el-option v-for="item in campuses" :key="item" :label="item" :value="item" />
@@ -600,6 +595,7 @@ onMounted(() => {
       v-model="devFormVisible"
       :title="devForm.id ? '编辑网络设备' : '添加网络设备'"
       width="720px"
+      top="6vh"
       destroy-on-close
       :close-on-click-modal="false"
     >
@@ -728,7 +724,9 @@ onMounted(() => {
       v-model="dhcpFormVisible"
       :title="dhcpForm.id ? '编辑DHCP服务器' : '添加DHCP服务器'"
       width="580px"
+      top="6vh"
       destroy-on-close
+      :close-on-click-modal="false"
     >
       <el-form :model="dhcpForm" label-width="100px">
         <el-form-item label="名称" required>
@@ -793,7 +791,14 @@ onMounted(() => {
       </template>
     </el-dialog>
 
-    <el-dialog v-model="importVisible" title="导入清单" width="560px" destroy-on-close>
+    <el-dialog
+      v-model="importVisible"
+      title="导入清单"
+      width="560px"
+      top="6vh"
+      destroy-on-close
+      :close-on-click-modal="false"
+    >
       <el-alert
         type="info"
         :closable="false"
@@ -855,6 +860,6 @@ onMounted(() => {
   padding: 4px 6px;
   border-bottom: 1px solid #f0f0f0;
   font-size: 13px;
-  color: #f56c6c;
+  color: var(--el-color-danger);
 }
 </style>

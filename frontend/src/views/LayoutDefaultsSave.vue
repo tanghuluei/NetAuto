@@ -82,7 +82,7 @@ onMounted(() => {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: #fff;
+  background: var(--el-bg-color);
   border-radius: 8px;
 }
 
@@ -92,7 +92,7 @@ onMounted(() => {
 }
 
 .loading-text {
-  color: #606266;
+  color: var(--el-text-color-regular);
   font-size: 14px;
 }
 </style>

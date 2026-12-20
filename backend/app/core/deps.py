@@ -34,7 +34,11 @@ def get_current_user(
     user = db.query(User).filter(User.username == username).first()
     if not user or not user.is_active:
         raise _CREDENTIALS_EXC
-    if int(payload.get("ver", 0)) != int(user.token_version or 0):
+    try:
+        token_version = int(payload.get("ver", 0))
+    except (TypeError, ValueError):
+        raise _CREDENTIALS_EXC
+    if token_version != int(user.token_version or 0):
         # 修改密码或管理员重置密码后，旧 Token 立即失效
         raise _CREDENTIALS_EXC
     return user

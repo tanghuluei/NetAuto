@@ -142,7 +142,7 @@ onBeforeUnmount(() => {
 <style scoped>
 .password-hold-eye {
   cursor: pointer;
-  color: #909399;
+  color: var(--el-text-color-secondary);
   user-select: none;
   touch-action: none;
 }

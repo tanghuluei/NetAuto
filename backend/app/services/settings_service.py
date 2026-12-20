@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 import time
 from typing import Any
 
@@ -361,12 +362,17 @@ _ATTR_MAP = {
 
 _cache_at = 0.0
 _cache_settings: Settings | None = None
+# 缓存读写锁与版本号：避免并发加载旧值与失效操作交错，写回时版本变化则放弃旧快照
+_cache_lock = threading.Lock()
+_cache_version = 0
 
 
 def invalidate_runtime_cache() -> None:
-    global _cache_at, _cache_settings
-    _cache_at = 0.0
-    _cache_settings = None
+    global _cache_at, _cache_settings, _cache_version
+    with _cache_lock:
+        _cache_version += 1
+        _cache_at = 0.0
+        _cache_settings = None
 
 
 def _read_values(db: Session) -> dict[str, Any]:
@@ -557,8 +563,10 @@ def get_runtime_settings(db: Session | None = None) -> Settings:
     """返回环境变量 + 数据库覆盖后的有效配置。"""
     global _cache_at, _cache_settings
     now = time.monotonic()
-    if _cache_settings is not None and now - _cache_at < CACHE_TTL_SECONDS:
-        return _cache_settings.model_copy(deep=True)
+    with _cache_lock:
+        if _cache_settings is not None and now - _cache_at < CACHE_TTL_SECONDS:
+            return _cache_settings.model_copy(deep=True)
+        version = _cache_version
 
     own_session = db is None
     session = db or SessionLocal()
@@ -572,6 +580,9 @@ def get_runtime_settings(db: Session | None = None) -> Settings:
     for key, attr in _ATTR_MAP.items():
         if key in stored and stored[key] is not None:
             setattr(runtime, attr, stored[key])
-    _cache_at = now
-    _cache_settings = runtime
+    with _cache_lock:
+        # 加载期间若发生缓存失效（设置保存），不写回旧快照
+        if _cache_version == version:
+            _cache_at = time.monotonic()
+            _cache_settings = runtime
     return runtime.model_copy(deep=True)

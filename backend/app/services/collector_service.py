@@ -1,8 +1,11 @@
 import io
 import json
 import re
+import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any
+
+from sqlalchemy import func, update
 
 from app.core.db import SessionLocal
 from app.core.log_setup import (
@@ -20,6 +23,14 @@ from app.models import (
 )
 from app.models.base import utcnow
 from app.services.device_service import open_driver
+from app.services.locks import device_lock
+
+# 全局采集并发上限：所有采集任务共享，避免多个任务各自开满并发导致线程/设备连接失控
+GLOBAL_COLLECT_MAX_WORKERS = 32
+# 正则解析器单次匹配输出长度上限与正则长度上限，降低恶意/异常规则触发 ReDoS 的风险
+REGEX_PARSE_MAX_LENGTH = 2_000_000
+REGEX_PATTERN_MAX_LENGTH = 4096
+_global_collect_slots = threading.BoundedSemaphore(GLOBAL_COLLECT_MAX_WORKERS)
 
 
 def _extract_json(text: str) -> Any:
@@ -49,6 +60,10 @@ def parse_output(raw: str, spec: dict) -> Any:
         pattern = spec.get("pattern") or ""
         if not pattern:
             raise ValueError("regex 解析器必须提供 pattern")
+        if len(pattern) > REGEX_PATTERN_MAX_LENGTH:
+            raise ValueError(f"regex pattern 长度超过上限 {REGEX_PATTERN_MAX_LENGTH}")
+        if len(raw) > REGEX_PARSE_MAX_LENGTH:
+            raise ValueError(f"输出长度超过正则解析上限 {REGEX_PARSE_MAX_LENGTH}")
         regex = re.compile(pattern, re.MULTILINE)
         rows: list[Any] = []
         for match in regex.finditer(raw):
@@ -93,16 +108,32 @@ def execute_run(run_id: int) -> None:
     driver = None
     try:
         run = db.get(CollectorRun, run_id)
-        if run is None or run.status != "pending":
+        if run is None:
             return
         collector = db.get(Collector, run.collector_id)
         device = db.get(Device, run.device_id)
         if collector is None or device is None:
             raise ValueError("采集模板或目标设备已被删除")
-
-        run.status = "running"
-        run.started_at = utcnow()
-        run.log_path = collector_log_relpath(collector.id, run.id)
+        log_path = collector_log_relpath(collector.id, run.id)
+        # 原子抢占：只有 pending 记录能被成功置为 running，Celery 重投/重复派发时只有一方执行
+        claimed = (
+            db.query(CollectorRun)
+            .filter(CollectorRun.id == run_id, CollectorRun.status == "pending")
+            .update(
+                {
+                    CollectorRun.status: "running",
+                    CollectorRun.started_at: utcnow(),
+                    CollectorRun.log_path: log_path,
+                },
+                synchronize_session=False,
+            )
+        )
+        if claimed != 1:
+            db.rollback()
+            return
+        db.commit()
+        db.refresh(run)
+        run.log_path = log_path
         write_log(
             run.log_path,
             (
@@ -115,69 +146,71 @@ def execute_run(run_id: int) -> None:
         )
         db.commit()
 
-        driver = open_driver(device)
-        driver.connect()
-        append_log(run.log_path, f"已连接设备 {device.host}:{device.port}")
+        # 设备级网络操作统一持有设备锁，避免与下发/备份/配置检查并发访问同一设备
+        with device_lock(device.id):
+            driver = open_driver(device)
+            driver.connect()
+            append_log(run.log_path, f"已连接设备 {device.host}:{device.port}")
 
-        outputs: list[dict] = []
-        variant = (
-            db.query(CollectorVariant)
-            .filter(
-                CollectorVariant.collector_id == collector.id,
-                CollectorVariant.vendor == (device.vendor or ""),
+            outputs: list[dict] = []
+            variant = (
+                db.query(CollectorVariant)
+                .filter(
+                    CollectorVariant.collector_id == collector.id,
+                    CollectorVariant.vendor == (device.vendor or ""),
+                )
+                .first()
             )
-            .first()
-        )
-        if variant is None:
-            configured = [
-                row[0]
-                for row in db.query(CollectorVariant.vendor)
-                .filter(CollectorVariant.collector_id == collector.id)
-                .all()
-            ]
-            raise ValueError(
-                f"采集模板「{collector.name}」未配置厂商 {device.vendor or '(空)'} 的命令，"
-                f"当前已配置厂商: {', '.join(configured) if configured else '无'}"
+            if variant is None:
+                configured = [
+                    row[0]
+                    for row in db.query(CollectorVariant.vendor)
+                    .filter(CollectorVariant.collector_id == collector.id)
+                    .all()
+                ]
+                raise ValueError(
+                    f"采集模板「{collector.name}」未配置厂商 {device.vendor or '(空)'} 的命令，"
+                    f"当前已配置厂商: {', '.join(configured) if configured else '无'}"
+                )
+            append_log(
+                run.log_path,
+                f"匹配厂商: {variant.vendor}（设备厂商 {device.vendor}）",
             )
-        append_log(
-            run.log_path,
-            f"匹配厂商: {variant.vendor}（设备厂商 {device.vendor}）",
-        )
-        command = (variant.command or "").strip()
-        if command:
-            raw = driver.send_command(command)
-            spec = {
-                "name": collector.name,
-                "command": command,
-                "parser": "textfsm"
-                if (variant.textfsm_template or "").strip()
-                else "raw",
-                "textfsm_template": variant.textfsm_template or "",
-                "textfsm_header_cn": variant.textfsm_header_cn or {},
-            }
-            try:
-                parsed = parse_output(raw, spec)
-                error = ""
-            except Exception as exc:
-                parsed = None
-                error = str(exc)
-            outputs.append(
-                {
+            command = (variant.command or "").strip()
+            if command:
+                raw = driver.send_command(command)
+                spec = {
                     "name": collector.name,
                     "command": command,
-                    "parser": spec["parser"],
-                    "parsed": parsed,
-                    "error": error,
+                    "parser": "textfsm"
+                    if (variant.textfsm_template or "").strip()
+                    else "raw",
+                    "textfsm_template": variant.textfsm_template or "",
+                    "textfsm_header_cn": variant.textfsm_header_cn or {},
                 }
-            )
-            append_log(run.log_path, f"执行命令: {command}")
-            write_log(run.log_path, "\n### " + command + "\n" + raw + "\n", append=True)
-            if error:
-                append_log(run.log_path, f"解析失败: {error}")
+                try:
+                    parsed = parse_output(raw, spec)
+                    error = ""
+                except Exception as exc:
+                    parsed = None
+                    error = str(exc)
+                outputs.append(
+                    {
+                        "name": collector.name,
+                        "command": command,
+                        "parser": spec["parser"],
+                        "parsed": parsed,
+                        "error": error,
+                    }
+                )
+                append_log(run.log_path, f"执行命令: {command}")
+                write_log(run.log_path, "\n### " + command + "\n" + raw + "\n", append=True)
+                if error:
+                    append_log(run.log_path, f"解析失败: {error}")
 
+        run.status = "success"
         run.result = {"outputs": outputs}
         run.raw = ""
-        run.status = "success"
         run.finished_at = utcnow()
         append_log(run.log_path, f"采集完成，共执行 {len(outputs)} 条命令")
         db.commit()
@@ -194,7 +227,11 @@ def execute_run(run_id: int) -> None:
                 db.rollback()
     finally:
         if driver is not None:
-            driver.disconnect()
+            # 断开连接异常不影响任务结果
+            try:
+                driver.disconnect()
+            except Exception:
+                pass
         if run is not None and getattr(run, "collection_task_id", None):
             try:
                 refresh_collection_task_status(db, run.collection_task_id)
@@ -204,33 +241,48 @@ def execute_run(run_id: int) -> None:
 
 
 def refresh_collection_task_status(db, task_id: int | None) -> None:
-    """根据该任务下全部运行记录刷新 CollectionTask 状态（计数）。"""
+    """根据该任务下全部运行记录刷新 CollectionTask 状态（计数）。
+
+    使用单条 SQL 聚合 + 条件更新（WHERE status != 'cancelled'），
+    避免多线程各自读整行后回写互相覆盖、取消状态被回滚。
+    """
     if not task_id:
         return
-    runs = (
-        db.query(CollectorRun.status)
+    rows = (
+        db.query(CollectorRun.status, func.count(CollectorRun.id))
         .filter(CollectorRun.collection_task_id == task_id)
+        .group_by(CollectorRun.status)
         .all()
     )
-    if not runs:
+    if not rows:
         return
-    statuses = [row[0] for row in runs]
-    task = db.get(CollectionTask, task_id)
-    if task is None:
-        return
-    if any(status in ("pending", "running", "queued") for status in statuses):
+    counts = {status: int(count or 0) for status, count in rows}
+    if counts.get("pending", 0) or counts.get("running", 0) or counts.get("queued", 0):
         new_status = "running"
-    elif all(status == "success" for status in statuses):
+    elif counts.get("success", 0) == sum(counts.values()):
         new_status = "success"
-    elif any(status == "success" for status in statuses):
+    elif counts.get("success", 0) > 0:
         new_status = "partial"
     else:
         new_status = "failed"
-    if new_status in ("success", "partial", "failed") and task.status != "cancelled":
-        task.finished_at = task.finished_at or utcnow()
-    if task.status != "cancelled":
-        task.status = new_status
+    values: dict = {"status": new_status}
+    if new_status in ("success", "partial", "failed"):
+        values["finished_at"] = func.coalesce(CollectionTask.finished_at, utcnow())
+    query = db.query(CollectionTask).filter(CollectionTask.id == task_id)
+    if new_status != "running":
+        # 已取消的任务不允许被子任务完成结果改回成功/失败/部分成功
+        query = query.filter(CollectionTask.status != "cancelled")
+    query.update(values, synchronize_session=False)
     db.commit()
+
+
+def _run_with_global_slot(run_id: int) -> None:
+    """在全局采集并发槽位内执行单个采集运行，获取槽位失败时吞掉异常继续其他运行。"""
+    with _global_collect_slots:
+        try:
+            execute_run(run_id)
+        except Exception:
+            pass
 
 
 def execute_runs(run_ids: list[int]) -> None:
@@ -261,18 +313,15 @@ def execute_runs(run_ids: list[int]) -> None:
     task_ids = {tid for tid in groups if tid}
     for task_id, ids in groups.items():
         concurrency = task_concurrency.get(task_id, 1)
-        workers = min(max(1, concurrency), len(ids))
+        workers = min(max(1, concurrency), len(ids), GLOBAL_COLLECT_MAX_WORKERS)
         if workers <= 1:
             for run_id in ids:
-                try:
-                    execute_run(run_id)
-                except Exception:
-                    continue
+                _run_with_global_slot(run_id)
             continue
         with ThreadPoolExecutor(
             max_workers=workers, thread_name_prefix="collect-" + str(task_id)
         ) as pool:
-            futures = [pool.submit(execute_run, run_id) for run_id in ids]
+            futures = [pool.submit(_run_with_global_slot, run_id) for run_id in ids]
             for future in as_completed(futures):
                 try:
                     future.result()

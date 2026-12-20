@@ -16,11 +16,15 @@ import logging
 import secrets
 import socket
 import struct
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FuturesTimeoutError
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from sqlalchemy import func
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.crypto import decrypt_value, encrypt_value
@@ -96,6 +100,17 @@ from app.services.radius_protocol import (
 )
 
 logger = logging.getLogger(__name__)
+
+# 外部 RADIUS 主动探测并发上限与 DNS 解析线程池，避免单台超时阻塞整轮探测或拖垮 UDP 总超时
+MAX_PARALLEL_EXTERNAL_PROBES = 8
+_DNS_EXECUTOR = ThreadPoolExecutor(max_workers=8, thread_name_prefix="radius-dns")
+# 运行时配置短缓存秒数：RADIUS 请求高频读取内置配置与 NAS 列表，短 TTL 兼顾性能与多进程生效速度
+RUNTIME_CONFIG_CACHE_SECONDS = 2.0
+_runtime_cache_lock = threading.Lock()
+_builtin_config_cache: tuple[float, dict[str, Any]] | None = None
+_nas_clients_cache: tuple[float, list[Any]] | None = None
+# 计费会话创建串行锁：同一进程内避免并发首个 start/interim 包创建重复会话
+_session_create_lock = threading.Lock()
 
 # 授权策略匹配方式、平台角色与厂商可选值
 POLICY_MATCH_TYPES = ("all", "user", "group", "role")
@@ -189,8 +204,26 @@ def _as_utc(value: datetime | None) -> datetime | None:
     return value.astimezone(timezone.utc)
 
 
+def invalidate_radius_runtime_cache() -> None:
+    """清空进程内 RADIUS 运行时短缓存，配置写入后立即生效。"""
+    global _builtin_config_cache, _nas_clients_cache
+    with _runtime_cache_lock:
+        _builtin_config_cache = None
+        _nas_clients_cache = None
+
+
 def get_radius_builtin_config_dict(db: Session) -> dict[str, Any]:
-    """读取内置 RADIUS 全局配置，数据库无记录时返回默认值。"""
+    """读取内置 RADIUS 全局配置，数据库无记录时返回默认值。
+
+    RADIUS 请求高频读取该配置，使用短 TTL 进程内缓存减少每包数据库查询；
+    cache=False 时强制读库（管理端配置保存 / 序列化），避免读取到待提交前的旧值。
+    """
+    global _builtin_config_cache
+    now = time.monotonic()
+    with _runtime_cache_lock:
+        cached = _builtin_config_cache
+        if cached is not None and now - cached[0] < RUNTIME_CONFIG_CACHE_SECONDS:
+            return dict(cached[1])
     config = db.get(RadiusBuiltinConfig, 1)
     data = dict(RADIUS_BUILTIN_DEFAULTS)
     if config is not None:
@@ -211,6 +244,8 @@ def get_radius_builtin_config_dict(db: Session) -> dict[str, Any]:
         data["default_vendor"] = "generic"
     if data.get("auth_order") not in AUTH_ORDER_VALUES:
         data["auth_order"] = "local_first"
+    with _runtime_cache_lock:
+        _builtin_config_cache = (time.monotonic(), dict(data))
     return data
 
 
@@ -294,6 +329,7 @@ def save_radius_builtin_config(
     existing.updated_by = username or ""
     db.commit()
     db.refresh(existing)
+    invalidate_radius_runtime_cache()
     return existing
 
 
@@ -442,6 +478,7 @@ def save_radius_external_server(
         server.consecutive_failures = 0
     db.commit()
     db.refresh(server)
+    invalidate_radius_runtime_cache()
     return server
 
 
@@ -533,8 +570,16 @@ def _udp_exchange(
 ) -> tuple[bytes, dict[str, Any], int]:
     """发送 UDP 请求并等待匹配 Identifier 且通过校验的 RADIUS 响应。"""
     deadline = time.monotonic() + timeout
+    # getaddrinfo 无内置超时，放线程池并在剩余时间内等待，避免 DNS 异常拖死 UDP 总超时
     try:
-        infos = socket.getaddrinfo(host, int(port), type=socket.SOCK_DGRAM)
+        future = _DNS_EXECUTOR.submit(
+            socket.getaddrinfo, host, int(port), 0, socket.SOCK_DGRAM
+        )
+        try:
+            infos = future.result(timeout=max(0.1, timeout))
+        except (TimeoutError, FuturesTimeoutError) as exc:
+            future.cancel()
+            raise OSError("解析服务器地址超时") from exc
     except OSError as exc:
         raise OSError(f"解析服务器地址失败：{exc}") from exc
     if not infos:
@@ -694,18 +739,69 @@ def probe_configured_radius_external_servers(db: Session) -> None:
         )
         .all()
     )
-    for server in servers:
+    if not servers:
+        return
+    # 探测耗时主要在 UDP 等待，受控并发执行避免单台超时拖慢整轮；每台使用独立短会话写库
+    server_ids = [int(server.id) for server in servers]
+
+    def _probe_one(server_id: int) -> None:
+        probe_db = SessionLocal()
         try:
-            probe_and_update_radius_external_server(db, server, timeout)
+            item = probe_db.get(RadiusExternalServer, server_id)
+            if item is None:
+                return
+            probe_and_update_radius_external_server(probe_db, item, timeout)
         except Exception:
-            logger.exception("探测外部 RADIUS「%s」异常", server.name)
+            logger.exception("探测外部 RADIUS #%s 异常", server_id)
             try:
-                db.rollback()
+                probe_db.rollback()
             except Exception:
                 pass
+        finally:
+            probe_db.close()
+
+    with ThreadPoolExecutor(
+        max_workers=min(MAX_PARALLEL_EXTERNAL_PROBES, len(server_ids)),
+        thread_name_prefix="radius-probe",
+    ) as executor:
+        list(executor.map(_probe_one, server_ids))
 
 
 # ==================== NAS 客户端 ====================
+def _load_enabled_nas_clients(db: Session) -> list[dict[str, Any]]:
+    """加载已启用 NAS 客户端并按 ip_network 预解析，供短缓存与匹配复用。"""
+    global _nas_clients_cache
+    now = time.monotonic()
+    with _runtime_cache_lock:
+        cached = _nas_clients_cache
+        if cached is not None and now - cached[0] < RUNTIME_CONFIG_CACHE_SECONDS:
+            return cached[1]
+    clients = (
+        db.query(RadiusNasClient)
+        .filter(RadiusNasClient.enabled.is_(True))
+        .order_by(RadiusNasClient.id.asc())
+        .all()
+    )
+    items: list[dict[str, Any]] = []
+    for client in clients:
+        try:
+            network = ipaddress.ip_network(str(client.ip_cidr or "").strip(), strict=False)
+        except ValueError:
+            network = None
+        items.append(
+            {
+                "id": int(client.id or 0),
+                "name": client.name or "",
+                "vendor": client.vendor or "generic",
+                "shared_secret_enc": client.shared_secret_enc or "",
+                "network": network,
+            }
+        )
+    with _runtime_cache_lock:
+        _nas_clients_cache = (time.monotonic(), items)
+    return items
+
+
 def get_radius_nas_clients(db: Session) -> list[RadiusNasClient]:
     return db.query(RadiusNasClient).order_by(RadiusNasClient.id.asc()).all()
 
@@ -785,38 +881,8 @@ def save_radius_nas_client(
     client.description = str(payload.get("description") or "").strip()
     db.commit()
     db.refresh(client)
+    invalidate_radius_runtime_cache()
     return client
-
-
-def _match_nas_client(db: Session, source_ip: str, nas_ip: str) -> RadiusNasClient | None:
-    """按来源 IP / NAS-IP-Address 匹配已启用 NAS 客户端，重叠网段优先更具体前缀。"""
-    clients = (
-        db.query(RadiusNasClient)
-        .filter(RadiusNasClient.enabled.is_(True))
-        .order_by(RadiusNasClient.id.asc())
-        .all()
-    )
-    if not clients:
-        return None
-    for ip_text in (source_ip, nas_ip):
-        text = str(ip_text or "").strip()
-        if not text:
-            continue
-        try:
-            address = ipaddress.ip_address(text)
-        except ValueError:
-            continue
-        matches: list[tuple[int, int, RadiusNasClient]] = []
-        for client in clients:
-            network = _nas_network(client)
-            if network is None or network.version != address.version:
-                continue
-            if address in network:
-                matches.append((network.prefixlen, client.id or 0, client))
-        if matches:
-            matches.sort(key=lambda item: (-item[0], item[1]))
-            return matches[0][2]
-    return None
 
 
 def _try_decrypt(value: str | None, label: str) -> str:
@@ -837,28 +903,54 @@ def resolve_radius_nas(
     优先使用匹配到的 NAS 客户端独立密钥；未匹配或独立密钥不可用时回退全局默认密钥。
     """
     config = get_radius_builtin_config_dict(db)
-    client = _match_nas_client(db, source_ip, nas_ip)
-    nas_name = client.name if client is not None else (source_ip or nas_ip or "")
+    clients = _load_enabled_nas_clients(db)
+    matched: dict[str, Any] | None = None
+    for ip_text in (source_ip, nas_ip):
+        text = str(ip_text or "").strip()
+        if not text:
+            continue
+        try:
+            address = ipaddress.ip_address(text)
+        except ValueError:
+            continue
+        matches: list[tuple[int, int, dict[str, Any]]] = []
+        for item in clients:
+            network = item["network"]
+            if network is None or network.version != address.version:
+                continue
+            if address in network:
+                matches.append((network.prefixlen, item["id"], item))
+        if matches:
+            matches.sort(key=lambda pair: (-pair[0], pair[1]))
+            matched = matches[0][2]
+            break
+    nas_name = matched["name"] if matched is not None else (source_ip or nas_ip or "")
     vendor = (
-        client.vendor
-        if client is not None and (client.vendor or "") in VENDOR_VALUES
+        matched["vendor"]
+        if matched is not None and matched["vendor"] in VENDOR_VALUES
         else config["default_vendor"]
     )
     secret = ""
     secret_source = "none"
-    if client is not None:
-        secret = _try_decrypt(client.shared_secret_enc, f"NAS 客户端「{client.name}」共享密钥")
+    if matched is not None:
+        secret = _try_decrypt(
+            matched["shared_secret_enc"],
+            f"NAS 客户端「{matched['name']}」共享密钥",
+        )
         if secret:
             secret_source = "nas_client"
     if not secret:
-        default_secret = _try_decrypt(config.get("default_secret_enc"), "RADIUS 全局默认共享密钥")
+        default_secret = _try_decrypt(
+            config.get("default_secret_enc"), "RADIUS 全局默认共享密钥"
+        )
         if default_secret:
             secret = default_secret
             secret_source = "default"
+    # nas_client 返回轻量字典（id/name/vendor），调用方仅使用 nas_client_id 等字段
     return {
         "config": config,
-        "nas_client": client,
-        "nas_client_id": client.id if client is not None else None,
+        "nas_client": matched,
+        "nas_client_id": matched["id"] if matched is not None else None,
         "nas_name": nas_name,
         "vendor": vendor,
         "secret": secret,
@@ -1346,13 +1438,32 @@ def _upsert_radius_session(
     session = query.order_by(RadiusSession.id.desc()).first()
     now = utcnow()
     if session is None:
-        session = RadiusSession(
-            session_id=session_id or f"nas-{int(now.timestamp())}-{username or 'unknown'}",
-            username=username or "",
-            nas_ip=nas_ip or "",
-            nas_identifier=nas_identifier or "",
-        )
-        db.add(session)
+        # 进程内对「首次建会话」串行化：并发 start/interim 首包不会各自创建重复会话；
+        # 拿到锁后再次查询，若已由其他线程/请求创建则直接复用其记录。
+        with _session_create_lock:
+            session = query.order_by(RadiusSession.id.desc()).first()
+            if session is None:
+                session = RadiusSession(
+                    session_id=session_id or f"nas-{int(now.timestamp())}-{username or 'unknown'}",
+                    username=username or "",
+                    nas_ip=nas_ip or "",
+                    nas_identifier=nas_identifier or "",
+                )
+                db.add(session)
+                try:
+                    # 立即 flush 发现并发冲突，避免把重复记录带到后续提交
+                    db.flush()
+                except IntegrityError:
+                    db.rollback()
+                    session = query.order_by(RadiusSession.id.desc()).first()
+                    if session is None:
+                        session = RadiusSession(
+                            session_id=session_id or f"nas-{int(now.timestamp())}-{username or 'unknown'}",
+                            username=username or "",
+                            nas_ip=nas_ip or "",
+                            nas_identifier=nas_identifier or "",
+                        )
+                        db.add(session)
     if nas_client_id is not None:
         session.nas_client_id = nas_client_id
     if nas_name:

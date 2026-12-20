@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 import re
 import secrets
+import time
 from typing import Any
 from urllib.parse import urlparse
 
@@ -422,7 +423,8 @@ def _connect(ldap3, config: dict[str, Any], *, user: str | None, password: str):
         user=user or None,
         password=password or None,
         auto_bind=False,
-        receive_timeout=max(timeout * 2, 10),
+        # 操作接收超时与连接超时保持同一级别，不再强制抬到 10 秒以上，避免 AD 异常时长时间阻塞
+        receive_timeout=max(timeout, 1),
         raise_exceptions=False,
         # 强制只读：AD 域仅用于查询与绑定认证，任何 add/modify/delete 都会被 ldap3 拒绝
         read_only=True,
@@ -474,6 +476,11 @@ def _is_disabled_account(entry) -> bool:
         return False
 
 
+# 单次分页查询总时限（秒）与最大页数，防止异常 AD 返回无限 cookie 或超长分页拖死请求
+LDAP_SEARCH_TOTAL_TIMEOUT_SECONDS = 60.0
+LDAP_SEARCH_MAX_PAGES = 200
+
+
 def _ldap_search(
     conn,
     *,
@@ -487,7 +494,12 @@ def _ldap_search(
     """统一的分页只读查询：AD 域所有查询都走这里，不执行任何写操作。"""
     cookie = None
     entries = []
+    deadline = time.monotonic() + LDAP_SEARCH_TOTAL_TIMEOUT_SECONDS
+    pages = 0
     while True:
+        pages += 1
+        if pages > LDAP_SEARCH_MAX_PAGES or time.monotonic() > deadline:
+            raise LdapSyncError(f"{error_prefix}：查询分页过多或超时，已中止")
         try:
             ok = conn.search(
                 search_base=search_base,
@@ -1172,7 +1184,7 @@ def authenticate_ldap_user(db: Session, username: str, password: str) -> tuple[b
         user=user_dn,
         password=password,
         auto_bind=False,
-        receive_timeout=max(timeout * 2, 10),
+        receive_timeout=max(timeout, 1),
         raise_exceptions=False,
         read_only=True,
     )

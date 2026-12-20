@@ -20,6 +20,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from sqlalchemy import case, func
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
@@ -28,6 +29,7 @@ from app.core.db import SessionLocal
 from app.drivers.ssh_compat import enable_legacy_ssh_algorithms
 from app.models import Device, TransferJob, TransferTarget
 from app.models.base import utcnow
+from app.services.locks import device_lock
 
 CHUNK = 64 * 1024
 DEFAULT_PORTS = {"sftp": 22, "scp": 22, "ftp": 21, "tftp": 69}
@@ -178,11 +180,18 @@ class _Progress:
         self._last_write = now
         db = SessionLocal()
         try:
-            target = db.get(TransferTarget, self.target_id)
-            if target is not None:
-                target.transferred = transferred
-                target.speed = round(speed, 1)
-                db.commit()
+            # 仅更新进度字段，使用条件更新避免覆盖已结束目标的状态
+            db.query(TransferTarget).filter(
+                TransferTarget.id == self.target_id,
+                TransferTarget.status == "running",
+            ).update(
+                {
+                    TransferTarget.transferred: transferred,
+                    TransferTarget.speed: round(speed, 1),
+                },
+                synchronize_session=False,
+            )
+            db.commit()
         except Exception:
             db.rollback()
         finally:
@@ -880,14 +889,20 @@ def _run_target(target_id: int) -> None:
     progress: _Progress | None = None
     try:
         target = db.get(TransferTarget, target_id)
-        if target is None or target.status != "pending":
+        if target is None:
             return
         job = db.get(TransferJob, target.job_id)
         if job is None:
             return
         if job.status == "cancelled":
-            target.status = "skipped"
-            target.message = "作业已取消"
+            # 原子跳过 pending 目标，避免取消后仍被并发执行者传输
+            db.query(TransferTarget).filter(
+                TransferTarget.id == target_id,
+                TransferTarget.status == "pending",
+            ).update(
+                {"status": "skipped", "message": "作业已取消"},
+                synchronize_session=False,
+            )
             db.commit()
             return
 
@@ -897,90 +912,119 @@ def _run_target(target_id: int) -> None:
 
         # 重试时 started_at 已有值：保留该标记用于判断本次是否允许断点续传
         resume = target.started_at is not None
-        target.status = "running"
-        target.started_at = utcnow()
-        target.transferred = 0
-        target.speed = 0.0
+        # 原子抢占 pending -> running，重复派发时只有一方执行
+        claimed = (
+            db.query(TransferTarget)
+            .filter(
+                TransferTarget.id == target_id,
+                TransferTarget.status == "pending",
+            )
+            .update(
+                {
+                    TransferTarget.status: "running",
+                    TransferTarget.started_at: utcnow(),
+                    TransferTarget.transferred: 0,
+                    TransferTarget.speed: 0.0,
+                },
+                synchronize_session=False,
+            )
+            == 1
+        )
         db.commit()
+        if not claimed:
+            return
+        db.refresh(target)
 
         protocol = job.protocol
         override_port = getattr(job, "port", None) or None
         # TFTP 不使用账号密码，其余协议可使用作业凭据或各设备自身凭据
         credential = None if protocol == "tftp" else _job_credential(job)
-        if job.direction == "download":
-            size = _stat_remote(
-                device, protocol, target.remote_path, override_port, credential
-            )
-            if size:
-                target.file_size = size
-                db.commit()
+        # 设备级传输统一持有设备锁，避免与配置下发/备份/采集并发访问同一设备
+        with device_lock(device.id):
+            if job.direction == "download":
+                size = _stat_remote(
+                    device, protocol, target.remote_path, override_port, credential
+                )
+                if size:
+                    target.file_size = size
+                    db.commit()
 
-        progress = _Progress(target.id, target.file_size or 0)
-        os.makedirs(os.path.dirname(target.local_path) or ".", exist_ok=True)
+            progress = _Progress(target.id, target.file_size or 0)
+            os.makedirs(os.path.dirname(target.local_path) or ".", exist_ok=True)
 
-        if job.direction == "upload":
-            if protocol == "sftp":
-                _sftp_put(
-                    device, target.local_path, target.remote_path, progress,
-                    resume, override_port, credential,
-                )
-            elif protocol == "scp":
-                _scp_put(
-                    device, target.local_path, target.remote_path, progress,
-                    resume, override_port, credential,
-                )
-            elif protocol == "ftp":
-                _ftp_put(
-                    device, target.local_path, target.remote_path, progress,
-                    resume, override_port, credential,
-                )
-            elif protocol == "tftp":
-                _tftp_put(
-                    device, target.local_path, target.remote_path, progress,
-                    resume, override_port,
-                )
+            if job.direction == "upload":
+                if protocol == "sftp":
+                    _sftp_put(
+                        device, target.local_path, target.remote_path, progress,
+                        resume, override_port, credential,
+                    )
+                elif protocol == "scp":
+                    _scp_put(
+                        device, target.local_path, target.remote_path, progress,
+                        resume, override_port, credential,
+                    )
+                elif protocol == "ftp":
+                    _ftp_put(
+                        device, target.local_path, target.remote_path, progress,
+                        resume, override_port, credential,
+                    )
+                elif protocol == "tftp":
+                    _tftp_put(
+                        device, target.local_path, target.remote_path, progress,
+                        resume, override_port,
+                    )
+                else:
+                    raise RuntimeError(f"不支持的协议: {protocol}")
+                # 完成后校验源文件未被改动，并同步实际大小
+                expected_size = os.path.getsize(target.local_path)
+                if target.file_size:
+                    _verify_size(expected_size, target.file_size, "本地源文件")
+                target.file_size = expected_size
+                target.transferred = expected_size
             else:
-                raise RuntimeError(f"不支持的协议: {protocol}")
-            # 完成后校验源文件未被改动，并同步实际大小
-            expected_size = os.path.getsize(target.local_path)
-            if target.file_size:
-                _verify_size(expected_size, target.file_size, "本地源文件")
-            target.file_size = expected_size
-            target.transferred = expected_size
-        else:
-            if protocol == "sftp":
-                _sftp_get(
-                    device, target.remote_path, target.local_path, progress,
-                    resume, override_port, credential,
-                )
-            elif protocol == "scp":
-                _scp_get(
-                    device, target.remote_path, target.local_path, progress,
-                    resume, override_port, credential,
-                )
-            elif protocol == "ftp":
-                _ftp_get(
-                    device, target.remote_path, target.local_path, progress,
-                    resume, override_port, credential,
-                )
-            elif protocol == "tftp":
-                _tftp_get(
-                    device, target.remote_path, target.local_path, progress,
-                    resume, override_port,
-                )
-            else:
-                raise RuntimeError(f"不支持的协议: {protocol}")
-            if not os.path.exists(target.local_path):
-                raise RuntimeError("传输完成但未找到本地文件")
-            actual_size = os.path.getsize(target.local_path)
-            if target.file_size:
-                _verify_size(actual_size, target.file_size, "本地文件")
-            target.file_size = actual_size
-            target.transferred = actual_size
+                if protocol == "sftp":
+                    _sftp_get(
+                        device, target.remote_path, target.local_path, progress,
+                        resume, override_port, credential,
+                    )
+                elif protocol == "scp":
+                    _scp_get(
+                        device, target.remote_path, target.local_path, progress,
+                        resume, override_port, credential,
+                    )
+                elif protocol == "ftp":
+                    _ftp_get(
+                        device, target.remote_path, target.local_path, progress,
+                        resume, override_port, credential,
+                    )
+                elif protocol == "tftp":
+                    _tftp_get(
+                        device, target.remote_path, target.local_path, progress,
+                        resume, override_port,
+                    )
+                else:
+                    raise RuntimeError(f"不支持的协议: {protocol}")
+                if not os.path.exists(target.local_path):
+                    raise RuntimeError("传输完成但未找到本地文件")
+                actual_size = os.path.getsize(target.local_path)
+                if target.file_size:
+                    _verify_size(actual_size, target.file_size, "本地文件")
+                target.file_size = actual_size
+                target.transferred = actual_size
 
-        target.status = "success"
-        target.finished_at = utcnow()
-        target.message = f"传输完成（{_fmt_size(target.transferred)}，文件大小校验通过）"
+        db.query(TransferTarget).filter(TransferTarget.id == target_id).update(
+            {
+                TransferTarget.status: "success",
+                TransferTarget.file_size: target.file_size,
+                TransferTarget.transferred: target.transferred,
+                TransferTarget.speed: 0.0,
+                TransferTarget.finished_at: utcnow(),
+                TransferTarget.message: (
+                    f"传输完成（{_fmt_size(target.transferred)}，文件大小校验通过）"
+                ),
+            },
+            synchronize_session=False,
+        )
         db.commit()
     except Exception as exc:
         message = _format_exception(exc)
@@ -993,15 +1037,20 @@ def _run_target(target_id: int) -> None:
         )
         if target is not None:
             try:
+                db.rollback()
                 # 大小校验不一致单独标记文件不完整，其他传输异常保持失败
-                target.status = (
-                    "incomplete" if isinstance(exc, FileIncompleteError) else "failed"
-                )
-                target.message = message
+                values = {
+                    "status": "incomplete" if isinstance(exc, FileIncompleteError) else "failed",
+                    "message": message,
+                    "finished_at": utcnow(),
+                    "speed": 0.0,
+                }
                 if progress is not None:
-                    target.transferred = progress.current
-                target.finished_at = utcnow()
-                target.speed = 0.0
+                    values["transferred"] = progress.current
+                db.query(TransferTarget).filter(
+                    TransferTarget.id == target_id,
+                    TransferTarget.status == "running",
+                ).update(values, synchronize_session=False)
                 db.commit()
             except Exception:
                 db.rollback()
@@ -1015,57 +1064,114 @@ def _run_target(target_id: int) -> None:
 
 
 def _refresh_job(db: Session, job_id: int) -> None:
+    """按目标状态聚合刷新作业汇总（仅更新汇总字段，状态使用条件更新避免回退）。"""
+    rows = (
+        db.query(
+            TransferTarget.status,
+            func.count(TransferTarget.id),
+            func.coalesce(func.sum(TransferTarget.file_size), 0),
+            func.coalesce(
+                func.sum(
+                    case(
+                        (
+                            (TransferTarget.status == "success")
+                            & (TransferTarget.file_size > 0),
+                            TransferTarget.file_size,
+                        ),
+                        else_=func.coalesce(TransferTarget.transferred, 0),
+                    )
+                ),
+                0,
+            ),
+        )
+        .filter(TransferTarget.job_id == job_id)
+        .group_by(TransferTarget.status)
+        .all()
+    )
+    if not rows:
+        return
+    total_files = 0
+    total_bytes = 0
+    transferred_bytes = 0
+    statuses: set[str] = set()
+    for status, count, bytes_sum, transferred_sum in rows:
+        total_files += int(count or 0)
+        total_bytes += int(bytes_sum or 0)
+        transferred_bytes += int(transferred_sum or 0)
+        statuses.add(status)
+
+    active = bool(statuses & {"pending", "running"})
     job = db.get(TransferJob, job_id)
     if job is None:
         return
-    targets = db.query(TransferTarget).filter(TransferTarget.job_id == job_id).all()
-    if not targets:
-        return
-    job.total_files = len(targets)
-    job.total_bytes = sum(t.file_size or 0 for t in targets)
-    job.transferred_bytes = sum(
-        (t.file_size if t.status == "success" and t.file_size else t.transferred) or 0
-        for t in targets
-    )
-    statuses = {t.status for t in targets}
-    if statuses & {"pending", "running"}:
-        job.status = "running"
+    values: dict = {
+        "total_files": total_files,
+        "total_bytes": total_bytes,
+        "transferred_bytes": transferred_bytes,
+    }
+    new_status: str | None = None
+    if active:
+        new_status = "running"
     elif job.status == "cancelled":
-        pass
+        new_status = None
     elif statuses == {"success"}:
-        job.status = "success"
-        job.finished_at = job.finished_at or utcnow()
+        new_status = "success"
     elif statuses <= {"incomplete", "skipped"} and "incomplete" in statuses:
-        job.status = "incomplete"
-        job.finished_at = job.finished_at or utcnow()
+        new_status = "incomplete"
     elif "success" in statuses:
-        job.status = "partial"
-        job.finished_at = job.finished_at or utcnow()
+        new_status = "partial"
     elif "incomplete" in statuses:
-        job.status = "incomplete"
-        job.finished_at = job.finished_at or utcnow()
+        new_status = "incomplete"
     else:
-        job.status = "failed"
-        job.finished_at = job.finished_at or utcnow()
-    failed = [t for t in targets if t.status == "failed"]
-    incomplete = [t for t in targets if t.status == "incomplete"]
-    if (failed or incomplete) and not (statuses & {"pending", "running"}):
+        new_status = "failed"
+    if new_status is not None:
+        values["status"] = new_status
+        if new_status != "running":
+            values["finished_at"] = func.coalesce(TransferJob.finished_at, utcnow())
+
+    # 仅在未取消或进行中时刷新状态；已取消作业不回写终态
+    query = db.query(TransferJob).filter(TransferJob.id == job_id)
+    if not active and job.status == "cancelled":
+        query = query.filter(TransferJob.status != "cancelled")
+    if not active:
+        query = query.filter(TransferJob.status != "cancelled")
+    query.update(values, synchronize_session=False)
+
+    failed = [
+        t
+        for t in db.query(TransferTarget)
+        .filter(TransferTarget.job_id == job_id, TransferTarget.status == "failed")
+        .order_by(TransferTarget.id)
+        .limit(5)
+        .all()
+    ]
+    incomplete = [
+        t
+        for t in db.query(TransferTarget)
+        .filter(TransferTarget.job_id == job_id, TransferTarget.status == "incomplete")
+        .order_by(TransferTarget.id)
+        .limit(5)
+        .all()
+    ]
+    if not active and (failed or incomplete) and job.status != "cancelled":
         parts: list[str] = []
         if failed:
             parts.append(
                 f"{len(failed)} 个文件传输失败：" + "；".join(
                     f"{t.device_name or t.device_host} {t.file_name}: {t.message}"
-                    for t in failed[:5]
+                    for t in failed
                 )
             )
         if incomplete:
             parts.append(
                 f"{len(incomplete)} 个文件不完整：" + "；".join(
                     f"{t.device_name or t.device_host} {t.file_name}: {t.message}"
-                    for t in incomplete[:5]
+                    for t in incomplete
                 )
             )
-        job.message = "；".join(parts)
+        db.query(TransferJob).filter(
+            TransferJob.id == job_id, TransferJob.status != "cancelled"
+        ).update({"message": "；".join(parts)}, synchronize_session=False)
     db.commit()
 
 
@@ -1073,12 +1179,31 @@ def run_transfer_job(job_id: int) -> None:
     db = SessionLocal()
     try:
         job = db.get(TransferJob, job_id)
-        if job is None or job.status == "cancelled":
+        if job is None:
             return
-        if job.status != "running":
-            job.status = "running"
-            job.started_at = job.started_at or utcnow()
-            db.commit()
+        # 原子抢占：pending -> running；重复派发不会重置已在运行/已完成的作业
+        claimed = (
+            db.query(TransferJob)
+            .filter(
+                TransferJob.id == job_id,
+                TransferJob.status.in_(("pending", "queued")),
+            )
+            .update(
+                {
+                    TransferJob.status: "running",
+                    TransferJob.started_at: func.coalesce(
+                        TransferJob.started_at, utcnow()
+                    ),
+                },
+                synchronize_session=False,
+            )
+            == 1
+        )
+        db.commit()
+        db.refresh(job)
+        if not claimed:
+            # 非 pending/queued 的作业（运行中/已完成/已取消）不重复执行
+            return
         target_ids = [
             row[0]
             for row in db.query(TransferTarget.id)
@@ -1101,16 +1226,23 @@ def run_transfer_job(job_id: int) -> None:
                 try:
                     future.result()
                 except Exception:
-                    pass
+                    logger.exception("传输目标线程异常: job=%s", job_id)
         _refresh_job(db, job_id)
     except Exception:
         try:
-            job = db.get(TransferJob, job_id)
-            if job is not None:
-                job.status = "failed"
-                job.message = traceback.format_exc()[-2000:]
-                job.finished_at = utcnow()
-                db.commit()
+            db.rollback()
+            db.query(TransferJob).filter(
+                TransferJob.id == job_id,
+                TransferJob.status == "running",
+            ).update(
+                {
+                    TransferJob.status: "failed",
+                    TransferJob.message: traceback.format_exc()[-2000:],
+                    TransferJob.finished_at: utcnow(),
+                },
+                synchronize_session=False,
+            )
+            db.commit()
         except Exception:
             db.rollback()
     finally:

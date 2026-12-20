@@ -252,7 +252,14 @@ onMounted(async () => {
       </el-tab-pane>
       </el-tabs>
 
-    <el-dialog v-model="dialogVisible" title="审批意见" width="480px" destroy-on-close>
+    <el-dialog
+      v-model="dialogVisible"
+      title="审批意见"
+      width="480px"
+      top="6vh"
+      destroy-on-close
+      :close-on-click-modal="false"
+    >
       <el-alert :title="approveTitle" type="info" :closable="false" style="margin-bottom: 12px" />
       <el-input
         v-model="comment"

@@ -43,8 +43,9 @@ def _parse_csv(content: bytes) -> list[dict[str, Any]]:
     return [dict(row) for row in reader]
 
 
-async def _read_rows(file: UploadFile) -> list[dict[str, Any]]:
-    content = await file.read()
+def _read_rows(file: UploadFile) -> list[dict[str, Any]]:
+    # 同步端点在线程池中执行，直接读取已缓存的临时文件内容
+    content = file.file.read()
     filename = (file.filename or "").lower()
     if filename.endswith((".xlsx", ".xls")):
         return _parse_excel(content)
@@ -76,12 +77,12 @@ def _xlsx_response(title: str, headers: list[str], rows: list[list[Any]], filena
 
 
 @router.post("/import/devices")
-async def import_devices(
+def import_devices(
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
     user: User = Depends(require_admin),
 ):
-    rows = await _read_rows(file)
+    rows = _read_rows(file)
     return import_export.import_devices(rows, db, user)
 
 
@@ -99,12 +100,12 @@ def export_devices(
 
 
 @router.post("/import/dhcp-servers")
-async def import_dhcp_servers(
+def import_dhcp_servers(
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
     user: User = Depends(require_admin),
 ):
-    rows = await _read_rows(file)
+    rows = _read_rows(file)
     return import_export.import_dhcp_servers(rows, db, user)
 
 

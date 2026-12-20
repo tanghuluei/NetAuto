@@ -12,6 +12,7 @@ import {
   updateNotificationChannel
 } from '../api'
 import { formatTime, type NotificationChannel, type NotificationLog } from '../types'
+import { PAGE_SIZE_OPTIONS, readPageSize, savePageSize } from '../utils/pageSize'
 
 type TagType = 'primary' | 'success' | 'info' | 'warning' | 'danger'
 type ChannelType = 'email' | 'webhook' | 'wecom' | 'dingtalk' | 'feishu'
@@ -245,7 +246,7 @@ const logs = ref<NotificationLog[]>([])
 const logsLoading = ref(false)
 const logsTotal = ref(0)
 const logsPage = ref(1)
-const logsPageSize = ref(30)
+const logsPageSize = ref(readPageSize('notifications.logs', 30, PAGE_SIZE_OPTIONS))
 const logFilters = reactive({
   q: '',
   channel_id: null as number | null,
@@ -291,6 +292,7 @@ function handleLogPageChange(value: number) {
 
 function handleLogSizeChange(value: number) {
   logsPageSize.value = value
+  savePageSize('notifications.logs', value)
   logsPage.value = 1
   loadLogs()
 }
@@ -329,7 +331,7 @@ onMounted(() => {
     </div>
 
     <el-card shadow="never">
-      <el-tabs v-model="activeTab" class="notify-tabs">
+      <el-tabs v-model="activeTab" class="page-tabs">
         <el-tab-pane label="通知渠道" name="channels">
           <div class="tab-toolbar">
             <el-button type="primary" :icon="Plus" @click="openCreateChannel">新增渠道</el-button>
@@ -365,12 +367,12 @@ onMounted(() => {
         </el-tab-pane>
 
         <el-tab-pane label="发送记录" name="logs">
-          <div class="header-filters log-filters">
+          <div class="toolbar log-filters">
             <el-input v-model="logFilters.q" placeholder="搜索标题 / 渠道 / 内容" clearable :prefix-icon="Search" @keyup.enter="searchLogs" @clear="searchLogs" />
-            <el-select v-model="logFilters.channel_id" placeholder="通知渠道" clearable style="width: 170px" @change="searchLogs">
+            <el-select v-model="logFilters.channel_id" placeholder="通知渠道" clearable @change="searchLogs">
               <el-option v-for="item in channels" :key="item.id" :label="item.name" :value="item.id" />
             </el-select>
-            <el-select v-model="logFilters.status" placeholder="发送状态" clearable style="width: 130px" @change="searchLogs">
+            <el-select v-model="logFilters.status" placeholder="发送状态" clearable @change="searchLogs">
               <el-option label="发送成功" value="success" />
               <el-option label="发送失败" value="failed" />
               <el-option label="发送中" value="pending" />
@@ -415,7 +417,7 @@ onMounted(() => {
             <el-pagination
               v-model:current-page="logsPage"
               v-model:page-size="logsPageSize"
-              :page-sizes="[30, 100, 200]"
+              :page-sizes="PAGE_SIZE_OPTIONS"
               :total="logsTotal"
               layout="total, sizes, prev, pager, next"
               @current-change="handleLogPageChange"
@@ -426,7 +428,14 @@ onMounted(() => {
       </el-tabs>
     </el-card>
 
-    <el-dialog v-model="channelDialogVisible" :title="channelForm.id ? '编辑通知渠道' : '新增通知渠道'" width="640px">
+    <el-dialog
+      v-model="channelDialogVisible"
+      :title="channelForm.id ? '编辑通知渠道' : '新增通知渠道'"
+      width="640px"
+      top="6vh"
+      destroy-on-close
+      :close-on-click-modal="false"
+    >
       <el-form ref="channelFormRef" :model="channelForm" :rules="channelRules" label-width="120px">
         <el-form-item label="渠道名称" prop="name">
           <el-input v-model="channelForm.name" placeholder="请输入渠道名称" />
@@ -518,7 +527,14 @@ onMounted(() => {
       </template>
     </el-dialog>
 
-    <el-dialog v-model="sendDialogVisible" title="发送通知消息" width="560px">
+    <el-dialog
+      v-model="sendDialogVisible"
+      title="发送通知消息"
+      width="560px"
+      top="6vh"
+      destroy-on-close
+      :close-on-click-modal="false"
+    >
       <el-form ref="sendFormRef" :model="sendForm" :rules="sendRules" label-width="90px">
         <el-form-item label="通知渠道" prop="channel_id">
           <el-select v-model="sendForm.channel_id" placeholder="请选择通知渠道" style="width: 100%">
@@ -546,38 +562,14 @@ onMounted(() => {
 </template>
 
 <style scoped>
-.notify-tabs {
-  height: 100%;
-  display: flex;
-  flex-direction: column;
-}
-
-.notify-tabs :deep(.el-tabs__content) {
-  flex: 1;
-  min-height: 0;
-}
-
-.notify-tabs :deep(.el-tab-pane) {
-  height: 100%;
-  display: flex;
-  flex-direction: column;
-}
-
-.tab-toolbar {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  margin-bottom: 12px;
-}
-
 .log-filters {
-  margin-bottom: 12px;
+  margin-bottom: 10px;
 }
 
-.table-wrap {
-  flex: 1;
-  min-height: 0;
+.log-filters .el-select {
+  width: 150px;
 }
+
 
 .log-detail {
   padding: 8px 16px;
@@ -589,6 +581,6 @@ onMounted(() => {
 }
 
 .error-text {
-  color: #f56c6c;
+  color: var(--el-color-danger);
 }
 </style>

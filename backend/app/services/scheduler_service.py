@@ -3,6 +3,8 @@ import threading
 import time
 from datetime import datetime, timedelta, timezone
 
+from sqlalchemy import func
+
 from app.core.db import SessionLocal
 from app.core.log_setup import cleanup_old_logs
 from app.core.system_log import write_system_log
@@ -71,16 +73,36 @@ def _finish_run(
     failed: int,
     message: str,
 ) -> ScheduledTaskRun:
-    run.status = status
-    run.total = total
-    run.succeeded = succeeded
-    run.failed = failed
-    # 运行消息完整保存（如自动发现的失败明细不再截断条数与长度）
-    run.message = message or ""
-    run.finished_at = utcnow()
+    """回写运行结果：仅当记录仍为 running 时更新，避免覆盖已被回收/标记失败的记录。"""
+    finished_at = utcnow()
+    values = {
+        "status": status,
+        "total": total,
+        "succeeded": succeeded,
+        "failed": failed,
+        # 运行消息完整保存（如自动发现的失败明细不再截断条数与长度）
+        "message": message or "",
+        "finished_at": finished_at,
+    }
+    updated = (
+        db.query(ScheduledTaskRun)
+        .filter(ScheduledTaskRun.id == run.id, ScheduledTaskRun.status == "running")
+        .update(values, synchronize_session=False)
+    )
+    if updated == 0:
+        # 运行记录已不在 running（被回收为失败等）：只回写计数与消息，不覆盖终态
+        db.query(ScheduledTaskRun).filter(ScheduledTaskRun.id == run.id).update(
+            {
+                "total": total,
+                "succeeded": succeeded,
+                "failed": failed,
+                "message": message or "",
+            },
+            synchronize_session=False,
+        )
     db.commit()
-    db.refresh(run)
-    return run
+    refreshed = db.get(ScheduledTaskRun, run.id)
+    return refreshed or run
 
 
 def _new_scheduled_run(
@@ -340,13 +362,17 @@ def _claim_due_scheduled_task(
 ) -> ScheduledTaskRun | None:
     """原子抢占一次到期触发并创建排队记录，避免并发检查重复派发同一任务。"""
     next_run = next_cron_run(scheduled_task.cron, now)
-    # 以原 next_run_at 作为条件更新，只有成功抢占的检查者才创建运行记录
+    if next_run.tzinfo is not None:
+        next_run = next_run.astimezone(timezone.utc).replace(tzinfo=None)
+    # 条件使用 next_run_at <= now，避免 SQLite 时区/字符串格式差异导致等值比较失效；
+    # 并发检查者因前一次已把 next_run_at 更新到未来而更新 0 行
     updated = (
         db.query(ScheduledTask)
         .filter(
             ScheduledTask.id == scheduled_task.id,
             ScheduledTask.enabled.is_(True),
-            ScheduledTask.next_run_at == scheduled_task.next_run_at,
+            ScheduledTask.next_run_at.isnot(None),
+            ScheduledTask.next_run_at <= now,
         )
         .update(
             {
@@ -457,40 +483,56 @@ def check_due_scheduled_tasks() -> None:
                     )
             except Exception:
                 logger.exception("检查到期定时任务 %s 失败", scheduled_task.name)
+                # 单条任务异常后回滚，避免 Session 进入失败事务状态导致后续任务全部失败
+                try:
+                    db.rollback()
+                except Exception:
+                    pass
     finally:
         db.close()
 
 
 _LOOP_SECONDS = 30
 _LOG_CLEANUP_INTERVAL = 3600
+# 保护日志清理时间戳与监控线程启动停止的全局状态，避免并发重复清理/重复启动线程
+_cleanup_lock = threading.Lock()
+_monitor_state_lock = threading.Lock()
 _last_log_cleanup = 0.0
 
 
 def maybe_cleanup_logs() -> None:
     """所有类型日志按「保留历史日志文件数」定期自动清理。"""
     global _last_log_cleanup
-    now = time.monotonic()
-    if _last_log_cleanup and now - _last_log_cleanup < _LOG_CLEANUP_INTERVAL:
-        return
-    _last_log_cleanup = now
+    with _cleanup_lock:
+        now = time.monotonic()
+        if _last_log_cleanup and now - _last_log_cleanup < _LOG_CLEANUP_INTERVAL:
+            return
+        _last_log_cleanup = now
+        try:
+            removed = cleanup_old_logs(runtime=True)
+            if removed:
+                logger.info("自动清理过期日志文件 %s 个", removed)
+        except Exception:
+            logger.exception("自动清理过期日志失败")
+
+
+def _run_local_cycle() -> None:
     try:
-        removed = cleanup_old_logs(runtime=True)
-        if removed:
-            logger.info("自动清理过期日志文件 %s 个", removed)
+        check_due_scheduled_tasks()
     except Exception:
-        logger.exception("自动清理过期日志失败")
+        logger.exception("本地定时任务调度器执行失败")
+    try:
+        maybe_cleanup_logs()
+    except Exception:
+        logger.exception("日志清理调度执行失败")
 
 
-def _local_loop() -> None:
-    while not _local_stop.wait(_LOOP_SECONDS):
-        try:
-            check_due_scheduled_tasks()
-        except Exception:
-            logger.exception("本地定时任务调度器执行失败")
-        try:
-            maybe_cleanup_logs()
-        except Exception:
-            logger.exception("日志清理调度执行失败")
+def _local_loop(stop_event: threading.Event) -> None:
+    """本地调度循环：启动后立即执行一次，避免首次调度延迟一个轮询周期。"""
+    while not stop_event.is_set():
+        _run_local_cycle()
+        if stop_event.wait(_LOOP_SECONDS):
+            break
 
 
 def _celery_monitor_loop(initial_healthy: bool) -> None:
@@ -545,48 +587,65 @@ def _celery_monitor_loop(initial_healthy: bool) -> None:
 def start_celery_fallback_monitor(initial_healthy: bool) -> None:
     """Celery 模式下启动后台监控线程，运行中 Worker / Beat 失联时动态回退本地调度。"""
     global _celery_monitor_thread
-    if _celery_monitor_thread is not None and _celery_monitor_thread.is_alive():
-        return
-    _celery_monitor_stop.clear()
-    _celery_monitor_thread = threading.Thread(
-        target=_celery_monitor_loop,
-        args=(initial_healthy,),
-        name="netauto-celery-monitor",
-        daemon=True,
-    )
-    _celery_monitor_thread.start()
+    with _monitor_state_lock:
+        if _celery_monitor_thread is not None and _celery_monitor_thread.is_alive():
+            return
+        _celery_monitor_stop.clear()
+        thread = threading.Thread(
+            target=_celery_monitor_loop,
+            args=(initial_healthy,),
+            name="netauto-celery-monitor",
+            daemon=True,
+        )
+        _celery_monitor_thread = thread
+        thread.start()
 
 
 def stop_celery_fallback_monitor() -> None:
     global _celery_monitor_thread
-    _celery_monitor_stop.set()
-    thread = _celery_monitor_thread
+    with _monitor_state_lock:
+        _celery_monitor_stop.set()
+        thread = _celery_monitor_thread
     if thread is not None and thread.is_alive():
         thread.join(timeout=5)
-    _celery_monitor_thread = None
+    with _monitor_state_lock:
+        if _celery_monitor_thread is thread and (
+            thread is None or not thread.is_alive()
+        ):
+            _celery_monitor_thread = None
 
 
 def start_local_scheduler() -> None:
-    """eager 模式或 Celery 不可用兜底时，用进程内线程执行到期任务。"""
-    global _local_thread
+    """eager 模式或 Celery 不可用兜底时，用进程内线程执行到期任务。
+
+    每次启动使用独立停止事件，避免旧线程未退出时被新线程 clear 同一事件导致双循环。
+    """
+    global _local_thread, _local_stop
     with _local_thread_lock:
         if _local_thread is not None and _local_thread.is_alive():
             return
-        _local_stop.clear()
-        _local_thread = threading.Thread(
-            target=_local_loop, name="netauto-local-scheduler", daemon=True
+        stop_event = threading.Event()
+        _local_stop = stop_event
+        thread = threading.Thread(
+            target=_local_loop,
+            args=(stop_event,),
+            name="netauto-local-scheduler",
+            daemon=True,
         )
-        _local_thread.start()
+        _local_thread = thread
+        thread.start()
 
 
 def stop_local_scheduler() -> None:
     """停止本地调度线程，并等待线程退出以支持之后重新启动。"""
     global _local_thread
-    _local_stop.set()
     with _local_thread_lock:
+        _local_stop.set()
         thread = _local_thread
     if thread is not None and thread.is_alive():
         thread.join(timeout=5)
+        if thread.is_alive():
+            logger.warning("本地定时调度线程未在 5 秒内退出，将继续在后台完成当前轮次")
     with _local_thread_lock:
         # 线程已退出时清除引用，确保下次启动会创建新线程
         if _local_thread is thread and (thread is None or not thread.is_alive()):

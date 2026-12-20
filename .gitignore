@@ -5,6 +5,7 @@ logs/
 __pycache__/
 backend/data/celerybeat-schedule*
 backend/data/transfers/
+backend/data/netauto.init.lock
 
 *.bat text eol=crlf
 *.cmd text eol=crlf

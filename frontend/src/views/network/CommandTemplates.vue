@@ -207,7 +207,6 @@ onMounted(() => {
           v-model="filterBizType"
           placeholder="申请类型"
           clearable
-          style="width: 120px"
           @change="loadTemplates"
         >
           <el-option label="MAC白名单" value="mac_whitelist" />
@@ -283,7 +282,9 @@ onMounted(() => {
       v-model="dialogVisible"
       :title="editingId ? '编辑命令模板' : '新增命令模板'"
       width="760px"
+      top="6vh"
       destroy-on-close
+      :close-on-click-modal="false"
     >
       <el-form :model="form" label-width="90px">
         <el-row :gutter="16">
@@ -382,6 +383,6 @@ onMounted(() => {
 
 .template-content {
   font-size: 12px;
-  color: #606266;
+  color: var(--el-text-color-regular);
 }
 </style>

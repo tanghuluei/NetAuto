@@ -9,7 +9,7 @@ import {
 } from '../api'
 import { useAuthStore } from '../stores/auth'
 import { formatTime, type NetworkBusinessLogItem, type SystemLog } from '../types'
-import { readPageSize, savePageSize } from '../utils/pageSize'
+import { LOG_PAGE_SIZE_OPTIONS, readPageSize, savePageSize } from '../utils/pageSize'
 import { useTabQuery } from '../utils/tabQuery'
 
 const auth = useAuthStore()
@@ -25,7 +25,7 @@ const loading = ref(false)
 const logs = ref<SystemLog[]>([])
 const total = ref(0)
 const page = ref(1)
-const pageSize = ref(readPageSize('system-logs', 20))
+const pageSize = ref(readPageSize('system-logs', 30, LOG_PAGE_SIZE_OPTIONS))
 // 两个标签页共用顶部一个搜索框，按当前标签页匹配不同字段
 const keyword = ref('')
 const searchPlaceholder = computed(() =>
@@ -121,7 +121,7 @@ const businessLoading = ref(false)
 const businessLogs = ref<NetworkBusinessLogItem[]>([])
 const businessTotal = ref(0)
 const businessPage = ref(1)
-const businessPageSize = ref(readPageSize('business-logs', 20))
+const businessPageSize = ref(readPageSize('business-logs', 30, LOG_PAGE_SIZE_OPTIONS))
 const businessLevel = ref('')
 
 async function loadLogs(showLoading = true) {
@@ -448,39 +448,37 @@ onMounted(reloadActive)
 
 <template>
   <div class="page page-fill">
-    <el-card shadow="never">
-      <template #header>
-        <div class="card-header">
-          <div class="header-search">
-            <el-input
-              v-model="keyword"
-              :placeholder="searchPlaceholder"
-              clearable
-              :prefix-icon="Search"
-              @keyup.enter="search"
-              @clear="search"
-            />
-            <el-select
-              v-if="activeTab === 'business' && auth.isAdmin"
-              v-model="businessLevel"
-              class="level-select"
-              placeholder="告警级别"
-              @change="search"
-            >
-              <el-option label="全部级别" value="" />
-              <el-option label="仅错误" value="error" />
-              <el-option label="仅信息" value="info" />
-            </el-select>
-            <el-button type="primary" :icon="Search" @click="search">查询</el-button>
-            <el-button :icon="Refresh" @click="resetFilters">重置</el-button>
-          </div>
-          <div class="header-actions">
-            <el-button :icon="Refresh" @click="reloadActive">刷新</el-button>
-          </div>
-        </div>
-      </template>
+    <div class="page-header">
+      <div class="header-filters">
+        <el-input
+          v-model="keyword"
+          :placeholder="searchPlaceholder"
+          clearable
+          :prefix-icon="Search"
+          @keyup.enter="search"
+          @clear="search"
+        />
+        <el-select
+          v-if="activeTab === 'business' && auth.isAdmin"
+          v-model="businessLevel"
+          class="level-select"
+          placeholder="告警级别"
+          @change="search"
+        >
+          <el-option label="全部级别" value="" />
+          <el-option label="仅错误" value="error" />
+          <el-option label="仅信息" value="info" />
+        </el-select>
+        <el-button type="primary" :icon="Search" @click="search">查询</el-button>
+        <el-button :icon="Refresh" @click="resetFilters">重置</el-button>
+      </div>
+      <div class="header-actions">
+        <el-button :icon="Refresh" @click="reloadActive">刷新</el-button>
+      </div>
+    </div>
 
-      <el-tabs v-model="activeTab" class="log-tabs" @tab-change="onTabChange">
+    <el-card shadow="never">
+      <el-tabs v-model="activeTab" class="page-tabs" @tab-change="onTabChange">
         <el-tab-pane label="系统日志" name="audit">
           <div class="table-wrap">
             <el-table
@@ -521,7 +519,7 @@ onMounted(reloadActive)
             <el-pagination
               v-model:current-page="page"
               v-model:page-size="pageSize"
-              :page-sizes="[30, 100, 200, 500]"
+              :page-sizes="LOG_PAGE_SIZE_OPTIONS"
               :total="total"
               layout="total, sizes, prev, pager, next, jumper"
               @current-change="handlePageChange"
@@ -583,7 +581,7 @@ onMounted(reloadActive)
               <el-pagination
                 v-model:current-page="businessPage"
                 v-model:page-size="businessPageSize"
-                :page-sizes="[30, 100, 200, 500]"
+                :page-sizes="LOG_PAGE_SIZE_OPTIONS"
                 :total="businessTotal"
                 layout="total, sizes, prev, pager, next, jumper"
                 @current-change="handleBusinessPageChange"
@@ -599,42 +597,13 @@ onMounted(reloadActive)
 </template>
 
 <style scoped>
-/* 系统日志卡片体为贴合表格取消了内边距，标签栏单独留出与卡片头一致的左侧间距 */
-.log-tabs :deep(.el-tabs__header) {
-  padding: 0 14px;
-}
-
-.card-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.header-search {
-  display: flex;
-  align-items: center;
-  flex: 1;
-  min-width: 0;
-  gap: 4px;
-}
-
-.header-search .el-input {
+/* 系统日志搜索框较宽，单独覆盖统一筛选宽度；级别下拉保持窄宽度 */
+.page-header .header-filters .el-input {
   width: 240px;
-  flex: 0 1 240px;
-  min-width: 140px;
 }
 
-.header-search .level-select {
+.page-header .header-filters .level-select {
   width: 110px;
-  flex-shrink: 0;
-}
-
-.header-actions {
-  display: flex;
-  align-items: center;
-  flex-shrink: 0;
-  gap: 4px;
 }
 
 .business-pane {

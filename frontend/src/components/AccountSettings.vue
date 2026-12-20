@@ -247,9 +247,7 @@ async function savePassword() {
 </template>
 
 <style scoped>
-.mb-16 {
-  margin-bottom: 10px;
-}
+/* 弹窗内间距复用全局 .mb-16 */
 
 .dialog-actions {
   display: flex;
@@ -259,7 +257,7 @@ async function savePassword() {
 
 .password-hint {
   margin-top: -4px;
-  color: #909399;
+  color: var(--el-text-color-secondary);
   font-size: 12px;
   line-height: 1.5;
 }

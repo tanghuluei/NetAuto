@@ -22,7 +22,7 @@ import {
 } from '../types'
 import DevicePicker from '../components/DevicePicker.vue'
 import MaskedPasswordInput from '../components/MaskedPasswordInput.vue'
-import { readPageSize, savePageSize } from '../utils/pageSize'
+import { PAGE_SIZE_OPTIONS, readPageSize, savePageSize } from '../utils/pageSize'
 import { useSingleExpand } from '../utils/singleExpand'
 
 type TagType = 'primary' | 'success' | 'info' | 'warning' | 'danger'
@@ -148,14 +148,14 @@ const runsTarget = ref<ScheduledTask | null>(null)
 const runs = ref<ScheduledTaskRun[]>([])
 const runsTotal = ref(0)
 const runsPage = ref(1)
-const runsPageSize = ref(readPageSize('scheduled-tasks.runs', 10))
+const runsPageSize = ref(readPageSize('scheduled-tasks.runs', 30, PAGE_SIZE_OPTIONS))
 const runsTableRef = ref()
 const handleRunsExpandChange = useSingleExpand(runsTableRef)
 const runningId = ref<number | null>(null)
 
 // 定时任务主列表分页状态（与执行记录 drawer 分开存储）
 const page = ref(1)
-const pageSize = ref(readPageSize('scheduled-tasks', 20))
+const pageSize = ref(readPageSize('scheduled-tasks', 30, PAGE_SIZE_OPTIONS))
 const total = ref(0)
 
 function kindInfo(kind: string) {
@@ -686,7 +686,6 @@ onMounted(() => {
           v-model="filterKind"
           placeholder="任务类型"
           clearable
-          style="width: 120px"
           @change="search"
           @clear="search"
         >
@@ -767,7 +766,7 @@ onMounted(() => {
         <el-pagination
           v-model:current-page="page"
           v-model:page-size="pageSize"
-          :page-sizes="[30, 100, 200]"
+          :page-sizes="PAGE_SIZE_OPTIONS"
           :total="total"
           layout="total, sizes, prev, pager, next, jumper"
           @current-change="handlePage"
@@ -1174,7 +1173,7 @@ onMounted(() => {
         <el-pagination
           v-model:current-page="runsPage"
           v-model:page-size="runsPageSize"
-          :page-sizes="[30, 100, 200]"
+          :page-sizes="PAGE_SIZE_OPTIONS"
           :total="runsTotal"
           layout="total, sizes, prev, pager, next, jumper"
           @current-change="handleRunsPage"

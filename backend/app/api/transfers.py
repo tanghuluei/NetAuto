@@ -111,7 +111,7 @@ def list_transfers(
 
 
 @router.post("")
-async def create_transfer(
+def create_transfer(
     request: Request,
     name: str = Form(""),
     protocol: str = Form("sftp"),
@@ -200,7 +200,7 @@ def get_transfer(
 
 
 @router.put("/{job_id}")
-async def update_transfer(
+def update_transfer(
     job_id: int,
     request: Request,
     name: str = Form(""),

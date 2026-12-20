@@ -9,6 +9,7 @@ import re
 import socket
 import struct
 import subprocess
+import threading
 import time
 from collections.abc import Iterator
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
@@ -25,6 +26,11 @@ logger = logging.getLogger(__name__)
 # 自动发现并发数：默认 32，内置上限 64（超过上限按 64 执行）
 DEFAULT_DISCOVER_CONCURRENCY = 32
 MAX_DISCOVER_CONCURRENCY = 64
+# 单次自动发现任务最多展开的目标数量上限，防止超大网段一次性扫描拖垮服务
+MAX_DISCOVER_TARGETS = 65536
+# 当前进程内正在执行的自动发现任务集合，用于拒绝同一任务的并发重复执行
+_ACTIVE_DISCOVER_TASKS: set[int] = set()
+_ACTIVE_DISCOVER_LOCK = threading.Lock()
 
 
 def clamp_discover_concurrency(value: int | None) -> int:
@@ -118,16 +124,26 @@ def iter_discover_targets(text: str) -> Iterator[str]:
             yield host
 
 
-def validate_discover_targets(text: str) -> None:
-    """校验扫描目标配置语法，不展开整个网段，支持任意规模的扫描目标。"""
+def _count_discover_targets(text: str) -> int:
+    """统计展开并去重后的目标数量，超过上限时立即报错。"""
+    count = 0
+    seen: set[str] = set()
     for token in _split_discover_tokens(text):
-        iterator = _iter_token_hosts(token)
-        try:
-            next(iterator)
-        except StopIteration:
-            pass
-        finally:
-            iterator.close()
+        for host in _iter_token_hosts(token):
+            if host in seen:
+                continue
+            seen.add(host)
+            count += 1
+            if count > MAX_DISCOVER_TARGETS:
+                raise ValueError(
+                    f"扫描目标数量超过上限 {MAX_DISCOVER_TARGETS}，请缩小扫描网段或范围"
+                )
+    return count
+
+
+def validate_discover_targets(text: str) -> None:
+    """校验扫描目标配置语法并限制最大目标数量，防止误填超大网段。"""
+    _count_discover_targets(text)
 
 
 def expand_discover_targets(text: str) -> list[str]:
@@ -609,14 +625,15 @@ class _TelnetSession:
 
     def read(self, timeout: float, idle: float = 0.8) -> str:
         """读取到超时或连续 idle 秒无新数据为止。"""
-        deadline = time.time() + timeout
-        last_data = time.time()
+        # 使用单调时钟，避免系统时间调整导致超时判断异常
+        deadline = time.monotonic() + timeout
+        last_data = time.monotonic()
         text = ""
-        while time.time() < deadline:
+        while time.monotonic() < deadline:
             try:
                 chunk = self.sock.recv(4096)
             except socket.timeout:
-                if text and time.time() - last_data >= idle:
+                if text and time.monotonic() - last_data >= idle:
                     break
                 # 短暂让出 CPU，避免等待提示符时空转
                 time.sleep(0.02)
@@ -624,15 +641,15 @@ class _TelnetSession:
             if not chunk:
                 break
             text += self._parse(chunk)
-            last_data = time.time()
+            last_data = time.monotonic()
         return _clean_cli_text(text)
 
     def read_until(self, patterns: tuple[str, ...], timeout: float) -> str:
-        deadline = time.time() + timeout
+        deadline = time.monotonic() + timeout
         text = ""
         pager_mark = 0
-        while time.time() < deadline:
-            chunk = self.read(min(0.4, max(0.05, deadline - time.time())), idle=0.25)
+        while time.monotonic() < deadline:
+            chunk = self.read(min(0.4, max(0.05, deadline - time.monotonic())), idle=0.25)
             text += chunk
             # 在累计文本中查找新分页提示，兼容分页符被拆到多个 recv 的情况；
             # 同一分页提示只发送一次空格，避免连续翻页跳过输出内容
@@ -667,35 +684,35 @@ class _ParamikoShellSession:
         self.channel.settimeout(0.3)
 
     def read(self, timeout: float, idle: float = 0.8) -> str:
-        deadline = time.time() + timeout
-        last_data = time.time()
+        deadline = time.monotonic() + timeout
+        last_data = time.monotonic()
         text = ""
-        while time.time() < deadline:
+        while time.monotonic() < deadline:
             try:
                 if self.channel.recv_ready():
                     chunk = self.channel.recv(65535)
                     if not chunk:
                         break
                     text += chunk.decode("utf-8", errors="replace")
-                    last_data = time.time()
+                    last_data = time.monotonic()
                 elif self.channel.closed or self.channel.exit_status_ready():
                     break
-                elif text and time.time() - last_data >= idle:
+                elif text and time.monotonic() - last_data >= idle:
                     break
                 else:
                     time.sleep(0.02)
             except (socket.timeout, TimeoutError):
-                if text and time.time() - last_data >= idle:
+                if text and time.monotonic() - last_data >= idle:
                     break
                 time.sleep(0.02)
         return _clean_cli_text(text)
 
     def read_until(self, patterns: tuple[str, ...], timeout: float) -> str:
-        deadline = time.time() + timeout
+        deadline = time.monotonic() + timeout
         text = ""
         pager_mark = 0
-        while time.time() < deadline:
-            chunk = self.read(min(0.4, max(0.05, deadline - time.time())), idle=0.25)
+        while time.monotonic() < deadline:
+            chunk = self.read(min(0.4, max(0.05, deadline - time.monotonic())), idle=0.25)
             text += chunk
             # 在累计文本中查找新分页提示，兼容分页符被拆到多个 recv 的情况；
             # 同一分页提示只发送一次空格，避免连续翻页跳过输出内容
@@ -1413,6 +1430,22 @@ def _resolve_discover_device_config(scheduled_task: ScheduledTask) -> dict:
 
 def run_discover_task(db, scheduled_task: ScheduledTask) -> dict:
     """执行一次设备自动发现任务，扫描成功后直接把设备写入设备管理并返回汇总信息。"""
+    task_id = int(getattr(scheduled_task, "id", 0) or 0)
+    # 同一任务在本进程内禁止重入，避免定时触发与手工触发并发扫描同一批目标或重复入库
+    with _ACTIVE_DISCOVER_LOCK:
+        if task_id and task_id in _ACTIVE_DISCOVER_TASKS:
+            raise RuntimeError("自动发现任务正在执行中，请等待本次扫描结束")
+        if task_id:
+            _ACTIVE_DISCOVER_TASKS.add(task_id)
+    try:
+        return _run_discover_task(db, scheduled_task)
+    finally:
+        if task_id:
+            with _ACTIVE_DISCOVER_LOCK:
+                _ACTIVE_DISCOVER_TASKS.discard(task_id)
+
+
+def _run_discover_task(db, scheduled_task: ScheduledTask) -> dict:
     targets_text = scheduled_task.discover_targets or ""
     validate_discover_targets(targets_text)
     protocol = (scheduled_task.discover_protocol or "ssh").lower()

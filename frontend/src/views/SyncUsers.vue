@@ -19,7 +19,7 @@ import {
   type Role,
   type User
 } from '../types'
-import { readPageSize, savePageSize } from '../utils/pageSize'
+import { PAGE_SIZE_OPTIONS, readPageSize, savePageSize } from '../utils/pageSize'
 import MaskedPasswordInput from '../components/MaskedPasswordInput.vue'
 
 type TagType = 'primary' | 'success' | 'info' | 'warning' | 'danger'
@@ -30,7 +30,7 @@ const loading = ref(false)
 const users = ref<User[]>([])
 const total = ref(0)
 const page = ref(1)
-const pageSize = ref(readPageSize('users.sync', 30))
+const pageSize = ref(readPageSize('users.sync', 30, PAGE_SIZE_OPTIONS))
 const keyword = ref('')
 
 const syncing = ref(false)
@@ -676,7 +676,7 @@ onMounted(async () => {
             <el-pagination
               v-model:current-page="page"
               v-model:page-size="pageSize"
-              :page-sizes="[30, 100, 200]"
+              :page-sizes="PAGE_SIZE_OPTIONS"
               :total="total"
               layout="total, sizes, prev, pager, next, jumper"
               @current-change="handlePageChange"
@@ -841,6 +841,7 @@ onMounted(async () => {
       v-model="batchEditVisible"
       title="批量修改同步用户"
       width="520px"
+      top="6vh"
       destroy-on-close
       :close-on-click-modal="false"
     >
@@ -880,7 +881,7 @@ onMounted(async () => {
       v-model="scopeDialogVisible"
       title="选择同步范围（只读浏览 AD）"
       width="min(1200px, 94vw)"
-      top="5vh"
+      top="6vh"
       destroy-on-close
       :close-on-click-modal="false"
     >
@@ -1066,7 +1067,7 @@ onMounted(async () => {
 .field-hint {
   width: 100%;
   margin-top: 2px;
-  color: #909399;
+  color: var(--el-text-color-secondary);
   font-size: 12px;
   line-height: 1.4;
 }
@@ -1085,7 +1086,7 @@ onMounted(async () => {
   align-items: center;
   gap: 8px;
   margin-right: 4px;
-  color: #606266;
+  color: var(--el-text-color-regular);
   font-size: 13px;
 }
 
@@ -1110,8 +1111,8 @@ onMounted(async () => {
   margin-bottom: 10px;
   padding: 8px 10px;
   border-radius: 4px;
-  background: #f4f8ff;
-  color: #606266;
+  background: var(--el-color-primary-light-9);
+  color: var(--el-text-color-regular);
   font-size: 12px;
   line-height: 1.6;
 }
@@ -1122,7 +1123,7 @@ onMounted(async () => {
   flex-wrap: wrap;
   gap: 8px;
   margin-bottom: 10px;
-  color: #606266;
+  color: var(--el-text-color-regular);
   font-size: 13px;
 }
 
@@ -1153,7 +1154,7 @@ onMounted(async () => {
   min-height: 420px;
   max-height: 720px;
   overflow: auto;
-  border: 1px solid #ebeef5;
+  border: 1px solid var(--el-border-color-lighter);
   border-radius: 4px;
   padding: 6px;
 }
@@ -1161,13 +1162,13 @@ onMounted(async () => {
 .scope-search-empty {
   padding: 60px 0;
   text-align: center;
-  color: #909399;
+  color: var(--el-text-color-secondary);
   font-size: 13px;
 }
 
 .scope-search-item {
   padding: 7px 8px;
-  border-bottom: 1px solid #f2f3f5;
+  border-bottom: 1px solid var(--el-border-color-extra-light);
   cursor: pointer;
 }
 
@@ -1177,7 +1178,7 @@ onMounted(async () => {
 
 .scope-search-dn {
   margin: 2px 0 0 26px;
-  color: #909399;
+  color: var(--el-text-color-secondary);
   font-size: 12px;
   word-break: break-all;
 }
@@ -1201,13 +1202,13 @@ onMounted(async () => {
 }
 
 .scope-detail {
-  color: #606266;
+  color: var(--el-text-color-regular);
   font-size: 12px;
   white-space: nowrap;
 }
 
 .scope-desc {
-  color: #909399;
+  color: var(--el-text-color-secondary);
   font-size: 12px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1223,7 +1224,7 @@ onMounted(async () => {
 }
 
 .scope-role-label {
-  color: #909399;
+  color: var(--el-text-color-secondary);
   font-size: 12px;
 }
 
