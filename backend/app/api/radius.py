@@ -4,58 +4,76 @@ from sqlalchemy.orm import Session
 from app.core.db import get_db
 from app.core.deps import require_admin
 from app.core.system_log import write_system_log
-from app.models import RadiusAuditLog, RadiusNasClient, RadiusPolicy, RadiusSession, User
+from app.models import (
+    RadiusAuditLog,
+    RadiusExternalServer,
+    RadiusNasClient,
+    RadiusPolicy,
+    RadiusSession,
+    User,
+)
 from app.schemas import (
     RadiusAuthTestIn,
+    RadiusBuiltinConfigIn,
+    RadiusExternalServerIn,
+    RadiusFailoverConfigIn,
     RadiusNasClientIn,
     RadiusPolicyIn,
-    RadiusServerConfigIn,
 )
 from app.services.radius_service import (
     _sanitize_detail,
     add_audit_log,
     get_policy_list,
+    get_radius_external_servers,
     get_radius_nas_clients,
+    save_radius_builtin_config,
+    save_radius_external_server,
+    save_radius_failover_config,
     save_radius_nas_client,
     save_radius_policy,
-    save_radius_server_config,
     serialize_audit_log,
+    serialize_radius_builtin_config,
+    serialize_radius_external_server,
+    serialize_radius_failover_config,
     serialize_radius_nas_client,
     serialize_radius_policy,
-    serialize_radius_server_config,
     serialize_radius_session,
 )
-from app.services.task_runner import dispatch_radius_auth_test
+from app.services.task_runner import (
+    dispatch_radius_auth_test,
+    dispatch_radius_external_probe,
+)
 
-router = APIRouter(prefix="/radius", tags=["服务器配置-RADIUS 服务器"])
+router = APIRouter(prefix="/radius", tags=["服务器配置-内置 RADIUS / 外部 RADIUS"])
 
 
-# ---------- RADIUS 服务端配置 ----------
-@router.get("/server-config")
-def read_radius_server_config(
+# ---------- 内置 RADIUS 配置 ----------
+@router.get("/builtin-config")
+def read_radius_builtin_config(
     _: User = Depends(require_admin), db: Session = Depends(get_db)
 ):
-    return serialize_radius_server_config(db)
+    return serialize_radius_builtin_config(db)
 
 
-@router.put("/server-config")
-def update_radius_server_config(
-    payload: RadiusServerConfigIn,
+@router.put("/builtin-config")
+def update_radius_builtin_config(
+    payload: RadiusBuiltinConfigIn,
     request: Request,
     admin: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
     try:
-        save_radius_server_config(db, payload.model_dump(), admin.username)
+        save_radius_builtin_config(db, payload.model_dump(), admin.username)
     except ValueError as exc:
         db.rollback()
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     write_system_log(
         admin,
-        "server_config.radius.update",
-        "radius_server_config",
+        "server_config.radius.builtin.update",
+        "radius_builtin_config",
         {
             "enabled": payload.enabled,
+            "bind_host": payload.bind_host,
             "auth_port": payload.auth_port,
             "acct_port": payload.acct_port,
             "default_vendor": payload.default_vendor,
@@ -66,7 +84,166 @@ def update_radius_server_config(
         },
         request,
     )
-    return serialize_radius_server_config(db)
+    return serialize_radius_builtin_config(db)
+
+
+# ---------- RADIUS 主备路由与外部心跳配置 ----------
+@router.get("/failover-config")
+def read_radius_failover_config(
+    _: User = Depends(require_admin), db: Session = Depends(get_db)
+):
+    return serialize_radius_failover_config(db)
+
+
+@router.put("/failover-config")
+def update_radius_failover_config(
+    payload: RadiusFailoverConfigIn,
+    request: Request,
+    admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    try:
+        save_radius_failover_config(db, payload.model_dump(), admin.username)
+    except ValueError as exc:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    write_system_log(
+        admin,
+        "server_config.radius.failover.update",
+        "radius_routing_config",
+        {
+            "primary_source": payload.primary_source,
+            "probe_interval_seconds": payload.probe_interval_seconds,
+            "probe_timeout_seconds": payload.probe_timeout_seconds,
+            "proxy_timeout_seconds": payload.proxy_timeout_seconds,
+        },
+        request,
+    )
+    return serialize_radius_failover_config(db)
+
+
+# ---------- 外部 RADIUS 服务器 ----------
+@router.get("/external-servers")
+def list_radius_external_servers(
+    _: User = Depends(require_admin), db: Session = Depends(get_db)
+):
+    return {
+        "items": [
+            serialize_radius_external_server(item)
+            for item in get_radius_external_servers(db)
+        ]
+    }
+
+
+@router.post("/external-servers")
+def create_radius_external_server(
+    payload: RadiusExternalServerIn,
+    request: Request,
+    admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    try:
+        server = save_radius_external_server(db, payload.model_dump())
+    except ValueError as exc:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    write_system_log(
+        admin,
+        "server_config.radius.external_server.create",
+        "radius_external_server",
+        {
+            "id": server.id,
+            "name": server.name,
+            "host": server.host,
+            "auth_port": server.auth_port,
+            "acct_port": server.acct_port,
+            "priority": server.priority,
+        },
+        request,
+    )
+    return serialize_radius_external_server(server)
+
+
+@router.put("/external-servers/{server_id}")
+def update_radius_external_server(
+    server_id: int,
+    payload: RadiusExternalServerIn,
+    request: Request,
+    admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    server = db.get(RadiusExternalServer, server_id)
+    if server is None:
+        raise HTTPException(status_code=404, detail="外部 RADIUS 服务器不存在")
+    try:
+        server = save_radius_external_server(db, payload.model_dump(), server=server)
+    except ValueError as exc:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    write_system_log(
+        admin,
+        "server_config.radius.external_server.update",
+        "radius_external_server",
+        {
+            "id": server.id,
+            "name": server.name,
+            "host": server.host,
+            "auth_port": server.auth_port,
+            "acct_port": server.acct_port,
+            "priority": server.priority,
+        },
+        request,
+    )
+    return serialize_radius_external_server(server)
+
+
+@router.delete("/external-servers/{server_id}")
+def delete_radius_external_server(
+    server_id: int,
+    request: Request,
+    admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    server = db.get(RadiusExternalServer, server_id)
+    if server is None:
+        raise HTTPException(status_code=404, detail="外部 RADIUS 服务器不存在")
+    name = server.name
+    db.delete(server)
+    db.commit()
+    write_system_log(
+        admin,
+        "server_config.radius.external_server.delete",
+        "radius_external_server",
+        {"id": server_id, "name": name},
+        request,
+    )
+    return {"ok": True}
+
+
+@router.post("/external-servers/{server_id}/probe")
+def probe_radius_external_server_api(
+    server_id: int,
+    request: Request,
+    admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    """提交后台主动 UDP 心跳探测，探测结果写回外部服务器在线状态与心跳时间。"""
+    server = db.get(RadiusExternalServer, server_id)
+    if server is None:
+        raise HTTPException(status_code=404, detail="外部 RADIUS 服务器不存在")
+    dispatch_radius_external_probe(server.id)
+    write_system_log(
+        admin,
+        "server_config.radius.external_server.probe",
+        "radius_external_server",
+        {"id": server.id, "name": server.name, "host": server.host},
+        request,
+    )
+    return {
+        "ok": True,
+        "pending": True,
+        "message": "已提交后台心跳探测，稍后刷新查看在线状态与心跳结果",
+    }
 
 
 # ---------- NAS 客户端（独立密钥 + 厂商） ----------
@@ -170,7 +347,7 @@ def create_radius_auth_test(
     admin: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
-    """提交后台模拟认证测试（走与真实 Access-Request 相同的认证 / 授权逻辑）。"""
+    """提交后台模拟认证测试（走内置 RADIUS 与真实 Access-Request 相同的认证 / 授权逻辑）。"""
     client: RadiusNasClient | None = None
     if payload.nas_client_id is not None:
         client = db.get(RadiusNasClient, payload.nas_client_id)
@@ -196,7 +373,7 @@ def create_radius_auth_test(
     write_system_log(
         admin,
         "server_config.radius.auth_test",
-        "radius_server_config",
+        "radius_builtin_config",
         {
             "log_id": pending.id,
             "username": data.get("username"),

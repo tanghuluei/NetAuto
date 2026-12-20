@@ -899,6 +899,46 @@ def _migrate_radius_modules(connection, is_sqlite: bool) -> None:
     # 旧外部 RADIUS 服务器表已由 NAS 客户端与全局默认密钥替代
     if "radius_servers" in tables:
         _drop_table(connection, "radius_servers", cascade=not is_sqlite)
+    # 「服务端配置」更名为「内置 RADIUS」：旧表 radius_server_configs -> radius_builtin_configs；
+    # create_all 先建出新表时把旧配置行复制过去再删除旧表，避免配置丢失。
+    tables = _table_names(connection)
+    if "radius_server_configs" in tables:
+        if "radius_builtin_configs" not in tables:
+            connection.execute(
+                text("ALTER TABLE radius_server_configs RENAME TO radius_builtin_configs")
+            )
+        else:
+            old_columns = _table_columns(connection, "radius_server_configs")
+            new_columns = _table_columns(connection, "radius_builtin_configs")
+            columns = [
+                column
+                for column in (
+                    "id",
+                    "enabled",
+                    "bind_host",
+                    "auth_port",
+                    "acct_port",
+                    "default_secret_enc",
+                    "default_vendor",
+                    "allow_local",
+                    "allow_ldap",
+                    "auth_order",
+                    "updated_by",
+                    "created_at",
+                    "updated_at",
+                )
+                if column in old_columns and column in new_columns
+            ]
+            if columns:
+                column_sql = ", ".join(columns)
+                connection.execute(
+                    text(
+                        f"INSERT INTO radius_builtin_configs ({column_sql}) "
+                        f"SELECT {column_sql} FROM radius_server_configs "
+                        "WHERE id NOT IN (SELECT id FROM radius_builtin_configs)"
+                    )
+                )
+            _drop_table(connection, "radius_server_configs")
 
 
 def _drop_legacy_scheduled_tasks(connection, is_sqlite: bool) -> None:

@@ -1,19 +1,22 @@
-"""RADIUS 服务器服务：平台内嵌 RADIUS 服务端业务逻辑。
+"""RADIUS 服务器服务：内置 RADIUS 与外部 RADIUS 前置代理 / 主备回退业务逻辑。
 
 平台自身作为 RADIUS 服务端为交换机提供：
-- 认证：本地用户（users 表 local 账号）或 AD 域（复用 ldap.* 配置，任意 AD 账号绑定校验）；
-- 授权：按优先级匹配授权策略（全部 / 用户名 / AD 组 / 平台角色），下发权限等级、VLAN、超时与厂商 VSA；
-- 计费：处理 Accounting-Request start / interim / stop，维护计费会话并写入审计日志；
-- 审计：认证 / 授权 / 计费 / 平台登录日志统一写入 radius_audit_logs。
+- 内置 RADIUS：本地用户（users 表 local 账号）或 AD 域（复用 ldap.* 配置）认证、授权策略与计费会话审计；
+- 外部 RADIUS：管理多台外部服务器，按优先级与主动 UDP 心跳探测结果转发认证 / 计费请求；
+- 主备回退：当前主用（内置或外部）不可用时自动回退到另一侧，主用恢复后自动切回；
+- 审计：认证 / 授权 / 计费 / 平台登录日志统一写入 radius_audit_logs（详情记录实际处理侧与回退原因）。
 
-协议编解码与厂商属性打包在 radius_protocol.py，独立服务进程入口为 app.servers.radius_server。
+协议编解码、厂商属性与代理报文改写位于 radius_protocol.py，独立服务进程入口为 app.servers.radius_server。
 """
 
 from __future__ import annotations
 
 import ipaddress
 import logging
+import secrets
+import socket
 import struct
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -25,10 +28,12 @@ from app.core.db import SessionLocal
 from app.core.security import verify_password
 from app.models import (
     RadiusAuditLog,
+    RadiusBuiltinConfig,
+    RadiusExternalServer,
     RadiusNasClient,
     RadiusPolicy,
+    RadiusRoutingConfig,
     RadiusRuntimeState,
-    RadiusServerConfig,
     RadiusSession,
     User,
 )
@@ -60,15 +65,21 @@ from app.services.radius_protocol import (
     ATTR_SESSION_TIMEOUT,
     ATTR_USER_NAME,
     ATTR_USER_PASSWORD,
+    MAX_PACKET_SIZE,
     RADIUS_ACCESS_ACCEPT,
+    RADIUS_ACCESS_CHALLENGE,
     RADIUS_ACCESS_REJECT,
     RADIUS_ACCESS_REQUEST,
     RADIUS_ACCOUNTING_REQUEST,
+    RADIUS_ACCOUNTING_RESPONSE,
     RadiusProtocolError,
     all_attributes,
     build_accounting_response,
     build_authorization_attributes,
+    build_proxy_access_request,
+    build_proxy_accounting_request,
     build_response_packet,
+    build_status_server_request,
     decode_ipaddr,
     decode_string,
     decode_uint,
@@ -78,8 +89,10 @@ from app.services.radius_protocol import (
     normalize_custom_attrs,
     pack_string,
     parse_packet,
+    response_attributes_for_forward,
     verify_accounting_authenticator,
     verify_message_authenticator,
+    verify_response_authenticator,
 )
 
 logger = logging.getLogger(__name__)
@@ -100,7 +113,7 @@ AUTH_ORDER_VALUES = ("local_first", "ldap_first")
 RUNTIME_ONLINE_SECONDS = 45
 
 # RADIUS 服务端全局配置默认值（数据库无记录时使用）
-RADIUS_CONFIG_DEFAULTS: dict[str, Any] = {
+RADIUS_BUILTIN_DEFAULTS: dict[str, Any] = {
     "enabled": True,
     "bind_host": "0.0.0.0",
     "auth_port": 1812,
@@ -112,6 +125,24 @@ RADIUS_CONFIG_DEFAULTS: dict[str, Any] = {
     "auth_order": "local_first",
     "updated_by": "",
 }
+
+# RADIUS 主备路由默认值：默认主用内置 RADIUS，外部 RADIUS 自动作为备用
+PRIMARY_SOURCE_VALUES = ("builtin", "external")
+RADIUS_ROUTING_DEFAULTS: dict[str, Any] = {
+    "primary_source": "builtin",
+    "probe_interval_seconds": 30,
+    "probe_timeout_seconds": 2,
+    "proxy_timeout_seconds": 3,
+    "updated_by": "",
+}
+# 外部 RADIUS 主动 UDP 探测可接受的响应码（Access-Accept/Reject、Accounting-Response、Access-Challenge）
+_PROBE_RESPONSE_CODES = (
+    RADIUS_ACCESS_ACCEPT,
+    RADIUS_ACCESS_REJECT,
+    RADIUS_ACCOUNTING_RESPONSE,
+    RADIUS_ACCESS_CHALLENGE,
+)
+
 
 # Acct-Status-Type 值映射与审计可读名称
 ACCT_STATUS_TYPES = {
@@ -149,7 +180,7 @@ ACCT_TERMINATE_CAUSES = {
 }
 
 
-# ==================== RADIUS 服务端配置 ====================
+# ==================== 内置 RADIUS 配置 ====================
 def _as_utc(value: datetime | None) -> datetime | None:
     if value is None:
         return None
@@ -158,10 +189,10 @@ def _as_utc(value: datetime | None) -> datetime | None:
     return value.astimezone(timezone.utc)
 
 
-def get_radius_config_dict(db: Session) -> dict[str, Any]:
-    """读取服务端全局配置，数据库无记录时返回默认值。"""
-    config = db.get(RadiusServerConfig, 1)
-    data = dict(RADIUS_CONFIG_DEFAULTS)
+def get_radius_builtin_config_dict(db: Session) -> dict[str, Any]:
+    """读取内置 RADIUS 全局配置，数据库无记录时返回默认值。"""
+    config = db.get(RadiusBuiltinConfig, 1)
+    data = dict(RADIUS_BUILTIN_DEFAULTS)
     if config is not None:
         for key in data:
             value = getattr(config, key, None)
@@ -183,9 +214,9 @@ def get_radius_config_dict(db: Session) -> dict[str, Any]:
     return data
 
 
-def serialize_radius_server_config(db: Session) -> dict[str, Any]:
+def serialize_radius_builtin_config(db: Session) -> dict[str, Any]:
     """返回管理页面配置与服务运行状态（不返回共享密钥明文）。"""
-    data = get_radius_config_dict(db)
+    data = get_radius_builtin_config_dict(db)
     return {
         "enabled": data["enabled"],
         "bind_host": data.get("bind_host") or "0.0.0.0",
@@ -201,12 +232,12 @@ def serialize_radius_server_config(db: Session) -> dict[str, Any]:
     }
 
 
-def save_radius_server_config(
+def save_radius_builtin_config(
     db: Session, payload: dict[str, Any], username: str = ""
-) -> RadiusServerConfig:
-    """保存服务端配置；首次配置必须填写全局默认共享密钥，编辑留空保持原密钥。"""
-    existing = db.get(RadiusServerConfig, 1)
-    current = get_radius_config_dict(db)
+) -> RadiusBuiltinConfig:
+    """保存内置 RADIUS 配置；首次配置必须填写全局默认共享密钥，编辑留空保持原密钥。"""
+    existing = db.get(RadiusBuiltinConfig, 1)
+    current = get_radius_builtin_config_dict(db)
     next_data = dict(current)
 
     for key in (
@@ -256,14 +287,422 @@ def save_radius_server_config(
     next_data["default_secret_enc"] = secret_enc
 
     if existing is None:
-        existing = RadiusServerConfig(id=1)
+        existing = RadiusBuiltinConfig(id=1)
         db.add(existing)
-    for key in RADIUS_CONFIG_DEFAULTS:
+    for key in RADIUS_BUILTIN_DEFAULTS:
         setattr(existing, key, next_data[key])
     existing.updated_by = username or ""
     db.commit()
     db.refresh(existing)
     return existing
+
+
+def is_radius_builtin_available(
+    db: Session, config: dict[str, Any] | None = None
+) -> bool:
+    """内置 RADIUS 是否具备处理请求的条件：服务启用、至少一种认证源、可用共享密钥。"""
+    cfg = config or get_radius_builtin_config_dict(db)
+    if not cfg.get("enabled"):
+        return False
+    if not (cfg.get("allow_local") or cfg.get("allow_ldap")):
+        return False
+    if cfg.get("default_secret_enc"):
+        return True
+    # 未配置全局默认密钥时，存在启用且配置独立密钥的 NAS 客户端也可处理匹配请求
+    return (
+        db.query(RadiusNasClient.id)
+        .filter(
+            RadiusNasClient.enabled.is_(True),
+            RadiusNasClient.shared_secret_enc != "",
+        )
+        .first()
+        is not None
+    )
+
+
+# ==================== 外部 RADIUS 与主备路由配置 ====================
+def _normalize_external_host(raw: Any) -> str:
+    host = str(raw or "").strip()
+    if host.startswith("[") and host.endswith("]"):
+        host = host[1:-1]
+    if not host:
+        raise ValueError("请填写外部 RADIUS 服务器地址")
+    try:
+        return str(ipaddress.ip_address(host))
+    except ValueError:
+        pass
+    if len(host) > 253:
+        raise ValueError("外部 RADIUS 服务器地址过长")
+    if any(not (ch.isalnum() or ch in ".-_") for ch in host):
+        raise ValueError("外部 RADIUS 服务器地址格式不正确，请填写 IP 或域名")
+    if host.startswith(("-", ".")) or host.endswith(("-", ".")):
+        raise ValueError("外部 RADIUS 服务器地址格式不正确")
+    return host
+
+
+def get_radius_external_servers(db: Session) -> list[RadiusExternalServer]:
+    return (
+        db.query(RadiusExternalServer)
+        .order_by(
+            RadiusExternalServer.priority.asc(),
+            RadiusExternalServer.id.asc(),
+        )
+        .all()
+    )
+
+
+def serialize_radius_external_server(server: RadiusExternalServer) -> dict[str, Any]:
+    return {
+        "id": server.id,
+        "name": server.name or "",
+        "host": server.host or "",
+        "auth_port": server.auth_port or 1812,
+        "acct_port": server.acct_port or 1813,
+        "has_shared_secret": bool(server.shared_secret_enc),
+        "priority": server.priority or 100,
+        "enabled": bool(server.enabled),
+        "description": server.description or "",
+        "online": bool(server.online),
+        "latency_ms": server.latency_ms or 0,
+        "last_probe_at": server.last_probe_at,
+        "heartbeat_at": server.heartbeat_at,
+        "last_error": server.last_error or "",
+        "consecutive_failures": server.consecutive_failures or 0,
+        "created_at": server.created_at,
+        "updated_at": server.updated_at,
+    }
+
+
+def save_radius_external_server(
+    db: Session,
+    payload: dict[str, Any],
+    *,
+    server: RadiusExternalServer | None = None,
+) -> RadiusExternalServer:
+    """新增 / 编辑外部 RADIUS 服务器；连接参数变更后重置在线状态等待重新探测。"""
+    name = str(payload.get("name") or "").strip()
+    if not name:
+        raise ValueError("请填写外部 RADIUS 服务器名称")
+    duplicate = (
+        db.query(RadiusExternalServer)
+        .filter(RadiusExternalServer.name == name)
+        .first()
+    )
+    if duplicate is not None and (server is None or duplicate.id != server.id):
+        raise ValueError("外部 RADIUS 服务器名称已存在")
+    host = _normalize_external_host(payload.get("host"))
+    try:
+        auth_port = int(payload.get("auth_port") or 1812)
+        acct_port = int(payload.get("acct_port") or 1813)
+        priority = int(payload.get("priority") or 100)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("端口与优先级必须为整数") from exc
+    if auth_port < 1 or auth_port > 65535 or acct_port < 1 or acct_port > 65535:
+        raise ValueError("认证 / 计费端口必须在 1-65535 之间")
+    if auth_port == acct_port:
+        raise ValueError("认证端口与计费端口不能相同")
+    if priority < 1 or priority > 9999:
+        raise ValueError("优先级必须在 1-9999 之间（数值越小越优先）")
+    secret_raw = str(payload.get("shared_secret") or "")
+    secret_enc = server.shared_secret_enc if server is not None else ""
+    if secret_raw.strip():
+        secret_enc = encrypt_value(secret_raw)
+    if not secret_enc:
+        raise ValueError("请填写外部 RADIUS 共享密钥")
+
+    previous_connection = None
+    if server is not None:
+        previous_connection = (
+            server.host,
+            server.auth_port,
+            server.shared_secret_enc,
+        )
+    if server is None:
+        server = RadiusExternalServer()
+        db.add(server)
+    server.name = name
+    server.host = host
+    server.auth_port = auth_port
+    server.acct_port = acct_port
+    server.priority = priority
+    server.shared_secret_enc = secret_enc
+    server.enabled = bool(payload.get("enabled", True))
+    server.description = str(payload.get("description") or "").strip()
+    if previous_connection is not None and previous_connection != (
+        host,
+        auth_port,
+        secret_enc,
+    ):
+        # 地址 / 认证端口 / 密钥变更后旧心跳结论已失效，等待下一次主动探测刷新
+        server.online = False
+        server.latency_ms = 0
+        server.last_probe_at = None
+        server.heartbeat_at = None
+        server.last_error = "配置已变更，等待下一次心跳探测"
+        server.consecutive_failures = 0
+    db.commit()
+    db.refresh(server)
+    return server
+
+
+def get_radius_failover_config_dict(db: Session) -> dict[str, Any]:
+    row = db.get(RadiusRoutingConfig, 1)
+    data = dict(RADIUS_ROUTING_DEFAULTS)
+    if row is not None:
+        for key in data:
+            value = getattr(row, key, None)
+            if value is not None:
+                data[key] = value
+    if data.get("primary_source") not in PRIMARY_SOURCE_VALUES:
+        data["primary_source"] = "builtin"
+    for key, default, minimum, maximum in (
+        ("probe_interval_seconds", 30, 5, 3600),
+        ("probe_timeout_seconds", 2, 1, 10),
+        ("proxy_timeout_seconds", 3, 1, 30),
+    ):
+        try:
+            value = int(data.get(key) or default)
+        except (TypeError, ValueError):
+            value = default
+        data[key] = max(minimum, min(maximum, value))
+    return data
+
+
+def serialize_radius_failover_config(db: Session) -> dict[str, Any]:
+    data = get_radius_failover_config_dict(db)
+    external_servers = get_radius_external_servers(db)
+    enabled_external = [item for item in external_servers if item.enabled]
+    builtin_config = get_radius_builtin_config_dict(db)
+    return {
+        "primary_source": data["primary_source"],
+        "probe_interval_seconds": data["probe_interval_seconds"],
+        "probe_timeout_seconds": data["probe_timeout_seconds"],
+        "proxy_timeout_seconds": data["proxy_timeout_seconds"],
+        "updated_by": data.get("updated_by") or "",
+        "builtin_available": is_radius_builtin_available(db, builtin_config),
+        "builtin_enabled": bool(builtin_config.get("enabled")),
+        "external_enabled_total": len(enabled_external),
+        "external_online_total": sum(1 for item in enabled_external if item.online),
+    }
+
+
+def save_radius_failover_config(
+    db: Session, payload: dict[str, Any], username: str = ""
+) -> RadiusRoutingConfig:
+    """保存当前主用侧（内置 / 外部）与心跳探测、转发超时配置。"""
+    existing = db.get(RadiusRoutingConfig, 1)
+    current = get_radius_failover_config_dict(db)
+    next_data = dict(current)
+    source = str(payload.get("primary_source") or current["primary_source"]).strip()
+    if source not in PRIMARY_SOURCE_VALUES:
+        raise ValueError("当前主用侧仅支持内置 RADIUS 或外部 RADIUS")
+    next_data["primary_source"] = source
+    for key, label, minimum, maximum in (
+        ("probe_interval_seconds", "心跳探测间隔", 5, 3600),
+        ("probe_timeout_seconds", "心跳探测超时", 1, 10),
+        ("proxy_timeout_seconds", "转发等待超时", 1, 30),
+    ):
+        if key in payload and payload[key] is not None:
+            try:
+                value = int(payload[key])
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"{label}必须为整数") from exc
+            if value < minimum or value > maximum:
+                raise ValueError(f"{label}必须在 {minimum}-{maximum} 秒之间")
+            next_data[key] = value
+    if existing is None:
+        existing = RadiusRoutingConfig(id=1)
+        db.add(existing)
+    for key in RADIUS_ROUTING_DEFAULTS:
+        setattr(existing, key, next_data[key])
+    existing.updated_by = username or ""
+    db.commit()
+    db.refresh(existing)
+    return existing
+
+
+# ==================== 外部 RADIUS 主动 UDP 心跳探测 ====================
+def _udp_exchange(
+    host: str,
+    port: int,
+    payload: bytes,
+    timeout: float,
+    *,
+    expected_identifier: int,
+    validator,
+) -> tuple[bytes, dict[str, Any], int]:
+    """发送 UDP 请求并等待匹配 Identifier 且通过校验的 RADIUS 响应。"""
+    deadline = time.monotonic() + timeout
+    try:
+        infos = socket.getaddrinfo(host, int(port), type=socket.SOCK_DGRAM)
+    except OSError as exc:
+        raise OSError(f"解析服务器地址失败：{exc}") from exc
+    if not infos:
+        raise OSError("无法解析服务器地址")
+    last_error = "等待响应超时"
+    for family, socktype, proto, _canonname, sockaddr in infos:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        sock = socket.socket(family, socktype, proto)
+        try:
+            sock.settimeout(remaining)
+            started = time.monotonic()
+            try:
+                sock.sendto(payload, sockaddr)
+            except OSError as exc:
+                last_error = str(exc) or "UDP 发送失败"
+                continue
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                sock.settimeout(remaining)
+                try:
+                    data, _addr = sock.recvfrom(MAX_PACKET_SIZE)
+                except socket.timeout:
+                    break
+                except ConnectionResetError as exc:
+                    # Windows 下端口不可达可能以 ConnectionResetError 返回
+                    last_error = f"UDP 端口不可达：{exc}"
+                    break
+                try:
+                    packet = parse_packet(data)
+                except RadiusProtocolError:
+                    continue
+                if packet["identifier"] != expected_identifier:
+                    continue
+                if not validator(packet):
+                    last_error = "响应校验失败（共享密钥或报文不匹配）"
+                    continue
+                latency_ms = max(1, int(round((time.monotonic() - started) * 1000)))
+                return bytes(data), packet, latency_ms
+        except OSError as exc:
+            last_error = str(exc) or "UDP 通信失败"
+        finally:
+            sock.close()
+    raise OSError(last_error)
+
+
+def probe_radius_external_server(
+    server: RadiusExternalServer, timeout_seconds: float = 2.0
+) -> dict[str, Any]:
+    """向外部队列认证端口发送 RADIUS Status-Server 主动探测包。"""
+    secret = _try_decrypt(
+        server.shared_secret_enc, f"外部 RADIUS「{server.name}」共享密钥"
+    )
+    if not secret:
+        return {"success": False, "latency_ms": 0, "error": "共享密钥不可用"}
+    secret_bytes = secret.encode("utf-8")
+    packet_id = secrets.randbelow(256)
+    try:
+        payload, request_authenticator = build_status_server_request(
+            packet_id, secret_bytes
+        )
+        _raw, _packet, latency_ms = _udp_exchange(
+            server.host,
+            server.auth_port,
+            payload,
+            float(timeout_seconds),
+            expected_identifier=packet_id,
+            validator=lambda packet: packet["code"] in _PROBE_RESPONSE_CODES
+            and verify_response_authenticator(
+                packet, request_authenticator, secret_bytes
+            ),
+        )
+        return {"success": True, "latency_ms": latency_ms, "error": ""}
+    except Exception as exc:
+        return {
+            "success": False,
+            "latency_ms": 0,
+            "error": str(exc) or "探测超时",
+        }
+
+
+def _apply_external_probe_result(
+    db: Session, server: RadiusExternalServer, result: dict[str, Any]
+) -> bool:
+    """回写心跳探测结果，返回在线状态是否发生变化。"""
+    previous_online = bool(server.online)
+    now = utcnow()
+    server.last_probe_at = now
+    if result.get("success"):
+        server.online = True
+        server.latency_ms = int(result.get("latency_ms") or 0)
+        server.heartbeat_at = now
+        server.last_error = ""
+        server.consecutive_failures = 0
+    else:
+        server.online = False
+        server.latency_ms = 0
+        server.last_error = str(result.get("error") or "探测失败")
+        server.consecutive_failures = int(server.consecutive_failures or 0) + 1
+    db.commit()
+    return previous_online != bool(server.online)
+
+
+def probe_and_update_radius_external_server(
+    db: Session,
+    server: RadiusExternalServer,
+    timeout_seconds: float | None = None,
+) -> bool:
+    """执行一次外部服务器主动探测并写回在线 / 延迟 / 错误信息。"""
+    if timeout_seconds is None:
+        timeout_seconds = float(
+            get_radius_failover_config_dict(db)["probe_timeout_seconds"]
+        )
+    result = probe_radius_external_server(server, timeout_seconds)
+    changed = _apply_external_probe_result(db, server, result)
+    if changed:
+        logger.warning(
+            "外部 RADIUS「%s」%s：%s",
+            server.name,
+            "恢复在线" if server.online else "离线",
+            "心跳正常" if server.online else (server.last_error or "探测失败"),
+        )
+    return changed
+
+
+def run_radius_external_probe_task(server_id: int) -> None:
+    """后台立即探测单台外部 RADIUS（Celery / 本地线程任务入口）。"""
+    db = SessionLocal()
+    try:
+        server = db.get(RadiusExternalServer, server_id)
+        if server is None:
+            return
+        probe_and_update_radius_external_server(db, server)
+    except Exception:
+        logger.exception("探测外部 RADIUS #%s 失败", server_id)
+        try:
+            db.rollback()
+        except Exception:
+            pass
+    finally:
+        db.close()
+
+
+def probe_configured_radius_external_servers(db: Session) -> None:
+    """独立 RADIUS 进程心跳线程周期调用：主动探测所有已启用外部服务器。"""
+    routing = get_radius_failover_config_dict(db)
+    timeout = float(routing["probe_timeout_seconds"])
+    servers = (
+        db.query(RadiusExternalServer)
+        .filter(RadiusExternalServer.enabled.is_(True))
+        .order_by(
+            RadiusExternalServer.priority.asc(),
+            RadiusExternalServer.id.asc(),
+        )
+        .all()
+    )
+    for server in servers:
+        try:
+            probe_and_update_radius_external_server(db, server, timeout)
+        except Exception:
+            logger.exception("探测外部 RADIUS「%s」异常", server.name)
+            try:
+                db.rollback()
+            except Exception:
+                pass
 
 
 # ==================== NAS 客户端 ====================
@@ -397,7 +836,7 @@ def resolve_radius_nas(
 
     优先使用匹配到的 NAS 客户端独立密钥；未匹配或独立密钥不可用时回退全局默认密钥。
     """
-    config = get_radius_config_dict(db)
+    config = get_radius_builtin_config_dict(db)
     client = _match_nas_client(db, source_ip, nas_ip)
     nas_name = client.name if client is not None else (source_ip or nas_ip or "")
     vendor = (
@@ -649,7 +1088,7 @@ def authenticate_radius_user(
     resolved = candidates[0] if candidates else raw
     if not raw or not pwd:
         return False, "用户名或密码错误", "", resolved, None
-    config = config or get_radius_config_dict(db)
+    config = config or get_radius_builtin_config_dict(db)
     user = _find_radius_user(db, raw)
     if user is not None:
         resolved = user.username
@@ -716,7 +1155,7 @@ def simulate_radius_auth(db: Session, payload: dict[str, Any]) -> dict[str, Any]
     """不经过 UDP，按与真实 Access-Request 相同的认证 / 授权逻辑模拟一次认证测试。"""
     username = str(payload.get("username") or "").strip()
     password = str(payload.get("password") or "")
-    config = get_radius_config_dict(db)
+    config = get_radius_builtin_config_dict(db)
     nas_client: RadiusNasClient | None = None
     nas_client_id = payload.get("nas_client_id")
     if nas_client_id:
@@ -1048,7 +1487,7 @@ def mark_radius_runtime_stopped(db: Session, instance_id: str = "") -> None:
     db.commit()
 
 
-# ==================== Access-Request 处理 ====================
+# ==================== 内置 RADIUS 报文处理 ====================
 def _reject_response(
     packet: dict[str, Any], secret: bytes, message: str, include_ma: bool
 ) -> bytes:
@@ -1062,10 +1501,14 @@ def _reject_response(
     )
 
 
-def handle_radius_access_request(
-    db: Session, raw: bytes, source_ip: str = ""
+def handle_builtin_radius_access_request(
+    db: Session,
+    raw: bytes,
+    source_ip: str = "",
+    route_info: dict[str, Any] | None = None,
 ) -> bytes | None:
-    """处理 Access-Request：认证 -> 授权策略 -> 生成 Accept / Reject 响应并写审计日志。"""
+    """内置 RADIUS 处理 Access-Request：认证 -> 授权策略 -> 生成 Accept / Reject 响应并写审计日志。"""
+    route_detail = {**(route_info or {}), "backend": "builtin"}
     try:
         packet = parse_packet(raw)
     except RadiusProtocolError as exc:
@@ -1075,7 +1518,7 @@ def handle_radius_access_request(
             status="error",
             reply_message=f"RADIUS 报文格式错误：{exc}",
             nas_ip=source_ip or "",
-            detail={"source_ip": source_ip, "error": str(exc)},
+            detail={"source_ip": source_ip, "error": str(exc), **route_detail},
             created_by="radius-server",
         )
         return None
@@ -1109,6 +1552,7 @@ def handle_radius_access_request(
         "secret_source": resolved_nas["secret_source"],
         "message_authenticator": ma_present,
         "request_attributes": describe_attributes(packet),
+        **route_detail,
     }
 
     def write_log(status: str, code: int | None, message: str, extra: dict[str, Any] | None = None) -> None:
@@ -1148,7 +1592,7 @@ def handle_radius_access_request(
     include_ma = ma_present
 
     if not config.get("enabled"):
-        message = "RADIUS 服务已停用"
+        message = "内置 RADIUS 服务已停用"
         write_log("reject", RADIUS_ACCESS_REJECT, message)
         return _reject_response(packet, secret_bytes, message, include_ma)
 
@@ -1245,10 +1689,14 @@ def _decode_gigawords(packet: dict[str, Any], low_attr: int, high_attr: int) -> 
     return (int(high) << 32) + int(low)
 
 
-def handle_radius_accounting_request(
-    db: Session, raw: bytes, source_ip: str = ""
+def handle_builtin_radius_accounting_request(
+    db: Session,
+    raw: bytes,
+    source_ip: str = "",
+    route_info: dict[str, Any] | None = None,
 ) -> bytes | None:
-    """处理 Accounting-Request：校验报文、维护会话并写计费审计日志，返回 Accounting-Response。"""
+    """内置 RADIUS 处理 Accounting-Request：校验报文、维护会话并写计费审计日志，返回 Accounting-Response。"""
+    route_detail = {**(route_info or {}), "backend": "builtin"}
     try:
         packet = parse_packet(raw)
     except RadiusProtocolError as exc:
@@ -1258,7 +1706,7 @@ def handle_radius_accounting_request(
             status="error",
             reply_message=f"RADIUS 计费报文格式错误：{exc}",
             nas_ip=source_ip or "",
-            detail={"source_ip": source_ip, "error": str(exc)},
+            detail={"source_ip": source_ip, "error": str(exc), **route_detail},
             created_by="radius-server",
         )
         return None
@@ -1289,6 +1737,7 @@ def handle_radius_accounting_request(
         "nas_name": nas_name,
         "secret_source": resolved_nas["secret_source"],
         "request_attributes": describe_attributes(packet),
+        **route_detail,
     }
 
     if not secret:
@@ -1339,7 +1788,7 @@ def handle_radius_accounting_request(
             username=username,
             nas_client_id=nas_client_id,
             nas_name=nas_name,
-            reply_message="RADIUS 服务已停用",
+            reply_message="内置 RADIUS 服务已停用",
             nas_ip=nas_ip,
             nas_identifier=nas_identifier,
             calling_station_id=calling_station_id,
@@ -1427,6 +1876,710 @@ def handle_radius_accounting_request(
     return build_accounting_response(
         packet["identifier"], packet["authenticator"], secret_bytes
     )
+
+
+# ==================== 外部 RADIUS 转发与主备回退 ====================
+def _external_candidates_for_request(
+    db: Session, *, builtin_available: bool
+) -> list[RadiusExternalServer]:
+    """选择可尝试的外部服务器：仅使用心跳在线者；内置不可用时把离线者作为最后兜底。"""
+    servers = [
+        item for item in get_radius_external_servers(db) if bool(item.enabled)
+    ]
+    online = [item for item in servers if bool(item.online)]
+    if builtin_available:
+        return online
+    offline = [item for item in servers if not bool(item.online)]
+    return online + offline
+
+
+def _external_attempt_summary(
+    server: RadiusExternalServer,
+    *,
+    success: bool,
+    latency_ms: int = 0,
+    error: str = "",
+    port: int | None = None,
+) -> dict[str, Any]:
+    return {
+        "server_id": server.id,
+        "server_name": server.name or "",
+        "host": server.host or "",
+        "port": int(port if port is not None else server.auth_port or 1812),
+        "success": success,
+        "latency_ms": int(latency_ms or 0),
+        "error": error or "",
+    }
+
+
+def _forward_access_to_external(
+    db: Session,
+    raw: bytes,
+    source_ip: str,
+    packet: dict[str, Any],
+    *,
+    route_context: dict[str, Any],
+    builtin_available: bool,
+) -> dict[str, Any]:
+    """把 Access-Request 转发给在线外部 RADIUS，并将响应重签后返回给 NAS。
+
+    返回 {"response": bytes | None, "fatal": bool}；fatal=True 表示请求本身无效
+    （共享密钥 / Message-Authenticator 校验失败等），不应再回退到内置处理。
+    """
+    username = decode_string(first_attribute(packet, ATTR_USER_NAME)).strip()
+    nas_ip_attr = decode_ipaddr(first_attribute(packet, ATTR_NAS_IP_ADDRESS))
+    nas_ip = nas_ip_attr or source_ip or ""
+    nas_identifier = decode_string(first_attribute(packet, ATTR_NAS_IDENTIFIER)).strip()
+    calling_station_id = decode_string(
+        first_attribute(packet, ATTR_CALLING_STATION_ID)
+    ).strip()
+    called_station_id = decode_string(
+        first_attribute(packet, ATTR_CALLED_STATION_ID)
+    ).strip()
+    ma_present = bool(all_attributes(packet, ATTR_MESSAGE_AUTHENTICATOR))
+    resolved_nas = resolve_radius_nas(db, source_ip, nas_ip)
+    nas_client_id = resolved_nas["nas_client_id"]
+    nas_name = resolved_nas["nas_name"]
+    secret = resolved_nas["secret"]
+    base_detail: dict[str, Any] = {
+        "source_ip": source_ip,
+        "nas_ip_attr": nas_ip_attr,
+        "nas_identifier": nas_identifier,
+        "nas_client_id": nas_client_id,
+        "nas_name": nas_name,
+        "secret_source": resolved_nas["secret_source"],
+        "message_authenticator": ma_present,
+        "request_attributes": describe_attributes(packet),
+        **route_context,
+        "backend": "external",
+    }
+
+    def write_log(
+        status: str,
+        code: int | None,
+        message: str,
+        extra: dict[str, Any] | None = None,
+    ) -> None:
+        add_audit_log(
+            db,
+            event_type="auth",
+            status=status,
+            username=username,
+            nas_client_id=nas_client_id,
+            nas_name=nas_name,
+            reply_code=code,
+            reply_message=message,
+            nas_ip=nas_ip,
+            nas_identifier=nas_identifier,
+            calling_station_id=calling_station_id,
+            called_station_id=called_station_id,
+            detail={**base_detail, **(extra or {})},
+            created_by="radius-server",
+        )
+
+    if not secret:
+        write_log(
+            "error",
+            None,
+            "未匹配到可用共享密钥（请配置 NAS 客户端独立密钥或全局默认密钥）",
+        )
+        return {"response": None, "fatal": True}
+    secret_in_bytes = secret.encode("utf-8")
+    if ma_present and not verify_message_authenticator(packet, secret_in_bytes):
+        write_log("error", None, "Message-Authenticator 校验失败，已丢弃请求")
+        return {"response": None, "fatal": True}
+
+    routing = get_radius_failover_config_dict(db)
+    timeout = float(routing["proxy_timeout_seconds"])
+    candidates = _external_candidates_for_request(
+        db, builtin_available=builtin_available
+    )
+    if not candidates:
+        write_log(
+            "error",
+            None,
+            "未配置已启用的外部 RADIUS 服务器"
+            if not get_radius_external_servers(db)
+            else "外部 RADIUS 无在线服务器",
+            {"external_attempts": []},
+        )
+        return {"response": None, "fatal": False}
+
+    attempts: list[dict[str, Any]] = []
+    for server in candidates:
+        secret_out = _try_decrypt(
+            server.shared_secret_enc, f"外部 RADIUS「{server.name}」共享密钥"
+        )
+        if not secret_out:
+            attempts.append(
+                _external_attempt_summary(
+                    server,
+                    success=False,
+                    error="共享密钥不可用",
+                    port=server.auth_port,
+                )
+            )
+            continue
+        secret_out_bytes = secret_out.encode("utf-8")
+        request_id = secrets.randbelow(256)
+        started = time.monotonic()
+        try:
+            proxy_request = build_proxy_access_request(
+                packet,
+                secret_in_bytes,
+                secret_out_bytes,
+                identifier=request_id,
+            )
+            _raw_resp, response_packet, latency_ms = _udp_exchange(
+                server.host,
+                server.auth_port,
+                proxy_request["raw"],
+                timeout,
+                expected_identifier=proxy_request["identifier"],
+                validator=lambda resp, req=proxy_request, sec=secret_out_bytes: int(
+                    resp["code"]
+                )
+                in (
+                    RADIUS_ACCESS_ACCEPT,
+                    RADIUS_ACCESS_REJECT,
+                    RADIUS_ACCESS_CHALLENGE,
+                )
+                and verify_response_authenticator(
+                    resp, req["authenticator"], sec
+                ),
+            )
+        except Exception as exc:
+            attempts.append(
+                _external_attempt_summary(
+                    server,
+                    success=False,
+                    latency_ms=int((time.monotonic() - started) * 1000),
+                    error=str(exc) or "转发失败",
+                    port=server.auth_port,
+                )
+            )
+            continue
+
+        attempts.append(
+            _external_attempt_summary(
+                server,
+                success=True,
+                latency_ms=latency_ms,
+                port=server.auth_port,
+            )
+        )
+        response_code = int(response_packet["code"])
+        response_attrs, response_had_ma = response_attributes_for_forward(
+            response_packet
+        )
+        nas_response = build_response_packet(
+            response_code,
+            packet["identifier"],
+            packet["authenticator"],
+            secret_in_bytes,
+            response_attrs,
+            include_message_authenticator=ma_present or response_had_ma,
+        )
+        reply_message = decode_string(
+            first_attribute(response_packet, ATTR_REPLY_MESSAGE)
+        ).strip()
+        if response_code == RADIUS_ACCESS_ACCEPT:
+            status = "accept"
+            reply_message = reply_message or "认证通过（外部 RADIUS 处理）"
+        elif response_code == RADIUS_ACCESS_REJECT:
+            status = "reject"
+            reply_message = reply_message or "认证拒绝（外部 RADIUS 处理）"
+        elif response_code == RADIUS_ACCESS_CHALLENGE:
+            status = "challenge"
+            reply_message = reply_message or "挑战认证（外部 RADIUS 处理）"
+        else:
+            status = "error"
+            reply_message = reply_message or f"外部 RADIUS 返回未知响应码 {response_code}"
+        write_log(
+            status,
+            response_code,
+            reply_message,
+            {
+                "authentication": "external_forwarded",
+                "external_attempts": attempts,
+                "response_attributes": describe_attributes(response_packet),
+            },
+        )
+        return {"response": nas_response, "fatal": False}
+
+    write_log(
+        "error",
+        None,
+        "外部 RADIUS 不可用或未响应",
+        {"external_attempts": attempts},
+    )
+    return {"response": None, "fatal": False}
+
+
+def _extract_accounting_detail(packet: dict[str, Any]) -> dict[str, Any]:
+    acct_status_type = decode_uint(first_attribute(packet, ATTR_ACCT_STATUS_TYPE)) or 0
+    acct_status = ACCT_STATUS_TYPES.get(
+        int(acct_status_type), f"unknown-{acct_status_type}"
+    )
+    terminate_cause_code = decode_uint(
+        first_attribute(packet, ATTR_ACCT_TERMINATE_CAUSE)
+    )
+    terminate_cause = (
+        ACCT_TERMINATE_CAUSES.get(
+            int(terminate_cause_code), str(terminate_cause_code)
+        )
+        if terminate_cause_code is not None
+        else ""
+    )
+    return {
+        "acct_status_type": acct_status_type,
+        "acct_status": acct_status,
+        "status_label": ACCT_STATUS_LABELS.get(
+            acct_status, f"计费事件({acct_status_type})"
+        ),
+        "framed_ip": decode_ipaddr(first_attribute(packet, ATTR_FRAMED_IP_ADDRESS)),
+        "acct_session_time": decode_uint(
+            first_attribute(packet, ATTR_ACCT_SESSION_TIME)
+        ),
+        "input_octets": _decode_gigawords(packet, ATTR_ACCT_INPUT_OCTETS, 52),
+        "output_octets": _decode_gigawords(packet, ATTR_ACCT_OUTPUT_OCTETS, 53),
+        "terminate_cause_code": terminate_cause_code,
+        "terminate_cause": terminate_cause,
+        "nas_port": decode_uint(first_attribute(packet, ATTR_NAS_PORT)),
+        "acct_authentic": decode_uint(first_attribute(packet, ATTR_ACCT_AUTHENTIC)),
+    }
+
+
+def _forward_accounting_to_external(
+    db: Session,
+    raw: bytes,
+    source_ip: str,
+    packet: dict[str, Any],
+    *,
+    route_context: dict[str, Any],
+    builtin_available: bool,
+) -> dict[str, Any]:
+    """把 Accounting-Request 转发给在线外部 RADIUS；成功时同步维护本地计费会话与审计。"""
+    username = decode_string(first_attribute(packet, ATTR_USER_NAME)).strip()
+    nas_ip_attr = decode_ipaddr(first_attribute(packet, ATTR_NAS_IP_ADDRESS))
+    nas_ip = nas_ip_attr or source_ip or ""
+    nas_identifier = decode_string(first_attribute(packet, ATTR_NAS_IDENTIFIER)).strip()
+    calling_station_id = decode_string(
+        first_attribute(packet, ATTR_CALLING_STATION_ID)
+    ).strip()
+    called_station_id = decode_string(
+        first_attribute(packet, ATTR_CALLED_STATION_ID)
+    ).strip()
+    session_id = decode_string(first_attribute(packet, ATTR_ACCT_SESSION_ID)).strip()
+    resolved_nas = resolve_radius_nas(db, source_ip, nas_ip)
+    nas_client_id = resolved_nas["nas_client_id"]
+    nas_name = resolved_nas["nas_name"]
+    secret = resolved_nas["secret"]
+    base_detail: dict[str, Any] = {
+        "source_ip": source_ip,
+        "nas_ip_attr": nas_ip_attr,
+        "nas_identifier": nas_identifier,
+        "nas_client_id": nas_client_id,
+        "nas_name": nas_name,
+        "secret_source": resolved_nas["secret_source"],
+        "request_attributes": describe_attributes(packet),
+        **route_context,
+        "backend": "external",
+    }
+
+    def write_log(
+        status: str,
+        code: int | None,
+        message: str,
+        extra: dict[str, Any] | None = None,
+    ) -> None:
+        add_audit_log(
+            db,
+            event_type="accounting",
+            status=status,
+            username=username,
+            nas_client_id=nas_client_id,
+            nas_name=nas_name,
+            reply_code=code,
+            reply_message=message,
+            nas_ip=nas_ip,
+            nas_identifier=nas_identifier,
+            calling_station_id=calling_station_id,
+            called_station_id=called_station_id,
+            session_id=session_id,
+            detail={**base_detail, **(extra or {})},
+            created_by="radius-server",
+        )
+
+    if not secret:
+        write_log(
+            "error",
+            None,
+            "未匹配到可用共享密钥（请配置 NAS 客户端独立密钥或全局默认密钥）",
+        )
+        return {"response": None, "fatal": True}
+    secret_in_bytes = secret.encode("utf-8")
+    if not verify_accounting_authenticator(packet, secret_in_bytes):
+        write_log("error", None, "Accounting-Request 鉴权失败，已丢弃请求")
+        return {"response": None, "fatal": True}
+
+    routing = get_radius_failover_config_dict(db)
+    timeout = float(routing["proxy_timeout_seconds"])
+    candidates = _external_candidates_for_request(
+        db, builtin_available=builtin_available
+    )
+    if not candidates:
+        write_log(
+            "error",
+            None,
+            "未配置已启用的外部 RADIUS 服务器"
+            if not get_radius_external_servers(db)
+            else "外部 RADIUS 无在线服务器",
+            {"external_attempts": []},
+        )
+        return {"response": None, "fatal": False}
+
+    attempts: list[dict[str, Any]] = []
+    for server in candidates:
+        secret_out = _try_decrypt(
+            server.shared_secret_enc, f"外部 RADIUS「{server.name}」共享密钥"
+        )
+        if not secret_out:
+            attempts.append(
+                _external_attempt_summary(
+                    server,
+                    success=False,
+                    error="共享密钥不可用",
+                    port=server.acct_port,
+                )
+            )
+            continue
+        secret_out_bytes = secret_out.encode("utf-8")
+        request_id = secrets.randbelow(256)
+        started = time.monotonic()
+        try:
+            proxy_request = build_proxy_accounting_request(
+                packet, secret_out_bytes, identifier=request_id
+            )
+            _raw_resp, _response_packet, latency_ms = _udp_exchange(
+                server.host,
+                server.acct_port,
+                proxy_request["raw"],
+                timeout,
+                expected_identifier=proxy_request["identifier"],
+                validator=lambda resp, req=proxy_request, sec=secret_out_bytes: int(
+                    resp["code"]
+                )
+                == RADIUS_ACCOUNTING_RESPONSE
+                and verify_response_authenticator(
+                    resp, req["authenticator"], sec
+                ),
+            )
+        except Exception as exc:
+            attempts.append(
+                _external_attempt_summary(
+                    server,
+                    success=False,
+                    latency_ms=int((time.monotonic() - started) * 1000),
+                    error=str(exc) or "转发失败",
+                    port=server.acct_port,
+                )
+            )
+            continue
+
+        attempts.append(
+            _external_attempt_summary(
+                server,
+                success=True,
+                latency_ms=latency_ms,
+                port=server.acct_port,
+            )
+        )
+        acct = _extract_accounting_detail(packet)
+        if acct["acct_status"] in ("start", "interim", "stop"):
+            _upsert_radius_session(
+                db,
+                nas_client_id=nas_client_id,
+                nas_name=nas_name,
+                session_id=session_id,
+                username=username,
+                nas_ip=nas_ip,
+                nas_identifier=nas_identifier,
+                calling_station_id=calling_station_id,
+                called_station_id=called_station_id,
+                framed_ip=acct["framed_ip"],
+                acct_status=acct["acct_status"],
+                acct_session_time=acct["acct_session_time"],
+                input_octets=acct["input_octets"],
+                output_octets=acct["output_octets"],
+                terminate_cause=acct["terminate_cause"],
+                extra_detail={
+                    "acct_status_type": acct["acct_status_type"],
+                    "acct_status": acct["acct_status"],
+                    "nas_port": acct["nas_port"],
+                    "acct_authentic": acct["acct_authentic"],
+                    "framed_ip": acct["framed_ip"],
+                    "terminate_cause_code": acct["terminate_cause_code"],
+                },
+            )
+        write_log(
+            "success",
+            5,
+            acct["status_label"],
+            {
+                "acct_status_type": acct["acct_status_type"],
+                "acct_status": acct["acct_status"],
+                "nas_port": acct["nas_port"],
+                "acct_authentic": acct["acct_authentic"],
+                "framed_ip": acct["framed_ip"],
+                "terminate_cause_code": acct["terminate_cause_code"],
+                "acct_session_time": acct["acct_session_time"],
+                "input_octets": acct["input_octets"],
+                "output_octets": acct["output_octets"],
+                "terminate_cause": acct["terminate_cause"],
+                "external_attempts": attempts,
+            },
+        )
+        return {
+            "response": build_accounting_response(
+                packet["identifier"], packet["authenticator"], secret_in_bytes
+            ),
+            "fatal": False,
+        }
+
+    write_log(
+        "error",
+        None,
+        "外部 RADIUS 不可用或未响应",
+        {"external_attempts": attempts},
+    )
+    return {"response": None, "fatal": False}
+
+
+# ==================== RADIUS 前置代理入口（主备选择与自动回退） ====================
+def process_radius_access_request(
+    db: Session, raw: bytes, source_ip: str = ""
+) -> bytes | None:
+    """RADIUS 认证前置入口：按当前主用侧转发外部或使用内置处理，不可用时自动回退另一侧。"""
+    routing = get_radius_failover_config_dict(db)
+    primary = routing["primary_source"]
+    builtin_available = is_radius_builtin_available(db)
+    try:
+        packet = parse_packet(raw)
+    except RadiusProtocolError:
+        # 格式错误交由内置处理函数统一写审计日志并丢弃
+        return handle_builtin_radius_access_request(
+            db, raw, source_ip, {"primary_source": primary}
+        )
+    if packet["code"] != RADIUS_ACCESS_REQUEST:
+        return None
+
+    if primary == "builtin":
+        builtin_reason = "内置 RADIUS 未启用或不可用"
+        builtin_ready = builtin_available
+        if builtin_ready:
+            # 逐请求确认存在匹配该 NAS 的共享密钥，否则内置无法处理，同样回退外部
+            nas_ip_attr = decode_ipaddr(first_attribute(packet, ATTR_NAS_IP_ADDRESS))
+            if not resolve_radius_nas(db, source_ip, nas_ip_attr or source_ip)["secret"]:
+                builtin_ready = False
+                builtin_reason = "内置 RADIUS 缺少匹配该 NAS 的共享密钥"
+        if builtin_ready:
+            try:
+                response = handle_builtin_radius_access_request(
+                    db, raw, source_ip, {"primary_source": primary}
+                )
+                return response
+            except Exception as exc:
+                logger.exception("内置 RADIUS 处理 Access-Request 异常，尝试回退外部 RADIUS")
+                try:
+                    db.rollback()
+                except Exception:
+                    pass
+                external = _forward_access_to_external(
+                    db,
+                    raw,
+                    source_ip,
+                    packet,
+                    route_context={
+                        "primary_source": primary,
+                        "fallback_from": "builtin",
+                        "fallback_reason": f"内置 RADIUS 处理异常：{exc}",
+                    },
+                    builtin_available=False,
+                )
+                return external.get("response")
+        external = _forward_access_to_external(
+            db,
+            raw,
+            source_ip,
+            packet,
+            route_context={
+                "primary_source": primary,
+                "fallback_from": "builtin",
+                "fallback_reason": builtin_reason,
+            },
+            builtin_available=False,
+        )
+        if external.get("response") is not None or external.get("fatal"):
+            return external.get("response")
+        # 两侧都不可用时由内置处理函数给出停用 / 缺少密钥的拒绝与审计
+        return handle_builtin_radius_access_request(
+            db,
+            raw,
+            source_ip,
+            {
+                "primary_source": primary,
+                "fallback_from": "external",
+                "fallback_reason": "外部 RADIUS 也不可用",
+                "all_unavailable": True,
+            },
+        )
+
+    external = _forward_access_to_external(
+        db,
+        raw,
+        source_ip,
+        packet,
+        route_context={"primary_source": primary},
+        builtin_available=builtin_available,
+    )
+    if external.get("response") is not None or external.get("fatal"):
+        return external.get("response")
+    if builtin_available:
+        return handle_builtin_radius_access_request(
+            db,
+            raw,
+            source_ip,
+            {
+                "primary_source": primary,
+                "fallback_from": "external",
+                "fallback_reason": "外部 RADIUS 不可用或未响应",
+            },
+        )
+    return handle_builtin_radius_access_request(
+        db,
+        raw,
+        source_ip,
+        {
+            "primary_source": primary,
+            "fallback_from": "external",
+            "fallback_reason": "外部 RADIUS 不可用且内置 RADIUS 未启用或不可用",
+            "all_unavailable": True,
+        },
+    )
+
+
+def process_radius_accounting_request(
+    db: Session, raw: bytes, source_ip: str = ""
+) -> bytes | None:
+    """RADIUS 计费前置入口：按当前主用侧转发外部或使用内置处理，不可用时自动回退另一侧。"""
+    routing = get_radius_failover_config_dict(db)
+    primary = routing["primary_source"]
+    builtin_available = is_radius_builtin_available(db)
+    try:
+        packet = parse_packet(raw)
+    except RadiusProtocolError:
+        return handle_builtin_radius_accounting_request(
+            db, raw, source_ip, {"primary_source": primary}
+        )
+    if packet["code"] != RADIUS_ACCOUNTING_REQUEST:
+        return None
+
+    if primary == "builtin":
+        builtin_reason = "内置 RADIUS 未启用或不可用"
+        builtin_ready = builtin_available
+        if builtin_ready:
+            # 逐请求确认存在匹配该 NAS 的共享密钥，否则内置无法处理，同样回退外部
+            nas_ip_attr = decode_ipaddr(first_attribute(packet, ATTR_NAS_IP_ADDRESS))
+            if not resolve_radius_nas(db, source_ip, nas_ip_attr or source_ip)["secret"]:
+                builtin_ready = False
+                builtin_reason = "内置 RADIUS 缺少匹配该 NAS 的共享密钥"
+        if builtin_ready:
+            try:
+                response = handle_builtin_radius_accounting_request(
+                    db, raw, source_ip, {"primary_source": primary}
+                )
+                return response
+            except Exception as exc:
+                logger.exception("内置 RADIUS 处理 Accounting-Request 异常，尝试回退外部 RADIUS")
+                try:
+                    db.rollback()
+                except Exception:
+                    pass
+                external = _forward_accounting_to_external(
+                    db,
+                    raw,
+                    source_ip,
+                    packet,
+                    route_context={
+                        "primary_source": primary,
+                        "fallback_from": "builtin",
+                        "fallback_reason": f"内置 RADIUS 处理异常：{exc}",
+                    },
+                    builtin_available=False,
+                )
+                return external.get("response")
+        external = _forward_accounting_to_external(
+            db,
+            raw,
+            source_ip,
+            packet,
+            route_context={
+                "primary_source": primary,
+                "fallback_from": "builtin",
+                "fallback_reason": builtin_reason,
+            },
+            builtin_available=False,
+        )
+        if external.get("response") is not None or external.get("fatal"):
+            return external.get("response")
+        # 两侧都不可用时由内置处理函数给出停用 / 缺少密钥的审计（计费无响应）
+        handle_builtin_radius_accounting_request(
+            db,
+            raw,
+            source_ip,
+            {
+                "primary_source": primary,
+                "fallback_from": "external",
+                "fallback_reason": "外部 RADIUS 也不可用",
+                "all_unavailable": True,
+            },
+        )
+        return None
+
+    external = _forward_accounting_to_external(
+        db,
+        raw,
+        source_ip,
+        packet,
+        route_context={"primary_source": primary},
+        builtin_available=builtin_available,
+    )
+    if external.get("response") is not None or external.get("fatal"):
+        return external.get("response")
+    if builtin_available:
+        return handle_builtin_radius_accounting_request(
+            db,
+            raw,
+            source_ip,
+            {
+                "primary_source": primary,
+                "fallback_from": "external",
+                "fallback_reason": "外部 RADIUS 不可用或未响应",
+            },
+        )
+    handle_builtin_radius_accounting_request(
+        db,
+        raw,
+        source_ip,
+        {
+            "primary_source": primary,
+            "fallback_from": "external",
+            "fallback_reason": "外部 RADIUS 不可用且内置 RADIUS 未启用或不可用",
+            "all_unavailable": True,
+        },
+    )
+    return None
 
 
 # ==================== 后台认证测试与平台登录审计 ====================

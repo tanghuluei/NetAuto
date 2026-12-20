@@ -3,28 +3,38 @@ import { onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'element-plus'
 import { Plus, Refresh, Search } from '@element-plus/icons-vue'
 import {
+  createRadiusExternalServer,
   createRadiusNasClient,
   createRadiusPolicy,
+  deleteRadiusExternalServer,
   deleteRadiusNasClient,
   deleteRadiusPolicy,
   getErrorMessage,
   getRadiusAuditLogs,
+  getRadiusBuiltinConfig,
+  getRadiusExternalServers,
+  getRadiusFailoverConfig,
   getRadiusNasClients,
   getRadiusPolicies,
-  getRadiusServerConfig,
   getRadiusSessions,
+  probeRadiusExternalServer,
   testRadiusAuth,
+  updateRadiusExternalServer,
+  updateRadiusFailoverConfig,
   updateRadiusNasClient,
   updateRadiusPolicy,
-  updateRadiusServerConfig
+  updateRadiusBuiltinConfig
 } from '../api'
 import {
   formatJson,
   formatTime,
   type RadiusAuditLog,
+  type RadiusBuiltinConfig,
+  type RadiusExternalServer,
+  type RadiusFailoverConfig,
   type RadiusNasClient,
   type RadiusPolicy,
-  type RadiusServerConfig,
+  type RadiusPrimarySource,
   type RadiusSession,
   type RadiusVendor
 } from '../types'
@@ -33,8 +43,8 @@ type TagType = 'primary' | 'success' | 'info' | 'warning' | 'danger'
 
 const activeTab = ref('server')
 
-// ---------- RADIUS 服务端配置（平台自身作为服务端） ----------
-const serverConfig = ref<RadiusServerConfig | null>(null)
+// ---------- 内置 RADIUS 配置（平台自身作为服务端） ----------
+const builtinConfig = ref<RadiusBuiltinConfig | null>(null)
 const configLoading = ref(false)
 const configSaving = ref(false)
 const configFormRef = ref<FormInstance>()
@@ -62,11 +72,11 @@ function vendorLabel(value: string) {
   return vendorOptions.find((item) => item.value === value)?.label || value || '-'
 }
 
-async function loadServerConfig() {
+async function loadBuiltinConfig() {
   configLoading.value = true
   try {
-    const data = await getRadiusServerConfig()
-    serverConfig.value = data
+    const data = await getRadiusBuiltinConfig()
+    builtinConfig.value = data
     Object.assign(configForm, {
       enabled: data.enabled,
       bind_host: data.bind_host || '0.0.0.0',
@@ -85,13 +95,13 @@ async function loadServerConfig() {
   }
 }
 
-async function submitServerConfig() {
+async function submitBuiltinConfig() {
   if (configSaving.value) return
   if (!configForm.allow_local && !configForm.allow_ldap) {
     ElMessage.warning('至少启用一种认证源（本地用户或 AD 域）')
     return
   }
-  if (!serverConfig.value?.has_default_secret && !configForm.default_secret.trim()) {
+  if (!builtinConfig.value?.has_default_secret && !configForm.default_secret.trim()) {
     ElMessage.warning('首次配置必须填写全局默认共享密钥')
     return
   }
@@ -112,15 +122,207 @@ async function submitServerConfig() {
   }
   if (configForm.default_secret.trim()) payload.default_secret = configForm.default_secret
   try {
-    const data = await updateRadiusServerConfig(payload)
-    serverConfig.value = data
+    const data = await updateRadiusBuiltinConfig(payload)
+    builtinConfig.value = data
     configForm.default_secret = ''
-    ElMessage.success('RADIUS 服务端配置已保存；监听地址 / 端口变更需重启独立 RADIUS 服务进程生效')
+    ElMessage.success('内置 RADIUS 配置已保存；监听地址 / 端口变更需重启独立 RADIUS 服务进程生效')
   } catch (error) {
     ElMessage.error(getErrorMessage(error))
   } finally {
     configSaving.value = false
   }
+}
+
+// ---------- 主备路由与外部 RADIUS ----------
+const failoverConfig = ref<RadiusFailoverConfig | null>(null)
+const failoverLoading = ref(false)
+const failoverSaving = ref(false)
+const failoverForm = reactive({
+  primary_source: 'builtin' as RadiusPrimarySource,
+  probe_interval_seconds: 30,
+  probe_timeout_seconds: 2,
+  proxy_timeout_seconds: 3
+})
+
+const externalServers = ref<RadiusExternalServer[]>([])
+const externalLoading = ref(false)
+const externalDialogVisible = ref(false)
+const externalSaving = ref(false)
+const externalFormRef = ref<FormInstance>()
+const externalHasSecret = ref(false)
+const externalForm = reactive({
+  id: null as number | null,
+  name: '',
+  host: '',
+  auth_port: 1812,
+  acct_port: 1813,
+  shared_secret: '',
+  priority: 100,
+  enabled: true,
+  description: ''
+})
+const externalRules: FormRules = {
+  name: [{ required: true, message: '请输入外部 RADIUS 服务器名称', trigger: 'blur' }],
+  host: [{ required: true, message: '请输入服务器 IP 或域名', trigger: 'blur' }]
+}
+
+async function loadFailoverConfig() {
+  failoverLoading.value = true
+  try {
+    const data = await getRadiusFailoverConfig()
+    failoverConfig.value = data
+    Object.assign(failoverForm, {
+      primary_source: data.primary_source || 'builtin',
+      probe_interval_seconds: data.probe_interval_seconds || 30,
+      probe_timeout_seconds: data.probe_timeout_seconds || 2,
+      proxy_timeout_seconds: data.proxy_timeout_seconds || 3
+    })
+  } catch (error) {
+    ElMessage.error(getErrorMessage(error))
+  } finally {
+    failoverLoading.value = false
+  }
+}
+
+async function submitFailoverConfig() {
+  if (failoverSaving.value) return
+  failoverSaving.value = true
+  try {
+    const data = await updateRadiusFailoverConfig({ ...failoverForm })
+    failoverConfig.value = data
+    ElMessage.success('主备与回退配置已保存，RADIUS 服务将按配置自动选择主用并回退备用侧')
+  } catch (error) {
+    ElMessage.error(getErrorMessage(error))
+  } finally {
+    failoverSaving.value = false
+  }
+}
+
+async function loadExternalServers() {
+  externalLoading.value = true
+  try {
+    const result = await getRadiusExternalServers()
+    externalServers.value = result.items || []
+  } catch (error) {
+    ElMessage.error(getErrorMessage(error))
+  } finally {
+    externalLoading.value = false
+  }
+}
+
+function loadExternalTab() {
+  loadFailoverConfig()
+  loadExternalServers()
+}
+
+function openCreateExternal() {
+  externalHasSecret.value = false
+  Object.assign(externalForm, {
+    id: null,
+    name: '',
+    host: '',
+    auth_port: 1812,
+    acct_port: 1813,
+    shared_secret: '',
+    priority: 100,
+    enabled: true,
+    description: ''
+  })
+  externalDialogVisible.value = true
+}
+
+function openEditExternal(row: RadiusExternalServer) {
+  externalHasSecret.value = !!row.has_shared_secret
+  Object.assign(externalForm, {
+    id: row.id,
+    name: row.name,
+    host: row.host,
+    auth_port: row.auth_port,
+    acct_port: row.acct_port,
+    shared_secret: '',
+    priority: row.priority,
+    enabled: row.enabled,
+    description: row.description || ''
+  })
+  externalDialogVisible.value = true
+}
+
+async function submitExternal() {
+  if (!externalFormRef.value || externalSaving.value) return
+  try {
+    await externalFormRef.value.validate()
+  } catch {
+    return
+  }
+  if (!externalForm.id && !externalForm.shared_secret.trim()) {
+    ElMessage.warning('新增外部 RADIUS 服务器时必须填写共享密钥')
+    return
+  }
+  if (externalForm.auth_port === externalForm.acct_port) {
+    ElMessage.warning('认证端口与计费端口不能相同')
+    return
+  }
+  externalSaving.value = true
+  const payload: Record<string, any> = {
+    name: externalForm.name.trim(),
+    host: externalForm.host.trim(),
+    auth_port: externalForm.auth_port,
+    acct_port: externalForm.acct_port,
+    priority: externalForm.priority,
+    enabled: externalForm.enabled,
+    description: externalForm.description.trim()
+  }
+  if (externalForm.shared_secret.trim()) payload.shared_secret = externalForm.shared_secret
+  try {
+    if (externalForm.id) {
+      await updateRadiusExternalServer(externalForm.id, payload)
+      ElMessage.success('外部 RADIUS 服务器已更新')
+    } else {
+      await createRadiusExternalServer(payload)
+      ElMessage.success('外部 RADIUS 服务器已创建')
+    }
+    externalDialogVisible.value = false
+    await loadExternalServers()
+  } catch (error) {
+    ElMessage.error(getErrorMessage(error))
+  } finally {
+    externalSaving.value = false
+  }
+}
+
+async function handleDeleteExternal(row: RadiusExternalServer) {
+  try {
+    await ElMessageBox.confirm(`确认删除外部 RADIUS 服务器「${row.name}」？`, '删除确认', { type: 'warning' })
+  } catch {
+    return
+  }
+  try {
+    await deleteRadiusExternalServer(row.id)
+    ElMessage.success('外部 RADIUS 服务器已删除')
+    await loadExternalServers()
+    await loadFailoverConfig()
+  } catch (error) {
+    ElMessage.error(getErrorMessage(error))
+  }
+}
+
+async function handleProbeExternal(row: RadiusExternalServer) {
+  try {
+    const res = await probeRadiusExternalServer(row.id)
+    ElMessage.success(res.message || '已提交后台心跳探测')
+    // 主动探测在后台线程 / Celery 执行，稍后刷新列表与在线统计
+    window.setTimeout(() => {
+      loadExternalServers()
+      loadFailoverConfig()
+    }, 1200)
+  } catch (error) {
+    ElMessage.error(getErrorMessage(error))
+  }
+}
+
+function externalStatusLabel(row: RadiusExternalServer) {
+  if (!row.enabled) return '已停用'
+  return row.online ? '在线' : '离线'
 }
 
 // ---------- NAS 客户端 ----------
@@ -568,7 +770,8 @@ function trashLabel(value: string) {
 }
 
 function refreshAll() {
-  loadServerConfig()
+  loadBuiltinConfig()
+  loadExternalTab()
   loadNasClients()
   loadPolicies()
   loadSessions(false)
@@ -576,7 +779,8 @@ function refreshAll() {
 }
 
 watch(activeTab, (tab) => {
-  if (tab === 'server') loadServerConfig()
+  if (tab === 'server') loadBuiltinConfig()
+  if (tab === 'external') loadExternalTab()
   if (tab === 'nas') loadNasClients()
   if (tab === 'policies') loadPolicies()
   if (tab === 'test') loadNasClients()
@@ -585,7 +789,7 @@ watch(activeTab, (tab) => {
 })
 
 onMounted(() => {
-  loadServerConfig()
+  loadBuiltinConfig()
 })
 </script>
 
@@ -593,7 +797,7 @@ onMounted(() => {
   <div class="page page-fill">
     <div class="page-header">
       <div class="header-filters">
-        <span class="muted">平台作为 RADIUS 服务端：认证、授权与计费 / 会话审计（逐命令审计需 TACACS+）</span>
+        <span class="muted">平台 RADIUS 前置代理：内置 RADIUS 认证 / 授权 / 计费，支持多台外部 RADIUS 对接、主动心跳探测与双向自动回退</span>
       </div>
       <div class="header-actions">
         <el-button :icon="Refresh" @click="refreshAll">刷新</el-button>
@@ -602,31 +806,31 @@ onMounted(() => {
 
     <el-card shadow="never">
       <el-tabs v-model="activeTab" class="radius-tabs">
-        <el-tab-pane label="服务端配置" name="server">
+        <el-tab-pane label="内置 RADIUS" name="server">
           <el-form ref="configFormRef" v-loading="configLoading" :model="configForm" label-width="140px" class="form-card config-form">
             <el-divider content-position="left">服务运行状态</el-divider>
             <el-form-item label="心跳状态">
-              <el-tag :type="serverConfig?.runtime.online ? 'success' : 'info'" size="small">
-                {{ serverConfig?.runtime.online ? '在线' : '离线' }}
+              <el-tag :type="builtinConfig?.runtime.online ? 'success' : 'info'" size="small">
+                {{ builtinConfig?.runtime.online ? '在线' : '离线' }}
               </el-tag>
-              <span class="ml-6 muted">{{ serverConfig?.runtime.message || '正在读取运行状态' }}</span>
+              <span class="ml-6 muted">{{ builtinConfig?.runtime.message || '正在读取运行状态' }}</span>
             </el-form-item>
-            <el-form-item v-if="serverConfig?.runtime.online" label="运行信息">
+            <el-form-item v-if="builtinConfig?.runtime.online" label="运行信息">
               <span class="muted">
-                主机 {{ serverConfig.runtime.hostname || '-' }} / PID {{ serverConfig.runtime.pid || '-' }} /
-                认证 UDP {{ serverConfig.runtime.auth_port }} / 计费 UDP {{ serverConfig.runtime.acct_port }} /
-                最近心跳 {{ formatTime(serverConfig.runtime.heartbeat_at) }}
+                主机 {{ builtinConfig.runtime.hostname || '-' }} / PID {{ builtinConfig.runtime.pid || '-' }} /
+                认证 UDP {{ builtinConfig.runtime.auth_port }} / 计费 UDP {{ builtinConfig.runtime.acct_port }} /
+                最近心跳 {{ formatTime(builtinConfig.runtime.heartbeat_at) }}
               </span>
             </el-form-item>
-            <el-form-item v-if="serverConfig" label="请求计数">
+            <el-form-item v-if="builtinConfig" label="请求计数">
               <span class="muted">
-                认证请求 {{ serverConfig.runtime.auth_requests }}（通过 {{ serverConfig.runtime.auth_accepts }} / 拒绝 {{ serverConfig.runtime.auth_rejects }}），
-                计费请求 {{ serverConfig.runtime.acct_requests }}
+                认证请求 {{ builtinConfig.runtime.auth_requests }}（通过 {{ builtinConfig.runtime.auth_accepts }} / 拒绝 {{ builtinConfig.runtime.auth_rejects }}），
+                计费请求 {{ builtinConfig.runtime.acct_requests }}
               </span>
             </el-form-item>
 
-            <el-divider content-position="left">服务端配置</el-divider>
-            <el-form-item label="启用服务端">
+            <el-divider content-position="left">内置 RADIUS 配置</el-divider>
+            <el-form-item label="启用内置 RADIUS">
               <el-switch v-model="configForm.enabled" />
             </el-form-item>
             <el-form-item label="监听地址">
@@ -638,12 +842,12 @@ onMounted(() => {
               <el-input-number v-model="configForm.acct_port" :min="1" :max="65535" style="margin-left: 16px" />
               <span class="ml-6 muted">计费 UDP</span>
             </el-form-item>
-            <el-form-item label="全局默认共享密钥" :required="!serverConfig?.has_default_secret">
+            <el-form-item label="全局默认共享密钥" :required="!builtinConfig?.has_default_secret">
               <el-input
                 v-model="configForm.default_secret"
                 type="password"
                 show-password
-                :placeholder="serverConfig?.has_default_secret ? '已配置，留空表示保持原密钥' : '首次配置必须填写全局默认共享密钥'"
+                :placeholder="builtinConfig?.has_default_secret ? '已配置，留空表示保持原密钥' : '首次配置必须填写全局默认共享密钥'"
               />
               <div class="muted form-tip">未匹配到 NAS 客户端独立密钥时使用；各台 / 各网段可在「NAS 客户端」配置独立密钥。</div>
             </el-form-item>
@@ -668,10 +872,99 @@ onMounted(() => {
               </el-select>
             </el-form-item>
             <el-form-item>
-              <el-button type="primary" :loading="configSaving" @click="submitServerConfig">保存配置</el-button>
+              <el-button type="primary" :loading="configSaving" @click="submitBuiltinConfig">保存配置</el-button>
               <span class="ml-6 muted">监听地址 / 端口变更需同步容器端口映射并重启独立 RADIUS 服务进程</span>
             </el-form-item>
           </el-form>
+        </el-tab-pane>
+
+        <el-tab-pane label="外部 RADIUS" name="external">
+          <el-form v-loading="failoverLoading" :model="failoverForm" label-width="140px" class="form-card config-form external-config-form">
+            <el-divider content-position="left">主备与自动回退</el-divider>
+            <el-form-item label="当前主用侧">
+              <el-radio-group v-model="failoverForm.primary_source">
+                <el-radio value="builtin">内置 RADIUS</el-radio>
+                <el-radio value="external">外部 RADIUS</el-radio>
+              </el-radio-group>
+              <div class="muted form-tip">
+                交换机统一指向平台 RADIUS 端口；当前主用侧不可用时自动回退到另一侧，主用恢复后自动切回。当前主用为内置且内置不可用时临时兜底外部离线服务器。
+              </div>
+            </el-form-item>
+            <el-form-item label="当前可用状态">
+              <el-tag :type="failoverConfig?.builtin_available ? 'success' : 'info'" size="small">
+                内置 {{ failoverConfig?.builtin_available ? '可用' : (failoverConfig?.builtin_enabled ? '不可用' : '已停用') }}
+              </el-tag>
+              <el-tag
+                :type="failoverConfig && failoverConfig.external_online_total > 0 ? 'success' : 'info'"
+                size="small"
+                style="margin-left: 8px"
+              >
+                外部在线 {{ failoverConfig?.external_online_total ?? 0 }} / 启用 {{ failoverConfig?.external_enabled_total ?? 0 }}
+              </el-tag>
+            </el-form-item>
+            <el-form-item label="主动心跳探测">
+              <el-input-number v-model="failoverForm.probe_interval_seconds" :min="5" :max="3600" />
+              <span class="ml-6 muted">探测间隔（秒）</span>
+              <el-input-number v-model="failoverForm.probe_timeout_seconds" :min="1" :max="10" style="margin-left: 16px" />
+              <span class="ml-6 muted">单次探测超时（秒）</span>
+            </el-form-item>
+            <el-form-item label="转发等待超时">
+              <el-input-number v-model="failoverForm.proxy_timeout_seconds" :min="1" :max="30" />
+              <span class="ml-6 muted">秒，超时视为该外部服务器不可用并尝试下一台 / 回退另一侧</span>
+            </el-form-item>
+            <el-form-item>
+              <el-button type="primary" :loading="failoverSaving" @click="submitFailoverConfig">保存主备配置</el-button>
+              <span class="ml-6 muted">仅主动 UDP 探测判定外部在线状态；认证 / 计费业务失败不会改写探测结论</span>
+            </el-form-item>
+          </el-form>
+
+          <div class="tab-toolbar">
+            <el-button type="primary" :icon="Plus" @click="openCreateExternal">新增外部 RADIUS 服务器</el-button>
+            <el-button :icon="Refresh" @click="loadExternalTab">刷新状态</el-button>
+            <span class="muted">按优先级从小到大（数值越小越优先）尝试在线服务器；认证 / 计费请求按实时代理密钥重签转发</span>
+          </div>
+          <div class="table-wrap">
+            <el-table v-loading="externalLoading" :data="externalServers" height="100%" border stripe empty-text="暂无外部 RADIUS 服务器">
+              <el-table-column prop="name" label="名称" min-width="150" />
+              <el-table-column label="地址 / 端口" min-width="200">
+                <template #default="{ row }">
+                  {{ row.host }} / 认证 {{ row.auth_port }} / 计费 {{ row.acct_port }}
+                </template>
+              </el-table-column>
+              <el-table-column prop="priority" label="优先级" width="85" />
+              <el-table-column label="心跳状态" width="105">
+                <template #default="{ row }">
+                  <el-tag :type="!row.enabled ? 'info' : row.online ? 'success' : 'danger'" size="small">
+                    {{ externalStatusLabel(row) }}
+                  </el-tag>
+                </template>
+              </el-table-column>
+              <el-table-column label="延迟" width="90">
+                <template #default="{ row }">{{ row.online && row.latency_ms ? row.latency_ms + ' ms' : '-' }}</template>
+              </el-table-column>
+              <el-table-column label="最近心跳" min-width="165">
+                <template #default="{ row }">{{ formatTime(row.heartbeat_at) }}</template>
+              </el-table-column>
+              <el-table-column label="最近错误" min-width="180" show-overflow-tooltip>
+                <template #default="{ row }">{{ row.last_error || '-' }}</template>
+              </el-table-column>
+              <el-table-column label="状态" width="85">
+                <template #default="{ row }">
+                  <el-tag :type="row.enabled ? 'success' : 'info'" size="small">{{ row.enabled ? '启用' : '停用' }}</el-tag>
+                </template>
+              </el-table-column>
+              <el-table-column prop="description" label="描述" min-width="150" show-overflow-tooltip>
+                <template #default="{ row }">{{ row.description || '-' }}</template>
+              </el-table-column>
+              <el-table-column label="操作" width="190" fixed="right">
+                <template #default="{ row }">
+                  <el-button link type="primary" @click="handleProbeExternal(row)">探测</el-button>
+                  <el-button link type="primary" @click="openEditExternal(row)">编辑</el-button>
+                  <el-button link type="danger" @click="handleDeleteExternal(row)">删除</el-button>
+                </template>
+              </el-table-column>
+            </el-table>
+          </div>
         </el-tab-pane>
 
         <el-tab-pane label="NAS 客户端" name="nas">
@@ -1049,6 +1342,45 @@ onMounted(() => {
         <el-button type="primary" :loading="policySaving" @click="submitPolicy">保存</el-button>
       </template>
     </el-dialog>
+
+    <el-dialog v-model="externalDialogVisible" :title="externalForm.id ? '编辑外部 RADIUS 服务器' : '新增外部 RADIUS 服务器'" width="560px">
+      <el-form ref="externalFormRef" :model="externalForm" :rules="externalRules" label-width="120px">
+        <el-form-item label="名称" prop="name">
+          <el-input v-model="externalForm.name" placeholder="例如 总部 RADIUS / 灾备 RADIUS" />
+        </el-form-item>
+        <el-form-item label="服务器地址" prop="host">
+          <el-input v-model="externalForm.host" placeholder="外部 RADIUS IP 或域名" />
+        </el-form-item>
+        <el-form-item label="认证 / 计费端口">
+          <el-input-number v-model="externalForm.auth_port" :min="1" :max="65535" />
+          <span class="ml-6 muted">认证 UDP</span>
+          <el-input-number v-model="externalForm.acct_port" :min="1" :max="65535" style="margin-left: 16px" />
+          <span class="ml-6 muted">计费 UDP</span>
+        </el-form-item>
+        <el-form-item label="共享密钥" :required="!externalForm.id">
+          <el-input
+            v-model="externalForm.shared_secret"
+            type="password"
+            show-password
+            :placeholder="externalForm.id && externalHasSecret ? '已配置，留空表示保持原密钥' : '请输入与外部 RADIUS 约定的共享密钥'"
+          />
+        </el-form-item>
+        <el-form-item label="优先级">
+          <el-input-number v-model="externalForm.priority" :min="1" :max="9999" />
+          <span class="ml-6 muted">数值越小越优先</span>
+        </el-form-item>
+        <el-form-item label="启用">
+          <el-switch v-model="externalForm.enabled" />
+        </el-form-item>
+        <el-form-item label="描述">
+          <el-input v-model="externalForm.description" type="textarea" :rows="2" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="externalDialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="externalSaving" @click="submitExternal">保存</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -1088,6 +1420,11 @@ onMounted(() => {
 
 .config-form {
   padding-right: 12px;
+}
+
+.external-config-form {
+  flex-shrink: 0;
+  margin-bottom: 12px;
 }
 
 .form-tip {

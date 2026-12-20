@@ -39,7 +39,9 @@ import type {
   RadiusAuditLog,
   RadiusNasClient,
   RadiusPolicy,
-  RadiusServerConfig,
+  RadiusBuiltinConfig,
+  RadiusFailoverConfig,
+  RadiusExternalServer,
   RadiusSession,
   ReportRecord,
   Role,
@@ -1177,14 +1179,48 @@ export async function updateConfigCheckRun(
 }
 
 
-// ---------- 服务器配置 - RADIUS 服务器（平台内嵌 RADIUS 服务端） ----------
-export async function getRadiusServerConfig(): Promise<RadiusServerConfig> {
-  const { data } = await client.get('/server-config/radius/server-config')
+// ---------- 服务器配置 - 内置 RADIUS 与外部 RADIUS 对接 ----------
+export async function getRadiusBuiltinConfig(): Promise<RadiusBuiltinConfig> {
+  const { data } = await client.get('/server-config/radius/builtin-config')
   return data
 }
 
-export async function updateRadiusServerConfig(payload: Record<string, any>): Promise<RadiusServerConfig> {
-  const { data } = await client.put('/server-config/radius/server-config', payload)
+export async function updateRadiusBuiltinConfig(payload: Record<string, any>): Promise<RadiusBuiltinConfig> {
+  const { data } = await client.put('/server-config/radius/builtin-config', payload)
+  return data
+}
+
+export async function getRadiusFailoverConfig(): Promise<RadiusFailoverConfig> {
+  const { data } = await client.get('/server-config/radius/failover-config')
+  return data
+}
+
+export async function updateRadiusFailoverConfig(payload: Record<string, any>): Promise<RadiusFailoverConfig> {
+  const { data } = await client.put('/server-config/radius/failover-config', payload)
+  return data
+}
+
+export async function getRadiusExternalServers(): Promise<{ items: RadiusExternalServer[] }> {
+  const { data } = await client.get('/server-config/radius/external-servers')
+  return data
+}
+
+export async function createRadiusExternalServer(payload: Record<string, any>): Promise<RadiusExternalServer> {
+  const { data } = await client.post('/server-config/radius/external-servers', payload)
+  return data
+}
+
+export async function updateRadiusExternalServer(id: number, payload: Record<string, any>): Promise<RadiusExternalServer> {
+  const { data } = await client.put('/server-config/radius/external-servers/' + id, payload)
+  return data
+}
+
+export async function deleteRadiusExternalServer(id: number): Promise<void> {
+  await client.delete('/server-config/radius/external-servers/' + id)
+}
+
+export async function probeRadiusExternalServer(id: number): Promise<{ ok: boolean; pending: boolean; message: string }> {
+  const { data } = await client.post('/server-config/radius/external-servers/' + id + '/probe')
   return data
 }
 

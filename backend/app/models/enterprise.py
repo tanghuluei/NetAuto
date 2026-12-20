@@ -1,7 +1,7 @@
 """扩展模块数据模型：服务器配置、外部通知与报表中心。
 
 说明：
-- 服务器配置提供内嵌 RADIUS 服务器（服务端配置、NAS 客户端、授权策略、计费会话与认证 / 计费审计日志）与文件服务器功能；
+- 服务器配置提供内置 RADIUS 服务（内置 RADIUS 配置、外部 RADIUS 对接与主备回退、NAS 客户端、授权策略、计费会话与认证 / 计费审计日志）与文件服务器功能；
 - 外部通知包含邮件 / Webhook / 企业微信 / 钉钉 / 飞书渠道与发送记录；
 - 报表中心保存配置 / 合规 / 审计 / 巡检报表的生成参数、汇总与明细内容。
 敏感凭据（RADIUS 共享密钥、SMTP 密码、Webhook 签名密钥等）统一使用 Fernet 加密后保存在 *_enc 或配置 JSON 中。
@@ -25,14 +25,14 @@ from app.core.db import Base
 from app.models.base import TimestampMixin
 
 
-class RadiusServerConfig(Base, TimestampMixin):
-    """内嵌 RADIUS 服务端全局配置（单行记录，id 固定为 1）。
+class RadiusBuiltinConfig(Base, TimestampMixin):
+    """内置 RADIUS 全局配置（单行记录，id 固定为 1）。
 
     平台自身作为 RADIUS 服务端为交换机提供认证、授权与计费；
     未显式配置独立密钥的 NAS 使用这里的全局默认共享密钥。
     """
 
-    __tablename__ = "radius_server_configs"
+    __tablename__ = "radius_builtin_configs"
 
     id: Mapped[int] = mapped_column(primary_key=True)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
@@ -49,6 +49,59 @@ class RadiusServerConfig(Base, TimestampMixin):
     # local_first=先本地后 AD / ldap_first=先 AD 后本地
     auth_order: Mapped[str] = mapped_column(String(16), default="local_first")
     updated_by: Mapped[str] = mapped_column(String(64), default="")
+
+
+class RadiusRoutingConfig(Base, TimestampMixin):
+    """RADIUS 主备路由配置（单行记录，id 固定为 1）。
+
+    primary_source 选择当前主用内置 RADIUS 还是外部 RADIUS，另一侧自动作为备用；
+    探测间隔 / 超时用于独立 RADIUS 服务进程主动探测外部 RADIUS 在线状态与转发等待。
+    """
+
+    __tablename__ = "radius_routing_configs"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    # builtin=当前主用内置 RADIUS（外部自动备用）/ external=当前主用外部 RADIUS（内置自动备用）
+    primary_source: Mapped[str] = mapped_column(String(16), default="builtin")
+    # 外部 RADIUS 主动 UDP 心跳探测间隔（秒）
+    probe_interval_seconds: Mapped[int] = mapped_column(Integer, default=30)
+    # 单次 UDP 心跳探测等待响应超时（秒）
+    probe_timeout_seconds: Mapped[int] = mapped_column(Integer, default=2)
+    # 转发认证 / 计费请求等待外部 RADIUS 响应超时（秒）
+    proxy_timeout_seconds: Mapped[int] = mapped_column(Integer, default=3)
+    updated_by: Mapped[str] = mapped_column(String(64), default="")
+
+
+class RadiusExternalServer(Base, TimestampMixin):
+    """可对接的外部 RADIUS 服务器：支持多台按优先级主备，心跳状态由主动 UDP 探测维护。
+
+    独立 RADIUS 服务进程把父级 Access-Request / Accounting-Request 按配置转发到在线外部服务器，
+    全部不可用时按当前主用方式回退到内置 RADIUS；共享密钥 Fernet 加密保存。
+    """
+
+    __tablename__ = "radius_external_servers"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(128), unique=True, index=True)
+    host: Mapped[str] = mapped_column(String(255), default="")
+    auth_port: Mapped[int] = mapped_column(Integer, default=1812)
+    acct_port: Mapped[int] = mapped_column(Integer, default=1813)
+    shared_secret_enc: Mapped[str] = mapped_column(Text, default="")
+    # 优先级数值越小越优先（主备顺序）
+    priority: Mapped[int] = mapped_column(Integer, default=100)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    description: Mapped[str] = mapped_column(Text, default="")
+    # 主动 UDP 心跳探测结果：online / latency_ms / heartbeat_at 为最近一次成功时间
+    online: Mapped[bool] = mapped_column(Boolean, default=False)
+    latency_ms: Mapped[int] = mapped_column(Integer, default=0)
+    last_probe_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    heartbeat_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    last_error: Mapped[str] = mapped_column(Text, default="")
+    consecutive_failures: Mapped[int] = mapped_column(Integer, default=0)
 
 
 class RadiusNasClient(Base, TimestampMixin):

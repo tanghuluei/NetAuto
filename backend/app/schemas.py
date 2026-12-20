@@ -365,8 +365,8 @@ class ConfigCheckRunIn(BaseModel):
     source: Literal["live", "backup"] = "live"
 
 
-# ---------- 服务器配置（平台内嵌 RADIUS 服务端） ----------
-class RadiusServerConfigIn(BaseModel):
+# ---------- 服务器配置（内置 RADIUS 与外部 RADIUS 对接） ----------
+class RadiusBuiltinConfigIn(BaseModel):
     enabled: bool = True
     bind_host: str = Field(default="0.0.0.0", max_length=64)
     auth_port: int = Field(default=1812, ge=1, le=65535)
@@ -377,6 +377,28 @@ class RadiusServerConfigIn(BaseModel):
     allow_local: bool = True
     allow_ldap: bool = False
     auth_order: Literal["local_first", "ldap_first"] = "local_first"
+
+
+class RadiusFailoverConfigIn(BaseModel):
+    """RADIUS 主备路由与外部心跳探测设置。"""
+
+    # builtin=当前主用内置 RADIUS / external=当前主用外部 RADIUS，另一侧自动作为备用
+    primary_source: Literal["builtin", "external"] = "builtin"
+    probe_interval_seconds: int = Field(default=30, ge=5, le=3600)
+    probe_timeout_seconds: int = Field(default=2, ge=1, le=10)
+    proxy_timeout_seconds: int = Field(default=3, ge=1, le=30)
+
+
+class RadiusExternalServerIn(BaseModel):
+    name: str = Field(min_length=1, max_length=128)
+    host: str = Field(min_length=1, max_length=255)
+    auth_port: int = Field(default=1812, ge=1, le=65535)
+    acct_port: int = Field(default=1813, ge=1, le=65535)
+    # 新建时必填与外部 RADIUS 约定的共享密钥；编辑留空保持原密钥
+    shared_secret: str | None = Field(default=None, max_length=256)
+    priority: int = Field(default=100, ge=1, le=9999)
+    enabled: bool = True
+    description: str = Field(default="", max_length=1000)
 
 
 class RadiusNasClientIn(BaseModel):

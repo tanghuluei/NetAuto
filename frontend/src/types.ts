@@ -936,8 +936,9 @@ export function formatJson(value: any): string {
 }
 
 
-// ---------- 服务器配置 - RADIUS 服务器（平台内嵌 RADIUS 服务端） ----------
+// ---------- 服务器配置 - 内置 RADIUS 与外部 RADIUS 对接 ----------
 export type RadiusVendor = 'cisco' | 'huawei' | 'h3c' | 'ruijie' | 'generic'
+export type RadiusPrimarySource = 'builtin' | 'external'
 
 export interface RadiusRuntimeStatus {
   online: boolean
@@ -954,7 +955,7 @@ export interface RadiusRuntimeStatus {
   acct_requests: number
 }
 
-export interface RadiusServerConfig {
+export interface RadiusBuiltinConfig {
   enabled: boolean
   bind_host: string
   auth_port: number
@@ -966,6 +967,38 @@ export interface RadiusServerConfig {
   auth_order: 'local_first' | 'ldap_first'
   updated_by?: string
   runtime: RadiusRuntimeStatus
+}
+
+export interface RadiusFailoverConfig {
+  primary_source: RadiusPrimarySource
+  probe_interval_seconds: number
+  probe_timeout_seconds: number
+  proxy_timeout_seconds: number
+  updated_by?: string
+  builtin_available: boolean
+  builtin_enabled: boolean
+  external_enabled_total: number
+  external_online_total: number
+}
+
+export interface RadiusExternalServer {
+  id: number
+  name: string
+  host: string
+  auth_port: number
+  acct_port: number
+  has_shared_secret: boolean
+  priority: number
+  enabled: boolean
+  description?: string
+  online: boolean
+  latency_ms: number
+  last_probe_at?: string | null
+  heartbeat_at?: string | null
+  last_error?: string
+  consecutive_failures: number
+  created_at?: string
+  updated_at?: string
 }
 
 export interface RadiusNasClient {

@@ -85,6 +85,12 @@ const SYSTEM_LOG_WHITELIST = [
   'ldap.sync_auto',
   // 服务器配置：RADIUS 服务器与文件服务器
   'server_config.radius.update',
+  'server_config.radius.builtin.update',
+  'server_config.radius.failover.update',
+  'server_config.radius.external_server.create',
+  'server_config.radius.external_server.update',
+  'server_config.radius.external_server.delete',
+  'server_config.radius.external_server.probe',
   'server_config.radius.nas_client.create',
   'server_config.radius.nas_client.update',
   'server_config.radius.nas_client.delete',
@@ -206,6 +212,9 @@ const TARGET_TYPE_LABELS: Record<string, string> = {
   ip_binding: 'IP-MAC绑定',
   international: '国际网权限',
   radius_server_config: 'RADIUS 服务器配置',
+  radius_builtin_config: '内置 RADIUS 配置',
+  radius_routing_config: 'RADIUS 主备路由配置',
+  radius_external_server: '外部 RADIUS 服务器',
   radius_nas_client: 'RADIUS NAS 客户端',
   radius_policy: 'RADIUS 授权策略',
   file_server: '文件服务器'
@@ -356,6 +365,18 @@ function formatSystemLogDetail(action: string, detail: any): string {
       return '更新设置'
     case 'server_config.radius.update':
       return '更新 RADIUS 服务器配置'
+    case 'server_config.radius.builtin.update':
+      return '更新内置 RADIUS 配置'
+    case 'server_config.radius.failover.update':
+      return detail.primary_source === 'external' ? '更新 RADIUS 主备配置：主用外部 RADIUS' : '更新 RADIUS 主备配置：主用内置 RADIUS'
+    case 'server_config.radius.external_server.create':
+      return detail.name ? `创建外部 RADIUS 服务器 ${detail.name}` : '创建外部 RADIUS 服务器'
+    case 'server_config.radius.external_server.update':
+      return detail.name ? `更新外部 RADIUS 服务器 ${detail.name}` : '更新外部 RADIUS 服务器'
+    case 'server_config.radius.external_server.delete':
+      return detail.name ? `删除外部 RADIUS 服务器 ${detail.name}` : '删除外部 RADIUS 服务器'
+    case 'server_config.radius.external_server.probe':
+      return detail.name ? `发起外部 RADIUS 心跳探测 ${detail.name}` : '发起外部 RADIUS 心跳探测'
     case 'server_config.radius.nas_client.create':
       return detail.name ? `创建 RADIUS NAS 客户端 ${detail.name}` : '创建 RADIUS NAS 客户端'
     case 'server_config.radius.nas_client.update':

@@ -257,6 +257,16 @@ def dispatch_radius_auth_test(
     return "eager"
 
 
+def dispatch_radius_external_probe(server_id: int) -> str:
+    """派发外部 RADIUS 主动心跳探测到后台执行（Celery 或本地线程）。"""
+    if _dispatch_via_celery("run_radius_external_probe_task", server_id):
+        return "celery"
+    from app.services.radius_service import run_radius_external_probe_task
+
+    _run_in_thread(run_radius_external_probe_task, server_id)
+    return "eager"
+
+
 def dispatch_notification_send(log_id: int) -> str:
     """派发外部通知发送到后台执行（Celery 或本地线程）。"""
     if _dispatch_via_celery("send_notification_task", log_id):

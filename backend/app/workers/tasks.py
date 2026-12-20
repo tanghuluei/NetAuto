@@ -89,6 +89,14 @@ def run_radius_auth_test_task(
     run_radius_auth_test(log_id, payload, created_by)
 
 
+@celery_app.task(name="server_config.radius.external_probe")
+def run_radius_external_probe_task(server_id: int) -> None:
+    """后台主动探测单台外部 RADIUS，结果写回在线状态与心跳字段。"""
+    from app.services.radius_service import run_radius_external_probe_task as probe
+
+    probe(server_id)
+
+
 @celery_app.task(name="notification.send")
 def send_notification_task(log_id: int) -> None:
     """后台发送外部通知并回写发送记录。"""

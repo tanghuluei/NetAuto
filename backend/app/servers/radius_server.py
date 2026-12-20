@@ -24,10 +24,12 @@ from app.core.db import SessionLocal, init_db
 from app.core.log_setup import setup_logging
 from app.models.base import utcnow
 from app.services.radius_service import (
-    get_radius_config_dict,
-    handle_radius_access_request,
-    handle_radius_accounting_request,
+    get_radius_builtin_config_dict,
+    get_radius_failover_config_dict,
     mark_radius_runtime_stopped,
+    probe_configured_radius_external_servers,
+    process_radius_access_request,
+    process_radius_accounting_request,
     update_radius_runtime_state,
 )
 from app.services.radius_protocol import (
@@ -90,12 +92,13 @@ class RadiusUDPHandler(socketserver.BaseRequestHandler):
         try:
             if kind == "auth":
                 stats.inc_auth_request()
-                response = handle_radius_access_request(db, data, source_ip)
+                # 分发入口按当前主用侧转发外部或交给内置处理，不可用时自动回退
+                response = process_radius_access_request(db, data, source_ip)
                 if response:
                     stats.inc_auth_result(response[0] == RADIUS_ACCESS_ACCEPT)
             else:
                 stats.inc_acct_request()
-                response = handle_radius_accounting_request(db, data, source_ip)
+                response = process_radius_accounting_request(db, data, source_ip)
         except Exception:
             logger.exception("处理 RADIUS %s 请求失败（来源 %s）", kind, source_ip)
             try:
@@ -130,7 +133,7 @@ def _read_listen_config() -> tuple[str, int, int]:
     """环境变量优先于数据库配置，便于容器端口映射与数据库配置保持一致。"""
     db = SessionLocal()
     try:
-        config = get_radius_config_dict(db)
+        config = get_radius_builtin_config_dict(db)
     finally:
         db.close()
     host = str(os.getenv("RADIUS_BIND_HOST") or config.get("bind_host") or "0.0.0.0").strip()
@@ -195,6 +198,26 @@ def _heartbeat_loop(
             started_at=started_at,
             stats=stats,
         )
+
+
+def _external_probe_loop(stop_event: threading.Event) -> None:
+    """按数据库配置的探测间隔周期探活所有已启用外部 RADIUS，支持运行时调整间隔。"""
+    while not stop_event.is_set():
+        interval = 30
+        db = SessionLocal()
+        try:
+            routing = get_radius_failover_config_dict(db)
+            interval = max(5, int(routing.get("probe_interval_seconds") or 30))
+            probe_configured_radius_external_servers(db)
+        except Exception:
+            logger.exception("外部 RADIUS 主动心跳探测循环异常")
+            try:
+                db.rollback()
+            except Exception:
+                pass
+        finally:
+            db.close()
+        stop_event.wait(interval)
 
 
 def run_server() -> None:
@@ -277,9 +300,16 @@ def run_server() -> None:
             name="radius-heartbeat",
             daemon=True,
         )
+        probe_thread = threading.Thread(
+            target=_external_probe_loop,
+            kwargs={"stop_event": stop_event},
+            name="radius-external-probe",
+            daemon=True,
+        )
         auth_thread.start()
         acct_thread.start()
         heartbeat_thread.start()
+        probe_thread.start()
         logger.info(
             "RADIUS 服务已启动：认证 UDP %s:%s，计费 UDP %s:%s",
             host,

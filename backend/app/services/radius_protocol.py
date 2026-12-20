@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import ipaddress
+import secrets
 import socket
 import struct
 from typing import Any
@@ -25,6 +26,8 @@ RADIUS_ACCESS_REJECT = 3
 RADIUS_ACCESS_CHALLENGE = 11
 RADIUS_ACCOUNTING_REQUEST = 4
 RADIUS_ACCOUNTING_RESPONSE = 5
+# RFC 5997 Status-Server：用于主动 UDP 心跳探测外部 RADIUS 是否在线
+RADIUS_STATUS_SERVER = 12
 
 # 常用属性类型
 ATTR_USER_NAME = 1
@@ -53,6 +56,7 @@ ATTR_ACCT_AUTHENTIC = 45
 ATTR_ACCT_SESSION_TIME = 46
 ATTR_ACCT_TERMINATE_CAUSE = 49
 ATTR_CHAP_CHALLENGE = 60
+ATTR_EAP_MESSAGE = 79
 ATTR_TUNNEL_TYPE = 64
 ATTR_TUNNEL_MEDIUM_TYPE = 65
 ATTR_TUNNEL_PRIVATE_GROUP_ID = 81
@@ -85,6 +89,7 @@ RADIUS_ATTR_NAMES: dict[int, str] = {
     ATTR_ACCT_SESSION_TIME: "Acct-Session-Time",
     ATTR_ACCT_TERMINATE_CAUSE: "Acct-Terminate-Cause",
     ATTR_CHAP_CHALLENGE: "CHAP-Challenge",
+    ATTR_EAP_MESSAGE: "EAP-Message",
     ATTR_MESSAGE_AUTHENTICATOR: "Message-Authenticator",
     ATTR_TUNNEL_TYPE: "Tunnel-Type",
     ATTR_TUNNEL_MEDIUM_TYPE: "Tunnel-Medium-Type",
@@ -252,6 +257,7 @@ def _describe_attr_value(vendor: int | None, attr_type: int, value: bytes) -> An
     if attr_type in (
         ATTR_USER_PASSWORD,
         ATTR_CHAP_PASSWORD,
+        ATTR_EAP_MESSAGE,
         ATTR_MESSAGE_AUTHENTICATOR,
     ):
         return "<binary>"
@@ -354,6 +360,147 @@ def verify_accounting_authenticator(packet: dict[str, Any], secret: bytes) -> bo
         header + (b"\x00" * 16) + body + secret
     ).digest()
     return hmac.compare_digest(packet["authenticator"], expected)
+
+
+def verify_response_authenticator(
+    packet: dict[str, Any], request_authenticator: bytes, secret: bytes
+) -> bool:
+    """校验 Access-Accept / Reject / Challenge / Accounting-Response 的 Response Authenticator。"""
+    header = struct.pack("!BBH", packet["code"], packet["identifier"], packet["length"])
+    body = packet["raw"][20:]
+    expected = hashlib.md5(
+        header + request_authenticator + body + secret
+    ).digest()
+    return hmac.compare_digest(packet["authenticator"], expected)
+
+
+def build_status_server_request(
+    packet_id: int, secret: bytes, *, nas_identifier: str = "netauto-probe"
+) -> tuple[bytes, bytes]:
+    """构造 RFC 5997 Status-Server 探测请求，返回 (报文, Request Authenticator)。
+
+    请求必须携带 Message-Authenticator；用于主动 UDP 探测外部 RADIUS 是否在线。
+    """
+    authenticator = secrets.token_bytes(16)
+    attrs = pack_string(ATTR_NAS_IDENTIFIER, nas_identifier)
+    body_with_zero = attrs + pack_attribute(
+        ATTR_MESSAGE_AUTHENTICATOR, b"\x00" * 16
+    )
+    header = struct.pack(
+        "!BBH",
+        RADIUS_STATUS_SERVER,
+        int(packet_id) & 0xFF,
+        20 + len(body_with_zero),
+    )
+    digest = hmac.new(
+        secret, header + authenticator + body_with_zero, hashlib.md5
+    ).digest()
+    body = attrs + pack_attribute(ATTR_MESSAGE_AUTHENTICATOR, digest)
+    return header + authenticator + body, authenticator
+
+
+def build_proxy_access_request(
+    packet: dict[str, Any],
+    inbound_secret: bytes,
+    outbound_secret: bytes,
+    *,
+    identifier: int | None = None,
+    authenticator: bytes | None = None,
+) -> dict[str, Any]:
+    """把发往平台的 Access-Request 改写为发往外部 RADIUS 的请求。
+
+    - 使用新的 Request Authenticator（及可选新 Identifier）；
+    - User-Password 先用平台与 NAS 的共享密钥解密，再用平台与外部服务器的密钥重新加密；
+    - 若原请求带 Message-Authenticator 或 EAP-Message，按外部密钥重新计算 Message-Authenticator；
+    - 其余属性原样透传，确保授权策略仍由外部 RADIUS 判断。
+    """
+    new_identifier = (
+        int(packet["identifier"]) if identifier is None else int(identifier) & 0xFF
+    )
+    new_authenticator = authenticator or secrets.token_bytes(16)
+    attrs: list[bytes] = []
+    ma_present = False
+    eap_present = False
+    for item in packet.get("attributes", []):
+        attr_type = int(item["type"])
+        value = bytes(item["value"])
+        if attr_type == ATTR_MESSAGE_AUTHENTICATOR:
+            ma_present = True
+            continue
+        if attr_type == ATTR_EAP_MESSAGE:
+            eap_present = True
+        if attr_type == ATTR_USER_PASSWORD:
+            password = decrypt_user_password(
+                value, inbound_secret, packet["authenticator"]
+            )
+            value = encrypt_user_password(password, outbound_secret, new_authenticator)
+        attrs.append(pack_attribute(attr_type, value))
+    body = b"".join(attrs)
+    include_ma = ma_present or eap_present
+    if include_ma:
+        body_with_zero = body + pack_attribute(
+            ATTR_MESSAGE_AUTHENTICATOR, b"\x00" * 16
+        )
+        header = struct.pack(
+            "!BBH", RADIUS_ACCESS_REQUEST, new_identifier, 20 + len(body_with_zero)
+        )
+        digest = hmac.new(
+            outbound_secret,
+            header + new_authenticator + body_with_zero,
+            hashlib.md5,
+        ).digest()
+        body = body + pack_attribute(ATTR_MESSAGE_AUTHENTICATOR, digest)
+    header = struct.pack(
+        "!BBH", RADIUS_ACCESS_REQUEST, new_identifier, 20 + len(body)
+    )
+    return {
+        "raw": header + new_authenticator + body,
+        "identifier": new_identifier,
+        "authenticator": new_authenticator,
+        "include_message_authenticator": include_ma,
+    }
+
+
+def build_proxy_accounting_request(
+    packet: dict[str, Any],
+    outbound_secret: bytes,
+    *,
+    identifier: int | None = None,
+) -> dict[str, Any]:
+    """把 Accounting-Request 改写为发往外部 RADIUS 的请求并重算 Request Authenticator。"""
+    new_identifier = (
+        int(packet["identifier"]) if identifier is None else int(identifier) & 0xFF
+    )
+    body = b"".join(
+        pack_attribute(int(item["type"]), bytes(item["value"]))
+        for item in packet.get("attributes", [])
+    )
+    header = struct.pack(
+        "!BBH", RADIUS_ACCOUNTING_REQUEST, new_identifier, 20 + len(body)
+    )
+    authenticator = hashlib.md5(
+        header + (b"\x00" * 16) + body + outbound_secret
+    ).digest()
+    return {
+        "raw": header + authenticator + body,
+        "identifier": new_identifier,
+        "authenticator": authenticator,
+    }
+
+
+def response_attributes_for_forward(
+    packet: dict[str, Any],
+) -> tuple[list[bytes], bool]:
+    """提取外部响应中需转发给 NAS 的属性（剔除 Message-Authenticator 由平台重算）。"""
+    attrs: list[bytes] = []
+    had_ma = False
+    for item in packet.get("attributes", []):
+        attr_type = int(item["type"])
+        if attr_type == ATTR_MESSAGE_AUTHENTICATOR:
+            had_ma = True
+            continue
+        attrs.append(pack_attribute(attr_type, bytes(item["value"])))
+    return attrs, had_ma
 
 
 def build_response_packet(
