@@ -340,24 +340,68 @@ function handleCommand(command: string) {
   display: none;
 }
 
+/* 菜单整体更紧凑，同时通过背景、激活竖条和展开态突出层级 */
 .side-menu {
   border-right: none;
+  padding: 6px 0;
+  --el-menu-item-height: 46px;
+  --el-menu-sub-item-height: 44px;
+  --el-menu-base-level-padding: 14px;
+  --el-menu-level-padding: 14px;
+  --el-menu-icon-width: 22px;
+  --el-menu-item-font-size: 14px;
+  --el-menu-bg-color: #1f2d3d;
+  --el-menu-hover-bg-color: #263445;
 }
 
-.side-menu :deep(.el-menu-item.is-active) {
-  background: #263445;
-}
-
+.side-menu :deep(.el-menu-item),
 .side-menu :deep(.el-sub-menu__title) {
-  color: #bfcbd9;
+  transition: background-color 0.2s ease, color 0.2s ease;
+}
+
+.side-menu :deep(.el-sub-menu .el-menu) {
+  background: #182330;
 }
 
 .side-menu :deep(.el-sub-menu .el-menu-item) {
-  background: #1a2532;
+  background: #182330;
 }
 
-.side-menu :deep(.el-sub-menu .el-menu-item:hover) {
+.side-menu :deep(.el-menu-item:hover),
+.side-menu :deep(.el-sub-menu__title:hover) {
   background: #263445;
+  color: #e6edf5;
+}
+
+.side-menu :deep(.el-sub-menu.is-opened > .el-sub-menu__title) {
+  background: #263445;
+  color: #e6edf5;
+  font-weight: 600;
+}
+
+/* 收窄后给右侧展开箭头留出更小间距，避免长标题被挤压 */
+.side-menu :deep(.el-sub-menu__icon-arrow) {
+  right: 10px;
+  font-size: 12px;
+}
+
+.side-menu :deep(.el-menu-item.is-active) {
+  position: relative;
+  background: #22364a;
+  color: #5aa9ff;
+  font-weight: 500;
+}
+
+/* 当前激活菜单左侧高亮竖条，快速定位所在页面 */
+.side-menu :deep(.el-menu-item.is-active)::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 8px;
+  bottom: 8px;
+  width: 3px;
+  border-radius: 0 2px 2px 0;
+  background: #409eff;
 }
 
 .right-container {
