@@ -131,6 +131,12 @@ rem ---------- 5. 启动后端与前端 ----------
 echo [4/4] 正在启动后端与前端...
 
 start "NetAuto 后端" /D "%~dp0backend" cmd /k ""%VENV_PY%" -m uvicorn app.main:app --reload --reload-dir app --host 0.0.0.0 --port %BACKEND_PORT% --timeout-graceful-shutdown 5"
+rem TASK_MODE=celery 时同时启动 Worker 与 Beat，避免仅启动 API 导致任务全部回退本地线程
+if /I "%TASK_MODE%"=="celery" (
+    echo 任务模式 TASK_MODE=celery: 正在同时启动 Celery Worker 与 Beat...
+    start "NetAuto Worker" /D "%~dp0backend" cmd /k ""%VENV_PY%" -m celery -A app.workers.celery_app.celery_app worker --pool=threads --concurrency=4 -l info"
+    start "NetAuto Beat" /D "%~dp0backend" cmd /k ""%VENV_PY%" -m celery -A app.workers.celery_app.celery_app beat -l info --schedule data\celerybeat-schedule"
+)
 start "NetAuto 前端" /D "%~dp0frontend" cmd /k "npm run dev"
 
 echo.

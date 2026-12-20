@@ -1,7 +1,7 @@
 import logging
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from app.core.db import SessionLocal
 from app.core.log_setup import cleanup_old_logs
@@ -36,6 +36,10 @@ _celery_monitor_thread: threading.Thread | None = None
 # Celery 运行状态监控周期与 Beat 启动宽限期（Beat 启动后需等待心跳任务写入心跳键）
 _CELERY_MONITOR_INTERVAL_SECONDS = 15
 _CELERY_BEAT_STARTUP_GRACE_SECONDS = 45
+# 僵尸运行记录回收阈值：queued 超时通常说明任务派发丢失或 Worker 长期不可用；
+# running 阈值放宽，避免把自动发现 / 批量备份等长耗时任务误判为 Worker 中断。
+_STALE_QUEUED_RUN_HOURS = 6
+_STALE_RUNNING_RUN_HOURS = 72
 
 
 def _aware(value: datetime | None) -> datetime | None:
@@ -362,10 +366,75 @@ def _claim_due_scheduled_task(
     return run
 
 
+def recover_stale_scheduled_task_runs(
+    db, now: datetime | None = None
+) -> int:
+    """回收长时间停留在 queued / running 的运行记录，避免卡死记录永久不结束。
+
+    Worker 崩溃或任务派发丢失时运行记录不会自动回写，由调度检查定期兜底标记失败；
+    更新条件限定原状态与时间阈值，不会覆盖正常并发完成的任务结果。
+    """
+    now = now or utcnow()
+    queued_cutoff = now - timedelta(hours=_STALE_QUEUED_RUN_HOURS)
+    running_cutoff = now - timedelta(hours=_STALE_RUNNING_RUN_HOURS)
+    queued = (
+        db.query(ScheduledTaskRun)
+        .filter(
+            ScheduledTaskRun.status == "queued",
+            ScheduledTaskRun.created_at < queued_cutoff,
+        )
+        .update(
+            {
+                ScheduledTaskRun.status: "failed",
+                ScheduledTaskRun.finished_at: now,
+                ScheduledTaskRun.message: (
+                    f"排队超过 {_STALE_QUEUED_RUN_HOURS} 小时仍未执行，"
+                    "可能任务派发丢失或 Worker 长时间不可用"
+                ),
+            },
+            synchronize_session=False,
+        )
+    )
+    running = (
+        db.query(ScheduledTaskRun)
+        .filter(
+            ScheduledTaskRun.status == "running",
+            ScheduledTaskRun.started_at.isnot(None),
+            ScheduledTaskRun.started_at < running_cutoff,
+        )
+        .update(
+            {
+                ScheduledTaskRun.status: "failed",
+                ScheduledTaskRun.failed: ScheduledTaskRun.total,
+                ScheduledTaskRun.finished_at: now,
+                ScheduledTaskRun.message: (
+                    f"执行超过 {_STALE_RUNNING_RUN_HOURS} 小时未回写结果，"
+                    "可能 Worker 异常中断"
+                ),
+            },
+            synchronize_session=False,
+        )
+    )
+    if queued or running:
+        db.commit()
+        logger.warning(
+            "回收超时定时任务运行记录：queued=%s，running=%s", queued, running
+        )
+    else:
+        db.rollback()
+    return (queued or 0) + (running or 0)
+
+
 def check_due_scheduled_tasks() -> None:
     db = SessionLocal()
     try:
         now = utcnow()
+        # 每次调度检查顺带回收僵尸运行记录，覆盖 Worker 崩溃 / 派发丢失场景
+        try:
+            recover_stale_scheduled_task_runs(db, now)
+        except Exception:
+            logger.exception("回收超时定时任务运行记录失败")
+            db.rollback()
         scheduled_tasks = db.query(ScheduledTask).filter(ScheduledTask.enabled.is_(True)).all()
         for scheduled_task in scheduled_tasks:
             next_run = _aware(scheduled_task.next_run_at)

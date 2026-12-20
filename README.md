@@ -122,7 +122,7 @@ NetAuto/
 2. 检查 Python 3.11+ 和 Node.js / npm。
 3. 创建 `.venv` 并安装后端依赖；当 `backend/requirements.txt` 更新时间晚于 `.venv/.requirements.stamp` 时自动重新安装，避免新增依赖（例如 AD 域同步的 `ldap3`）漏装。
 4. 安装前端依赖。
-5. 同时启动后端 `uvicorn --reload --reload-dir app` 和前端 `vite`；后端仅监听 `app` 代码目录变更，不会因 `data` 下的 SQLite 数据库文件写入触发无谓重启。
+5. 同时启动后端 `uvicorn --reload --reload-dir app` 和前端 `vite`；后端仅监听 `app` 代码目录变更，不会因 `data` 下的 SQLite 数据库文件写入触发无谓重启。当 `.env` 中 `TASK_MODE=celery` 时会额外启动 Celery Worker 与 Beat（Windows 为独立命令窗口，Linux / macOS 输出到 `logs/celery-worker.log` / `logs/celery-beat.log`，退出脚本时一并停止），无需再手动启动；`TASK_MODE=eager` 时不启动。
 
 不会生成任何演示数据。
 
@@ -639,7 +639,7 @@ send_command / send_config / save_config / get_config
 
 定时任务统一使用 cron 表达式配置执行周期，不再提供「执行周期」预设下拉及其相关逻辑；数据库中仅保存 cron 表达式字段，无独立周期字段。
 
-所有类型的定时任务（备份 / 巡检 / 保存 / 传输文件清理 / 自动发现 / AD 域同步）均由调度检查创建运行记录后派发到后台执行（Celery 或本地线程），调度本身不等待耗时任务完成，也不会因为某个长时间任务阻塞其他到期任务；运行记录状态支持 `queued`（排队中）、`running`（执行中）、`success`、`partial`、`failed`，页面「立即执行」同样走后台派发并返回排队记录，通过手动点击刷新或打开运行记录查看最终结果。到期检查会原子推进 `next_run_at` / `last_run_at` 后再派发，避免 Celery beat 并发检查重复触发同一任务。
+所有类型的定时任务（备份 / 巡检 / 保存 / 传输文件清理 / 自动发现 / AD 域同步）均由调度检查创建运行记录后派发到后台执行（Celery 或本地线程），调度本身不等待耗时任务完成，也不会因为某个长时间任务阻塞其他到期任务；运行记录状态支持 `queued`（排队中）、`running`（执行中）、`success`、`partial`、`failed`，页面「立即执行」同样走后台派发并返回排队记录，通过手动点击刷新或打开运行记录查看最终结果。到期检查会原子推进 `next_run_at` / `last_run_at` 后再派发，避免 Celery beat 并发检查重复触发同一任务。调度检查同时会回收僵尸运行记录：`queued` 超过 6 小时仍未开始（派发丢失或 Worker 长期不可用）或 `running` 超过 72 小时未回写结果（Worker 异常中断）的记录会被标记为 `failed` 并写入原因日志，避免永久停留；回收仅匹配超时的 `queued` / `running` 记录，不影响正常运行中的任务。
 
 Celery 模式（消息代理、在线 Worker 与 Beat 心跳均正常）下由 beat 每分钟扫描一次；eager 开发模式、启动探测不可用或运行中检测到 Worker / Beat 失联时使用进程内本地调度线程定时检查，也可手动调用接口或在 Celery 模式下使用。定时任务页面支持创建、编辑、启停、立即执行和查看运行记录。传输文件清理不会默认创建，只有用户新建并启用对应定时任务后才会执行；没有该任务时后端不做任何中转文件清理。
 

@@ -143,11 +143,15 @@ fi
 
 # ---------- 6. 启动后端与前端 ----------
 BACKEND_PID=""
+WORKER_PID=""
+BEAT_PID=""
 
 cleanup() {
-    if [ -n "$BACKEND_PID" ] && kill -0 "$BACKEND_PID" 2>/dev/null; then
-        kill "$BACKEND_PID" 2>/dev/null || true
-    fi
+    for pid in "$BEAT_PID" "$WORKER_PID" "$BACKEND_PID"; do
+        if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+            kill "$pid" 2>/dev/null || true
+        fi
+    done
 }
 trap cleanup EXIT INT TERM
 
@@ -193,6 +197,22 @@ done
 if [ "$READY" -ne 1 ]; then
     echo "[错误] 后端健康检查超时，请查看上方日志。"
     exit 1
+fi
+
+# TASK_MODE=celery 时同时启动 Worker 与 Beat，避免仅启动 API 导致任务全部回退本地线程
+if [ "${TASK_MODE:-}" = "celery" ]; then
+    mkdir -p logs
+    echo "任务模式 TASK_MODE=celery：同时启动 Celery Worker 与 Beat（日志位于 logs/celery-*.log）"
+    (
+        cd backend
+        exec "../.venv/bin/python" -m celery -A app.workers.celery_app.celery_app worker --pool=threads --concurrency=4 -l info
+    ) >> "$PWD/logs/celery-worker.log" 2>&1 &
+    WORKER_PID=$!
+    (
+        cd backend
+        exec "../.venv/bin/python" -m celery -A app.workers.celery_app.celery_app beat -l info --schedule data/celerybeat-schedule
+    ) >> "$PWD/logs/celery-beat.log" 2>&1 &
+    BEAT_PID=$!
 fi
 
 cd frontend
