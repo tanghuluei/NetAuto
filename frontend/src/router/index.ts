@@ -163,10 +163,6 @@ const router = createRouter({
 })
 
 router.beforeEach(async (to) => {
-  // 404 页面不要求登录，旧路径 /aaa 等地址无论是否登录都直接展示 404
-  if (to.name === 'not-found') {
-    return true
-  }
   const auth = useAuthStore()
 
   if (auth.token && !auth.user) {

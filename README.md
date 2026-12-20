@@ -737,7 +737,7 @@ Celery 模式（消息代理、在线 Worker 与 Beat 心跳均正常）下由 b
 
 ## 八、主要 API
 
-旧版路径已移除：前端旧路由（如 `/aaa`）不再重定向，直接显示 404 页面；旧 `/api/aaa/*` 等已下线接口直接返回 HTTP 404。
+旧版路径已移除：未登录访问任何路径（含旧路由如 `/aaa`）均先重定向到登录页；登录后访问已删除的旧路由不再重定向，直接显示 404 页面；旧 `/api/aaa/*` 等已下线接口直接返回 HTTP 404。
 
 API 按菜单分组为多层路径：设备管理（设备管理、配置备份）为 `/api/automation/*`，配置管理（配置生成、批量下发、文件传输、信息采集、配置检查）为 `/api/config/*`，用户管理为 `/api/users/*`，系统管理（系统设置、定时任务、系统日志）为 `/api/system/*`，业务工单为 `/api/network/*`，服务器配置（RADIUS 服务器 / 文件服务器）为 `/api/server-config/*`，外部通知为 `/api/notifications/*`，报表中心为 `/api/reports/*`；认证与仪表盘保持 `/api/auth/*`、`/api/dashboard/*`。
 
