@@ -1,8 +1,9 @@
-"""独立 RADIUS 服务进程入口（python -m app.radius_server）。
+"""独立 RADIUS 服务进程入口（python -m app.servers.radius_server）。
 
-部署为 docker-compose 中的独立 radius 服务容器，也可在开发环境直接运行。
-监听 UDP 认证 / 计费端口（默认 1812 / 1813，可由环境变量 RADIUS_AUTH_PORT /
-RADIUS_ACCT_PORT / RADIUS_BIND_HOST 覆盖数据库配置），定期写入运行心跳。
+Docker 中由 servers 容器与文件服务器进程一起启动，也可在开发环境通过启动脚本
+或手动运行。监听 UDP 认证 / 计费端口（默认 1812 / 1813，可由环境变量
+RADIUS_AUTH_PORT / RADIUS_ACCT_PORT / RADIUS_BIND_HOST 覆盖数据库配置），
+定期写入运行心跳。
 """
 
 from __future__ import annotations

@@ -141,15 +141,22 @@ else
     echo "[3/3] 前端依赖已安装，跳过"
 fi
 
-# ---------- 6. 启动后端与前端 ----------
+# ---------- 6. 启动后端、独立服务器与前端 ----------
 BACKEND_PID=""
+RADIUS_PID=""
+FILE_SERVER_PID=""
 WORKER_PID=""
 BEAT_PID=""
 
 cleanup() {
-    for pid in "$BEAT_PID" "$WORKER_PID" "$BACKEND_PID"; do
+    for pid in "$FILE_SERVER_PID" "$RADIUS_PID" "$BEAT_PID" "$WORKER_PID" "$BACKEND_PID"; do
         if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
             kill "$pid" 2>/dev/null || true
+        fi
+    done
+    for pid in "$FILE_SERVER_PID" "$RADIUS_PID" "$BEAT_PID" "$WORKER_PID" "$BACKEND_PID"; do
+        if [ -n "$pid" ]; then
+            wait "$pid" 2>/dev/null || true
         fi
     done
 }
@@ -159,9 +166,10 @@ echo ""
 echo "启动后端: http://localhost:$BACKEND_PORT"
 echo "启动前端: http://localhost:$VITE_PORT"
 echo "API 文档: http://localhost:$BACKEND_PORT/api/docs"
+echo "独立服务器: RADIUS 与文件服务器（FTP/TFTP）进程"
 echo "初始管理员: admin / admin123（首次登录强制改密）"
 echo "重置管理员密码: cd backend && ../.venv/bin/python -m scripts.reset_admin_password --password <新密码>"
-echo "按 Ctrl+C 同时停止前后端。"
+echo "按 Ctrl+C 同时停止前后端与独立服务器进程。"
 echo ""
 
 (
@@ -199,9 +207,24 @@ if [ "$READY" -ne 1 ]; then
     exit 1
 fi
 
+mkdir -p logs
+
+# 独立服务器进程：FTP/TFTP 文件服务器与 RADIUS 服务，各自独立进程并自动同步页面配置
+echo "启动独立文件服务器进程（FTP/TFTP，日志位于 logs/file-server.log）"
+(
+    cd backend
+    exec "../.venv/bin/python" -m app.servers.file_server
+) >> "$PWD/logs/file-server.log" 2>&1 &
+FILE_SERVER_PID=$!
+echo "启动独立 RADIUS 服务进程（日志位于 logs/radius-server.log）"
+(
+    cd backend
+    exec "../.venv/bin/python" -m app.servers.radius_server
+) >> "$PWD/logs/radius-server.log" 2>&1 &
+RADIUS_PID=$!
+
 # TASK_MODE=celery 时同时启动 Worker 与 Beat，避免仅启动 API 导致任务全部回退本地线程
 if [ "${TASK_MODE:-}" = "celery" ]; then
-    mkdir -p logs
     echo "任务模式 TASK_MODE=celery：同时启动 Celery Worker 与 Beat（日志位于 logs/celery-*.log）"
     (
         cd backend

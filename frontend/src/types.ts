@@ -566,6 +566,14 @@ export interface FileServerStatus {
   root_dir: string
   ftp: FileServerServiceStatus
   tftp: FileServerServiceStatus
+  /** 独立文件服务器进程心跳状态 */
+  online?: boolean
+  message?: string
+  hostname?: string
+  pid?: number
+  started_at?: string | null
+  heartbeat_at?: string | null
+  config_hash?: string
 }
 
 /** 管理员保存的全局默认布局（表格列宽 + 分页大小） */

@@ -253,7 +253,7 @@ SETTING_DEFINITIONS: list[dict[str, Any]] = [
     },
 ]
 
-# 文件服务器（内嵌 FTP / TFTP）配置项：由「服务器配置 → 文件服务器」独立接口维护
+# 文件服务器（独立 FTP / TFTP 进程）配置项：由「服务器配置 → 文件服务器」独立接口维护
 FILE_SERVER_SETTING_DEFINITIONS: list[dict[str, Any]] = [
     {
         "key": "server_config.file_server.root_dir",
@@ -271,7 +271,7 @@ FILE_SERVER_SETTING_DEFINITIONS: list[dict[str, Any]] = [
         "label": "启用 FTP 服务器",
         "type": "bool",
         "default": True,
-        "description": "内嵌 FTP 服务，默认开启，强制账号密码登录，禁止匿名访问；首次使用需先设置 FTP 密码；保存后立即启停，应用重启后按保存状态自动恢复。",
+        "description": "独立文件服务器进程中的 FTP 服务，默认开启，强制账号密码登录，禁止匿名访问；首次使用需先设置 FTP 密码；保存后由进程自动检测并重启。",
     },
     {
         "key": "server_config.file_server.ftp_port",
@@ -282,7 +282,7 @@ FILE_SERVER_SETTING_DEFINITIONS: list[dict[str, Any]] = [
         "default": 21,
         "min": 1,
         "max": 65535,
-        "description": "FTP 控制连接监听端口（TCP）；修改后保存立即重启 FTP 服务，Docker 部署需同步调整端口映射。",
+        "description": "FTP 控制连接监听端口（TCP）；修改后文件服务器进程自动重启 FTP 服务，Docker 部署需同步调整端口映射。",
     },
     {
         "key": "server_config.file_server.ftp_username",
@@ -318,7 +318,7 @@ FILE_SERVER_SETTING_DEFINITIONS: list[dict[str, Any]] = [
         "label": "启用 TFTP 服务器",
         "type": "bool",
         "default": True,
-        "description": "内嵌 TFTP 服务（UDP，协议本身无认证），默认开启，文件访问范围限制在共享根目录内；保存后立即启停，重启自动恢复。",
+        "description": "独立文件服务器进程中的 TFTP 服务（UDP，协议本身无认证），默认开启，文件访问范围限制在共享根目录内；保存后由进程自动检测并重启。",
     },
     {
         "key": "server_config.file_server.tftp_port",
@@ -329,7 +329,7 @@ FILE_SERVER_SETTING_DEFINITIONS: list[dict[str, Any]] = [
         "default": 69,
         "min": 1,
         "max": 65535,
-        "description": "TFTP 监听端口（UDP）；修改后保存立即重启 TFTP 服务，Docker 部署需同步调整端口映射。",
+        "description": "TFTP 监听端口（UDP）；修改后文件服务器进程自动重启 TFTP 服务，Docker 部署需同步调整端口映射。",
     },
 ]
 
@@ -548,15 +548,8 @@ def update_settings(
 def update_file_server_settings(
     db: Session, values: dict[str, Any], username: str = ""
 ) -> list[dict[str, Any]]:
-    """保存文件服务器配置，并立即按最新配置启停内嵌 FTP / TFTP 服务。"""
+    """保存文件服务器配置；独立文件服务器进程会轮询数据库自动应用最新配置。"""
     _save_setting_values(db, FILE_SERVER_DEFINITION_BY_KEY, values, username)
-    # FTP/TFTP 开关或参数保存后立即应用；启动失败写入服务状态，不阻断配置保存
-    try:
-        from app.services.file_server_service import sync_file_servers
-
-        sync_file_servers(db)
-    except Exception:
-        logger.exception("应用 FTP/TFTP 服务配置失败")
     return get_file_server_items(db)
 
 

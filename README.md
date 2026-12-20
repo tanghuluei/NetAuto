@@ -1,6 +1,6 @@
 # NetAuto 网络自动化平台
 
-面向网络设备的 Web 自动化平台：**设备资产管理（含设备自动发现）+ 配置生成 + 批量下发 + 文件传输 + 信息采集 + 配置检查 + 配置对比 + 定时任务 + 业务工单（MAC 白名单 / IP-MAC 绑定 / 国际网权限）+ 服务器配置（内嵌 RADIUS 服务器 + 文件服务器）+ 外部通知 + 报表中心 + 系统日志 / RBAC**。
+面向网络设备的 Web 自动化平台：**设备资产管理（含设备自动发现）+ 配置生成 + 批量下发 + 文件传输 + 信息采集 + 配置检查 + 配置对比 + 定时任务 + 业务工单（MAC 白名单 / IP-MAC 绑定 / 国际网权限）+ 服务器配置（RADIUS 服务器 + 文件服务器，独立服务进程）+ 外部通知 + 报表中心 + 系统日志 / RBAC**。
 
 当前采用 **前后端分离** 架构：
 
@@ -19,7 +19,7 @@
 | 设备资产 | 单台设备独立账号 / 密码 / 特权密码（Fernet 加密），设备区域 / 设备类型下拉选项由环境变量配置；SSH / Telnet 协议切换自动填入默认端口 22 / 23，按厂商、区域、类型筛选；设备管理支持勾选多台设备批量修改设备区域 / 设备类型 / 账号 / 密码 / 特权密码（留空项不修改）与批量删除；支持 Excel / CSV 导入（区域、类型必填并校验），导出支持合并导出与分区域打包导出（不再导出 CSV）；设备管理页直接展示设备表格（无标签栏）；定时任务「设备自动发现」扫描成功后直接把设备加入设备管理，自动加入的设备名称与型号可在编辑时修正 |
 | 配置生成 | Jinja2 模板内容，自动识别变量（按首次出现顺序），渲染预览，复制渲染结果，保存时直接更新当前内容 |
 | 批量下发 | 填写命令 / 配置内容后逐台逐行下发，单台 / 批量目标设备，设备模糊搜索与批量选择，新建 / 编辑弹窗配置并发数、失败即停与下发前自动备份，创建即执行，逐设备日志，高危命令提交前二次确认；列表操作统一为「详情 / 编辑 / 删除」，编辑保存后直接重新执行，不再提供取消 / 重试；详情表格分页并单行展开；列表进度条与详情进度均显示数字百分比 |
-| 文件服务器（内嵌 FTP/TFTP） | 位于「服务器配置 → 文件服务器」菜单，管理服务开关、共享根目录、FTP 端口 / 账号 / 密码 / 被动端口范围与 TFTP 端口；FTP/TFTP 共用根目录并支持上传、下载与覆盖，FTP 强制账号密码登录（禁止匿名、密码加密保存，页面默认以 * 掩码展示，按住眼睛图标查看明文、松开恢复掩码），TFTP 无认证但限制在共享根目录内；保存后立即启停，应用重启按保存状态自动恢复，页面展示运行状态与启动失败原因 |
+| 文件服务器（独立 FTP/TFTP 进程） | 位于「服务器配置 → 文件服务器」菜单，管理服务开关、共享根目录、FTP 端口 / 账号 / 密码 / 被动端口范围与 TFTP 端口；FTP/TFTP 共用根目录并支持上传、下载与覆盖，FTP 强制账号密码登录（禁止匿名、密码加密保存，页面默认以 * 掩码展示，按住眼睛图标查看明文、松开恢复掩码），TFTP 无认证但限制在共享根目录内；由独立文件服务器进程（`python -m app.servers.file_server`）监听，配置保存后进程自动检测并重启对应服务，页面展示进程在线状态、心跳、运行状态与启动失败原因 |
 | 文件传输 | 支持 FTP / SCP / SFTP / TFTP 上传与下载；浏览器选择本地文件，按「设备 × 文件」展示实时进度、数字百分比、文件大小与速率；切换协议自动填入默认端口（FTP 21 / SCP、SFTP 22 / TFTP 69），端口可自定义，可配置并发数；SFTP / SCP / FTP 可在新建 / 编辑传输时填写登录账号密码，留空则沿用设备管理中保存的账号密码；列表操作统一为「详情 / 编辑 / 删除」，编辑保存后直接重新执行，上传作业未重新选文件时沿用原文件，删除记录同时清理作业目录；传输完成后校验文件大小，大小不一致标记为「文件不完整」，失败原因不再为空；详情目标表支持分页；可在定时任务中通过 cron 表达式配置「传输文件清理」与保留天数（默认 3 天），定时清理服务端上传 / 下载中转文件；SFTP / SCP 使用独立 SSH 传输连接，锐捷 RGOS 的 `flash:/xxx` 自动转换为设备真实文件系统路径 |
 | 信息采集 | 选择采集模板与目标设备后直接执行，采集记录进度条显示数字百分比；一个模板可按厂商维护不同命令 + TextFSM，采集时自动匹配设备厂商；新增「中英映射表」标签页，自动读取所有采集模板的 TextFSM 表头字段生成映射行（不显示表头行，英文表头右对齐并保留列宽拖拽调整），只需填写对应中文名称，用于采集结果展示与导出；列表操作统一为「详情 / 编辑 / 删除」并额外保留「Excel」，编辑保存后直接重新执行，结果仅支持导出 Excel；详情结果表支持分页与单行展开；删除采集模板仅删除模板及厂商配置并保留历史采集结果，删除采集记录时才一并删除关联采集结果 |
 | 配置检查 | 列表操作统一为「详情 / 编辑 / 删除」，编辑保存后直接重新执行；详情结果表支持分页与单行展开；自定义检查规则合并为统一规则，同一条规则可同时配置整份配置步骤与配置块分支（旧整份配置 / 配置块规则自动迁移）；配置块按起始 / 结尾条件（包含或正则，逐行匹配）提取多个配置块（块内容含起止行），每个配置块按分支判断逐块检查：分支判断条件支持包含 / 正则 / 取反（不包含、不正则）/ 块内为空（用于空配置接口），分支检查项可为空（条件命中即通过），块内命中任意一个分支即视为正常；整份配置步骤只检查未被任何配置块覆盖的配置文本，命中配置块走分支逻辑、未命中配置块时忽略配置块部分由整份配置步骤决定，两部分都通过规则才通过；整份配置步骤与配置块分支检查项均支持用序号表达式自定义「且 / 或 / 非」组合（如 1 and (2 or 3)，留空默认全部且），每项可选「包含」或「正则」；配置可实时抓取或取最近备份，读取失败自动回退到另一来源并标注回退原因，保存执行历史与逐块 / 逐分支 / 逐项命中明细 |
@@ -27,7 +27,7 @@
 | 定时任务 | 自动备份、自动巡检（可多选采集模板）、自动保存（厂商保存命令）、AD 域同步（按 AD 域配置的同步范围与角色策略同步域用户）、传输文件清理（可配置保留天数）、设备自动发现（按 IP / 网段 / 范围，通过 SSH / Telnet 登录、SNMP v2c 团体名扫描，或 SNMP + CLI 混合模式（优先 SNMP，失败后回退 SSH，再失败回退 Telnet），扫描成功后直接把设备加入设备管理，并发数放在端口后面（与协议 / 端口同一行），纯 SNMP 的团体名与设备管理登录协议 / 登录端口在同一组三列布局中展示，SNMP + CLI 的团体名与 SSH / Telnet 端口在同一组三列布局中展示（不再单独选择登录协议 / 登录端口），账号 / 密码 / 特权密码保持同一行，默认 32、最大 64），统一使用 cron 表达式配置周期，支持多设备目标，定时执行、手动执行和运行记录（运行记录结果列显示完成百分比，支持展开查看消息详情） |
 | 系统设置 | SSH / Telnet 连接超时、文件传输超时等设备超时、备份保留、密码策略与日志轮转等运行期配置，保存后无需重启；页面均提供手动刷新，仅仪表盘页面在用户处于仪表盘界面且浏览器标签页可见时每 5 秒自动刷新（切到后台标签页或离开仪表盘时暂停请求），其他菜单页面由用户手动点击刷新；刷新保留表格已展开的详情行不会收起 |
 | 服务器配置 | 一级菜单，包含「RADIUS 服务器」与「文件服务器」两个二级菜单 |
-| RADIUS 服务器 | 二级菜单（服务器配置下），平台自身作为 RADIUS 服务端（独立 radius 容器 / 进程，监听 UDP 认证与计费端口）：服务端配置（监听地址 / 端口、全局默认共享密钥 Fernet 加密保存、默认厂商、认证源开关与顺序、运行状态心跳与请求计数）；NAS 客户端按单台 IP 或 CIDR 网段配置独立共享密钥与交换机厂商（Cisco / 华为 / H3C / 锐捷 / 通用，网段重叠按更具体前缀优先）；认证源支持本地用户（users 表）与 AD 域（复用 ldap.* 配置，任意 AD 账号绑定校验）；授权策略按优先级匹配全部用户 / 用户名 / AD 组 / 平台角色，放行时下发权限等级（0-15，按厂商映射 Cisco AVPair、华为 Exec-Privilege + AVPair、H3C Exec-Privilege + User-Role、锐捷 AVPair 兜底）、动态 VLAN（RFC 3580 Tunnel 属性）、Filter-Id、Session-Timeout / Idle-Timeout 与自定义厂商属性，未命中默认拒绝；计费请求维护会话记录（开始 / 更新 / 停止、流量与下线原因），后台认证测试与认证 / 计费 / 平台登录审计日志统一查看并支持展开详情；逐命令审计需 TACACS+（本期不含） |
+| RADIUS 服务器 | 二级菜单（服务器配置下），平台自身作为 RADIUS 服务端（独立 RADIUS 服务进程，监听 UDP 认证与计费端口；Docker 中与文件服务器进程同处 `servers` 容器）：服务端配置（监听地址 / 端口、全局默认共享密钥 Fernet 加密保存、默认厂商、认证源开关与顺序、运行状态心跳与请求计数）；NAS 客户端按单台 IP 或 CIDR 网段配置独立共享密钥与交换机厂商（Cisco / 华为 / H3C / 锐捷 / 通用，网段重叠按更具体前缀优先）；认证源支持本地用户（users 表）与 AD 域（复用 ldap.* 配置，任意 AD 账号绑定校验）；授权策略按优先级匹配全部用户 / 用户名 / AD 组 / 平台角色，放行时下发权限等级（0-15，按厂商映射 Cisco AVPair、华为 Exec-Privilege + AVPair、H3C Exec-Privilege + User-Role、锐捷 AVPair 兜底）、动态 VLAN（RFC 3580 Tunnel 属性）、Filter-Id、Session-Timeout / Idle-Timeout 与自定义厂商属性，未命中默认拒绝；计费请求维护会话记录（开始 / 更新 / 停止、流量与下线原因），后台认证测试与认证 / 计费 / 平台登录审计日志统一查看并支持展开详情；逐命令审计需 TACACS+（本期不含） |
 | 外部通知 | 独立一级菜单：管理邮件 SMTP、Webhook、企业微信机器人、钉钉机器人、飞书机器人通知渠道（密码 / 签名密钥等敏感字段加密保存且不回显，编辑留空保持原值），支持异步发送测试消息并记录发送状态、响应与错误原因 |
 | 报表中心 | 独立一级菜单：后台生成配置报表、合规报表、审计报表、巡检报告，列表展示生成状态与摘要，详情查看汇总与分表明细，支持导出 Excel；生成任务全部派发到后台线程 / Celery 执行 |
 | 日志管理 | 应用日志、业务日志、采集日志、系统日志写入 `logs/` 文件目录，默认按时间或大小（任一条件先到即轮转），所有日志类型统一按「保留历史文件数」自动清理 |
@@ -53,13 +53,13 @@
 
 | 形态 | 组成 | 适用场景 |
 | --- | --- | --- |
-| 本地开发 | Uvicorn（API）+ Vite（页面） | 日常开发、调试 |
-| 标准 Compose | web（Nginx）+ api + radius + worker + beat + db + redis | 生产、批量下发、定时任务、交换机 RADIUS 认证 / 计费 |
-| 小规模单机 | api + db，`TASK_MODE=eager` | 内网小规模、希望减少依赖 |
+| 本地开发 | Uvicorn（API）+ Vite（页面）+ 文件服务器 / RADIUS 独立进程 | 日常开发、调试 |
+| 标准 Compose | web（Nginx）+ api + servers（RADIUS + FTP/TFTP 独立进程同容器）+ worker + beat + db + redis | 生产、批量下发、定时任务、交换机 RADIUS 认证 / 计费、FTP/TFTP 文件服务 |
+| 小规模单机 | api + db，`TASK_MODE=eager` | 内网小规模、希望减少依赖（独立服务器进程可按需启动） |
 
 - 开发模式不需要 Redis、worker、beat，任务在 API 进程内用线程执行。
 - `TASK_MODE=celery` 时，后端启动会探测 Redis 消息代理和在线 Worker：正常时自动任务由 Celery Beat 触发、所有任务投递到 Celery Worker；探测不可用时自动启动本地定时调度线程兜底，任务分发也会跳过 Celery 直接使用本地线程，避免任务静默排队或自动任务不执行。运行中后台监控线程每 15 秒检查 Worker 与 Beat 心跳（Beat 每 10 秒通过 `beat.heartbeat` 任务刷新 Redis 心跳键，TTL 30 秒），检测到 Worker 失联或 Beat 心跳过期时记录 `WARNING` 日志并动态启用本地定时调度兜底；任务回退本地线程时输出限频 60 秒的 `WARNING` 日志；Celery 恢复后记录 `INFO` 日志并停止本地兜底线程，避免与 Celery Beat 重复轮询。Celery 任务执行状态由业务表维护，不保存执行结果到 Redis（`task_ignore_result`），避免持续堆积 `celery-task-meta-*` 结果键。
-- Compose 中 `web` 只负责静态页面与反向代理，`api` 只提供接口，`radius` 为独立 RADIUS 服务容器（认证 / 计费 UDP），`worker` 执行下发 / 采集 / 备份，`beat` 投递定时任务。
+- Compose 中 `web` 只负责静态页面与反向代理，`api` 只提供接口，`servers` 容器统一运行 RADIUS 与 FTP/TFTP 文件服务器两个独立进程（`sh start_servers.sh`），`worker` 执行下发 / 采集 / 备份，`beat` 投递定时任务。
 - API 不再提供 `/` 页面，只返回服务信息；页面入口是 Vite（开发）或 Nginx（生产）。
 
 ---
@@ -74,16 +74,20 @@ NetAuto/
 │   │   ├── core/                # 配置、数据库、JWT、密码哈希、凭据加密、日志轮转、系统日志、依赖
 │   │   ├── drivers/             # 设备驱动抽象层 + Netmiko 驱动 + 厂商注册表
 │   │   ├── models/              # SQLAlchemy 数据模型（含 system_settings、network_mgmt）
+│   │   ├── servers/             # 独立服务器进程目录（python -m app.servers.*）
+│   │   │   ├── __init__.py
+│   │   │   ├── radius_server.py # 独立 RADIUS 服务进程入口（UDP 认证 / 计费 + 运行心跳）
+│   │   │   └── file_server.py   # 独立 FTP/TFTP 文件服务器进程入口（单文件实现 + 配置轮询热加载 + 运行心跳）
 │   │   ├── services/            # 批量下发、文件传输、采集、备份、调度、任务分发、设置、初始化、network/
 │   │   ├── workers/             # Celery 应用与任务
 │   │   ├── schemas.py
-│   │   ├── radius_server.py     # 独立 RADIUS 服务进程入口（python -m app.radius_server，UDP 认证 / 计费）
 │   │   └── main.py              # FastAPI 入口（仅 API，含 colorama 初始化）
 │   ├── scripts/
 │   │   ├── reset_database.py    # 清空并重建数据库
 │   │   └── smoke_test.py        # 冒烟测试（使用 Mock 驱动）
 │   ├── requirements.txt
-│   ├── Dockerfile               # 后端镜像（API / worker / beat）
+│   ├── Dockerfile               # 后端镜像（API / worker / beat / servers）
+│   ├── start_servers.sh         # 独立服务器进程统一启动脚本（Docker servers 容器 / Linux 手动运行）
 │   ├── .dockerignore
 │   └── data/                    # SQLite / 运行数据（不入库）
 ├── frontend/
@@ -122,7 +126,7 @@ NetAuto/
 2. 检查 Python 3.11+ 和 Node.js / npm。
 3. 创建 `.venv` 并安装后端依赖；当 `backend/requirements.txt` 更新时间晚于 `.venv/.requirements.stamp` 时自动重新安装，避免新增依赖（例如 AD 域同步的 `ldap3`）漏装。
 4. 安装前端依赖。
-5. 同时启动后端 `uvicorn --reload --reload-dir app` 和前端 `vite`；后端仅监听 `app` 代码目录变更，不会因 `data` 下的 SQLite 数据库文件写入触发无谓重启。当 `.env` 中 `TASK_MODE=celery` 时会额外启动 Celery Worker 与 Beat（Windows 为独立命令窗口，Linux / macOS 输出到 `logs/celery-worker.log` / `logs/celery-beat.log`，退出脚本时一并停止），无需再手动启动；`TASK_MODE=eager` 时不启动。
+5. 同时启动后端 `uvicorn --reload --reload-dir app` 和前端 `vite`；后端仅监听 `app` 代码目录变更，不会因 `data` 下的 SQLite 数据库文件写入触发无谓重启。后端健康检查通过后自动启动独立文件服务器进程（`python -m app.servers.file_server`，FTP/TFTP）与独立 RADIUS 服务进程（`python -m app.servers.radius_server`），两者与 API 分离运行并各自写入运行心跳（Windows 为独立命令窗口，Linux / macOS 日志输出到 `logs/file-server.log` / `logs/radius-server.log`，退出脚本时一并停止）。当 `.env` 中 `TASK_MODE=celery` 时会额外启动 Celery Worker 与 Beat（Windows 为独立命令窗口，Linux / macOS 输出到 `logs/celery-worker.log` / `logs/celery-beat.log`，退出脚本时一并停止），无需再手动启动；`TASK_MODE=eager` 时不启动。
 
 不会生成任何演示数据。
 
@@ -166,7 +170,7 @@ start_windows.bat
 >
 > 后端入口已调用 `colorama.init(autoreset=True)`，Windows `cmd` / PowerShell 下可正确转换 ANSI 颜色并自动复位。
 >
-> 服务器配置中 RADIUS 服务器的服务为独立进程，本地开发时需单独启动：在 `backend` 目录执行 `..\.venv\Scripts\python.exe -m app.radius_server`（Linux / macOS 使用 `../.venv/bin/python -m app.radius_server`），启动后按「服务器配置 → RADIUS 服务器」中的地址 / 端口监听 UDP；Docker Compose 已由 `radius` 服务自动启动。
+> 文件服务器（FTP/TFTP）与 RADIUS 服务均为独立进程，`start_windows.bat` / `start_linux.sh` 会自动拉起，无需手动启动；也可在 `backend` 目录手动执行 `..\.venv\Scripts\python.exe -m app.servers.file_server` / `..\.venv\Scripts\python.exe -m app.servers.radius_server`（Linux / macOS 使用 `../.venv/bin/python -m app.servers.file_server` / `../.venv/bin/python -m app.servers.radius_server`）。Docker Compose 由 `servers` 容器通过 `sh start_servers.sh` 统一启动两个进程。
 
 ### 方式 A：Docker Compose（生产推荐）
 
@@ -207,17 +211,17 @@ docker compose up -d --build
 >
 > `POSTGRES_PASSWORD` 不填时 `docker-compose.yml` 内置默认值 `netauto`，也可以在根目录 `.env` 中填写强密码覆盖；它只在数据库数据目录首次初始化时生效，`./data/postgres` 已有数据时修改环境变量不会自动改数据库密码。
 >
-> `api`、`worker`、`beat` 通过 `env_file` 读取根目录 `.env`，因此访问令牌有效期等未在 Compose 中显式覆盖的配置同样生效；Compose 的 `environment` 优先级更高，数据库 / Redis / 生产环境等关键项仍由 `docker-compose.yml` 控制。设备连接超时、备份保留和日志轮转不再通过环境变量配置，统一在登录后的「系统设置」页面维护。
+> `api`、`servers`、`worker`、`beat` 通过 `env_file` 读取根目录 `.env`，因此访问令牌有效期等未在 Compose 中显式覆盖的配置同样生效；Compose 的 `environment` 优先级更高，数据库 / Redis / 生产环境等关键项仍由 `docker-compose.yml` 控制。设备连接超时、备份保留和日志轮转不再通过环境变量配置，统一在登录后的「系统设置」页面维护。
 >
-> `api`、`worker`、`beat` 共用同一个后端镜像，并共享宿主机 `./data/app` 与 `./logs` 目录（容器内 `/app/data`、`/app/logs`）；日志不会写入数据库。备份时请同时备份 `./data`（PostgreSQL / Redis / 应用数据）和 `./logs`。Celery Beat 的调度状态文件保存在 `./data/app/celerybeat-schedule`，容器重建后不会丢失进度。
-
-> 内嵌 RADIUS 服务以独立 Compose 服务 `radius` 运行（`python -m app.radius_server`），复用后端镜像，监听 UDP 认证 / 计费端口。`docker-compose.yml` 默认映射宿主机 UDP `1812`（认证）与 `1813`（计费）到容器，可通过 `.env` 中 `RADIUS_AUTH_HOST_PORT` / `RADIUS_AUTH_CONTAINER_PORT` / `RADIUS_ACCT_HOST_PORT` / `RADIUS_ACCT_CONTAINER_PORT` 调整。启用前请确认宿主机 UDP 端口未被占用并在防火墙 / 交换机侧放行；如在「服务器配置 → RADIUS 服务器」的服务端配置中修改了认证 / 计费端口，需同步上述容器端口变量并执行 `docker compose up -d` 重建 `radius` 容器（服务端配置中的监听地址 / 端口在重启后生效）。服务端每 10 秒写入一次运行心跳，页面超过 45 秒未收到心跳显示离线。
+> `api`、`servers`、`worker`、`beat` 共用同一个后端镜像，并共享宿主机 `./data/app` 与 `./logs` 目录（容器内 `/app/data`、`/app/logs`）；日志不会写入数据库。备份时请同时备份 `./data`（PostgreSQL / Redis / 应用数据）和 `./logs`。Celery Beat 的调度状态文件保存在 `./data/app/celerybeat-schedule`，容器重建后不会丢失进度。
 >
-> `api` 容器启动命令与开发启动脚本（`start_windows.bat` / `start_linux.sh`）均启用 `--timeout-graceful-shutdown 5`，收到停止信号后最多等待 5 秒关闭现有 HTTP 连接，不会无限等待；Compose 中 `api` / `worker` / `beat` 的 `stop_grace_period` 均为 `10s`。
+> 所有内嵌服务器进程统一运行在 `servers` 容器中（复用后端镜像，启动命令 `sh start_servers.sh`，`stop_grace_period` 为 `15s`）：容器内同时启动独立 RADIUS 进程（`python -m app.servers.radius_server`）与独立文件服务器进程（`python -m app.servers.file_server`，单文件实现 FTP / TFTP），任一进程退出或容器收到停止信号时两个进程会一并优雅停止，由 `restart: unless-stopped` 自动恢复。该容器等待 `api` 健康（完成建表 / 旧库迁移）后启动，并共享 `./data/app` 以使用相同的共享根目录与 `SECRET_KEY` / `CREDENTIAL_KEY` 解密 FTP 密码。
 >
-> 内嵌 FTP/TFTP 服务运行在 `api` 容器内，FTP 与 TFTP 开关默认开启（FTP 首次使用需在「服务器配置 → 文件服务器」中配置密码）。`docker-compose.yml` 默认映射 FTP `21/TCP`、被动端口 `30000-30100/TCP` 与 TFTP `69/UDP` 到宿主机。启用前请确认宿主机端口未被占用并在防火墙放行；如修改了「服务器配置 → 文件服务器」中的 FTP / TFTP 端口或被动端口范围，需同步在 `.env` 中设置 `FTP_HOST_PORT` / `FTP_CONTAINER_PORT` / `FTP_PASSIVE_PORTS` / `TFTP_HOST_PORT` / `TFTP_CONTAINER_PORT` 后重新执行 `docker compose up -d`。共享根目录默认位于宿主机 `./data/app/file_server`。
+> `servers` 容器默认映射宿主机端口（均可在 `.env` 调整）：RADIUS 认证 / 计费 UDP `1812` / `1813`（`RADIUS_AUTH_HOST_PORT` / `RADIUS_AUTH_CONTAINER_PORT` / `RADIUS_ACCT_HOST_PORT` / `RADIUS_ACCT_CONTAINER_PORT`）；FTP 控制连接 TCP `21`、被动端口范围 TCP `30000-30100` 与 TFTP UDP `69`（`FTP_HOST_PORT` / `FTP_CONTAINER_PORT` / `FTP_PASSIVE_PORTS` / `TFTP_HOST_PORT` / `TFTP_CONTAINER_PORT`）。启用前请确认宿主机对应端口未被占用并在防火墙 / 交换机侧放行。文件服务器进程每秒轮询数据库配置，页面保存后自动重启对应 FTP / TFTP 服务并刷新状态；RADIUS 服务端监听地址 / 端口在进程启动时读取，修改后需同步上述容器端口变量并执行 `docker compose up -d` 重建 `servers` 容器。RADIUS 与文件服务器进程每 10 秒写入一次运行心跳，页面超过 45 秒未收到心跳显示离线。共享根目录默认位于宿主机 `./data/app/file_server`。
 >
-> `api` / `worker` / `beat` 的镜像名由 `NETAUTO_API_IMAGE` 控制（默认 `netauto-api:latest`），`web` 由 `NETAUTO_WEB_IMAGE` 控制（默认 `netauto-web:latest`）。服务器拉取 GitHub Actions 构建的镜像时，在 `.env` 中改成实际地址，例如：
+> `api` 容器启动命令与开发启动脚本（`start_windows.bat` / `start_linux.sh`）均启用 `--timeout-graceful-shutdown 5`，收到停止信号后最多等待 5 秒关闭现有 HTTP 连接，不会无限等待；Compose 中 `api` / `worker` / `beat` 的 `stop_grace_period` 均为 `10s`，`servers` 为 `15s`。
+>
+> `api` / `servers` / `worker` / `beat` 的镜像名由 `NETAUTO_API_IMAGE` 控制（默认 `netauto-api:latest`），`web` 由 `NETAUTO_WEB_IMAGE` 控制（默认 `netauto-web:latest`）。服务器拉取 GitHub Actions 构建的镜像时，在 `.env` 中改成实际地址，例如：
 >
 > ```bash
 > NETAUTO_API_IMAGE=ghcr.io/<owner>/<repo>:main-api
@@ -258,6 +262,13 @@ uvicorn app.main:app --reload --reload-dir app --port 8000
 cd frontend
 npm install
 npm run dev
+```
+
+如需使用 RADIUS 或文件服务器，另开终端在 `backend` 目录启动独立服务进程（Windows 使用 `..\.venv\Scripts\python.exe`，Linux / macOS 使用 `../.venv/bin/python`）：
+
+```bash
+python -m app.servers.radius_server
+python -m app.servers.file_server
 ```
 
 访问 <http://localhost:5173>。Vite 会把 `/api` 代理到 `http://localhost:8000`。
@@ -356,11 +367,14 @@ ENABLE_MOCK_DRIVER=false
 | `NETAUTO_API_IMAGE` | 后端镜像地址 | `netauto-api:latest` | Docker Compose 拉取/构建镜像 |
 | `NETAUTO_WEB_IMAGE` | 前端镜像地址 | `netauto-web:latest` | 同上 |
 | `WEB_PORT` | Compose 前端映射到宿主机的端口 | `8080` | Docker Compose |
-| `FTP_HOST_PORT` | Compose FTP 控制连接映射到宿主机的端口 | `21` | Docker Compose（启用内嵌 FTP 时调整） |
-| `FTP_CONTAINER_PORT` | Compose FTP 容器内监听端口，需与文件服务器配置的 FTP 端口一致 | `21` | Docker Compose |
-| `FTP_PASSIVE_PORTS` | Compose FTP 被动端口范围（宿主机与容器使用同一范围），需与文件服务器配置的被动端口范围一致 | `30000-30100` | Docker Compose |
-| `TFTP_HOST_PORT` | Compose TFTP 映射到宿主机的端口（UDP） | `69` | Docker Compose（启用内嵌 TFTP 时调整） |
-| `TFTP_CONTAINER_PORT` | Compose TFTP 容器内监听端口（UDP），需与文件服务器配置的 TFTP 端口一致 | `69` | Docker Compose |
+| `FTP_HOST_PORT` | Compose `servers` 容器中 FTP 控制连接映射到宿主机的端口（TCP） | `21` | Docker Compose（启用 FTP 时调整） |
+| `FTP_CONTAINER_PORT` | Compose `servers` 容器内 FTP 监听端口，需与文件服务器配置的 FTP 端口一致；同时作为 `FTP_PORT` 传入文件服务器进程 | `21` | Docker Compose |
+| `FTP_PASSIVE_PORTS` | Compose `servers` 容器 FTP 被动端口范围（宿主机与容器使用同一范围），同时作为文件服务器进程的被动端口范围覆盖值，需与页面配置一致 | `30000-30100` | Docker Compose |
+| `TFTP_HOST_PORT` | Compose `servers` 容器中 TFTP 映射到宿主机的端口（UDP） | `69` | Docker Compose（启用 TFTP 时调整） |
+| `TFTP_CONTAINER_PORT` | Compose `servers` 容器内 TFTP 监听端口（UDP），需与文件服务器配置的 TFTP 端口一致；同时作为 `TFTP_PORT` 传入文件服务器进程 | `69` | Docker Compose |
+| `FILE_SERVER_BIND_HOST` | 独立文件服务器进程监听地址（Compose 固定 `0.0.0.0`） | `0.0.0.0` | 容器 / 开发排查时可选 |
+| `FTP_PORT` | 独立文件服务器进程 FTP 监听端口（优先于页面配置，Compose 由 `FTP_CONTAINER_PORT` 注入） | 取页面配置（默认 `21`） | 容器 / 开发排查时可选 |
+| `TFTP_PORT` | 独立文件服务器进程 TFTP 监听端口（优先于页面配置，Compose 由 `TFTP_CONTAINER_PORT` 注入） | 取页面配置（默认 `69`） | 容器 / 开发排查时可选 |
 | `RADIUS_AUTH_HOST_PORT` | Compose RADIUS 认证服务映射到宿主机的端口（UDP） | `1812` | Docker Compose（改认证端口时调整） |
 | `RADIUS_AUTH_CONTAINER_PORT` | Compose RADIUS 认证服务容器内监听端口（UDP），需与 RADIUS 服务器配置的认证端口一致 | `1812` | Docker Compose |
 | `RADIUS_ACCT_HOST_PORT` | Compose RADIUS 计费服务映射到宿主机的端口（UDP） | `1813` | Docker Compose（改计费端口时调整） |
@@ -381,7 +395,7 @@ ENABLE_MOCK_DRIVER=false
 
 ## 五、系统设置
 
-系统设置与文件服务器配置均保存在数据库 `system_settings` 表：设备连接、日志轮转等配置登录后在「系统设置」页面修改；FTP / TFTP 文件服务器配置登录后在「服务器配置 → 文件服务器」页面修改，不需要环境变量。文件服务器配置键使用 `server_config.file_server.*` 前缀、分组为 `server_config_file_server`，旧版本 `file_server.*` 键会在启动时自动迁移并保留原值（含加密密码）。修改后约 3 秒内生效，无需重启服务。所有菜单页面均提供手动刷新按钮，其他页面需手动点击刷新；仅仪表盘页面每 5 秒自动刷新当前页面数据，且仅在用户停留在仪表盘界面且浏览器标签页可见时执行（后台标签页或切换到其他页面时暂停，切回仪表盘且页面可见后立即刷新），不再提供轮询间隔配置。刷新保留表格中已展开的详情行（运行记录、采集 / 检查 / 下发详情等），不会因刷新自动收起；所有展开型表格同一时间只允许展开一行，展开新行时自动收起其他行；所有详情抽屉 / 弹窗中的表格均提供「条/页」与「跳转」分页。
+系统设置与文件服务器配置均保存在数据库 `system_settings` 表：设备连接、日志轮转等配置登录后在「系统设置」页面修改；FTP / TFTP 文件服务器配置登录后在「服务器配置 → 文件服务器」页面修改，不需要环境变量。文件服务器配置键使用 `server_config.file_server.*` 前缀、分组为 `server_config_file_server`，旧版本 `file_server.*` 键会在启动时自动迁移并保留原值（含加密密码）。文件服务器配置保存后由独立文件服务器进程约 1 秒内自动检测并应用，无需重启 API 进程。所有菜单页面均提供手动刷新按钮，其他页面需手动点击刷新；仅仪表盘页面每 5 秒自动刷新当前页面数据，且仅在用户停留在仪表盘界面且浏览器标签页可见时执行（后台标签页或切换到其他页面时暂停，切回仪表盘且页面可见后立即刷新），不再提供轮询间隔配置。刷新保留表格中已展开的详情行（运行记录、采集 / 检查 / 下发详情等），不会因刷新自动收起；所有展开型表格同一时间只允许展开一行，展开新行时自动收起其他行；所有详情抽屉 / 弹窗中的表格均提供「条/页」与「跳转」分页。
 
 | 分组 | 配置项 | 说明 |
 | --- | --- | --- |
@@ -409,9 +423,9 @@ ENABLE_MOCK_DRIVER=false
 
 - `SECRET_KEY`、`CREDENTIAL_KEY`、`DATABASE_URL` 等启动级配置仍由 `.env` 管理，页面不提供修改；设备区域 / 设备类型下拉选项由 `.env` 中 `DEVICE_REGIONS` / `DEVICE_TYPES` 维护；设备交互和日志轮转配置无需写入 `.env`。
 - 设置页面还提供“系统信息”面板：版本、运行环境、任务模式、数据库类型、时区、设备数、备份数、Mock 开关、日志目录；面板内表格紧贴卡片边框左右铺满并压缩单元格上下留白，保持紧凑易读。
-- FTP/TFTP 服务内嵌在 API 进程内运行（`pyftpdlib` FTP + 自研 UDP TFTP，兼容 RFC 1350 与 `blksize` / `timeout` / `tsize` 选项协商），共用共享根目录，支持上传、下载和覆盖；FTP 必须账号密码认证，禁止匿名访问；TFTP 协议本身无认证，仅能访问共享根目录内的文件（拒绝目录穿越）。保存该分组配置后立即按最新配置启停，API 进程启动时按上次保存的开关状态自动恢复，退出时停止服务。「服务器配置 → 文件服务器」页面展示共享根目录、FTP/TFTP 运行状态与错误原因（如端口占用、密码未设置、共享根目录不可用）；保存配置时即使服务启动失败也不会阻断配置保存，错误会显示在状态面板中。
-- FTP/TFTP 服务仅建议在受信任内网使用，不要在公网直接暴露端口；服务运行在单个 API 进程内，请保持 `uvicorn` 单 worker 运行，多 worker 会争抢同一监听端口；Docker Compose 部署时需在 `.env` 中按需调整端口映射并与文件服务器配置保持一致。
-- 平台内嵌 RADIUS 服务以独立进程 / 容器运行（`python -m app.radius_server`），UDP 监听认证（默认 1812）与计费（默认 1813）端口，由管理页面「服务器配置 → RADIUS 服务器」维护全局开关、监听地址 / 端口、全局默认共享密钥（Fernet 加密保存，不回显明文）、默认厂商与认证源（本地用户 / AD 域及顺序）；「NAS 客户端」按单台 IP 或 CIDR 网段配置独立共享密钥与交换机厂商（网段重叠时更具体前缀优先，未匹配时回退全局默认密钥）。Access-Request 支持 PAP（User-Password）与 RFC 3579 Message-Authenticator，Accounting-Request 校验 Request Authenticator；认证源可复用平台 `users` 本地账号或 `ldap.*` 配置的任意 AD 域账号（绑定校验）。授权策略按优先级匹配全部用户 / 用户名 / AD 组 / 平台角色，放行时下发权限等级、动态 VLAN（RFC 3580 Tunnel 属性）、Filter-Id、Session-Timeout / Idle-Timeout 与厂商属性（Cisco `AVPair shell:priv-lvl`、华为 `Exec-Privilege` + `AVPair`、H3C `Exec-Privilege` + `User-Role`，锐捷按 `AVPair` 兜底并支持策略自定义厂商属性覆盖），未命中任何策略默认拒绝。当前审计范围为 RADIUS 认证 / 授权、计费会话与平台登录，逐命令审计需 TACACS+，不在本期范围。
+- FTP/TFTP 文件服务器以独立进程运行（`python -m app.servers.file_server`，`pyftpdlib` FTP + 自研 UDP TFTP，兼容 RFC 1350 与 `blksize` / `timeout` / `tsize` 选项协商），不与 API 进程耦合，支持多 worker 部署。服务共用共享根目录，支持上传、下载和覆盖；FTP 必须账号密码认证，禁止匿名访问；TFTP 协议本身无认证，仅能访问共享根目录内的文件（拒绝目录穿越）。文件服务器进程每秒轮询数据库配置，保存后自动按最新配置启停对应服务并写入运行心跳（每 10 秒一次，超过 45 秒未收到心跳视为离线）；进程启动时按已保存的开关状态自动恢复，退出时停止服务。「服务器配置 → 文件服务器」页面展示进程在线状态、心跳、共享根目录、FTP/TFTP 运行状态与错误原因（如端口占用、密码未设置、共享根目录不可用）；保存配置时即使服务启动失败也不会阻断配置保存，错误会显示在状态面板中。
+- FTP/TFTP 服务仅建议在受信任内网使用，不要在公网直接暴露端口；服务运行在独立的 `app.servers.file_server` 进程中，同一时间只应启动一个文件服务器进程，Docker Compose 部署时由 `servers` 容器统一管理并在 `.env` 中按需调整端口映射，与页面配置保持一致。
+- 平台内嵌 RADIUS 服务以独立进程运行（`python -m app.servers.radius_server`，Docker 中与文件服务器同处 `servers` 容器），UDP 监听认证（默认 1812）与计费（默认 1813）端口，由管理页面「服务器配置 → RADIUS 服务器」维护全局开关、监听地址 / 端口、全局默认共享密钥（Fernet 加密保存，不回显明文）、默认厂商与认证源（本地用户 / AD 域及顺序）；「NAS 客户端」按单台 IP 或 CIDR 网段配置独立共享密钥与交换机厂商（网段重叠时更具体前缀优先，未匹配时回退全局默认密钥）。Access-Request 支持 PAP（User-Password）与 RFC 3579 Message-Authenticator，Accounting-Request 校验 Request Authenticator；认证源可复用平台 `users` 本地账号或 `ldap.*` 配置的任意 AD 域账号（绑定校验）。授权策略按优先级匹配全部用户 / 用户名 / AD 组 / 平台角色，放行时下发权限等级、动态 VLAN（RFC 3580 Tunnel 属性）、Filter-Id、Session-Timeout / Idle-Timeout 与厂商属性（Cisco `AVPair shell:priv-lvl`、华为 `Exec-Privilege` + `AVPair`、H3C `Exec-Privilege` + `User-Role`，锐捷按 `AVPair` 兜底并支持策略自定义厂商属性覆盖），未命中任何策略默认拒绝。当前审计范围为 RADIUS 认证 / 授权、计费会话与平台登录，逐命令审计需 TACACS+，不在本期范围。
 - 时间存储与展示：数据库统一按 UTC 保存时间，前端展示自动转换为浏览器本地时间；后端生成的文件名、导出文件时间、日志时间戳及定时任务 cron 调度统一按 `.env` 中 `TIMEZONE`（默认 `Asia/Shanghai`）转换。
 - `GET /api/system/settings/public` 返回前端需要的密码策略、高危命令检查开关与业务工单公开配置（不再包含轮询间隔）；`GET/PUT /api/system/settings` 仅管理员可用。
 - `GET /api/system/settings/layout-defaults` 返回全局默认表格列宽与分页大小（登录用户）；`PUT /api/system/settings/layout-defaults` 仅管理员可保存，配置保存在数据目录下的 `ui_layout_defaults.json` 文件（默认 `backend/data/ui_layout_defaults.json`，Docker 中为 `DATA_DIR`），项目启动时读取加载，不再写入数据库；保存后版本号递增，所有浏览器下次刷新或切换页面时会强制覆盖本地记录。
@@ -423,13 +437,13 @@ FTP / TFTP 文件服务器配置登录后在「服务器配置 → 文件服务�
 | 分组 | 配置项 | 说明 |
 | --- | --- | --- |
 | 文件服务器 | 共享根目录 | FTP 与 TFTP 共用目录，支持上传 / 下载 / 覆盖；相对路径基于 `DATA_DIR`（如默认 `file_server` 即 `backend/data/file_server`），也支持绝对路径，不存在时自动创建 |
-| 文件服务器 | 启用 FTP 服务器 | 默认开启；首次使用需设置 FTP 密码，未设置密码时状态面板提示启动失败；按保存配置立即启停 |
-| 文件服务器 | FTP 端口 | 默认 21（TCP），范围 1~65535；修改后立即重启 FTP 服务 |
+| 文件服务器 | 启用 FTP 服务器 | 默认开启；首次使用需设置 FTP 密码，未设置密码时状态面板提示启动失败；保存后由独立文件服务器进程自动检测并启停 |
+| 文件服务器 | FTP 端口 | 默认 21（TCP），范围 1~65535；保存后文件服务器进程自动重启 FTP 服务 |
 | 文件服务器 | FTP 账号 | 默认 `netauto`；启用 FTP 时不能为空 |
 | 文件服务器 | FTP 密码 | 启用 FTP 前必须设置；使用 `CREDENTIAL_KEY` 加密存入 `system_settings`，仅管理员文件服务器配置接口返回明文供页面展示；页面默认以 `*` 掩码展示，按住眼睛图标查看明文、松开即恢复掩码；留空保存保持原密码，点击「恢复默认」后保存会清空密码 |
 | 文件服务器 | FTP 被动端口范围 | 默认 `30000-30100`，支持单个端口或 `起始-结束`；防火墙 / Docker 需放行相同范围 |
-| 文件服务器 | 启用 TFTP 服务器 | 默认开启；内嵌 TFTP 服务监听 UDP，协议本身无认证，访问范围限制在共享根目录内 |
-| 文件服务器 | TFTP 端口（UDP） | 默认 69，范围 1~65535；修改后立即重启 TFTP 服务 |
+| 文件服务器 | 启用 TFTP 服务器 | 默认开启；独立文件服务器进程中的 TFTP 服务监听 UDP，协议本身无认证，访问范围限制在共享根目录内 |
+| 文件服务器 | TFTP 端口（UDP） | 默认 69，范围 1~65535；保存后文件服务器进程自动重启 TFTP 服务 |
 
 
 ### 日志文件与轮转
@@ -723,6 +737,8 @@ Celery 模式（消息代理、在线 Worker 与 Beat 心跳均正常）下由 b
 
 ## 八、主要 API
 
+旧版路径已移除：前端旧路由（如 `/aaa`）不再重定向，直接显示 404 页面；旧 `/api/aaa/*` 等已下线接口直接返回 HTTP 404。
+
 API 按菜单分组为多层路径：设备管理（设备管理、配置备份）为 `/api/automation/*`，配置管理（配置生成、批量下发、文件传输、信息采集、配置检查）为 `/api/config/*`，用户管理为 `/api/users/*`，系统管理（系统设置、定时任务、系统日志）为 `/api/system/*`，业务工单为 `/api/network/*`，服务器配置（RADIUS 服务器 / 文件服务器）为 `/api/server-config/*`，外部通知为 `/api/notifications/*`，报表中心为 `/api/reports/*`；认证与仪表盘保持 `/api/auth/*`、`/api/dashboard/*`。
 
 | 方法 | 路径 | 说明 |
@@ -784,8 +800,8 @@ API 按菜单分组为多层路径：设备管理（设备管理、配置备份�
 | GET | `/api/automation/backups/{id}/download` | 下载单份配置 |
 | GET | `/api/system/settings/public` | 前端公共设置 |
 | GET/PUT | `/api/system/settings` | 系统设置（管理员）；不再包含或返回 `file_server.*` 文件服务器配置 |
-| GET/PUT | `/api/server-config/file-server/config` | 读取 / 保存文件服务器配置（管理员）；保存后立即应用 FTP/TFTP 服务并返回最新配置与运行状态 |
-| GET | `/api/server-config/file-server/status` | 获取内嵌 FTP/TFTP 服务运行状态（管理员） |
+| GET/PUT | `/api/server-config/file-server/config` | 读取 / 保存文件服务器配置（管理员）；保存后由独立文件服务器进程自动应用（接口短暂等待应用结果）并返回最新配置与运行状态 |
+| GET | `/api/server-config/file-server/status` | 获取独立文件服务器进程心跳与 FTP/TFTP 运行状态（管理员） |
 | GET/PUT | `/api/system/settings/layout-defaults` | 读取全局默认布局（登录用户）/ 保存全局默认布局（管理员，文件存储于 `backend/data/ui_layout_defaults.json`） |
 | GET | `/api/system/settings/system-info` | 系统信息（管理员） |
 | GET | `/api/system/log-files/info` | 日志目录与轮转配置（管理员） |
@@ -897,7 +913,7 @@ API 按菜单分组为多层路径：设备管理（设备管理、配置备份�
 - 执行记录统一展示并记录创建人：批量下发、信息采集、文件传输、备份与调度运行记录仅管理员可查看
 - 高危命令检查开关、提交前二次确认
 - 业务工单：独立网络设备 / DHCP 台账、命令模板、MAC 白名单 / IP-MAC 绑定 / 国际网权限三类工单（合并为工单申请页的三个标签页），按模块配置审批与下发确认、SSH / Telnet / PowerShell 下发、删除已生效工单自动撤销、台账 / 工单导出、业务日志
-- RADIUS 服务器：位于「服务器配置」下，平台自身作为内嵌 RADIUS 服务端（独立 radius 容器 / 进程），服务端配置与全局默认密钥、按 IP / 网段配置 NAS 客户端独立密钥与厂商、本地 / AD 域认证源、授权策略（权限等级 / VLAN / 超时 / 过滤与厂商 VSA / 自定义属性）、后台模拟认证测试、计费会话维护与认证 / 计费 / 平台登录审计日志（逐命令审计需 TACACS+，本期不含）
+- RADIUS 服务器：位于「服务器配置」下，平台自身作为内嵌 RADIUS 服务端（独立 RADIUS 服务进程，Docker 中与文件服务器同处 `servers` 容器），服务端配置与全局默认密钥、按 IP / 网段配置 NAS 客户端独立密钥与厂商、本地 / AD 域认证源、授权策略（权限等级 / VLAN / 超时 / 过滤与厂商 VSA / 自定义属性）、后台模拟认证测试、计费会话维护与认证 / 计费 / 平台登录审计日志（逐命令审计需 TACACS+，本期不含）
 - 外部通知：邮件 SMTP、Webhook、企业微信 / 钉钉 / 飞书机器人渠道配置与后台异步发送、发送记录
 - 报表中心：配置 / 合规 / 审计 / 巡检报表后台生成、详情查看与 Excel 导出
 - 系统日志、RBAC、仪表盘

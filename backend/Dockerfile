@@ -1,4 +1,4 @@
-# 后端镜像：用于 API / worker / beat
+# 后端镜像：用于 API / worker / beat / servers（RADIUS 与文件服务器独立进程）
 # 构建命令（在项目根目录执行）：
 #   docker build -f backend/Dockerfile -t netauto-api:latest ./backend
 # Compose 通过 target: backend 复用该镜像。
@@ -22,7 +22,8 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY . ./
 
-RUN mkdir -p /app/data /app/logs
+# 独立服务器进程统一启动脚本（Dockerfile 构建上下文为 backend/）
+RUN chmod +x /app/start_servers.sh && mkdir -p /app/data /app/logs
 
 EXPOSE 8000
 

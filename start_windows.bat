@@ -131,6 +131,23 @@ rem ---------- 5. 启动后端与前端 ----------
 echo [4/4] 正在启动后端与前端...
 
 start "NetAuto 后端" /D "%~dp0backend" cmd /k ""%VENV_PY%" -m uvicorn app.main:app --reload --reload-dir app --host 0.0.0.0 --port %BACKEND_PORT% --timeout-graceful-shutdown 5"
+
+rem 等待后端完成建表 / 数据库迁移（最多 30 秒），避免独立服务器进程与 API 同时初始化数据库
+set "BACKEND_WAIT=0"
+:wait_backend_health
+"%VENV_PY%" -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:%BACKEND_PORT%/health', timeout=1)" >nul 2>nul
+if not errorlevel 1 goto backend_ready
+set /a BACKEND_WAIT+=1
+if %BACKEND_WAIT% GEQ 30 goto backend_health_timeout
+timeout /t 1 /nobreak >nul
+goto wait_backend_health
+:backend_health_timeout
+echo [警告] 后端健康检查超时，仍继续启动独立服务器进程，请检查后端窗口日志。
+:backend_ready
+
+rem 独立服务器进程：FTP/TFTP 文件服务器与 RADIUS 服务，各自独立进程并自动同步页面配置
+start "NetAuto 文件服务器" /D "%~dp0backend" cmd /k ""%VENV_PY%" -m app.servers.file_server"
+start "NetAuto RADIUS 服务" /D "%~dp0backend" cmd /k ""%VENV_PY%" -m app.servers.radius_server"
 rem TASK_MODE=celery 时同时启动 Worker 与 Beat，避免仅启动 API 导致任务全部回退本地线程
 if /I "%TASK_MODE%"=="celery" (
     echo 任务模式 TASK_MODE=celery: 正在同时启动 Celery Worker 与 Beat...
@@ -142,8 +159,9 @@ start "NetAuto 前端" /D "%~dp0frontend" cmd /k "npm run dev"
 echo.
 echo 前端地址: http://localhost:%VITE_PORT%
 echo API 文档: http://localhost:%BACKEND_PORT%/api/docs
+echo 独立服务器: 文件服务器（FTP/TFTP）与 RADIUS 服务已在独立窗口启动。
 echo 初始管理员: admin / admin123（首次登录强制改密）。
 echo 重置管理员密码: 进入 backend 目录后执行 ..\.venv\Scripts\python.exe -m scripts.reset_admin_password --password ^<新密码^>
-echo 关闭弹出的命令行窗口即可停止服务。
+echo 关闭弹出的命令行窗口即可停止对应服务（含独立 RADIUS / 文件服务器进程）。
 echo.
 endlocal

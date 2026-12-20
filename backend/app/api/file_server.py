@@ -1,4 +1,4 @@
-"""服务器配置 - 文件服务器（内嵌 FTP / TFTP）接口。"""
+"""服务器配置 - 文件服务器（独立 FTP / TFTP 进程）接口。"""
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.orm import Session
@@ -8,7 +8,12 @@ from app.core.db import get_db
 from app.core.system_log import write_system_log
 from app.models import User
 from app.schemas import SystemSettingsUpdate
-from app.services.file_server_service import get_file_server_status
+from app.servers.file_server import (
+    file_server_config_hash,
+    get_file_server_status,
+    load_file_server_config,
+    wait_for_file_server_apply,
+)
 from app.services.settings_service import (
     get_file_server_items,
     update_file_server_settings,
@@ -32,7 +37,7 @@ def save_file_server_config(
     admin: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
-    """保存文件服务器配置并立即启停 FTP / TFTP 服务，返回最新配置与运行状态。"""
+    """保存文件服务器配置并等待独立进程应用，返回最新配置与运行状态。"""
     try:
         items = update_file_server_settings(db, payload.values, admin.username)
     except ValueError as exc:
@@ -45,10 +50,16 @@ def save_file_server_config(
         {"keys": list(payload.values.keys())},
         request,
     )
-    return {"items": items, "status": get_file_server_status()}
+    # 配置写入数据库后由独立文件服务器进程轮询热加载；短暂等待其回报最新配置状态
+    db.expire_all()
+    expected_hash = file_server_config_hash(load_file_server_config(db))
+    wait_for_file_server_apply(expected_hash)
+    return {"items": items, "status": get_file_server_status(db)}
 
 
 @router.get("/status")
-def file_server_status(_: User = Depends(require_admin)):
-    """获取内嵌 FTP/TFTP 服务运行状态。"""
-    return get_file_server_status()
+def file_server_status(
+    _: User = Depends(require_admin), db: Session = Depends(get_db)
+):
+    """获取独立文件服务器进程心跳与 FTP/TFTP 运行状态。"""
+    return get_file_server_status(db)

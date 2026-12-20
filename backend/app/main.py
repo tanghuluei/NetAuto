@@ -12,7 +12,6 @@ from app.core.db import init_db
 from app.core.log_setup import cleanup_old_logs, setup_logging
 from app.drivers.ssh_compat import enable_legacy_ssh_algorithms
 from app.services.bootstrap import ensure_admin, validate_production_settings
-from app.services.file_server_service import stop_file_servers, sync_file_servers
 from app.services.network.seed import ensure_network_seed
 from app.services.scheduler_service import (
     start_celery_fallback_monitor,
@@ -66,18 +65,10 @@ async def lifespan(_: FastAPI):
         start_celery_fallback_monitor(celery_startup_healthy)
     if local_scheduler_enabled:
         start_local_scheduler()
-    # 内嵌 FTP/TFTP 按已保存配置自动恢复；启动失败只记录状态与日志，不影响 API 启动
-    try:
-        sync_file_servers()
-    except Exception:
-        logger.exception("启动 FTP/TFTP 服务失败")
+    # FTP/TFTP 已拆分为独立进程（python -m app.servers.file_server），API 进程不再启停监听
     try:
         yield
     finally:
-        try:
-            stop_file_servers()
-        except Exception:
-            logger.exception("停止 FTP/TFTP 服务失败")
         if settings.task_mode == "celery":
             stop_celery_fallback_monitor()
         stop_local_scheduler()

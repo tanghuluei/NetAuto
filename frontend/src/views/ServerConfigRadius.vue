@@ -115,7 +115,7 @@ async function submitServerConfig() {
     const data = await updateRadiusServerConfig(payload)
     serverConfig.value = data
     configForm.default_secret = ''
-    ElMessage.success('RADIUS 服务端配置已保存；监听地址 / 端口变更需重启独立 radius 服务生效')
+    ElMessage.success('RADIUS 服务端配置已保存；监听地址 / 端口变更需重启独立 RADIUS 服务进程生效')
   } catch (error) {
     ElMessage.error(getErrorMessage(error))
   } finally {
@@ -669,7 +669,7 @@ onMounted(() => {
             </el-form-item>
             <el-form-item>
               <el-button type="primary" :loading="configSaving" @click="submitServerConfig">保存配置</el-button>
-              <span class="ml-6 muted">监听地址 / 端口变更需同步容器端口映射并重启独立 radius 服务</span>
+              <span class="ml-6 muted">监听地址 / 端口变更需同步容器端口映射并重启独立 RADIUS 服务进程</span>
             </el-form-item>
           </el-form>
         </el-tab-pane>

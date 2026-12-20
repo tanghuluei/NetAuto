@@ -58,12 +58,6 @@ services:
       - ./logs:/app/logs
     expose:
       - "8000"
-    ports:
-      # 内嵌 FTP/TFTP 服务运行在 api 容器内，默认开启（FTP 首次使用需先配置密码）
-      # 容器端口需与系统设置页面保持一致，宿主机端口可单独调整
-      - "${FTP_HOST_PORT:-21}:${FTP_CONTAINER_PORT:-21}"
-      - "${FTP_PASSIVE_PORTS:-30000-30100}:${FTP_PASSIVE_PORTS:-30000-30100}"
-      - "${TFTP_HOST_PORT:-69}:${TFTP_CONTAINER_PORT:-69}/udp"
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
       interval: 5s
@@ -82,13 +76,15 @@ services:
     networks:
       - netauto-net
 
-  radius:
-    # 独立 RADIUS 服务容器：供交换机做 802.1X / 端口认证、授权与计费，共享 api 后端镜像
+  servers:
+    # 所有独立服务器进程统一运行在一个容器内：RADIUS + FTP/TFTP 文件服务器，复用后端镜像
     image: ${NETAUTO_API_IMAGE:-netauto-api:latest}
     build:
       context: ./backend
       dockerfile: Dockerfile
-    command: ["python", "-m", "app.radius_server"]
+    # start_servers.sh 同时启动 python -m app.servers.radius_server 与 app.servers.file_server，
+    # 任一进程退出或容器收到停止信号时通知另一进程优雅退出
+    command: ["sh", "start_servers.sh"]
     env_file:
       - .env
     environment:
@@ -101,25 +97,36 @@ services:
       DATA_DIR: /app/data
       LOG_DIR: /app/logs
       ENABLE_MOCK_DRIVER: "false"
-      # RADIUS 固定监听容器内 0.0.0.0，端口需与「服务器配置 → RADIUS 服务器」一致
+      # RADIUS 监听容器内 0.0.0.0，端口需与「服务器配置 → RADIUS 服务器」一致
       RADIUS_BIND_HOST: "0.0.0.0"
       RADIUS_AUTH_PORT: ${RADIUS_AUTH_CONTAINER_PORT:-1812}
       RADIUS_ACCT_PORT: ${RADIUS_ACCT_CONTAINER_PORT:-1813}
+      # 文件服务器监听容器内 0.0.0.0，端口需与「服务器配置 → 文件服务器」一致
+      FILE_SERVER_BIND_HOST: "0.0.0.0"
+      FTP_PORT: ${FTP_CONTAINER_PORT:-21}
+      FTP_PASSIVE_PORTS: ${FTP_PASSIVE_PORTS:-30000-30100}
+      TFTP_PORT: ${TFTP_CONTAINER_PORT:-69}
     volumes:
+      # 与 api / worker 共用数据与日志目录，保存共享根目录与 FTP 密码解密密钥
       - ./data/app:/app/data
       - ./logs:/app/logs
     ports:
-      # RADIUS 认证 / 计费均为 UDP；修改服务端配置端口后需同步 .env 端口变量并重启本容器
+      # RADIUS 认证 / 计费 UDP；修改服务端配置端口后需同步 .env 端口变量并重启本容器
       - "${RADIUS_AUTH_HOST_PORT:-1812}:${RADIUS_AUTH_CONTAINER_PORT:-1812}/udp"
       - "${RADIUS_ACCT_HOST_PORT:-1813}:${RADIUS_ACCT_CONTAINER_PORT:-1813}/udp"
+      # FTP 控制连接、被动端口范围（TCP）与 TFTP（UDP）
+      - "${FTP_HOST_PORT:-21}:${FTP_CONTAINER_PORT:-21}"
+      - "${FTP_PASSIVE_PORTS:-30000-30100}:${FTP_PASSIVE_PORTS:-30000-30100}"
+      - "${TFTP_HOST_PORT:-69}:${TFTP_CONTAINER_PORT:-69}/udp"
     depends_on:
       db:
         condition: service_healthy
-      # 等待 api 完成建表 / 旧库迁移并健康后再启动 RADIUS 服务
+      # 等待 api 完成建表 / 旧库迁移并健康后再启动独立服务器进程
       api:
         condition: service_healthy
     restart: unless-stopped
-    stop_grace_period: 10s
+    # 大于两个独立进程优雅退出的等待时间，避免被强制终止
+    stop_grace_period: 15s
     networks:
       - netauto-net
 

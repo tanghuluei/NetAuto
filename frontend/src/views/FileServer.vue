@@ -104,10 +104,12 @@ async function save() {
     fileServerStatus.value = result.status
     applySettingsToForm(result.items)
     const errors = fileServerErrors(result.status)
-    if (errors.length) {
+    if (result.status.online === false) {
+      ElMessage.warning(`配置已保存，但${result.status.message || '文件服务器进程未运行'}`)
+    } else if (errors.length) {
       ElMessage.warning(`配置已保存，但文件服务未全部启动：${errors.join('；')}`)
     } else {
-      ElMessage.success('文件服务器配置已保存并立即生效')
+      ElMessage.success('文件服务器配置已保存并已应用到独立服务进程')
     }
   } catch (error) {
     ElMessage.error(getErrorMessage(error))
@@ -152,6 +154,17 @@ onMounted(() => {
       <el-descriptions v-if="fileServerStatus" :column="2" border size="small">
         <el-descriptions-item label="共享根目录" :span="2">
           {{ fileServerStatus.root_dir || '-' }}
+        </el-descriptions-item>
+        <el-descriptions-item label="服务器进程" :span="2">
+          <div class="server-status-row">
+            <el-tag :type="fileServerStatus.online ? 'success' : 'danger'" size="small">
+              {{ fileServerStatus.online ? '在线' : '离线' }}
+            </el-tag>
+            <span class="muted">{{ fileServerStatus.message || '-' }}</span>
+            <span v-if="fileServerStatus.online" class="muted">
+              主机 {{ fileServerStatus.hostname || '-' }} · PID {{ fileServerStatus.pid || '-' }}
+            </span>
+          </div>
         </el-descriptions-item>
         <el-descriptions-item label="FTP 服务">
           <div class="server-status-row">

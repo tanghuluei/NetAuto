@@ -1,21 +1,27 @@
-"""内嵌 FTP / TFTP 文件服务器。
+"""独立 FTP / TFTP 文件服务器进程入口（python -m app.servers.file_server）。
 
 - FTP 使用 pyftpdlib，强制账号密码登录，禁止匿名访问；
 - TFTP 使用自研 UDP 实现（RFC 1350，兼容 blksize / timeout / tsize 选项）；
 - FTP 与 TFTP 共用「服务器配置 → 文件服务器」中的共享根目录，支持上传、下载与覆盖；
-- 服务在 FastAPI API 进程内启停，配置保存后立即应用，应用重启时按保存的开关自动恢复。
+- 作为独立进程运行，每秒轮询数据库配置并按变化自动重启对应服务，定期写入运行心跳；
+- 监听地址 / 端口可由环境变量覆盖（FILE_SERVER_BIND_HOST / FTP_PORT /
+  FTP_PASSIVE_PORTS / TFTP_PORT），便于容器端口映射。
 """
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import os
 import re
+import signal
 import socket
 import struct
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -24,8 +30,10 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.crypto import decrypt_value
-from app.core.db import SessionLocal
-from app.models import SystemSetting
+from app.core.db import SessionLocal, init_db
+from app.core.log_setup import setup_logging
+from app.models import FileServerRuntimeState, SystemSetting
+from app.models.base import utcnow
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +45,13 @@ FTP_PASSWORD_KEY = "server_config.file_server.ftp_password"
 FTP_PASSIVE_PORTS_KEY = "server_config.file_server.ftp_passive_ports"
 TFTP_ENABLED_KEY = "server_config.file_server.tftp_enabled"
 TFTP_PORT_KEY = "server_config.file_server.tftp_port"
+
+# 心跳刷新间隔（秒），管理页面超过 RUNTIME_ONLINE_SECONDS 未收到心跳视为离线
+HEARTBEAT_INTERVAL_SECONDS = 10
+RUNTIME_ONLINE_SECONDS = 45
+# 配置轮询间隔（秒）与保存接口等待进程应用配置的最长时间（秒）
+CONFIG_POLL_INTERVAL_SECONDS = 1.0
+CONFIG_APPLY_WAIT_SECONDS = 3.5
 
 FTP_DEFAULT_PASSIVE_PORTS = "30000-30100"
 TFTP_DEFAULT_BLKSIZE = 512
@@ -80,6 +95,8 @@ class FileServerConfig:
     ftp_passive_ports: str
     tftp_enabled: bool
     tftp_port: int
+    # 监听地址默认 0.0.0.0，Docker / 排查时可由环境变量覆盖
+    bind_host: str = "0.0.0.0"
 
 
 def _setting_default(key: str, fallback: Any) -> Any:
@@ -183,6 +200,55 @@ def load_file_server_config(db: Session | None = None) -> FileServerConfig:
     )
 
 
+def file_server_config_hash(config: FileServerConfig) -> str:
+    """计算配置摘要，供独立进程判断是否需要重启服务及保存接口等待应用结果。"""
+    payload = {
+        "root_dir": config.root_dir,
+        "ftp_enabled": bool(config.ftp_enabled),
+        "ftp_port": int(config.ftp_port),
+        "ftp_username": config.ftp_username,
+        "ftp_password": config.ftp_password,
+        "ftp_password_error": config.ftp_password_error,
+        "ftp_passive_ports": config.ftp_passive_ports,
+        "tftp_enabled": bool(config.tftp_enabled),
+        "tftp_port": int(config.tftp_port),
+    }
+    encoded = json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _env_override_int(name: str, fallback: int) -> int:
+    raw = os.getenv(name)
+    if raw is None or not str(raw).strip():
+        return fallback
+    try:
+        return int(str(raw).strip())
+    except ValueError:
+        logger.warning("环境变量 %s=%r 不是有效端口，沿用配置文件端口 %s", name, raw, fallback)
+        return fallback
+
+
+def apply_file_server_env_overrides(config: FileServerConfig) -> FileServerConfig:
+    """环境变量只覆盖监听地址 / 端口范围，配置开关与其他项仍以数据库为准。"""
+    bind_host = str(os.getenv("FILE_SERVER_BIND_HOST") or "0.0.0.0").strip() or "0.0.0.0"
+    passive_ports = str(os.getenv("FTP_PASSIVE_PORTS") or "").strip()
+    return replace(
+        config,
+        bind_host=bind_host,
+        ftp_port=_env_override_int("FTP_PORT", int(config.ftp_port)),
+        ftp_passive_ports=passive_ports or config.ftp_passive_ports,
+        tftp_port=_env_override_int("TFTP_PORT", int(config.tftp_port)),
+    )
+
+
+def _as_utc(value: datetime | None) -> datetime | None:
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
 class FtpServerRuntime:
     """pyftpdlib 后台线程运行包装。"""
 
@@ -194,6 +260,7 @@ class FtpServerRuntime:
         password: str,
         passive_start: int,
         passive_end: int,
+        bind_host: str = "0.0.0.0",
     ) -> None:
         try:
             from pyftpdlib.authorizers import DummyAuthorizer
@@ -215,7 +282,7 @@ class FtpServerRuntime:
         _NetAutoFTPHandler.banner = "NetAuto FTP server ready."
         _NetAutoFTPHandler.passive_ports = range(passive_start, passive_end + 1)
 
-        server = ThreadedFTPServer(("0.0.0.0", port), _NetAutoFTPHandler)
+        server = ThreadedFTPServer((bind_host, port), _NetAutoFTPHandler)
         server.max_cons = 256
         server.max_cons_per_ip = 64
         self.server = server
@@ -353,17 +420,18 @@ def _negotiate_tftp_options(
 class TftpServerRuntime:
     """轻量 TFTP UDP 服务，每个传输使用独立端口与线程。"""
 
-    def __init__(self, root: Path, port: int) -> None:
+    def __init__(self, root: Path, port: int, bind_host: str = "0.0.0.0") -> None:
         self.root = root.resolve()
         self.port = port
+        self._address_family = socket.AF_INET6 if ":" in bind_host else socket.AF_INET
         self._stop_event = threading.Event()
         self._semaphore = threading.BoundedSemaphore(TFTP_MAX_TRANSFERS)
         self._threads_lock = threading.Lock()
         self._threads: set[threading.Thread] = set()
 
-        listener = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        listener = socket.socket(self._address_family, socket.SOCK_DGRAM)
         try:
-            listener.bind(("0.0.0.0", port))
+            listener.bind((bind_host, port))
         except Exception:
             listener.close()
             raise
@@ -426,9 +494,9 @@ class TftpServerRuntime:
                 logger.exception("创建 TFTP 传输线程失败")
 
     def _run_session(self, payload: bytes, client: tuple[str, int]) -> None:
-        session_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        session_sock = socket.socket(self._address_family, socket.SOCK_DGRAM)
         try:
-            session_sock.bind(("0.0.0.0", 0))
+            session_sock.bind(("::" if self._address_family == socket.AF_INET6 else "0.0.0.0", 0))
             self._process_request(session_sock, payload, client)
         except Exception:
             logger.exception("TFTP 传输异常: client=%s:%s", client[0], client[1])
@@ -850,6 +918,7 @@ class FileServerManager:
         assert root_path is not None and passive_range is not None
         key = (
             str(root_path),
+            config.bind_host,
             int(config.ftp_port),
             username,
             config.ftp_password,
@@ -870,6 +939,7 @@ class FileServerManager:
                 password=config.ftp_password,
                 passive_start=passive_range[0],
                 passive_end=passive_range[1],
+                bind_host=config.bind_host,
             )
             runtime.start()
             self._ftp = runtime
@@ -917,7 +987,7 @@ class FileServerManager:
             return
 
         assert root_path is not None
-        key = (str(root_path), int(config.tftp_port))
+        key = (str(root_path), config.bind_host, int(config.tftp_port))
         if self._tftp is not None and self._tftp_key == key:
             status["running"] = True
             self._tftp_status = status
@@ -925,7 +995,11 @@ class FileServerManager:
 
         self._stop_tftp()
         try:
-            runtime = TftpServerRuntime(root=root_path, port=int(config.tftp_port))
+            runtime = TftpServerRuntime(
+                root=root_path,
+                port=int(config.tftp_port),
+                bind_host=config.bind_host,
+            )
             runtime.start()
             self._tftp = runtime
             self._tftp_key = key
@@ -939,18 +1013,277 @@ class FileServerManager:
         self._tftp_status = status
 
 
-_MANAGER = FileServerManager()
+# ==================== 运行时状态心跳 ====================
+def update_file_server_runtime_state(
+    db: Session,
+    *,
+    instance_id: str,
+    hostname: str,
+    pid: int,
+    started_at: datetime | None,
+    config_hash: str,
+    status: dict[str, Any],
+) -> None:
+    """独立文件服务器进程定期写入心跳与 FTP/TFTP 运行状态。"""
+    state = db.get(FileServerRuntimeState, 1)
+    now = utcnow()
+    if state is None:
+        state = FileServerRuntimeState(id=1)
+        db.add(state)
+    ftp = status.get("ftp") if isinstance(status.get("ftp"), dict) else {}
+    tftp = status.get("tftp") if isinstance(status.get("tftp"), dict) else {}
+    state.instance_id = instance_id or ""
+    state.hostname = hostname or ""
+    state.pid = int(pid or 0)
+    state.root_dir = str(status.get("root_dir") or "")
+    state.ftp_enabled = bool(ftp.get("enabled"))
+    state.ftp_running = bool(ftp.get("running"))
+    state.ftp_port = int(ftp.get("port") or 0)
+    state.ftp_username = str(ftp.get("username") or "")
+    state.ftp_passive_ports = str(ftp.get("passive_ports") or "")
+    state.ftp_error = str(ftp.get("error") or "")
+    state.tftp_enabled = bool(tftp.get("enabled"))
+    state.tftp_running = bool(tftp.get("running"))
+    state.tftp_port = int(tftp.get("port") or 0)
+    state.tftp_error = str(tftp.get("error") or "")
+    state.config_hash = config_hash or ""
+    state.started_at = started_at
+    state.heartbeat_at = now
+    state.updated_at = now
+    db.commit()
 
 
-def sync_file_servers(db: Session | None = None) -> dict[str, Any]:
-    """读取文件服务器配置并应用 FTP/TFTP 开关与参数，返回最新运行状态。"""
-    config = load_file_server_config(db)
-    return _MANAGER.apply(config)
+def mark_file_server_runtime_stopped(db: Session, instance_id: str = "") -> None:
+    """进程退出时清除在线心跳，避免管理页面误判服务仍在运行。"""
+    state = db.get(FileServerRuntimeState, 1)
+    if state is None:
+        return
+    if instance_id and state.instance_id and state.instance_id != instance_id:
+        return
+    state.ftp_running = False
+    state.tftp_running = False
+    state.heartbeat_at = None
+    state.updated_at = utcnow()
+    db.commit()
 
 
-def get_file_server_status() -> dict[str, Any]:
-    return _MANAGER.get_status()
+def get_file_server_status(db: Session | None = None) -> dict[str, Any]:
+    """读取文件服务器进程心跳与运行状态，供管理页面展示。
+
+    进程离线时返回数据库中的最新配置并标记 running=False，避免展示过期运行状态。
+    """
+    own_session = db is None
+    session = db or SessionLocal()
+    try:
+        config = load_file_server_config(session)
+        state = session.get(FileServerRuntimeState, 1)
+    finally:
+        if own_session:
+            session.close()
+
+    now = utcnow()
+    heartbeat = _as_utc(state.heartbeat_at) if state is not None else None
+    online = bool(
+        heartbeat is not None and (now - heartbeat).total_seconds() <= RUNTIME_ONLINE_SECONDS
+    )
+    if online and state is not None:
+        message = "文件服务器进程运行中"
+        root_dir = state.root_dir or str(config.root_dir)
+        ftp_status = {
+            "enabled": bool(state.ftp_enabled),
+            "running": bool(state.ftp_running),
+            "port": int(state.ftp_port or config.ftp_port),
+            "username": state.ftp_username or config.ftp_username,
+            "passive_ports": state.ftp_passive_ports or config.ftp_passive_ports,
+            "error": state.ftp_error or "",
+        }
+        tftp_status = {
+            "enabled": bool(state.tftp_enabled),
+            "running": bool(state.tftp_running),
+            "port": int(state.tftp_port or config.tftp_port),
+            "error": state.tftp_error or "",
+        }
+    else:
+        if state is None:
+            message = "未检测到文件服务器进程心跳，请确认独立文件服务器进程已启动"
+        elif heartbeat is None:
+            message = "文件服务器进程已停止（无有效心跳）"
+        else:
+            message = "文件服务器进程心跳超时，请确认独立文件服务器进程正在运行"
+        root_dir = str(config.root_dir)
+        ftp_status = {
+            "enabled": bool(config.ftp_enabled),
+            "running": False,
+            "port": int(config.ftp_port),
+            "username": config.ftp_username,
+            "passive_ports": config.ftp_passive_ports,
+            "error": "",
+        }
+        tftp_status = {
+            "enabled": bool(config.tftp_enabled),
+            "running": False,
+            "port": int(config.tftp_port),
+            "error": "",
+        }
+    return {
+        "online": online,
+        "message": message,
+        "hostname": state.hostname if state is not None else "",
+        "pid": int(state.pid or 0) if state is not None else 0,
+        "started_at": state.started_at if state is not None else None,
+        "heartbeat_at": state.heartbeat_at if state is not None else None,
+        "config_hash": state.config_hash if state is not None else "",
+        "root_dir": root_dir,
+        "ftp": ftp_status,
+        "tftp": tftp_status,
+    }
 
 
-def stop_file_servers() -> None:
-    _MANAGER.stop_all()
+def wait_for_file_server_apply(
+    expected_config_hash: str, timeout: float = CONFIG_APPLY_WAIT_SECONDS
+) -> bool:
+    """保存配置后短暂等待独立进程应用最新配置；进程离线时立即返回 False。"""
+    if not expected_config_hash:
+        return False
+    deadline = time.monotonic() + max(float(timeout), 0.0)
+    while True:
+        session = SessionLocal()
+        try:
+            state = session.get(FileServerRuntimeState, 1)
+            if state is not None:
+                heartbeat = _as_utc(state.heartbeat_at)
+                now = utcnow()
+                online = bool(
+                    heartbeat is not None
+                    and (now - heartbeat).total_seconds() <= RUNTIME_ONLINE_SECONDS
+                )
+                if not online:
+                    return False
+                if state.config_hash == expected_config_hash:
+                    return True
+        except Exception:
+            logger.debug("检查文件服务器配置应用状态失败", exc_info=True)
+        finally:
+            session.close()
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.1)
+
+
+def _write_heartbeat(
+    *,
+    instance_id: str,
+    started_at: datetime,
+    config_hash: str,
+    status: dict[str, Any],
+) -> None:
+    db = SessionLocal()
+    try:
+        update_file_server_runtime_state(
+            db,
+            instance_id=instance_id,
+            hostname=socket.gethostname(),
+            pid=os.getpid(),
+            started_at=started_at,
+            config_hash=config_hash,
+            status=status,
+        )
+    except Exception:
+        logger.exception("写入文件服务器运行心跳失败")
+        try:
+            db.rollback()
+        except Exception:
+            pass
+    finally:
+        db.close()
+
+
+def run_server() -> None:
+    """独立文件服务器主循环：轮询配置、管理 FTP/TFTP 并写入心跳。"""
+    settings = get_settings()
+    setup_logging()
+    if settings.auto_create_tables:
+        init_db()
+    instance_id = uuid4().hex
+    started_at = utcnow()
+    stop_event = threading.Event()
+    manager = FileServerManager()
+    last_config_hash = ""
+    last_heartbeat = 0.0
+
+    def _handle_signal(signum, _frame):
+        logger.info("收到信号 %s，准备停止文件服务器", signum)
+        stop_event.set()
+
+    for sig_name in ("SIGINT", "SIGTERM"):
+        sig = getattr(signal, sig_name, None)
+        if sig is not None:
+            try:
+                signal.signal(sig, _handle_signal)
+            except ValueError:
+                pass
+
+    try:
+        while not stop_event.is_set():
+            now = time.monotonic()
+            try:
+                config = load_file_server_config()
+                config_hash = file_server_config_hash(config)
+                if config_hash != last_config_hash:
+                    effective_config = apply_file_server_env_overrides(config)
+                    status = manager.apply(effective_config)
+                    last_config_hash = config_hash
+                    _write_heartbeat(
+                        instance_id=instance_id,
+                        started_at=started_at,
+                        config_hash=config_hash,
+                        status=status,
+                    )
+                    last_heartbeat = now
+                    logger.info(
+                        "文件服务器配置已应用: FTP=%s TFTP=%s",
+                        "运行" if status["ftp"].get("running") else (status["ftp"].get("error") or "关闭"),
+                        "运行" if status["tftp"].get("running") else (status["tftp"].get("error") or "关闭"),
+                    )
+                elif now - last_heartbeat >= HEARTBEAT_INTERVAL_SECONDS:
+                    _write_heartbeat(
+                        instance_id=instance_id,
+                        started_at=started_at,
+                        config_hash=last_config_hash,
+                        status=manager.get_status(),
+                    )
+                    last_heartbeat = now
+            except Exception:
+                logger.exception("读取或应用文件服务器配置失败")
+            stop_event.wait(CONFIG_POLL_INTERVAL_SECONDS)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        stop_event.set()
+        manager.stop_all()
+        _write_heartbeat(
+            instance_id=instance_id,
+            started_at=started_at,
+            config_hash=last_config_hash,
+            status=manager.get_status(),
+        )
+        db = SessionLocal()
+        try:
+            mark_file_server_runtime_stopped(db, instance_id)
+        except Exception:
+            logger.exception("清理文件服务器运行心跳失败")
+            try:
+                db.rollback()
+            except Exception:
+                pass
+        finally:
+            db.close()
+        logger.info("文件服务器已停止")
+
+
+def main() -> None:
+    run_server()
+
+
+if __name__ == "__main__":
+    main()

@@ -147,6 +147,33 @@ class RadiusRuntimeState(Base):
     updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
+class FileServerRuntimeState(Base):
+    """独立文件服务器进程运行状态心跳（单行记录），供管理页面判断进程与服务状态。"""
+
+    __tablename__ = "file_server_runtime_states"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    instance_id: Mapped[str] = mapped_column(String(64), default="")
+    hostname: Mapped[str] = mapped_column(String(128), default="")
+    pid: Mapped[int] = mapped_column(Integer, default=0)
+    root_dir: Mapped[str] = mapped_column(String(1024), default="")
+    ftp_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    ftp_running: Mapped[bool] = mapped_column(Boolean, default=False)
+    ftp_port: Mapped[int] = mapped_column(Integer, default=21)
+    ftp_username: Mapped[str] = mapped_column(String(128), default="")
+    ftp_passive_ports: Mapped[str] = mapped_column(String(128), default="")
+    ftp_error: Mapped[str] = mapped_column(Text, default="")
+    tftp_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    tftp_running: Mapped[bool] = mapped_column(Boolean, default=False)
+    tftp_port: Mapped[int] = mapped_column(Integer, default=69)
+    tftp_error: Mapped[str] = mapped_column(Text, default="")
+    # 最近一次应用的配置摘要，保存配置接口据此等待独立进程完成热加载
+    config_hash: Mapped[str] = mapped_column(String(64), default="")
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
 class RadiusAuditLog(Base, TimestampMixin):
     """RADIUS 审计日志：记录 RADIUS 认证 / 授权、计费请求、审计测试与平台登录审计。"""
 

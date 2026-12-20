@@ -22,6 +22,7 @@ from app.models.automation import (
 )
 from app.models.device import Device
 from app.models.enterprise import (
+    FileServerRuntimeState,
     NotificationChannel,
     NotificationLog,
     RadiusAuditLog,
@@ -60,6 +61,7 @@ __all__ = [
     "ConfigCheckStep",
     "ConfigTemplate",
     "Device",
+    "FileServerRuntimeState",
     "NotificationChannel",
     "NotificationLog",
     "DhcpServer",

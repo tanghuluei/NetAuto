@@ -119,7 +119,7 @@ const routes: RouteRecordRaw[] = [
         path: 'server-config/file-server',
         name: 'file-server',
         component: () => import('../views/FileServer.vue'),
-        meta: { title: '文件服务器', roles: ['admin'], description: '配置内嵌 FTP / TFTP 服务器并查看运行状态与共享根目录' }
+        meta: { title: '文件服务器', roles: ['admin'], description: '配置 FTP / TFTP 文件服务器并查看独立进程运行状态与共享根目录' }
       },
       {
         path: 'notifications',
@@ -149,8 +149,11 @@ const routes: RouteRecordRaw[] = [
     ]
   },
   {
+    // 旧路径与不存在的地址直接进入 404 页面，不再重定向到首页
     path: '/:pathMatch(.*)*',
-    redirect: '/'
+    name: 'not-found',
+    component: () => import('../views/NotFound.vue'),
+    meta: { title: '404 页面不存在' }
   }
 ]
 
@@ -160,6 +163,10 @@ const router = createRouter({
 })
 
 router.beforeEach(async (to) => {
+  // 404 页面不要求登录，旧路径 /aaa 等地址无论是否登录都直接展示 404
+  if (to.name === 'not-found') {
+    return true
+  }
   const auth = useAuthStore()
 
   if (auth.token && !auth.user) {

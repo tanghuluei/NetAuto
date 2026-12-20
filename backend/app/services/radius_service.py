@@ -6,7 +6,7 @@
 - 计费：处理 Accounting-Request start / interim / stop，维护计费会话并写入审计日志；
 - 审计：认证 / 授权 / 计费 / 平台登录日志统一写入 radius_audit_logs。
 
-协议编解码与厂商属性打包在 radius_protocol.py，独立服务进程入口为 app.radius_server。
+协议编解码与厂商属性打包在 radius_protocol.py，独立服务进程入口为 app.servers.radius_server。
 """
 
 from __future__ import annotations
@@ -964,7 +964,7 @@ def get_radius_runtime_status(db: Session) -> dict[str, Any]:
     if state is None:
         return {
             "online": False,
-            "message": "未检测到 RADIUS 服务进程心跳，请确认独立 radius 服务/容器已启动",
+            "message": "未检测到 RADIUS 服务进程心跳，请确认独立 RADIUS 服务进程已启动",
             "hostname": "",
             "pid": 0,
             "auth_port": 0,
@@ -985,7 +985,7 @@ def get_radius_runtime_status(db: Session) -> dict[str, Any]:
     elif heartbeat is None:
         message = "RADIUS 服务已停止（无有效心跳）"
     else:
-        message = "RADIUS 服务心跳超时，请确认独立 radius 服务/容器正在运行"
+        message = "RADIUS 服务心跳超时，请确认独立 RADIUS 服务进程正在运行"
     return {
         "online": online,
         "message": message,
