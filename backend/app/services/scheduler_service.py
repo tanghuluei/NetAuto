@@ -3,25 +3,22 @@ import threading
 import time
 from datetime import datetime, timezone
 
-from app.core.config import get_settings
 from app.core.db import SessionLocal
 from app.core.log_setup import cleanup_old_logs
-from app.core.timeutil import next_cron_run, prev_cron_run
+from app.core.system_log import write_system_log
+from app.core.timeutil import next_cron_run
 from app.models import Collector, Device, ScheduledTask, ScheduledTaskRun
 from app.models.base import utcnow
 from app.services.backup_service import create_backup
 from app.services.collector_service import create_runs
 from app.services.device_service import open_driver
 from app.services.discovery_service import run_discover_task
-from app.services.ldap_service import (
-    get_ldap_config,
-)
+from app.services.ldap_service import sync_ldap_users
 from app.services.locks import device_lock
 from app.services.task_runner import (
     celery_beat_heartbeat_alive,
     celery_runtime_status,
     dispatch_collector_runs,
-    dispatch_ldap_sync,
     dispatch_scheduled_task,
 )
 from app.services.transfer_service import (
@@ -38,9 +35,6 @@ _celery_monitor_thread: threading.Thread | None = None
 # Celery 运行状态监控周期与 Beat 启动宽限期（Beat 启动后需等待心跳任务写入心跳键）
 _CELERY_MONITOR_INTERVAL_SECONDS = 15
 _CELERY_BEAT_STARTUP_GRACE_SECONDS = 45
-_ldap_sync_lock = threading.Lock()
-# 记录内存中最近一次已派发的 Cron 时间点，不持久化，避免同一次触发重复派发后台同步
-_last_ldap_sync_slot: datetime | None = None
 
 
 def _aware(value: datetime | None) -> datetime | None:
@@ -133,6 +127,41 @@ def _execute_scheduled_task_body(
             0,
             f"已清理 {cleaned} 个任务的中转文件（保留 {retention_days} 天）",
         )
+
+    if scheduled_task.kind == "ldap_sync":
+        # AD 域同步任务不依赖本地设备，按 AD 域配置的同步范围与角色策略执行
+        trigger = "cron" if run.trigger == "cron" else "manual"
+        run_id = run.id
+        try:
+            stats = sync_ldap_users(db)
+        except Exception as exc:
+            db.rollback()
+            try:
+                write_system_log(
+                    None,
+                    "ldap.sync_auto",
+                    "user",
+                    {"ok": False, "error": str(exc), "trigger": trigger},
+                )
+            except Exception:
+                logger.exception("记录 AD 域自动同步失败日志失败")
+            failed_run = db.get(ScheduledTaskRun, run_id) or run
+            return _finish_run(db, failed_run, "failed", 1, 0, 1, str(exc))
+        message = (
+            f"新增 {stats['created']} 个，更新 {stats['updated']} 个，"
+            f"删除 {stats['deleted']} 个，停用 {stats['disabled']} 个，"
+            f"跳过同名本地账号 {stats['conflicts']} 个"
+        )
+        try:
+            write_system_log(
+                None,
+                "ldap.sync_auto",
+                "user",
+                {"ok": True, "stats": stats, "trigger": trigger},
+            )
+        except Exception:
+            logger.exception("记录 AD 域自动同步日志失败")
+        return _finish_run(db, run, "success", 1, 1, 0, message)
 
     if scheduled_task.kind == "discover":
         # 设备自动发现按任务配置的 IP / 网段扫描，不依赖已登记的本地设备
@@ -362,101 +391,6 @@ def check_due_scheduled_tasks() -> None:
         db.close()
 
 
-# Cron 表达式最小粒度为分钟，仅在其触发后的 60 秒窗口内派发，避免服务恢复后重复补跑
-_LDAP_CRON_WINDOW_SECONDS = 60
-
-
-def _ldap_sync_slot_key(slot: datetime) -> str:
-    return f"netauto:ldap_sync:slot:{slot.isoformat()}"
-
-
-def _claim_ldap_sync_slot(slot: datetime) -> bool:
-    """抢占一次 AD 自动同步时段，避免 Celery Beat 与本地兜底调度线程重复派发。
-
-    Celery 模式且 Redis 可用时用 SET NX 做跨进程去重；Redis 不可用时退回进程内锁。
-    """
-    global _last_ldap_sync_slot
-    settings = get_settings()
-    if settings.task_mode == "celery":
-        client = None
-        try:
-            import redis
-
-            client = redis.Redis.from_url(
-                settings.redis_url, socket_connect_timeout=1, socket_timeout=1
-            )
-            return bool(client.set(_ldap_sync_slot_key(slot), "1", nx=True, ex=600))
-        except Exception:
-            logger.warning("Redis 抢占 AD 自动同步时段失败，退回进程内去重", exc_info=True)
-        finally:
-            if client is not None:
-                try:
-                    client.close()
-                except Exception:
-                    pass
-    with _ldap_sync_lock:
-        if _last_ldap_sync_slot == slot:
-            return False
-        _last_ldap_sync_slot = slot
-        return True
-
-
-def _release_ldap_sync_slot(slot: datetime) -> None:
-    """派发失败时释放已抢占的同步时段，允许后续检查重新尝试。"""
-    global _last_ldap_sync_slot
-    settings = get_settings()
-    if settings.task_mode == "celery":
-        client = None
-        try:
-            import redis
-
-            client = redis.Redis.from_url(
-                settings.redis_url, socket_connect_timeout=1, socket_timeout=1
-            )
-            client.delete(_ldap_sync_slot_key(slot))
-        except Exception:
-            pass
-        finally:
-            if client is not None:
-                try:
-                    client.close()
-                except Exception:
-                    pass
-    with _ldap_sync_lock:
-        if _last_ldap_sync_slot == slot:
-            _last_ldap_sync_slot = None
-
-
-def check_due_ldap_sync(now: datetime | None = None) -> None:
-    """检查 AD 域自动同步 Cron 是否到达触发时间，到期仅派发后台任务（Celery / 本地线程）。"""
-    db = SessionLocal()
-    try:
-        config = get_ldap_config(db, include_password=False)
-        sync_cron = str(config.get("sync_cron") or "").strip()
-        if not config.get("enabled") or not sync_cron:
-            return
-        current = _aware(now) or utcnow()
-        try:
-            slot = prev_cron_run(sync_cron, current)
-        except Exception:
-            logger.exception("AD 域自动同步 Cron 表达式不合法: %s", sync_cron)
-            return
-        elapsed = (current - slot).total_seconds()
-        if elapsed < 0 or elapsed >= _LDAP_CRON_WINDOW_SECONDS:
-            return
-        if not _claim_ldap_sync_slot(slot):
-            return
-        try:
-            dispatch_ldap_sync("cron")
-        except Exception:
-            _release_ldap_sync_slot(slot)
-            logger.exception("派发 AD 域自动同步任务失败")
-    except Exception:
-        logger.exception("检查 AD 域自动同步任务失败")
-    finally:
-        db.close()
-
-
 _LOOP_SECONDS = 30
 _LOG_CLEANUP_INTERVAL = 3600
 _last_log_cleanup = 0.0
@@ -483,10 +417,6 @@ def _local_loop() -> None:
             check_due_scheduled_tasks()
         except Exception:
             logger.exception("本地定时任务调度器执行失败")
-        try:
-            check_due_ldap_sync()
-        except Exception:
-            logger.exception("本地 AD 域自动同步调度执行失败")
         try:
             maybe_cleanup_logs()
         except Exception:

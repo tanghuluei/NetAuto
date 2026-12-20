@@ -5,7 +5,8 @@ from sqlalchemy.orm import Session
 from app.core.config import get_settings
 from app.core.db import SessionLocal
 from app.core.security import hash_password
-from app.models import User
+from app.core.timeutil import next_cron_run
+from app.models import ScheduledTask, SystemSetting, User
 
 logger = logging.getLogger(__name__)
 
@@ -54,10 +55,58 @@ def _migrate_legacy_roles(db: Session) -> None:
         logger.warning("已将 %s 个历史 operator 账号迁移为 viewer（普通用户）", migrated)
 
 
+def _migrate_ldap_sync_schedule(db: Session) -> None:
+    """将旧版 AD 域配置中的自动同步 Cron 迁移为「AD 域同步」定时任务。
+
+    定时任务页统一管理 Cron 与启停，迁移后删除旧配置键，避免两套调度并存；
+    启用状态沿用旧版 AD 域同步开关，关闭时不会按旧 Cron 执行同步。
+    """
+    setting = db.get(SystemSetting, "ldap.sync_cron")
+    if setting is None:
+        return
+    sync_cron = str(setting.value or "").strip()
+    if sync_cron:
+        exists = (
+            db.query(ScheduledTask)
+            .filter(ScheduledTask.kind == "ldap_sync")
+            .first()
+        )
+        if exists is not None:
+            logger.warning("已存在 AD 域同步定时任务，跳过旧自动同步 Cron 迁移")
+        else:
+            try:
+                next_run = next_cron_run(sync_cron)
+            except Exception:
+                logger.warning("旧 AD 域自动同步 Cron 表达式不合法，未迁移: %s", sync_cron)
+            else:
+                enabled_setting = db.get(SystemSetting, "ldap.enabled")
+                ldap_enabled = (
+                    bool(enabled_setting.value)
+                    if enabled_setting is not None
+                    else False
+                )
+                db.add(
+                    ScheduledTask(
+                        name="AD 域用户同步",
+                        kind="ldap_sync",
+                        cron=sync_cron,
+                        enabled=ldap_enabled,
+                        next_run_at=next_run,
+                    )
+                )
+                logger.warning(
+                    "已将 AD 域自动同步 Cron %s 迁移为定时任务「AD 域用户同步」",
+                    sync_cron,
+                )
+    db.delete(setting)
+    db.commit()
+
+
 def ensure_admin() -> None:
     db = SessionLocal()
     try:
         _migrate_legacy_roles(db)
+        _migrate_ldap_sync_schedule(db)
         exists = (
             db.query(User)
             .filter(User.username == INITIAL_ADMIN_USERNAME)

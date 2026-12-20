@@ -54,9 +54,7 @@ const configForm = reactive({
   sync_groups: [] as string[],
   sync_users: [] as string[],
   // 每个同步范围单独指定的角色，键为规范化后的 DN
-  scope_roles: {} as Record<string, Role>,
-  // 自动同步 Cron 表达式，留空表示不自动同步
-  sync_cron: ''
+  scope_roles: {} as Record<string, Role>
 })
 
 // 恢复默认配置时清空已保存绑定密码（仅在用户确认恢复默认并保存时生效）
@@ -78,8 +76,7 @@ const LDAP_DEFAULT_FORM = {
   sync_ous: [] as string[],
   sync_groups: [] as string[],
   sync_users: [] as string[],
-  scope_roles: {} as Record<string, Role>,
-  sync_cron: ''
+  scope_roles: {} as Record<string, Role>
 }
 
 // 同步用户批量操作：仅操作平台本地同步账号记录，绝不修改 AD 域
@@ -174,7 +171,6 @@ function applyConfig(config: LdapConfig) {
       (role || 'viewer') as Role
     ])
   )
-  configForm.sync_cron = config.sync_cron || ''
   hasBindPassword.value = !!config.has_bind_password
   clearBindPassword.value = false
   configSnapshot = configFormSnapshot()
@@ -272,8 +268,7 @@ async function saveConfig() {
       sync_ous: [...configForm.sync_ous],
       sync_groups: [...configForm.sync_groups],
       sync_users: [...configForm.sync_users],
-      scope_roles: { ...configForm.scope_roles },
-      sync_cron: configForm.sync_cron.trim()
+      scope_roles: { ...configForm.scope_roles }
     }
     // 留空时不下发密码，后端保持原绑定密码；恢复默认配置时为显式清空
     if (configForm.bind_password) {
@@ -816,13 +811,9 @@ onMounted(async () => {
                   </el-form-item>
                 </el-col>
                 <el-col :span="8">
-                  <el-form-item label="自动同步频率（Cron）">
-                    <el-input
-                      v-model="configForm.sync_cron"
-                      placeholder="留空不自动同步，例如 0 2 * * *"
-                    />
+                  <el-form-item label="自动同步">
                     <div class="field-hint">
-                      按系统时区在 Cron 时间自动派发后台同步任务，不阻塞页面。
+                      自动同步已统一到「系统管理 → 定时任务」，请新建或编辑类型为「AD 域同步」的任务配置 Cron 表达式与启停。
                     </div>
                   </el-form-item>
                 </el-col>

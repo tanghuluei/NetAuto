@@ -234,16 +234,6 @@ def dispatch_scheduled_task(run_id: int) -> str:
     return "eager"
 
 
-def dispatch_ldap_sync(trigger: str = "cron") -> str:
-    """派发 AD 域自动同步到后台执行（Celery 或本地线程）。"""
-    if _dispatch_via_celery("run_ldap_sync_task", trigger):
-        return "celery"
-    from app.services.ldap_service import run_ldap_sync_job
-
-    _run_in_thread(run_ldap_sync_job, trigger)
-    return "eager"
-
-
 def dispatch_transfer(job_id: int) -> str:
     if _dispatch_via_celery("run_transfer_task", job_id):
         return "celery"

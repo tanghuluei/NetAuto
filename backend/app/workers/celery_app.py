@@ -37,10 +37,6 @@ celery_app.conf.update(
             "task": "scheduled_tasks.check",
             "schedule": crontab(minute="*"),
         },
-        "check-ldap-sync-every-minute": {
-            "task": "ldap_sync.check",
-            "schedule": crontab(minute="*"),
-        },
         "cleanup-logs-hourly": {
             "task": "logs.cleanup",
             "schedule": crontab(minute=20),

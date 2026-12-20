@@ -16,7 +16,6 @@ from urllib.parse import urlparse
 from sqlalchemy.orm import Session
 
 from app.core.crypto import decrypt_value, encrypt_value
-from app.core.timeutil import next_cron_run
 from app.models import SystemSetting, User
 from app.models.base import utcnow
 from app.services.settings_service import invalidate_runtime_cache
@@ -45,8 +44,6 @@ LDAP_DEFAULTS: dict[str, Any] = {
     "sync_users": [],
     # 同步范围对应的角色：键为规范化后的 DN（与 _dn_key 一致），值为 admin / approver / viewer
     "scope_roles": {},
-    # 自动同步 Cron 表达式（按系统时区执行），留空表示不自动同步
-    "sync_cron": "",
 }
 # 不能通过通用系统设置接口修改的 LDAP 配置键，统一在同步用户页面维护
 LDAP_CONFIG_KEYS = tuple(LDAP_DEFAULTS.keys())
@@ -237,7 +234,6 @@ def get_ldap_config(db: Session, *, include_password: bool = True) -> dict[str, 
     config["scope_roles"] = _sanitize_scope_roles(
         config.get("scope_roles"), base_dn, scope_dns
     )
-    config["sync_cron"] = str(config.get("sync_cron") or "").strip()
     raw_password = stored.get(_full_key("bind_password"))
     has_password = bool(raw_password)
     if include_password:
@@ -258,14 +254,6 @@ def validate_ldap_config(config: dict[str, Any]) -> None:
         raise LdapSyncError("连接超时必须在 1-60 秒之间")
     if config.get("default_role") not in LDAP_ROLE_VALUES:
         raise LdapSyncError("默认角色不正确")
-    sync_cron = str(config.get("sync_cron") or "").strip()
-    if sync_cron:
-        if len(sync_cron) > 120:
-            raise LdapSyncError("自动同步 Cron 表达式不能超过 120 个字符")
-        try:
-            next_cron_run(sync_cron)
-        except Exception as exc:
-            raise LdapSyncError(f"自动同步 Cron 表达式不合法：{exc}") from exc
     server_url = str(config.get("server_url") or "").strip()
     if not server_url:
         if config.get("enabled"):
@@ -329,7 +317,6 @@ def save_ldap_config(
         "display_name_attribute",
         "email_attribute",
         "default_role",
-        "sync_cron",
     ):
         next_config[key] = str(next_config.get(key) or "").strip()
     base_dn = next_config["base_dn"]
@@ -1016,47 +1003,6 @@ def sync_ldap_users(db: Session) -> dict[str, int]:
         "skipped": skipped,
         "synced": len(discovered),
     }
-
-
-def run_ldap_sync_job(trigger: str = "cron") -> dict[str, int] | None:
-    """后台执行一次 AD 域同步（Celery / 本地线程调用）。"""
-    from app.core.db import SessionLocal
-    from app.core.system_log import write_system_log
-
-    db = SessionLocal()
-    try:
-        try:
-            stats = sync_ldap_users(db)
-        except Exception as exc:
-            logger.exception("AD 域自动同步失败")
-            db.rollback()
-            try:
-                write_system_log(
-                    None,
-                    "ldap.sync_auto",
-                    "user",
-                    {"ok": False, "error": str(exc), "trigger": trigger},
-                )
-            except Exception:
-                logger.exception("记录 AD 域自动同步失败日志失败")
-            return None
-        message = (
-            f"新增 {stats['created']} 个，更新 {stats['updated']} 个，"
-            f"删除 {stats['deleted']} 个，停用 {stats['disabled']} 个，"
-            f"跳过同名本地账号 {stats['conflicts']} 个"
-        )
-        try:
-            write_system_log(
-                None,
-                "ldap.sync_auto",
-                "user",
-                {"ok": True, "stats": stats, "trigger": trigger},
-            )
-        except Exception:
-            logger.exception("记录 AD 域自动同步日志失败")
-        return stats
-    finally:
-        db.close()
 
 
 # AD 认证失败时扩展错误诊断码（data xxx）对应的提示，便于区分密码错误、锁定、过期等情况

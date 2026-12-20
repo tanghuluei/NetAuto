@@ -70,8 +70,6 @@ class LdapConfigUpdate(BaseModel):
     sync_users: list[str] = Field(default_factory=list, max_length=1000)
     # 同步范围单独指定的角色：键为规范化 DN，值为 admin / approver / viewer
     scope_roles: dict[str, str] = Field(default_factory=dict)
-    # 自动同步 Cron 表达式（按系统时区执行），留空表示不自动同步
-    sync_cron: str = Field(default="", max_length=120)
 
 
 class LdapBatchIdsIn(BaseModel):
@@ -243,7 +241,15 @@ class LayoutDefaultsIn(BaseModel):
 
 class ScheduledTaskIn(BaseModel):
     name: str = Field(min_length=1, max_length=128)
-    kind: Literal["backup", "collector", "inspect", "save", "transfer_cleanup", "discover"] = "backup"
+    kind: Literal[
+        "backup",
+        "collector",
+        "inspect",
+        "save",
+        "transfer_cleanup",
+        "discover",
+        "ldap_sync",
+    ] = "backup"
     collector_ids: list[int] = Field(default_factory=list)
     device_ids: list[int] = Field(default_factory=list)
     cron: str = "0 2 * * *"

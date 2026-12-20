@@ -302,7 +302,7 @@ class ScheduledTask(Base, TimestampMixin):
     name: Mapped[str] = mapped_column(String(128))
     kind: Mapped[str] = mapped_column(
         String(32), default="backup"
-    )  # backup | collector | inspect | save | transfer_cleanup | discover
+    )  # backup | collector | inspect | save | transfer_cleanup | discover | ldap_sync
     # 自动巡检可选择多个采集模板
     collector_ids: Mapped[list] = mapped_column(JSON, default=list)
     cron: Mapped[str] = mapped_column(String(64), default="0 2 * * *")

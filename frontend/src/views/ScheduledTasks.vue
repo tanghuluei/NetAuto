@@ -66,7 +66,7 @@ const dialogVisible = ref(false)
 const dialogMode = ref<'create' | 'edit'>('create')
 const saving = ref(false)
 const formRef = ref<FormInstance>()
-type ScheduledFormKind = 'backup' | 'inspect' | 'save' | 'transfer_cleanup' | 'discover'
+type ScheduledFormKind = 'backup' | 'inspect' | 'save' | 'transfer_cleanup' | 'discover' | 'ldap_sync'
 
 // 设备自动发现并发数：默认 32，内置最大 64（超过自动按 64 提交）
 const DEFAULT_DISCOVER_CONCURRENCY = 32
@@ -114,7 +114,8 @@ const kindOptions = [
   { label: '自动巡检', value: 'inspect' },
   { label: '自动保存', value: 'save' },
   { label: '传输文件清理', value: 'transfer_cleanup' },
-  { label: '设备自动发现', value: 'discover' }
+  { label: '设备自动发现', value: 'discover' },
+  { label: 'AD 域同步', value: 'ldap_sync' }
 ]
 
 const rules: FormRules = {
@@ -129,7 +130,8 @@ const kindMap: Record<string, { label: string; type: TagType }> = {
   collector: { label: '自动巡检', type: 'warning' },
   save: { label: '自动保存', type: 'success' },
   transfer_cleanup: { label: '传输文件清理', type: 'info' },
-  discover: { label: '设备自动发现', type: 'primary' }
+  discover: { label: '设备自动发现', type: 'primary' },
+  ldap_sync: { label: 'AD 域同步', type: 'success' }
 }
 
 const statusMap: Record<string, { label: string; type: TagType }> = {
@@ -182,8 +184,9 @@ function runPercent(run: ScheduledTaskRun) {
 }
 
 function targetText(row: ScheduledTask) {
-  // 传输文件清理面向全部传输任务，不选择目标设备
+  // 传输文件清理面向全部传输任务，AD 域同步面向 AD 域用户，均不选择目标设备
   if (row.kind === 'transfer_cleanup') return '全部传输任务'
+  if (row.kind === 'ldap_sync') return 'AD 域同步用户'
   if (row.kind === 'discover') {
     const targets = (row.discover_targets || '')
       .split(/[\s,，;；]+/)
@@ -367,7 +370,7 @@ async function submitForm() {
   } catch {
     return
   }
-  if (!['transfer_cleanup', 'discover'].includes(form.kind) && !form.device_ids.length) {
+  if (!['transfer_cleanup', 'discover', 'ldap_sync'].includes(form.kind) && !form.device_ids.length) {
     ElMessage.warning('请至少选择一台目标设备')
     return
   }
@@ -455,7 +458,7 @@ async function submitForm() {
     name: form.name.trim(),
     kind: form.kind,
     collector_ids: form.kind === 'inspect' ? form.collector_ids : [],
-    device_ids: ['transfer_cleanup', 'discover'].includes(form.kind) ? [] : form.device_ids,
+    device_ids: ['transfer_cleanup', 'discover', 'ldap_sync'].includes(form.kind) ? [] : form.device_ids,
     cron: form.cron.trim(),
     enabled: form.enabled,
     retention_days: form.retention_days,
@@ -692,6 +695,7 @@ onMounted(() => {
           <el-option label="自动保存" value="save" />
           <el-option label="传输文件清理" value="transfer_cleanup" />
           <el-option label="设备自动发现" value="discover" />
+          <el-option label="AD 域同步" value="ldap_sync" />
         </el-select>
         <el-button type="primary" :icon="Search" @click="search">查询</el-button>
         <el-button :icon="Refresh" @click="resetFilters">重置</el-button>
@@ -1082,6 +1086,13 @@ onMounted(() => {
           <div v-else-if="form.discover_protocol !== 'snmp+cli'" class="form-tip form-tip--indent">
             扫描成功后自动加入设备管理，登录协议、端口、账号、密码与特权密码沿用上方扫描配置。
           </div>
+        </template>
+        <template v-else-if="form.kind === 'ldap_sync'">
+          <el-form-item label="同步说明">
+            <div class="form-tip form-tip--indent" style="padding-left: 0">
+              按「用户管理 → 同步用户 → AD 域配置」中保存的服务器、同步范围与角色策略同步域用户；无需选择目标设备。
+            </div>
+          </el-form-item>
         </template>
         <el-form-item v-else label="目标设备">
           <DevicePicker v-model="form.device_ids" placeholder="请选择目标设备" />

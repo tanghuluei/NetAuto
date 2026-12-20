@@ -34,8 +34,6 @@ export interface LdapConfig {
   sync_users: string[]
   /** 同步范围单独指定的角色：键为规范化 DN，值为 admin / approver / viewer */
   scope_roles?: Record<string, Role>
-  /** 自动同步 Cron 表达式（按系统时区执行），留空表示不自动同步 */
-  sync_cron?: string
 }
 
 export interface LdapBrowseNode {
@@ -600,6 +598,7 @@ export type ScheduledTaskKind =
   | 'collector'
   | 'transfer_cleanup'
   | 'discover'
+  | 'ldap_sync'
 
 export interface ScheduledTask {
   id: number
