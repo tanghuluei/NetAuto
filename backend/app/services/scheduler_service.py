@@ -39,7 +39,7 @@ _CELERY_BEAT_STARTUP_GRACE_SECONDS = 45
 # 僵尸运行记录回收阈值：queued 超时通常说明任务派发丢失或 Worker 长期不可用；
 # running 阈值放宽，避免把自动发现 / 批量备份等长耗时任务误判为 Worker 中断。
 _STALE_QUEUED_RUN_HOURS = 6
-_STALE_RUNNING_RUN_HOURS = 72
+_STALE_RUNNING_RUN_HOURS = 12
 
 
 def _aware(value: datetime | None) -> datetime | None:
