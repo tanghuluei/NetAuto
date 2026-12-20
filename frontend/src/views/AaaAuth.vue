@@ -3,151 +3,240 @@ import { onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'element-plus'
 import { Plus, Refresh, Search } from '@element-plus/icons-vue'
 import {
+  createRadiusNasClient,
   createRadiusPolicy,
-  createRadiusServer,
+  deleteRadiusNasClient,
   deleteRadiusPolicy,
-  deleteRadiusServer,
   getErrorMessage,
   getRadiusAuditLogs,
+  getRadiusNasClients,
   getRadiusPolicies,
-  getRadiusServers,
-  recordRadiusAccounting,
+  getRadiusServerConfig,
+  getRadiusSessions,
   testRadiusAuth,
+  updateRadiusNasClient,
   updateRadiusPolicy,
-  updateRadiusServer
+  updateRadiusServerConfig
 } from '../api'
-import { formatJson, formatTime, type RadiusAuditLog, type RadiusPolicy, type RadiusServer } from '../types'
+import {
+  formatJson,
+  formatTime,
+  type RadiusAuditLog,
+  type RadiusNasClient,
+  type RadiusPolicy,
+  type RadiusServerConfig,
+  type RadiusSession,
+  type RadiusVendor
+} from '../types'
 
 type TagType = 'primary' | 'success' | 'info' | 'warning' | 'danger'
 
-const activeTab = ref('servers')
+const activeTab = ref('server')
 
-// ---------- RADIUS 服务器 ----------
-const servers = ref<RadiusServer[]>([])
-const serversLoading = ref(false)
-const serverDialogVisible = ref(false)
-const serverSaving = ref(false)
-const serverFormRef = ref<FormInstance>()
-const serverForm = reactive({
-  id: null as number | null,
-  name: '',
-  host: '',
+// ---------- RADIUS 服务端配置（平台自身作为服务端） ----------
+const serverConfig = ref<RadiusServerConfig | null>(null)
+const configLoading = ref(false)
+const configSaving = ref(false)
+const configFormRef = ref<FormInstance>()
+const configForm = reactive({
+  enabled: true,
+  bind_host: '0.0.0.0',
   auth_port: 1812,
   acct_port: 1813,
+  default_secret: '',
+  default_vendor: 'generic' as RadiusVendor,
+  allow_local: true,
+  allow_ldap: false,
+  auth_order: 'local_first' as 'local_first' | 'ldap_first'
+})
+
+const vendorOptions: Array<{ value: RadiusVendor; label: string }> = [
+  { value: 'generic', label: '通用 / 其他' },
+  { value: 'cisco', label: 'Cisco' },
+  { value: 'huawei', label: '华为 Huawei' },
+  { value: 'h3c', label: '华三 H3C' },
+  { value: 'ruijie', label: '锐捷 Ruijie' }
+]
+
+function vendorLabel(value: string) {
+  return vendorOptions.find((item) => item.value === value)?.label || value || '-'
+}
+
+async function loadServerConfig() {
+  configLoading.value = true
+  try {
+    const data = await getRadiusServerConfig()
+    serverConfig.value = data
+    Object.assign(configForm, {
+      enabled: data.enabled,
+      bind_host: data.bind_host || '0.0.0.0',
+      auth_port: data.auth_port,
+      acct_port: data.acct_port,
+      default_secret: '',
+      default_vendor: data.default_vendor || 'generic',
+      allow_local: data.allow_local,
+      allow_ldap: data.allow_ldap,
+      auth_order: data.auth_order || 'local_first'
+    })
+  } catch (error) {
+    ElMessage.error(getErrorMessage(error))
+  } finally {
+    configLoading.value = false
+  }
+}
+
+async function submitServerConfig() {
+  if (configSaving.value) return
+  if (!configForm.allow_local && !configForm.allow_ldap) {
+    ElMessage.warning('至少启用一种认证源（本地用户或 AD 域）')
+    return
+  }
+  if (!serverConfig.value?.has_default_secret && !configForm.default_secret.trim()) {
+    ElMessage.warning('首次配置必须填写全局默认共享密钥')
+    return
+  }
+  if (configForm.auth_port === configForm.acct_port) {
+    ElMessage.warning('认证端口与计费端口不能相同')
+    return
+  }
+  configSaving.value = true
+  const payload: Record<string, any> = {
+    enabled: configForm.enabled,
+    bind_host: configForm.bind_host.trim() || '0.0.0.0',
+    auth_port: configForm.auth_port,
+    acct_port: configForm.acct_port,
+    default_vendor: configForm.default_vendor,
+    allow_local: configForm.allow_local,
+    allow_ldap: configForm.allow_ldap,
+    auth_order: configForm.auth_order
+  }
+  if (configForm.default_secret.trim()) payload.default_secret = configForm.default_secret
+  try {
+    const data = await updateRadiusServerConfig(payload)
+    serverConfig.value = data
+    configForm.default_secret = ''
+    ElMessage.success('RADIUS 服务端配置已保存；监听地址 / 端口变更需重启独立 radius 服务生效')
+  } catch (error) {
+    ElMessage.error(getErrorMessage(error))
+  } finally {
+    configSaving.value = false
+  }
+}
+
+// ---------- NAS 客户端 ----------
+const nasClients = ref<RadiusNasClient[]>([])
+const nasLoading = ref(false)
+const nasDialogVisible = ref(false)
+const nasSaving = ref(false)
+const nasFormRef = ref<FormInstance>()
+const nasHasSecret = ref(false)
+const nasForm = reactive({
+  id: null as number | null,
+  name: '',
+  ip_cidr: '',
+  vendor: 'generic' as RadiusVendor,
   shared_secret: '',
-  timeout: 3,
-  retries: 2,
   enabled: true,
   description: ''
 })
-const serverHasSecret = ref(false)
-const serverRules: FormRules = {
-  name: [{ required: true, message: '请输入服务器名称', trigger: 'blur' }],
-  host: [{ required: true, message: '请输入服务器地址', trigger: 'blur' }]
+const nasRules: FormRules = {
+  name: [{ required: true, message: '请输入 NAS 客户端名称', trigger: 'blur' }],
+  ip_cidr: [{ required: true, message: '请输入单台 IP 或 CIDR 网段', trigger: 'blur' }]
 }
 
-async function loadServers() {
-  serversLoading.value = true
+async function loadNasClients() {
+  nasLoading.value = true
   try {
-    const result = await getRadiusServers()
-    servers.value = result.items || []
+    const result = await getRadiusNasClients()
+    nasClients.value = result.items || []
   } catch (error) {
     ElMessage.error(getErrorMessage(error))
   } finally {
-    serversLoading.value = false
+    nasLoading.value = false
   }
 }
 
-function openCreateServer() {
-  serverHasSecret.value = false
-  Object.assign(serverForm, {
+function openCreateNas() {
+  nasHasSecret.value = false
+  Object.assign(nasForm, {
     id: null,
     name: '',
-    host: '',
-    auth_port: 1812,
-    acct_port: 1813,
+    ip_cidr: '',
+    vendor: 'generic',
     shared_secret: '',
-    timeout: 3,
-    retries: 2,
     enabled: true,
     description: ''
   })
-  serverDialogVisible.value = true
+  nasDialogVisible.value = true
 }
 
-function openEditServer(row: RadiusServer) {
-  serverHasSecret.value = !!row.has_shared_secret
-  Object.assign(serverForm, {
+function openEditNas(row: RadiusNasClient) {
+  nasHasSecret.value = !!row.has_shared_secret
+  Object.assign(nasForm, {
     id: row.id,
     name: row.name,
-    host: row.host,
-    auth_port: row.auth_port,
-    acct_port: row.acct_port,
+    ip_cidr: row.ip_cidr,
+    vendor: row.vendor || 'generic',
     shared_secret: '',
-    timeout: row.timeout,
-    retries: row.retries,
     enabled: row.enabled,
     description: row.description || ''
   })
-  serverDialogVisible.value = true
+  nasDialogVisible.value = true
 }
 
-async function submitServer() {
-  if (!serverFormRef.value || serverSaving.value) return
+async function submitNas() {
+  if (!nasFormRef.value || nasSaving.value) return
   try {
-    await serverFormRef.value.validate()
+    await nasFormRef.value.validate()
   } catch {
     return
   }
-  if (!serverForm.id && !serverForm.shared_secret) {
-    ElMessage.warning('新增服务器时必须填写共享密钥')
+  if (!nasForm.id && !nasForm.shared_secret.trim()) {
+    ElMessage.warning('新增 NAS 客户端时必须填写共享密钥')
     return
   }
-  serverSaving.value = true
+  nasSaving.value = true
   const payload: Record<string, any> = {
-    name: serverForm.name.trim(),
-    host: serverForm.host.trim(),
-    auth_port: serverForm.auth_port,
-    acct_port: serverForm.acct_port,
-    timeout: serverForm.timeout,
-    retries: serverForm.retries,
-    enabled: serverForm.enabled,
-    description: serverForm.description.trim()
+    name: nasForm.name.trim(),
+    ip_cidr: nasForm.ip_cidr.trim(),
+    vendor: nasForm.vendor,
+    enabled: nasForm.enabled,
+    description: nasForm.description.trim()
   }
-  if (serverForm.shared_secret) payload.shared_secret = serverForm.shared_secret
+  if (nasForm.shared_secret.trim()) payload.shared_secret = nasForm.shared_secret
   try {
-    if (serverForm.id) {
-      await updateRadiusServer(serverForm.id, payload)
-      ElMessage.success('RADIUS 服务器已更新')
+    if (nasForm.id) {
+      await updateRadiusNasClient(nasForm.id, payload)
+      ElMessage.success('NAS 客户端已更新')
     } else {
-      await createRadiusServer(payload)
-      ElMessage.success('RADIUS 服务器已创建')
+      await createRadiusNasClient(payload)
+      ElMessage.success('NAS 客户端已创建')
     }
-    serverDialogVisible.value = false
-    await loadServers()
+    nasDialogVisible.value = false
+    await loadNasClients()
   } catch (error) {
     ElMessage.error(getErrorMessage(error))
   } finally {
-    serverSaving.value = false
+    nasSaving.value = false
   }
 }
 
-async function handleDeleteServer(row: RadiusServer) {
+async function handleDeleteNas(row: RadiusNasClient) {
   try {
     await ElMessageBox.confirm(
-      `确定删除 RADIUS 服务器「${row.name}」吗？相关审计日志会保留。`,
+      `确定删除 NAS 客户端「${row.name}」吗？删除后该地址将回退全局默认密钥。`,
       '删除确认',
       { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' }
     )
-    await deleteRadiusServer(row.id)
+    await deleteRadiusNasClient(row.id)
     ElMessage.success('删除成功')
-    await loadServers()
+    await loadNasClients()
   } catch (error: any) {
     if (error !== 'cancel' && error !== 'close') ElMessage.error(getErrorMessage(error))
   }
 }
 
-// ---------- 认证分权策略 ----------
+// ---------- 授权策略 ----------
 const policies = ref<RadiusPolicy[]>([])
 const policiesLoading = ref(false)
 const policyDialogVisible = ref(false)
@@ -157,11 +246,15 @@ const policyForm = reactive({
   id: null as number | null,
   name: '',
   priority: 100,
-  match_type: 'all' as 'all' | 'user' | 'group',
+  match_type: 'all' as 'all' | 'user' | 'group' | 'role',
   match_value: '',
   action: 'allow' as 'allow' | 'deny',
-  role: 'viewer' as 'admin' | 'approver' | 'viewer',
-  scope: '',
+  privilege: 1,
+  vlan_id: 0,
+  filter_id: '',
+  session_timeout: 0,
+  idle_timeout: 0,
+  custom_attrs_text: '[]',
   enabled: true,
   remark: ''
 })
@@ -189,8 +282,12 @@ function openCreatePolicy() {
     match_type: 'all',
     match_value: '',
     action: 'allow',
-    role: 'viewer',
-    scope: '',
+    privilege: 1,
+    vlan_id: 0,
+    filter_id: '',
+    session_timeout: 0,
+    idle_timeout: 0,
+    custom_attrs_text: '[]',
     enabled: true,
     remark: ''
   })
@@ -205,8 +302,12 @@ function openEditPolicy(row: RadiusPolicy) {
     match_type: row.match_type,
     match_value: row.match_value || '',
     action: row.action,
-    role: row.role,
-    scope: row.scope || '',
+    privilege: row.privilege ?? 1,
+    vlan_id: row.vlan_id ?? 0,
+    filter_id: row.filter_id || '',
+    session_timeout: row.session_timeout ?? 0,
+    idle_timeout: row.idle_timeout ?? 0,
+    custom_attrs_text: JSON.stringify(row.custom_attrs || [], null, 2),
     enabled: row.enabled,
     remark: row.remark || ''
   })
@@ -221,18 +322,37 @@ async function submitPolicy() {
     return
   }
   if (policyForm.match_type !== 'all' && !policyForm.match_value.trim()) {
-    ElMessage.warning('按用户或组匹配时必须填写匹配内容')
+    ElMessage.warning('按用户、AD 组或角色匹配时必须填写匹配内容')
     return
   }
+  let customAttrs: any[] = []
+  const rawAttrs = policyForm.custom_attrs_text.trim()
+  if (rawAttrs) {
+    try {
+      const parsed = JSON.parse(rawAttrs)
+      if (!Array.isArray(parsed)) {
+        ElMessage.warning('自定义属性必须为 JSON 数组')
+        return
+      }
+      customAttrs = parsed
+    } catch {
+      ElMessage.warning('自定义属性 JSON 格式不正确')
+      return
+    }
+  }
   policySaving.value = true
-  const payload = {
+  const payload: Record<string, any> = {
     name: policyForm.name.trim(),
     priority: policyForm.priority,
     match_type: policyForm.match_type,
     match_value: policyForm.match_type === 'all' ? '' : policyForm.match_value.trim(),
     action: policyForm.action,
-    role: policyForm.role,
-    scope: policyForm.scope.trim(),
+    privilege: policyForm.privilege,
+    vlan_id: policyForm.vlan_id,
+    filter_id: policyForm.filter_id.trim(),
+    session_timeout: policyForm.session_timeout,
+    idle_timeout: policyForm.idle_timeout,
+    custom_attrs: customAttrs,
     enabled: policyForm.enabled,
     remark: policyForm.remark.trim()
   }
@@ -256,7 +376,7 @@ async function submitPolicy() {
 async function handleDeletePolicy(row: RadiusPolicy) {
   try {
     await ElMessageBox.confirm(
-      `确定删除认证分权策略「${row.name}」吗？`,
+      `确定删除授权策略「${row.name}」吗？`,
       '删除确认',
       { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' }
     )
@@ -268,11 +388,11 @@ async function handleDeletePolicy(row: RadiusPolicy) {
   }
 }
 
-// ---------- 认证测试 / 计费事件 ----------
+// ---------- 认证测试 ----------
 const testFormRef = ref<FormInstance>()
 const testSubmitting = ref(false)
 const testForm = reactive({
-  server_id: null as number | null,
+  nas_client_id: null as number | null,
   username: '',
   password: '',
   nas_ip: '',
@@ -282,7 +402,6 @@ const testForm = reactive({
   groups: ''
 })
 const testRules: FormRules = {
-  server_id: [{ required: true, message: '请选择 RADIUS 服务器', trigger: 'change' }],
   username: [{ required: true, message: '请输入用户名', trigger: 'blur' }],
   password: [{ required: true, message: '请输入密码', trigger: 'blur' }]
 }
@@ -294,11 +413,10 @@ async function submitAuthTest() {
   } catch {
     return
   }
-  if (!testForm.server_id) return
   testSubmitting.value = true
   try {
     const result = await testRadiusAuth({
-      server_id: testForm.server_id,
+      nas_client_id: testForm.nas_client_id || null,
       username: testForm.username.trim(),
       password: testForm.password,
       nas_ip: testForm.nas_ip.trim(),
@@ -309,7 +427,8 @@ async function submitAuthTest() {
     })
     ElMessage.success(result.message || '已提交后台认证测试')
     testForm.password = ''
-    await loadAuditLogs()
+    logsPage.value = 1
+    loadAuditLogs(false)
   } catch (error) {
     ElMessage.error(getErrorMessage(error))
   } finally {
@@ -317,56 +436,56 @@ async function submitAuthTest() {
   }
 }
 
-const accountingDialogVisible = ref(false)
-const accountingSaving = ref(false)
-const accountingForm = reactive({
-  server_id: null as number | null,
-  username: '',
-  status: 'start' as 'start' | 'interim' | 'stop',
-  nas_ip: '',
-  session_id: '',
-  calling_station_id: '',
-  called_station_id: ''
-})
+// ---------- 计费会话 ----------
+const sessions = ref<RadiusSession[]>([])
+const sessionsLoading = ref(false)
+const sessionsTotal = ref(0)
+const sessionsPage = ref(1)
+const sessionsPageSize = ref(30)
+const sessionFilters = reactive({ q: '', status: '' })
 
-function openAccountingDialog() {
-  Object.assign(accountingForm, {
-    server_id: servers.value[0]?.id ?? null,
-    username: '',
-    status: 'start',
-    nas_ip: '',
-    session_id: '',
-    calling_station_id: '',
-    called_station_id: ''
-  })
-  accountingDialogVisible.value = true
+async function loadSessions(showLoading = true) {
+  if (showLoading) sessionsLoading.value = true
+  try {
+    const result = await getRadiusSessions({
+      page: sessionsPage.value,
+      page_size: sessionsPageSize.value,
+      q: sessionFilters.q || undefined,
+      status: sessionFilters.status || undefined
+    })
+    sessions.value = result.items
+    sessionsTotal.value = result.total
+  } catch (error) {
+    if (showLoading) ElMessage.error(getErrorMessage(error))
+  } finally {
+    if (showLoading) sessionsLoading.value = false
+  }
 }
 
-async function submitAccounting() {
-  if (!accountingForm.username.trim()) {
-    ElMessage.warning('请输入用户名')
-    return
-  }
-  accountingSaving.value = true
-  try {
-    await recordRadiusAccounting({
-      server_id: accountingForm.server_id || null,
-      username: accountingForm.username.trim(),
-      status: accountingForm.status,
-      nas_ip: accountingForm.nas_ip.trim(),
-      session_id: accountingForm.session_id.trim(),
-      calling_station_id: accountingForm.calling_station_id.trim(),
-      called_station_id: accountingForm.called_station_id.trim(),
-      detail: {}
-    })
-    ElMessage.success('计费事件已记录')
-    accountingDialogVisible.value = false
-    await loadAuditLogs()
-  } catch (error) {
-    ElMessage.error(getErrorMessage(error))
-  } finally {
-    accountingSaving.value = false
-  }
+function searchSessions() {
+  sessionsPage.value = 1
+  loadSessions()
+}
+
+function resetSessionFilters() {
+  sessionFilters.q = ''
+  sessionFilters.status = ''
+  sessionsPage.value = 1
+  loadSessions()
+}
+
+function onSessionsSizeChange(size: number) {
+  sessionsPageSize.value = size
+  sessionsPage.value = 1
+  loadSessions()
+}
+
+function formatBytes(value: number | null | undefined) {
+  const size = Number(value || 0)
+  if (size < 1024) return `${size} B`
+  if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`
+  if (size < 1024 * 1024 * 1024) return `${(size / 1024 / 1024).toFixed(1)} MB`
+  return `${(size / 1024 / 1024 / 1024).toFixed(2)} GB`
 }
 
 // ---------- 审计日志 ----------
@@ -409,6 +528,12 @@ function resetLogFilters() {
   loadAuditLogs()
 }
 
+function onLogsSizeChange(size: number) {
+  logsPageSize.value = size
+  logsPage.value = 1
+  loadAuditLogs()
+}
+
 function eventTypeLabel(value: string) {
   return { auth: '认证', accounting: '计费', platform: '平台登录' }[value] || value || '-'
 }
@@ -416,7 +541,7 @@ function eventTypeLabel(value: string) {
 function statusTagType(value: string): TagType {
   if (value === 'accept' || value === 'success') return 'success'
   if (value === 'reject' || value === 'failed' || value === 'error') return 'danger'
-  if (value === 'challenge') return 'warning'
+  if (value === 'challenge' || value === 'pending') return 'warning'
   return 'info'
 }
 
@@ -435,22 +560,32 @@ function statusLabel(value: string) {
 }
 
 function matchTypeLabel(value: string) {
-  return { all: '全部用户', user: '按用户名', group: '按AD组' }[value] || value
+  return { all: '全部用户', user: '按用户名', group: '按 AD 组', role: '按平台角色' }[value] || value
 }
 
-function roleLabel(value: string) {
-  return { admin: '管理员', approver: '审批用户', viewer: '普通用户' }[value] || value
+function trashLabel(value: string) {
+  return { active: '在线', stopped: '已停止' }[value] || value || '-'
+}
+
+function refreshAll() {
+  loadServerConfig()
+  loadNasClients()
+  loadPolicies()
+  loadSessions(false)
+  loadAuditLogs(false)
 }
 
 watch(activeTab, (tab) => {
-  if (tab === 'servers') loadServers()
+  if (tab === 'server') loadServerConfig()
+  if (tab === 'nas') loadNasClients()
   if (tab === 'policies') loadPolicies()
-  if (tab === 'test') loadServers()
+  if (tab === 'test') loadNasClients()
+  if (tab === 'sessions') loadSessions()
   if (tab === 'audit') loadAuditLogs()
 })
 
 onMounted(() => {
-  loadServers()
+  loadServerConfig()
 })
 </script>
 
@@ -458,33 +593,103 @@ onMounted(() => {
   <div class="page page-fill">
     <div class="page-header">
       <div class="header-filters">
-        <span class="muted">Radius 认证、分权授权与认证 / 计费审计统一管理</span>
+        <span class="muted">平台作为 RADIUS 服务端：认证、授权与计费 / 会话审计（逐命令审计需 TACACS+）</span>
       </div>
       <div class="header-actions">
-        <el-button :icon="Refresh" @click="() => { loadServers(); loadPolicies(); loadAuditLogs() }">刷新</el-button>
+        <el-button :icon="Refresh" @click="refreshAll">刷新</el-button>
       </div>
     </div>
 
     <el-card shadow="never">
       <el-tabs v-model="activeTab" class="aaa-tabs">
-        <el-tab-pane label="RADIUS 服务器" name="servers">
+        <el-tab-pane label="服务端配置" name="server">
+          <el-form ref="configFormRef" v-loading="configLoading" :model="configForm" label-width="140px" class="form-card config-form">
+            <el-divider content-position="left">服务运行状态</el-divider>
+            <el-form-item label="心跳状态">
+              <el-tag :type="serverConfig?.runtime.online ? 'success' : 'info'" size="small">
+                {{ serverConfig?.runtime.online ? '在线' : '离线' }}
+              </el-tag>
+              <span class="ml-6 muted">{{ serverConfig?.runtime.message || '正在读取运行状态' }}</span>
+            </el-form-item>
+            <el-form-item v-if="serverConfig?.runtime.online" label="运行信息">
+              <span class="muted">
+                主机 {{ serverConfig.runtime.hostname || '-' }} / PID {{ serverConfig.runtime.pid || '-' }} /
+                认证 UDP {{ serverConfig.runtime.auth_port }} / 计费 UDP {{ serverConfig.runtime.acct_port }} /
+                最近心跳 {{ formatTime(serverConfig.runtime.heartbeat_at) }}
+              </span>
+            </el-form-item>
+            <el-form-item v-if="serverConfig" label="请求计数">
+              <span class="muted">
+                认证请求 {{ serverConfig.runtime.auth_requests }}（通过 {{ serverConfig.runtime.auth_accepts }} / 拒绝 {{ serverConfig.runtime.auth_rejects }}），
+                计费请求 {{ serverConfig.runtime.acct_requests }}
+              </span>
+            </el-form-item>
+
+            <el-divider content-position="left">服务端配置</el-divider>
+            <el-form-item label="启用服务端">
+              <el-switch v-model="configForm.enabled" />
+            </el-form-item>
+            <el-form-item label="监听地址">
+              <el-input v-model="configForm.bind_host" placeholder="0.0.0.0" />
+            </el-form-item>
+            <el-form-item label="认证 / 计费端口">
+              <el-input-number v-model="configForm.auth_port" :min="1" :max="65535" />
+              <span class="ml-6 muted">认证 UDP</span>
+              <el-input-number v-model="configForm.acct_port" :min="1" :max="65535" style="margin-left: 16px" />
+              <span class="ml-6 muted">计费 UDP</span>
+            </el-form-item>
+            <el-form-item label="全局默认共享密钥" :required="!serverConfig?.has_default_secret">
+              <el-input
+                v-model="configForm.default_secret"
+                type="password"
+                show-password
+                :placeholder="serverConfig?.has_default_secret ? '已配置，留空表示保持原密钥' : '首次配置必须填写全局默认共享密钥'"
+              />
+              <div class="muted form-tip">未匹配到 NAS 客户端独立密钥时使用；各台 / 各网段可在「NAS 客户端」配置独立密钥。</div>
+            </el-form-item>
+            <el-form-item label="默认厂商">
+              <el-select v-model="configForm.default_vendor" style="width: 100%">
+                <el-option v-for="item in vendorOptions" :key="item.value" :label="item.label" :value="item.value" />
+              </el-select>
+              <div class="muted form-tip">用于未配置 NAS 客户端或按默认厂商生成授权 VSA。</div>
+            </el-form-item>
+            <el-form-item label="本地用户认证">
+              <el-switch v-model="configForm.allow_local" />
+              <span class="ml-6 muted">使用平台 users 表中的本地账号校验</span>
+            </el-form-item>
+            <el-form-item label="AD 域认证">
+              <el-switch v-model="configForm.allow_ldap" />
+              <span class="ml-6 muted">复用「系统设置 - LDAP / AD 域」配置，任意 AD 账号绑定校验</span>
+            </el-form-item>
+            <el-form-item label="认证源顺序">
+              <el-select v-model="configForm.auth_order" style="width: 100%">
+                <el-option label="先本地用户，后 AD 域" value="local_first" />
+                <el-option label="先 AD 域，后本地用户" value="ldap_first" />
+              </el-select>
+            </el-form-item>
+            <el-form-item>
+              <el-button type="primary" :loading="configSaving" @click="submitServerConfig">保存配置</el-button>
+              <span class="ml-6 muted">监听地址 / 端口变更需同步容器端口映射并重启独立 radius 服务</span>
+            </el-form-item>
+          </el-form>
+        </el-tab-pane>
+
+        <el-tab-pane label="NAS 客户端" name="nas">
           <div class="tab-toolbar">
-            <el-button type="primary" :icon="Plus" @click="openCreateServer">新增服务器</el-button>
+            <el-button type="primary" :icon="Plus" @click="openCreateNas">新增 NAS 客户端</el-button>
+            <span class="muted">按来源 IP / NAS-IP-Address 匹配网段（更具体前缀优先），独立密钥优先于全局默认密钥</span>
           </div>
           <div class="table-wrap">
-            <el-table v-loading="serversLoading" :data="servers" height="100%" border stripe empty-text="暂无 RADIUS 服务器">
+            <el-table v-loading="nasLoading" :data="nasClients" height="100%" border stripe empty-text="暂无 NAS 客户端">
               <el-table-column prop="name" label="名称" min-width="150" />
-              <el-table-column label="服务器地址" min-width="170">
-                <template #default="{ row }">{{ row.host }}:{{ row.auth_port }}</template>
-              </el-table-column>
-              <el-table-column prop="acct_port" label="计费端口" width="100" />
-              <el-table-column label="超时 / 重试" width="120">
-                <template #default="{ row }">{{ row.timeout }} 秒 / {{ row.retries }} 次</template>
+              <el-table-column prop="ip_cidr" label="IP / 网段" min-width="160" />
+              <el-table-column label="厂商" width="140">
+                <template #default="{ row }">{{ vendorLabel(row.vendor) }}</template>
               </el-table-column>
               <el-table-column label="共享密钥" width="110">
                 <template #default="{ row }">
                   <el-tag :type="row.has_shared_secret ? 'success' : 'info'" size="small">
-                    {{ row.has_shared_secret ? '已配置' : '未配置' }}
+                    {{ row.has_shared_secret ? '独立密钥' : '未配置' }}
                   </el-tag>
                 </template>
               </el-table-column>
@@ -498,51 +703,59 @@ onMounted(() => {
               </el-table-column>
               <el-table-column label="操作" width="140">
                 <template #default="{ row }">
-                  <el-button link type="primary" @click="openEditServer(row)">编辑</el-button>
-                  <el-button link type="danger" @click="handleDeleteServer(row)">删除</el-button>
+                  <el-button link type="primary" @click="openEditNas(row)">编辑</el-button>
+                  <el-button link type="danger" @click="handleDeleteNas(row)">删除</el-button>
                 </template>
               </el-table-column>
             </el-table>
           </div>
         </el-tab-pane>
 
-        <el-tab-pane label="认证分权策略" name="policies">
+        <el-tab-pane label="授权策略" name="policies">
           <div class="tab-toolbar">
             <el-button type="primary" :icon="Plus" @click="openCreatePolicy">新增策略</el-button>
             <span class="muted">按优先级从小到大匹配；未命中任何策略时默认拒绝</span>
           </div>
           <div class="table-wrap">
-            <el-table v-loading="policiesLoading" :data="policies" height="100%" border stripe empty-text="暂无认证分权策略">
-              <el-table-column prop="priority" label="优先级" width="90" />
-              <el-table-column prop="name" label="策略名称" min-width="150" />
-              <el-table-column label="匹配方式" width="110">
+            <el-table v-loading="policiesLoading" :data="policies" height="100%" border stripe empty-text="暂无授权策略">
+              <el-table-column prop="priority" label="优先级" width="85" />
+              <el-table-column prop="name" label="策略名称" min-width="140" />
+              <el-table-column label="匹配方式" width="105">
                 <template #default="{ row }">{{ matchTypeLabel(row.match_type) }}</template>
               </el-table-column>
-              <el-table-column label="匹配内容" min-width="160">
+              <el-table-column label="匹配内容" min-width="150">
                 <template #default="{ row }">{{ row.match_value || '-' }}</template>
               </el-table-column>
-              <el-table-column label="动作" width="90">
+              <el-table-column label="动作" width="85">
                 <template #default="{ row }">
                   <el-tag :type="row.action === 'allow' ? 'success' : 'danger'" size="small">
                     {{ row.action === 'allow' ? '放行' : '拒绝' }}
                   </el-tag>
                 </template>
               </el-table-column>
-              <el-table-column label="授权角色" width="110">
-                <template #default="{ row }">{{ row.action === 'allow' ? roleLabel(row.role) : '-' }}</template>
+              <el-table-column label="权限等级" width="95">
+                <template #default="{ row }">{{ row.action === 'allow' ? row.privilege : '-' }}</template>
               </el-table-column>
-              <el-table-column prop="scope" label="授权范围" min-width="150">
-                <template #default="{ row }">{{ row.scope || '-' }}</template>
+              <el-table-column label="VLAN" width="80">
+                <template #default="{ row }">{{ row.action === 'allow' && row.vlan_id ? row.vlan_id : '-' }}</template>
               </el-table-column>
-              <el-table-column label="状态" width="90">
+              <el-table-column label="超时（会话 / 空闲）" width="160">
+                <template #default="{ row }">
+                  {{ row.action === 'allow' ? (row.session_timeout || 0) + ' / ' + (row.idle_timeout || 0) + ' 秒' : '-' }}
+                </template>
+              </el-table-column>
+              <el-table-column label="自定义属性" width="100">
+                <template #default="{ row }">{{ row.custom_attrs?.length || 0 }} 项</template>
+              </el-table-column>
+              <el-table-column label="状态" width="85">
                 <template #default="{ row }">
                   <el-tag :type="row.enabled ? 'success' : 'info'" size="small">{{ row.enabled ? '启用' : '停用' }}</el-tag>
                 </template>
               </el-table-column>
-              <el-table-column prop="remark" label="备注" min-width="150">
+              <el-table-column prop="remark" label="备注" min-width="140">
                 <template #default="{ row }">{{ row.remark || '-' }}</template>
               </el-table-column>
-              <el-table-column label="操作" width="140">
+              <el-table-column label="操作" width="140" fixed="right">
                 <template #default="{ row }">
                   <el-button link type="primary" @click="openEditPolicy(row)">编辑</el-button>
                   <el-button link type="danger" @click="handleDeletePolicy(row)">删除</el-button>
@@ -554,13 +767,18 @@ onMounted(() => {
 
         <el-tab-pane label="认证测试" name="test">
           <el-form ref="testFormRef" :model="testForm" :rules="testRules" label-width="130px" class="form-card">
-            <el-form-item label="RADIUS 服务器" prop="server_id">
-              <el-select v-model="testForm.server_id" placeholder="请选择 RADIUS 服务器" style="width: 100%">
-                <el-option v-for="item in servers" :key="item.id" :label="item.name + ' (' + item.host + ')'" :value="item.id" />
+            <el-form-item label="NAS 客户端">
+              <el-select v-model="testForm.nas_client_id" clearable placeholder="可选，选择后按其厂商生成授权属性" style="width: 100%">
+                <el-option
+                  v-for="item in nasClients"
+                  :key="item.id"
+                  :label="item.name + ' (' + item.ip_cidr + ' / ' + vendorLabel(item.vendor) + ')'"
+                  :value="item.id"
+                />
               </el-select>
             </el-form-item>
             <el-form-item label="用户名" prop="username">
-              <el-input v-model="testForm.username" placeholder="请输入待认证用户名" />
+              <el-input v-model="testForm.username" placeholder="本地用户名或 AD 账号（支持 DOMAIN\\user / user@domain）" />
             </el-form-item>
             <el-form-item label="密码" prop="password">
               <el-input v-model="testForm.password" type="password" show-password placeholder="请输入待认证密码" />
@@ -572,7 +790,7 @@ onMounted(() => {
               <el-input v-model="testForm.nas_identifier" placeholder="NAS-Identifier" />
             </el-form-item>
             <el-form-item label="AD 组（可选）">
-              <el-input v-model="testForm.groups" placeholder="多个组用英文逗号分隔，用于按组匹配分权策略" />
+              <el-input v-model="testForm.groups" placeholder="留空则 AD 账号自动读取 memberOf；模拟多组用英文逗号分隔" />
             </el-form-item>
             <el-form-item label="主叫 / 被叫 ID">
               <el-input v-model="testForm.calling_station_id" placeholder="Calling-Station-Id" style="width: 48%" />
@@ -580,16 +798,83 @@ onMounted(() => {
             </el-form-item>
             <el-form-item>
               <el-button type="primary" :loading="testSubmitting" @click="submitAuthTest">提交认证测试</el-button>
-              <span class="muted ml-6">认证测试在后台执行，结果写入「认证审计」</span>
+              <span class="ml-6 muted">测试在后台执行，按与真实 Access-Request 相同的认证 / 授权逻辑，结果写入「审计日志」</span>
             </el-form-item>
           </el-form>
         </el-tab-pane>
 
-        <el-tab-pane label="认证审计" name="audit">
+        <el-tab-pane label="计费会话" name="sessions">
           <div class="header-filters audit-filters">
-            <el-input v-model="logFilters.q" placeholder="搜索用户名 / 服务器 / 结果" clearable :prefix-icon="Search" @keyup.enter="searchLogs" @clear="searchLogs" />
+            <el-input v-model="sessionFilters.q" placeholder="搜索用户名 / 会话 ID / NAS / 帧 IP" clearable :prefix-icon="Search" @keyup.enter="searchSessions" @clear="searchSessions" />
+            <el-select v-model="sessionFilters.status" placeholder="会话状态" clearable style="width: 130px" @change="searchSessions">
+              <el-option label="在线" value="active" />
+              <el-option label="已停止" value="stopped" />
+            </el-select>
+            <el-button type="primary" :icon="Search" @click="searchSessions">查询</el-button>
+            <el-button :icon="Refresh" @click="resetSessionFilters">重置</el-button>
+            <span class="muted">共 {{ sessionsTotal }} 条</span>
+          </div>
+          <div class="table-wrap">
+            <el-table v-loading="sessionsLoading" :data="sessions" height="100%" border stripe empty-text="暂无计费会话">
+              <el-table-column type="expand">
+                <template #default="{ row }">
+                  <pre class="detail-json">{{ formatJson(row.detail) }}</pre>
+                </template>
+              </el-table-column>
+              <el-table-column prop="session_id" label="会话 ID" min-width="150" />
+              <el-table-column prop="username" label="用户名" min-width="120" />
+              <el-table-column label="NAS 客户端 / IP" min-width="160">
+                <template #default="{ row }">{{ row.nas_name || '-' }} / {{ row.nas_ip || '-' }}</template>
+              </el-table-column>
+              <el-table-column prop="framed_ip" label="帧 IP" width="130">
+                <template #default="{ row }">{{ row.framed_ip || '-' }}</template>
+              </el-table-column>
+              <el-table-column prop="calling_station_id" label="终端 MAC / 主叫" min-width="140">
+                <template #default="{ row }">{{ row.calling_station_id || '-' }}</template>
+              </el-table-column>
+              <el-table-column label="状态" width="90">
+                <template #default="{ row }">
+                  <el-tag :type="row.status === 'active' ? 'success' : 'info'" size="small">{{ trashLabel(row.status) }}</el-tag>
+                </template>
+              </el-table-column>
+              <el-table-column label="开始时间" min-width="160">
+                <template #default="{ row }">{{ formatTime(row.started_at) }}</template>
+              </el-table-column>
+              <el-table-column label="最近更新" min-width="160">
+                <template #default="{ row }">{{ formatTime(row.last_update_at) }}</template>
+              </el-table-column>
+              <el-table-column label="停止时间" min-width="160">
+                <template #default="{ row }">{{ formatTime(row.stopped_at) }}</template>
+              </el-table-column>
+              <el-table-column label="会话时长" width="100">
+                <template #default="{ row }">{{ row.acct_session_time || 0 }} 秒</template>
+              </el-table-column>
+              <el-table-column label="入 / 出流量" min-width="150">
+                <template #default="{ row }">{{ formatBytes(row.input_octets) }} / {{ formatBytes(row.output_octets) }}</template>
+              </el-table-column>
+              <el-table-column prop="terminate_cause" label="下线原因" min-width="130">
+                <template #default="{ row }">{{ row.terminate_cause || '-' }}</template>
+              </el-table-column>
+            </el-table>
+          </div>
+          <div class="pagination">
+            <el-pagination
+              v-model:current-page="sessionsPage"
+              v-model:page-size="sessionsPageSize"
+              :page-sizes="[30, 100, 200]"
+              :total="sessionsTotal"
+              layout="total, sizes, prev, pager, next"
+              @current-change="() => loadSessions()"
+              @size-change="onSessionsSizeChange"
+            />
+          </div>
+        </el-tab-pane>
+
+        <el-tab-pane label="审计日志" name="audit">
+          <div class="header-filters audit-filters">
+            <el-input v-model="logFilters.q" placeholder="搜索用户名 / NAS / 结果消息" clearable :prefix-icon="Search" @keyup.enter="searchLogs" @clear="searchLogs" />
             <el-select v-model="logFilters.event_type" placeholder="事件类型" clearable style="width: 140px" @change="searchLogs">
-              <el-option label="认证" value="auth" />
+              <el-option label="认证 / 授权" value="auth" />
               <el-option label="计费" value="accounting" />
               <el-option label="平台登录" value="platform" />
             </el-select>
@@ -597,11 +882,10 @@ onMounted(() => {
               <el-option label="认证通过 / 成功" value="accept" />
               <el-option label="认证拒绝" value="reject" />
               <el-option label="异常 / 失败" value="error" />
-              <el-option label="挑战认证" value="challenge" />
+              <el-option label="处理中" value="pending" />
             </el-select>
             <el-button type="primary" :icon="Search" @click="searchLogs">查询</el-button>
             <el-button :icon="Refresh" @click="resetLogFilters">重置</el-button>
-            <el-button type="primary" plain @click="openAccountingDialog">记录计费事件</el-button>
             <span class="muted">共 {{ logsTotal }} 条</span>
           </div>
           <div class="table-wrap">
@@ -618,8 +902,8 @@ onMounted(() => {
                 <template #default="{ row }">{{ eventTypeLabel(row.event_type) }}</template>
               </el-table-column>
               <el-table-column prop="username" label="用户名" min-width="120" />
-              <el-table-column prop="server_name" label="RADIUS 服务器" min-width="140">
-                <template #default="{ row }">{{ row.server_name || '-' }}</template>
+              <el-table-column label="NAS 客户端" min-width="150">
+                <template #default="{ row }">{{ row.nas_name || '-' }}</template>
               </el-table-column>
               <el-table-column label="状态" width="110">
                 <template #default="{ row }">
@@ -632,6 +916,9 @@ onMounted(() => {
               <el-table-column prop="reply_message" label="结果消息" min-width="200" show-overflow-tooltip />
               <el-table-column prop="nas_ip" label="NAS IP" width="130">
                 <template #default="{ row }">{{ row.nas_ip || '-' }}</template>
+              </el-table-column>
+              <el-table-column prop="session_id" label="会话 ID" min-width="130">
+                <template #default="{ row }">{{ row.session_id || '-' }}</template>
               </el-table-column>
               <el-table-column prop="created_by" label="发起人" width="100">
                 <template #default="{ row }">{{ row.created_by || '-' }}</template>
@@ -646,51 +933,49 @@ onMounted(() => {
               :total="logsTotal"
               layout="total, sizes, prev, pager, next"
               @current-change="() => loadAuditLogs()"
-              @size-change="(size: number) => { logsPageSize = size; logsPage = 1; loadAuditLogs() }"
+              @size-change="onLogsSizeChange"
             />
           </div>
         </el-tab-pane>
       </el-tabs>
     </el-card>
 
-    <el-dialog v-model="serverDialogVisible" :title="serverForm.id ? '编辑 RADIUS 服务器' : '新增 RADIUS 服务器'" width="560px">
-      <el-form ref="serverFormRef" :model="serverForm" :rules="serverRules" label-width="110px">
+    <el-dialog v-model="nasDialogVisible" :title="nasForm.id ? '编辑 NAS 客户端' : '新增 NAS 客户端'" width="560px">
+      <el-form ref="nasFormRef" :model="nasForm" :rules="nasRules" label-width="110px">
         <el-form-item label="名称" prop="name">
-          <el-input v-model="serverForm.name" placeholder="请输入服务器名称" />
+          <el-input v-model="nasForm.name" placeholder="例如 核心交换机 / A 栋接入网段" />
         </el-form-item>
-        <el-form-item label="服务器地址" prop="host">
-          <el-input v-model="serverForm.host" placeholder="IP 或域名" />
+        <el-form-item label="IP / 网段" prop="ip_cidr">
+          <el-input v-model="nasForm.ip_cidr" placeholder="单台 IP 或 CIDR 网段，例如 10.0.0.1 / 10.0.0.0/24" />
         </el-form-item>
-        <el-form-item label="认证端口">
-          <el-input-number v-model="serverForm.auth_port" :min="1" :max="65535" />
+        <el-form-item label="厂商">
+          <el-select v-model="nasForm.vendor" style="width: 100%">
+            <el-option v-for="item in vendorOptions" :key="item.value" :label="item.label" :value="item.value" />
+          </el-select>
         </el-form-item>
-        <el-form-item label="计费端口">
-          <el-input-number v-model="serverForm.acct_port" :min="1" :max="65535" />
-        </el-form-item>
-        <el-form-item label="共享密钥" :required="!serverForm.id">
-          <el-input v-model="serverForm.shared_secret" type="password" show-password :placeholder="serverForm.id && serverHasSecret ? '留空表示保持原密钥' : '请输入共享密钥'" />
-        </el-form-item>
-        <el-form-item label="超时 / 重试">
-          <el-input-number v-model="serverForm.timeout" :min="1" :max="60" />
-          <span class="ml-6 muted">秒</span>
-          <el-input-number v-model="serverForm.retries" :min="0" :max="10" style="margin-left: 16px" />
-          <span class="ml-6 muted">次</span>
+        <el-form-item label="共享密钥" :required="!nasForm.id">
+          <el-input
+            v-model="nasForm.shared_secret"
+            type="password"
+            show-password
+            :placeholder="nasForm.id && nasHasSecret ? '留空表示保持原密钥' : '请输入独立共享密钥'"
+          />
         </el-form-item>
         <el-form-item label="启用">
-          <el-switch v-model="serverForm.enabled" />
+          <el-switch v-model="nasForm.enabled" />
         </el-form-item>
         <el-form-item label="描述">
-          <el-input v-model="serverForm.description" type="textarea" :rows="2" />
+          <el-input v-model="nasForm.description" type="textarea" :rows="2" />
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="serverDialogVisible = false">取消</el-button>
-        <el-button type="primary" :loading="serverSaving" @click="submitServer">保存</el-button>
+        <el-button @click="nasDialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="nasSaving" @click="submitNas">保存</el-button>
       </template>
     </el-dialog>
 
-    <el-dialog v-model="policyDialogVisible" :title="policyForm.id ? '编辑认证分权策略' : '新增认证分权策略'" width="600px">
-      <el-form ref="policyFormRef" :model="policyForm" :rules="policyRules" label-width="110px">
+    <el-dialog v-model="policyDialogVisible" :title="policyForm.id ? '编辑授权策略' : '新增授权策略'" width="640px">
+      <el-form ref="policyFormRef" :model="policyForm" :rules="policyRules" label-width="120px">
         <el-form-item label="策略名称" prop="name">
           <el-input v-model="policyForm.name" placeholder="请输入策略名称" />
         </el-form-item>
@@ -703,10 +988,20 @@ onMounted(() => {
             <el-option label="全部用户" value="all" />
             <el-option label="按用户名" value="user" />
             <el-option label="按 AD 组" value="group" />
+            <el-option label="按平台角色" value="role" />
           </el-select>
         </el-form-item>
         <el-form-item v-if="policyForm.match_type !== 'all'" label="匹配内容" required>
-          <el-input v-model="policyForm.match_value" :placeholder="policyForm.match_type === 'user' ? '用户名，不区分大小写' : 'AD 组名或 DN'" />
+          <el-input
+            v-model="policyForm.match_value"
+            :placeholder="
+              policyForm.match_type === 'user'
+                ? '用户名，不区分大小写'
+                : policyForm.match_type === 'group'
+                  ? 'AD 组名或 DN，例如 Network-Admins'
+                  : '平台角色：admin / approver / viewer'
+            "
+          />
         </el-form-item>
         <el-form-item label="授权动作">
           <el-radio-group v-model="policyForm.action">
@@ -714,16 +1009,34 @@ onMounted(() => {
             <el-radio value="deny">拒绝</el-radio>
           </el-radio-group>
         </el-form-item>
-        <el-form-item v-if="policyForm.action === 'allow'" label="授权角色">
-          <el-select v-model="policyForm.role" style="width: 100%">
-            <el-option label="管理员" value="admin" />
-            <el-option label="审批用户" value="approver" />
-            <el-option label="普通用户" value="viewer" />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="授权范围">
-          <el-input v-model="policyForm.scope" placeholder="可填写设备范围 / 命令权限等说明" />
-        </el-form-item>
+        <template v-if="policyForm.action === 'allow'">
+          <el-form-item label="权限等级">
+            <el-input-number v-model="policyForm.privilege" :min="0" :max="15" />
+            <span class="ml-6 muted">0-15，按 NAS 厂商映射为 Cisco / 华为 / H3C 等 VSA 或 Exec-Privilege</span>
+          </el-form-item>
+          <el-form-item label="动态 VLAN">
+            <el-input-number v-model="policyForm.vlan_id" :min="0" :max="4094" />
+            <span class="ml-6 muted">0 表示不下发；>0 下发 RFC 3580 标准 Tunnel 属性</span>
+          </el-form-item>
+          <el-form-item label="Filter-Id">
+            <el-input v-model="policyForm.filter_id" placeholder="标准属性 Filter-Id (11)，留空不下发" />
+          </el-form-item>
+          <el-form-item label="会话 / 空闲超时">
+            <el-input-number v-model="policyForm.session_timeout" :min="0" :max="86400" />
+            <span class="ml-6 muted">Session-Timeout 秒</span>
+            <el-input-number v-model="policyForm.idle_timeout" :min="0" :max="86400" style="margin-left: 16px" />
+            <span class="ml-6 muted">Idle-Timeout 秒</span>
+          </el-form-item>
+          <el-form-item label="自定义厂商属性">
+            <el-input
+              v-model="policyForm.custom_attrs_text"
+              type="textarea"
+              :rows="4"
+              placeholder='数组格式，例如 [{"vendor": 4881, "attr": 1, "type": "string", "value": "shell:priv-lvl=15"}]；vendor=0 表示标准属性'
+            />
+            <div class="muted form-tip">type 支持 string / integer / ipaddr，用于未知或特殊厂商属性覆盖（如锐捷）。</div>
+          </el-form-item>
+        </template>
         <el-form-item label="启用">
           <el-switch v-model="policyForm.enabled" />
         </el-form-item>
@@ -734,36 +1047,6 @@ onMounted(() => {
       <template #footer>
         <el-button @click="policyDialogVisible = false">取消</el-button>
         <el-button type="primary" :loading="policySaving" @click="submitPolicy">保存</el-button>
-      </template>
-    </el-dialog>
-
-    <el-dialog v-model="accountingDialogVisible" title="记录计费事件" width="520px">
-      <el-form :model="accountingForm" label-width="100px">
-        <el-form-item label="RADIUS 服务器">
-          <el-select v-model="accountingForm.server_id" clearable placeholder="可选" style="width: 100%">
-            <el-option v-for="item in servers" :key="item.id" :label="item.name" :value="item.id" />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="用户名" required>
-          <el-input v-model="accountingForm.username" placeholder="请输入用户名" />
-        </el-form-item>
-        <el-form-item label="计费状态">
-          <el-select v-model="accountingForm.status" style="width: 100%">
-            <el-option label="计费开始" value="start" />
-            <el-option label="计费更新" value="interim" />
-            <el-option label="计费停止" value="stop" />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="NAS IP">
-          <el-input v-model="accountingForm.nas_ip" />
-        </el-form-item>
-        <el-form-item label="会话 ID">
-          <el-input v-model="accountingForm.session_id" />
-        </el-form-item>
-      </el-form>
-      <template #footer>
-        <el-button @click="accountingDialogVisible = false">取消</el-button>
-        <el-button type="primary" :loading="accountingSaving" @click="submitAccounting">保存</el-button>
       </template>
     </el-dialog>
   </div>
@@ -799,7 +1082,19 @@ onMounted(() => {
 }
 
 .form-card {
-  max-width: 760px;
+  max-width: 820px;
+  overflow: auto;
+}
+
+.config-form {
+  padding-right: 12px;
+}
+
+.form-tip {
+  width: 100%;
+  font-size: 12px;
+  line-height: 1.6;
+  margin-top: 4px;
 }
 
 .detail-json {

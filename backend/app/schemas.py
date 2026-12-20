@@ -360,54 +360,58 @@ class ConfigCheckRunIn(BaseModel):
     source: Literal["live", "backup"] = "live"
 
 
-# ---------- 3A 认证 ----------
-class RadiusServerIn(BaseModel):
-    name: str = Field(min_length=1, max_length=128)
-    host: str = Field(min_length=1, max_length=255)
+# ---------- 3A 认证（平台内嵌 RADIUS 服务端） ----------
+class RadiusServerConfigIn(BaseModel):
+    enabled: bool = True
+    bind_host: str = Field(default="0.0.0.0", max_length=64)
     auth_port: int = Field(default=1812, ge=1, le=65535)
     acct_port: int = Field(default=1813, ge=1, le=65535)
-    # 新建时必填共享密钥；编辑时留空表示保持原密钥
+    # 首次配置必填全局默认共享密钥；编辑留空保持原密钥
+    default_secret: str | None = Field(default=None, max_length=256)
+    default_vendor: Literal["cisco", "huawei", "h3c", "ruijie", "generic"] = "generic"
+    allow_local: bool = True
+    allow_ldap: bool = False
+    auth_order: Literal["local_first", "ldap_first"] = "local_first"
+
+
+class RadiusNasClientIn(BaseModel):
+    name: str = Field(min_length=1, max_length=128)
+    # 单台 IP 或 CIDR 网段，例如 10.0.0.1 / 10.0.0.0/24
+    ip_cidr: str = Field(min_length=1, max_length=128)
+    vendor: Literal["cisco", "huawei", "h3c", "ruijie", "generic"] = "generic"
+    # 新建时必填独立共享密钥；编辑留空保持原密钥
     shared_secret: str | None = Field(default=None, max_length=256)
-    timeout: int = Field(default=3, ge=1, le=60)
-    retries: int = Field(default=2, ge=0, le=10)
     enabled: bool = True
     description: str = Field(default="", max_length=1000)
 
 
 class RadiusAuthTestIn(BaseModel):
-    server_id: int
     username: str = Field(min_length=1, max_length=128)
     password: str = Field(min_length=1, max_length=256)
+    nas_client_id: int | None = None
     nas_ip: str = Field(default="", max_length=64)
     nas_identifier: str = Field(default="netauto", max_length=128)
     calling_station_id: str = Field(default="", max_length=128)
     called_station_id: str = Field(default="", max_length=128)
-    # 分权策略按组匹配时使用的 AD 组名或 DN，多个用英文逗号分隔
+    # 模拟测试时可选指定 AD 组名或 DN，多个用英文逗号分隔；留空则自动读取 AD memberOf
     groups: str = Field(default="", max_length=1000)
 
 
 class RadiusPolicyIn(BaseModel):
     name: str = Field(min_length=1, max_length=128)
     priority: int = Field(default=100, ge=1, le=9999)
-    match_type: Literal["all", "user", "group"] = "all"
+    match_type: Literal["all", "user", "group", "role"] = "all"
     match_value: str = Field(default="", max_length=255)
     action: Literal["allow", "deny"] = "allow"
-    role: RoleLiteral = "viewer"
-    scope: str = Field(default="", max_length=255)
+    privilege: int = Field(default=1, ge=0, le=15)
+    vlan_id: int = Field(default=0, ge=0, le=4094)
+    filter_id: str = Field(default="", max_length=255)
+    session_timeout: int = Field(default=0, ge=0, le=86400)
+    idle_timeout: int = Field(default=0, ge=0, le=86400)
+    # 自定义厂商属性：[{vendor, attr, type, value}]，vendor=0 表示标准属性
+    custom_attrs: list[dict[str, Any]] = Field(default_factory=list)
     enabled: bool = True
     remark: str = Field(default="", max_length=1000)
-
-
-class RadiusAccountingIn(BaseModel):
-    server_id: int | None = None
-    username: str = Field(min_length=1, max_length=128)
-    # start / interim / stop 对应计费开始 / 更新 / 停止
-    status: Literal["start", "interim", "stop"] = "start"
-    nas_ip: str = Field(default="", max_length=64)
-    session_id: str = Field(default="", max_length=128)
-    calling_station_id: str = Field(default="", max_length=128)
-    called_station_id: str = Field(default="", max_length=128)
-    detail: dict[str, Any] = Field(default_factory=dict)
 
 
 # ---------- 外部通知 ----------

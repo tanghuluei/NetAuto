@@ -322,7 +322,7 @@ def _generate_audit_report(db: Session, params: dict[str, Any]) -> dict[str, Any
             _format_time(log.created_at),
             {"auth": "认证", "accounting": "计费", "platform": "平台登录"}.get(log.event_type, log.event_type),
             log.username or "",
-            log.server_name or "",
+            log.nas_name or "",
             log.status,
             log.reply_message or "",
         ]
@@ -349,7 +349,7 @@ def _generate_audit_report(db: Session, params: dict[str, Any]) -> dict[str, Any
                 ),
                 _section(
                     "AAA 认证与计费审计",
-                    ["时间", "事件类型", "用户名", "RADIUS服务器", "状态", "结果消息"],
+                    ["时间", "事件类型", "用户名", "NAS客户端", "状态", "结果消息"],
                     aaa_rows,
                 ),
             ]

@@ -244,16 +244,16 @@ def dispatch_transfer(job_id: int) -> str:
 
 
 def dispatch_radius_auth_test(
-    log_id: int, server_id: int, payload: dict, created_by: str = ""
+    log_id: int, payload: dict, created_by: str = ""
 ) -> str:
     """派发 RADIUS 认证测试到后台执行（Celery 或本地线程）。"""
     if _dispatch_via_celery(
-        "run_radius_auth_test_task", log_id, server_id, payload, created_by
+        "run_radius_auth_test_task", log_id, payload, created_by
     ):
         return "celery"
     from app.services.aaa_service import run_radius_auth_test
 
-    _run_in_thread(run_radius_auth_test, log_id, server_id, payload, created_by)
+    _run_in_thread(run_radius_auth_test, log_id, payload, created_by)
     return "eager"
 
 

@@ -1031,6 +1031,78 @@ def _ad_auth_failure_reason(result: dict[str, Any]) -> str:
     return f"AD 域认证失败：{description}"
 
 
+def get_ad_user_groups(db: Session, username: str) -> list[str]:
+    """只读查询 AD 账号的 memberOf 组，返回组 DN 与组名（CN），供 RADIUS 授权策略匹配。
+
+    仅返回账号直接所属组；AD 嵌套组或主组不在此处展开，策略可按组名或 DN 匹配。
+    查询失败仅记录告警并返回空列表，不影响认证结果。
+    """
+    name = str(username or "").strip()
+    if not name:
+        return []
+    try:
+        config = get_ldap_config(db, include_password=True)
+        if not config.get("enabled"):
+            return []
+        base_dn = str(config.get("base_dn") or "").strip()
+        if not str(config.get("server_url") or "").strip() or not base_dn:
+            return []
+        ldap3, escape_filter_chars = _import_ldap3()
+        conn = _connect(
+            ldap3,
+            config,
+            user=str(config.get("bind_dn") or "").strip(),
+            password=str(config.get("bind_password") or ""),
+        )
+        try:
+            username_attr = str(config.get("username_attribute") or "sAMAccountName").strip()
+            base_filter = str(config.get("user_filter") or "").strip() or "(objectClass=*)"
+            escaped = escape_filter_chars(name)
+            combined_filter = f"(&{base_filter}({username_attr}={escaped}))"
+            ok = conn.search(
+                search_base=base_dn,
+                search_filter=combined_filter,
+                search_scope="SUBTREE",
+                attributes=[username_attr, "memberOf"],
+                size_limit=2,
+            )
+            result = getattr(conn, "result", None) or {}
+            if not ok and result.get("result") != 0:
+                logger.warning(
+                    "查询 AD 域用户组失败 %s: %s",
+                    name,
+                    result.get("description") or result.get("message") or "未知错误",
+                )
+                return []
+            entry = None
+            for item in conn.entries:
+                if _first_value(item, username_attr).casefold() == name.casefold():
+                    entry = item
+                    break
+            if entry is None and conn.entries:
+                entry = conn.entries[0]
+            if entry is None:
+                return []
+            member_dns = _all_values(entry, "memberOf")
+        finally:
+            try:
+                conn.unbind()
+            except Exception:
+                pass
+    except Exception as exc:
+        logger.warning("查询 AD 域用户 %s 所属组失败: %s", name, exc)
+        return []
+    groups: list[str] = []
+    seen: set[str] = set()
+    for dn in member_dns:
+        for value in (dn, _rdn_name(dn)):
+            text = str(value or "").strip()
+            if text and text.casefold() not in seen:
+                seen.add(text.casefold())
+                groups.append(text)
+    return groups
+
+
 def authenticate_ldap_user(db: Session, username: str, password: str) -> tuple[bool, str]:
     """AD 同步用户登录认证：查询用户 DN 后用该 DN 与用户输入的密码向 AD 发起简单绑定。
 

@@ -4,104 +4,165 @@ from sqlalchemy.orm import Session
 from app.core.db import get_db
 from app.core.deps import require_admin
 from app.core.system_log import write_system_log
-from app.models import RadiusAuditLog, RadiusPolicy, RadiusServer, User
+from app.models import RadiusAuditLog, RadiusNasClient, RadiusPolicy, RadiusSession, User
 from app.schemas import (
-    RadiusAccountingIn,
     RadiusAuthTestIn,
+    RadiusNasClientIn,
     RadiusPolicyIn,
-    RadiusServerIn,
+    RadiusServerConfigIn,
 )
 from app.services.aaa_service import (
+    _sanitize_detail,
     add_audit_log,
     get_policy_list,
-    get_radius_servers,
-    record_accounting_event,
+    get_radius_nas_clients,
+    save_radius_nas_client,
     save_radius_policy,
-    save_radius_server,
+    save_radius_server_config,
     serialize_audit_log,
+    serialize_radius_nas_client,
     serialize_radius_policy,
-    serialize_radius_server,
+    serialize_radius_server_config,
+    serialize_radius_session,
 )
 from app.services.task_runner import dispatch_radius_auth_test
 
 router = APIRouter(prefix="/aaa", tags=["3A认证"])
 
 
-# ---------- RADIUS 服务器 ----------
-@router.get("/servers")
-def list_radius_servers(
+# ---------- RADIUS 服务端配置 ----------
+@router.get("/server-config")
+def read_radius_server_config(
     _: User = Depends(require_admin), db: Session = Depends(get_db)
 ):
-    return {"items": [serialize_radius_server(item) for item in get_radius_servers(db)]}
+    return serialize_radius_server_config(db)
 
 
-@router.post("/servers")
-def create_radius_server(
-    payload: RadiusServerIn,
+@router.put("/server-config")
+def update_radius_server_config(
+    payload: RadiusServerConfigIn,
     request: Request,
     admin: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
     try:
-        server = save_radius_server(db, payload.model_dump())
+        save_radius_server_config(db, payload.model_dump(), admin.username)
     except ValueError as exc:
         db.rollback()
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     write_system_log(
         admin,
-        "aaa.server.create",
-        "radius_server",
-        {"id": server.id, "name": server.name, "host": server.host},
+        "aaa.server_config.update",
+        "radius_server_config",
+        {
+            "enabled": payload.enabled,
+            "auth_port": payload.auth_port,
+            "acct_port": payload.acct_port,
+            "default_vendor": payload.default_vendor,
+            "allow_local": payload.allow_local,
+            "allow_ldap": payload.allow_ldap,
+            "auth_order": payload.auth_order,
+            "default_secret_changed": bool((payload.default_secret or "").strip()),
+        },
         request,
     )
-    return serialize_radius_server(server)
+    return serialize_radius_server_config(db)
 
 
-@router.put("/servers/{server_id}")
-def update_radius_server(
-    server_id: int,
-    payload: RadiusServerIn,
+# ---------- NAS 客户端（独立密钥 + 厂商） ----------
+@router.get("/nas-clients")
+def list_radius_nas_clients(
+    _: User = Depends(require_admin), db: Session = Depends(get_db)
+):
+    return {
+        "items": [
+            serialize_radius_nas_client(item) for item in get_radius_nas_clients(db)
+        ]
+    }
+
+
+@router.post("/nas-clients")
+def create_radius_nas_client(
+    payload: RadiusNasClientIn,
     request: Request,
     admin: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
-    server = db.get(RadiusServer, server_id)
-    if server is None:
-        raise HTTPException(status_code=404, detail="RADIUS 服务器不存在")
     try:
-        server = save_radius_server(db, payload.model_dump(), server=server)
+        client = save_radius_nas_client(db, payload.model_dump())
     except ValueError as exc:
         db.rollback()
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     write_system_log(
         admin,
-        "aaa.server.update",
-        "radius_server",
-        {"id": server.id, "name": server.name, "host": server.host},
+        "aaa.nas_client.create",
+        "radius_nas_client",
+        {
+            "id": client.id,
+            "name": client.name,
+            "ip_cidr": client.ip_cidr,
+            "vendor": client.vendor,
+        },
         request,
     )
-    return serialize_radius_server(server)
+    return serialize_radius_nas_client(client)
 
 
-@router.delete("/servers/{server_id}")
-def delete_radius_server(
-    server_id: int,
+@router.put("/nas-clients/{client_id}")
+def update_radius_nas_client(
+    client_id: int,
+    payload: RadiusNasClientIn,
     request: Request,
     admin: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
-    server = db.get(RadiusServer, server_id)
-    if server is None:
-        raise HTTPException(status_code=404, detail="RADIUS 服务器不存在")
-    name = server.name
-    db.delete(server)
+    client = db.get(RadiusNasClient, client_id)
+    if client is None:
+        raise HTTPException(status_code=404, detail="NAS 客户端不存在")
+    try:
+        client = save_radius_nas_client(db, payload.model_dump(), client=client)
+    except ValueError as exc:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    write_system_log(
+        admin,
+        "aaa.nas_client.update",
+        "radius_nas_client",
+        {
+            "id": client.id,
+            "name": client.name,
+            "ip_cidr": client.ip_cidr,
+            "vendor": client.vendor,
+        },
+        request,
+    )
+    return serialize_radius_nas_client(client)
+
+
+@router.delete("/nas-clients/{client_id}")
+def delete_radius_nas_client(
+    client_id: int,
+    request: Request,
+    admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    client = db.get(RadiusNasClient, client_id)
+    if client is None:
+        raise HTTPException(status_code=404, detail="NAS 客户端不存在")
+    name = client.name
+    db.delete(client)
     db.commit()
     write_system_log(
-        admin, "aaa.server.delete", "radius_server", {"id": server_id, "name": name}, request
+        admin,
+        "aaa.nas_client.delete",
+        "radius_nas_client",
+        {"id": client_id, "name": name},
+        request,
     )
     return {"ok": True}
 
 
+# ---------- 后台认证测试 ----------
 @router.post("/auth-test")
 def create_radius_auth_test(
     payload: RadiusAuthTestIn,
@@ -109,43 +170,49 @@ def create_radius_auth_test(
     admin: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
-    """提交后台 RADIUS 认证测试，测试结果写入 AAA 审计日志。"""
-    server = db.get(RadiusServer, payload.server_id)
-    if server is None:
-        raise HTTPException(status_code=404, detail="RADIUS 服务器不存在")
+    """提交后台模拟认证测试（走与真实 Access-Request 相同的认证 / 授权逻辑）。"""
+    client: RadiusNasClient | None = None
+    if payload.nas_client_id is not None:
+        client = db.get(RadiusNasClient, payload.nas_client_id)
+        if client is None:
+            raise HTTPException(status_code=404, detail="NAS 客户端不存在")
     data = payload.model_dump()
-    data.pop("server_id", None)
     pending = add_audit_log(
         db,
         event_type="auth",
         status="pending",
         username=data.get("username") or "",
-        server=server,
+        nas_client_id=client.id if client is not None else None,
+        nas_name=client.name if client is not None else "",
         nas_ip=data.get("nas_ip") or "",
         nas_identifier=data.get("nas_identifier") or "",
         calling_station_id=data.get("calling_station_id") or "",
         called_station_id=data.get("called_station_id") or "",
-        reply_message="已提交后台认证测试，等待 RADIUS 响应",
-        detail={key: value for key, value in data.items() if key != "password"},
+        reply_message="已提交后台认证测试，等待认证 / 授权结果",
+        detail={"simulated": True, "request": _sanitize_detail(data)},
         created_by=admin.username,
     )
-    dispatch_radius_auth_test(pending.id, server.id, data, admin.username)
+    dispatch_radius_auth_test(pending.id, data, admin.username)
     write_system_log(
         admin,
         "aaa.auth_test",
-        "radius_server",
-        {"server_id": server.id, "username": data.get("username")},
+        "radius_server_config",
+        {
+            "log_id": pending.id,
+            "username": data.get("username"),
+            "nas_client_id": payload.nas_client_id,
+        },
         request,
     )
     return {
         "ok": True,
         "pending": True,
         "log_id": pending.id,
-        "message": "已提交后台认证测试，结果将在「认证审计」标签页展示",
+        "message": "已提交后台认证测试，结果将在「审计日志」标签页展示",
     }
 
 
-# ---------- 认证分权策略 ----------
+# ---------- 授权策略 ----------
 @router.get("/policies")
 def list_radius_policies(
     _: User = Depends(require_admin), db: Session = Depends(get_db)
@@ -185,7 +252,7 @@ def update_radius_policy(
 ):
     policy = db.get(RadiusPolicy, policy_id)
     if policy is None:
-        raise HTTPException(status_code=404, detail="认证分权策略不存在")
+        raise HTTPException(status_code=404, detail="授权策略不存在")
     try:
         policy = save_radius_policy(db, payload.model_dump(), policy=policy)
     except ValueError as exc:
@@ -210,36 +277,51 @@ def delete_radius_policy(
 ):
     policy = db.get(RadiusPolicy, policy_id)
     if policy is None:
-        raise HTTPException(status_code=404, detail="认证分权策略不存在")
+        raise HTTPException(status_code=404, detail="授权策略不存在")
     name = policy.name
     db.delete(policy)
     db.commit()
     write_system_log(
-        admin, "aaa.policy.delete", "radius_policy", {"id": policy_id, "name": name}, request
+        admin,
+        "aaa.policy.delete",
+        "radius_policy",
+        {"id": policy_id, "name": name},
+        request,
     )
     return {"ok": True}
 
 
-# ---------- 计费记录与审计 ----------
-@router.post("/accounting")
-def create_accounting_event(
-    payload: RadiusAccountingIn,
-    request: Request,
-    admin: User = Depends(require_admin),
+# ---------- 计费会话与审计日志 ----------
+@router.get("/sessions")
+def list_radius_sessions(
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=500),
+    q: str = "",
+    status: str = "",
+    _: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
-    server = db.get(RadiusServer, payload.server_id) if payload.server_id else None
-    log = record_accounting_event(
-        db, payload.model_dump(), server=server, created_by=admin.username
+    query = db.query(RadiusSession)
+    if q:
+        term = f"%{q}%"
+        query = query.filter(
+            RadiusSession.username.ilike(term)
+            | RadiusSession.session_id.ilike(term)
+            | RadiusSession.nas_name.ilike(term)
+            | RadiusSession.nas_ip.ilike(term)
+            | RadiusSession.calling_station_id.ilike(term)
+            | RadiusSession.framed_ip.ilike(term)
+        )
+    if status:
+        query = query.filter(RadiusSession.status == status)
+    total = query.count()
+    sessions = (
+        query.order_by(RadiusSession.last_update_at.desc(), RadiusSession.id.desc())
+        .offset((page - 1) * page_size)
+        .limit(page_size)
+        .all()
     )
-    write_system_log(
-        admin,
-        "aaa.accounting.record",
-        "radius_audit",
-        {"id": log.id, "username": payload.username, "status": payload.status},
-        request,
-    )
-    return serialize_audit_log(log)
+    return {"items": [serialize_radius_session(item) for item in sessions], "total": total}
 
 
 @router.get("/audit-logs")
@@ -257,9 +339,10 @@ def list_audit_logs(
         term = f"%{q}%"
         query = query.filter(
             RadiusAuditLog.username.ilike(term)
-            | RadiusAuditLog.server_name.ilike(term)
+            | RadiusAuditLog.nas_name.ilike(term)
             | RadiusAuditLog.reply_message.ilike(term)
             | RadiusAuditLog.nas_ip.ilike(term)
+            | RadiusAuditLog.session_id.ilike(term)
         )
     if event_type:
         query = query.filter(RadiusAuditLog.event_type == event_type)

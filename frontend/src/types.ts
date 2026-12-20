@@ -909,16 +909,45 @@ export function formatJson(value: any): string {
 }
 
 
-// ---------- 3A 认证 ----------
-export interface RadiusServer {
-  id: number
-  name: string
-  host: string
+// ---------- 3A 认证（平台内嵌 RADIUS 服务端） ----------
+export type RadiusVendor = 'cisco' | 'huawei' | 'h3c' | 'ruijie' | 'generic'
+
+export interface RadiusRuntimeStatus {
+  online: boolean
+  message: string
+  hostname: string
+  pid: number
   auth_port: number
   acct_port: number
+  started_at?: string | null
+  heartbeat_at?: string | null
+  auth_requests: number
+  auth_accepts: number
+  auth_rejects: number
+  acct_requests: number
+}
+
+export interface RadiusServerConfig {
+  enabled: boolean
+  bind_host: string
+  auth_port: number
+  acct_port: number
+  has_default_secret: boolean
+  default_vendor: RadiusVendor
+  allow_local: boolean
+  allow_ldap: boolean
+  auth_order: 'local_first' | 'ldap_first'
+  updated_by?: string
+  runtime: RadiusRuntimeStatus
+}
+
+export interface RadiusNasClient {
+  id: number
+  name: string
+  ip_cidr: string
+  vendor: RadiusVendor
+  vendor_label?: string
   has_shared_secret: boolean
-  timeout: number
-  retries: number
   enabled: boolean
   description?: string
   created_at?: string
@@ -929,21 +958,47 @@ export interface RadiusPolicy {
   id: number
   name: string
   priority: number
-  match_type: 'all' | 'user' | 'group'
+  match_type: 'all' | 'user' | 'group' | 'role'
   match_value?: string
   action: 'allow' | 'deny'
-  role: Role
-  scope?: string
+  privilege: number
+  vlan_id: number
+  filter_id?: string
+  session_timeout: number
+  idle_timeout: number
+  custom_attrs?: Array<{ vendor: number; attr: number; type: 'string' | 'integer' | 'ipaddr'; value: any }>
   enabled: boolean
   remark?: string
   created_at?: string
   updated_at?: string
 }
 
+export interface RadiusSession {
+  id: number
+  nas_client_id?: number | null
+  nas_name?: string
+  session_id: string
+  username: string
+  nas_ip?: string
+  nas_identifier?: string
+  calling_station_id?: string
+  called_station_id?: string
+  framed_ip?: string
+  status: string
+  started_at?: string | null
+  last_update_at?: string | null
+  stopped_at?: string | null
+  acct_session_time: number
+  input_octets: number
+  output_octets: number
+  terminate_cause?: string
+  detail?: Record<string, any>
+}
+
 export interface RadiusAuditLog {
   id: number
-  server_id?: number | null
-  server_name?: string
+  nas_client_id?: number | null
+  nas_name?: string
   username?: string
   event_type: string
   status: string

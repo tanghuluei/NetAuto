@@ -1,0 +1,322 @@
+"""独立 RADIUS 服务进程入口（python -m app.radius_server）。
+
+部署为 docker-compose 中的独立 radius 服务容器，也可在开发环境直接运行。
+监听 UDP 认证 / 计费端口（默认 1812 / 1813，可由环境变量 RADIUS_AUTH_PORT /
+RADIUS_ACCT_PORT / RADIUS_BIND_HOST 覆盖数据库配置），定期写入运行心跳。
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import signal
+import socket
+import socketserver
+import threading
+import time
+import uuid
+from datetime import datetime
+from typing import Any
+
+from app.core.config import get_settings
+from app.core.db import SessionLocal, init_db
+from app.core.log_setup import setup_logging
+from app.models.base import utcnow
+from app.services.aaa_service import (
+    get_radius_config_dict,
+    handle_radius_access_request,
+    handle_radius_accounting_request,
+    mark_radius_runtime_stopped,
+    update_radius_runtime_state,
+)
+from app.services.radius_protocol import (
+    MAX_PACKET_SIZE,
+    RADIUS_ACCESS_ACCEPT,
+)
+
+logger = logging.getLogger(__name__)
+
+# 心跳刷新间隔（秒），管理页面超过 RUNTIME_ONLINE_SECONDS 未收到心跳视为离线
+HEARTBEAT_INTERVAL_SECONDS = 10
+
+
+class RuntimeStats:
+    """线程安全的请求计数，随心跳写入 radius_runtime_states。"""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.auth_requests = 0
+        self.auth_accepts = 0
+        self.auth_rejects = 0
+        self.acct_requests = 0
+
+    def inc_auth_request(self) -> None:
+        with self._lock:
+            self.auth_requests += 1
+
+    def inc_auth_result(self, accepted: bool) -> None:
+        with self._lock:
+            if accepted:
+                self.auth_accepts += 1
+            else:
+                self.auth_rejects += 1
+
+    def inc_acct_request(self) -> None:
+        with self._lock:
+            self.acct_requests += 1
+
+    def snapshot(self) -> dict[str, int]:
+        with self._lock:
+            return {
+                "auth_requests": self.auth_requests,
+                "auth_accepts": self.auth_accepts,
+                "auth_rejects": self.auth_rejects,
+                "acct_requests": self.acct_requests,
+            }
+
+
+class RadiusUDPHandler(socketserver.BaseRequestHandler):
+    """每个 UDP 请求在线程池中处理，使用独立数据库会话。"""
+
+    def handle(self) -> None:
+        data, sock = self.request
+        source_ip = self.client_address[0]
+        server: Any = self.server
+        kind = server.kind
+        stats: RuntimeStats = server.stats
+        response: bytes | None = None
+        db = SessionLocal()
+        try:
+            if kind == "auth":
+                stats.inc_auth_request()
+                response = handle_radius_access_request(db, data, source_ip)
+                if response:
+                    stats.inc_auth_result(response[0] == RADIUS_ACCESS_ACCEPT)
+            else:
+                stats.inc_acct_request()
+                response = handle_radius_accounting_request(db, data, source_ip)
+        except Exception:
+            logger.exception("处理 RADIUS %s 请求失败（来源 %s）", kind, source_ip)
+            try:
+                db.rollback()
+            except Exception:
+                pass
+            response = None
+        finally:
+            db.close()
+        if response:
+            try:
+                sock.sendto(response, self.client_address)
+            except OSError:
+                logger.exception("发送 RADIUS %s 响应失败（目标 %s）", kind, source_ip)
+
+
+class ThreadedRadiusUDPServer(socketserver.ThreadingUDPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+    def __init__(self, server_address, handler_cls, *, kind: str, stats: RuntimeStats):
+        self.kind = kind
+        self.stats = stats
+        super().__init__(server_address, handler_cls)
+
+
+class ThreadedRadiusUDPv6Server(ThreadedRadiusUDPServer):
+    address_family = socket.AF_INET6
+
+
+def _read_listen_config() -> tuple[str, int, int]:
+    """环境变量优先于数据库配置，便于容器端口映射与数据库配置保持一致。"""
+    db = SessionLocal()
+    try:
+        config = get_radius_config_dict(db)
+    finally:
+        db.close()
+    host = str(os.getenv("RADIUS_BIND_HOST") or config.get("bind_host") or "0.0.0.0").strip()
+    auth_port_raw = os.getenv("RADIUS_AUTH_PORT") or str(config.get("auth_port") or 1812)
+    acct_port_raw = os.getenv("RADIUS_ACCT_PORT") or str(config.get("acct_port") or 1813)
+    try:
+        auth_port = int(auth_port_raw)
+        acct_port = int(acct_port_raw)
+    except ValueError as exc:
+        raise SystemExit(f"RADIUS 端口配置不正确：{auth_port_raw} / {acct_port_raw}") from exc
+    if auth_port < 1 or auth_port > 65535 or acct_port < 1 or acct_port > 65535:
+        raise SystemExit("RADIUS 端口必须在 1-65535 之间")
+    if auth_port == acct_port:
+        raise SystemExit("RADIUS 认证端口与计费端口不能相同")
+    return host, auth_port, acct_port
+
+
+def _write_heartbeat(
+    *,
+    instance_id: str,
+    auth_port: int,
+    acct_port: int,
+    started_at: datetime,
+    stats: RuntimeStats,
+) -> None:
+    db = SessionLocal()
+    try:
+        update_radius_runtime_state(
+            db,
+            instance_id=instance_id,
+            hostname=socket.gethostname(),
+            pid=os.getpid(),
+            auth_port=auth_port,
+            acct_port=acct_port,
+            started_at=started_at,
+            **stats.snapshot(),
+        )
+    except Exception:
+        logger.exception("写入 RADIUS 运行心跳失败")
+        try:
+            db.rollback()
+        except Exception:
+            pass
+    finally:
+        db.close()
+
+
+def _heartbeat_loop(
+    stop_event: threading.Event,
+    *,
+    instance_id: str,
+    auth_port: int,
+    acct_port: int,
+    started_at: datetime,
+    stats: RuntimeStats,
+) -> None:
+    while not stop_event.wait(HEARTBEAT_INTERVAL_SECONDS):
+        _write_heartbeat(
+            instance_id=instance_id,
+            auth_port=auth_port,
+            acct_port=acct_port,
+            started_at=started_at,
+            stats=stats,
+        )
+
+
+def run_server() -> None:
+    settings = get_settings()
+    setup_logging()
+    if settings.auto_create_tables:
+        init_db()
+    host, auth_port, acct_port = _read_listen_config()
+    server_cls = ThreadedRadiusUDPv6Server if ":" in host else ThreadedRadiusUDPServer
+    stats = RuntimeStats()
+    auth_server: ThreadedRadiusUDPServer | None = None
+    acct_server: ThreadedRadiusUDPServer | None = None
+    try:
+        auth_server = server_cls(
+            (host, auth_port), RadiusUDPHandler, kind="auth", stats=stats
+        )
+        acct_server = server_cls(
+            (host, acct_port), RadiusUDPHandler, kind="acct", stats=stats
+        )
+    except OSError as exc:
+        if auth_server is not None:
+            auth_server.server_close()
+        if acct_server is not None:
+            acct_server.server_close()
+        logger.error(
+            "RADIUS 服务启动失败，无法监听 UDP %s:%s/%s：%s",
+            host,
+            auth_port,
+            acct_port,
+            exc,
+        )
+        raise SystemExit(1) from exc
+
+    instance_id = uuid.uuid4().hex
+    started_at = utcnow()
+    stop_event = threading.Event()
+
+    def _handle_signal(signum, _frame):
+        logger.info("收到信号 %s，准备停止 RADIUS 服务", signum)
+        stop_event.set()
+
+    for sig_name in ("SIGINT", "SIGTERM"):
+        sig = getattr(signal, sig_name, None)
+        if sig is not None:
+            try:
+                signal.signal(sig, _handle_signal)
+            except ValueError:
+                pass
+
+    try:
+        _write_heartbeat(
+            instance_id=instance_id,
+            auth_port=auth_port,
+            acct_port=acct_port,
+            started_at=started_at,
+            stats=stats,
+        )
+        auth_thread = threading.Thread(
+            target=auth_server.serve_forever,
+            kwargs={"poll_interval": 0.5},
+            name="radius-auth",
+            daemon=True,
+        )
+        acct_thread = threading.Thread(
+            target=acct_server.serve_forever,
+            kwargs={"poll_interval": 0.5},
+            name="radius-acct",
+            daemon=True,
+        )
+        heartbeat_thread = threading.Thread(
+            target=_heartbeat_loop,
+            kwargs={
+                "stop_event": stop_event,
+                "instance_id": instance_id,
+                "auth_port": auth_port,
+                "acct_port": acct_port,
+                "started_at": started_at,
+                "stats": stats,
+            },
+            name="radius-heartbeat",
+            daemon=True,
+        )
+        auth_thread.start()
+        acct_thread.start()
+        heartbeat_thread.start()
+        logger.info(
+            "RADIUS 服务已启动：认证 UDP %s:%s，计费 UDP %s:%s",
+            host,
+            auth_port,
+            host,
+            acct_port,
+        )
+        while not stop_event.is_set():
+            time.sleep(0.5)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        stop_event.set()
+        for server in (auth_server, acct_server):
+            try:
+                server.shutdown()
+                server.server_close()
+            except Exception:
+                pass
+        # 刷新最终计数并清除在线心跳
+        _write_heartbeat(
+            instance_id=instance_id,
+            auth_port=auth_port,
+            acct_port=acct_port,
+            started_at=started_at,
+            stats=stats,
+        )
+        db = SessionLocal()
+        try:
+            mark_radius_runtime_stopped(db, instance_id)
+        finally:
+            db.close()
+        logger.info("RADIUS 服务已停止")
+
+
+def main() -> None:
+    run_server()
+
+
+if __name__ == "__main__":
+    main()

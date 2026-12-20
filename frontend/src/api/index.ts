@@ -37,8 +37,10 @@ import type {
   Paginated,
   PublicSettings,
   RadiusAuditLog,
+  RadiusNasClient,
   RadiusPolicy,
-  RadiusServer,
+  RadiusServerConfig,
+  RadiusSession,
   ReportRecord,
   Role,
   ScheduledTask,
@@ -1160,30 +1162,40 @@ export async function updateConfigCheckRun(
 }
 
 
-// ---------- 3A 认证 ----------
-export async function getRadiusServers(): Promise<{ items: RadiusServer[] }> {
-  const { data } = await client.get('/aaa/servers')
+// ---------- 3A 认证（平台内嵌 RADIUS 服务端） ----------
+export async function getRadiusServerConfig(): Promise<RadiusServerConfig> {
+  const { data } = await client.get('/aaa/server-config')
   return data
 }
 
-export async function createRadiusServer(payload: Record<string, any>): Promise<RadiusServer> {
-  const { data } = await client.post('/aaa/servers', payload)
+export async function updateRadiusServerConfig(payload: Record<string, any>): Promise<RadiusServerConfig> {
+  const { data } = await client.put('/aaa/server-config', payload)
   return data
 }
 
-export async function updateRadiusServer(id: number, payload: Record<string, any>): Promise<RadiusServer> {
-  const { data } = await client.put(`/aaa/servers/${id}`, payload)
+export async function getRadiusNasClients(): Promise<{ items: RadiusNasClient[] }> {
+  const { data } = await client.get('/aaa/nas-clients')
   return data
 }
 
-export async function deleteRadiusServer(id: number): Promise<void> {
-  await client.delete(`/aaa/servers/${id}`)
+export async function createRadiusNasClient(payload: Record<string, any>): Promise<RadiusNasClient> {
+  const { data } = await client.post('/aaa/nas-clients', payload)
+  return data
+}
+
+export async function updateRadiusNasClient(id: number, payload: Record<string, any>): Promise<RadiusNasClient> {
+  const { data } = await client.put(`/aaa/nas-clients/${id}`, payload)
+  return data
+}
+
+export async function deleteRadiusNasClient(id: number): Promise<void> {
+  await client.delete(`/aaa/nas-clients/${id}`)
 }
 
 export async function testRadiusAuth(payload: {
-  server_id: number
   username: string
   password: string
+  nas_client_id?: number | null
   nas_ip?: string
   nas_identifier?: string
   calling_station_id?: string
@@ -1213,9 +1225,14 @@ export async function deleteRadiusPolicy(id: number): Promise<void> {
   await client.delete(`/aaa/policies/${id}`)
 }
 
-export async function recordRadiusAccounting(payload: Record<string, any>): Promise<RadiusAuditLog> {
-  const { data } = await client.post('/aaa/accounting', payload)
-  return data
+export async function getRadiusSessions(params: {
+  page?: number
+  page_size?: number
+  q?: string
+  status?: string
+} = {}): Promise<Paginated<RadiusSession>> {
+  const { data } = await client.get('/aaa/sessions', { params })
+  return toPage<RadiusSession>(data)
 }
 
 export async function getRadiusAuditLogs(params: {

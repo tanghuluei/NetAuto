@@ -82,6 +82,47 @@ services:
     networks:
       - netauto-net
 
+  radius:
+    # 独立 RADIUS 服务容器：供交换机做 802.1X / 端口认证、授权与计费，共享 api 后端镜像
+    image: ${NETAUTO_API_IMAGE:-netauto-api:latest}
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    command: ["python", "-m", "app.radius_server"]
+    env_file:
+      - .env
+    environment:
+      APP_ENV: production
+      DATABASE_URL: postgresql+psycopg://netauto:${POSTGRES_PASSWORD:-netauto}@db:5432/netauto
+      REDIS_URL: redis://redis:6379/0
+      TASK_MODE: celery
+      SECRET_KEY: ${SECRET_KEY:?请在项目根目录 .env 中设置 SECRET_KEY}
+      CREDENTIAL_KEY: ${CREDENTIAL_KEY:?请在项目根目录 .env 中设置 CREDENTIAL_KEY}
+      DATA_DIR: /app/data
+      LOG_DIR: /app/logs
+      ENABLE_MOCK_DRIVER: "false"
+      # RADIUS 固定监听容器内 0.0.0.0，端口需与 3A 认证「服务端配置」一致
+      RADIUS_BIND_HOST: "0.0.0.0"
+      RADIUS_AUTH_PORT: ${RADIUS_AUTH_CONTAINER_PORT:-1812}
+      RADIUS_ACCT_PORT: ${RADIUS_ACCT_CONTAINER_PORT:-1813}
+    volumes:
+      - ./data/app:/app/data
+      - ./logs:/app/logs
+    ports:
+      # RADIUS 认证 / 计费均为 UDP；修改服务端配置端口后需同步 .env 端口变量并重启本容器
+      - "${RADIUS_AUTH_HOST_PORT:-1812}:${RADIUS_AUTH_CONTAINER_PORT:-1812}/udp"
+      - "${RADIUS_ACCT_HOST_PORT:-1813}:${RADIUS_ACCT_CONTAINER_PORT:-1813}/udp"
+    depends_on:
+      db:
+        condition: service_healthy
+      # 等待 api 完成建表 / 旧库迁移并健康后再启动 RADIUS 服务
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+    stop_grace_period: 10s
+    networks:
+      - netauto-net
+
   web:
     image: ${NETAUTO_WEB_IMAGE:-netauto-web:latest}
     build:

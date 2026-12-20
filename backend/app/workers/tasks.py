@@ -74,12 +74,12 @@ def backup_device_task(device_id: int, source: str = "scheduled") -> None:
 
 @celery_app.task(name="aaa.radius_auth_test")
 def run_radius_auth_test_task(
-    log_id: int, server_id: int, payload: dict, created_by: str = ""
+    log_id: int, payload: dict, created_by: str = ""
 ) -> None:
     """后台执行 RADIUS 认证测试，结果回写 AAA 审计日志。"""
     from app.services.aaa_service import run_radius_auth_test
 
-    run_radius_auth_test(log_id, server_id, payload, created_by)
+    run_radius_auth_test(log_id, payload, created_by)
 
 
 @celery_app.task(name="notification.send")

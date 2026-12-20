@@ -646,6 +646,215 @@ def _migrate_system_settings(connection) -> None:
         pass
 
 
+def _migrate_radius_modules(connection, is_sqlite: bool) -> None:
+    """兼容旧版外部 RADIUS 服务器管理：升级为平台内嵌 RADIUS 服务端数据模型。
+
+    - radius_servers（外发客户端配置）下线，审计日志改记 NAS 客户端与来源名称；
+    - radius_policies 下线平台角色 / 范围字段，新增交换机权限等级、VLAN、超时与自定义属性；
+    - 旧审计日志保留，server_name 迁移为 nas_name。
+    """
+    tables = _table_names(connection)
+    if "radius_policies" in tables:
+        columns = _table_columns(connection, "radius_policies")
+        new_columns = {
+            "privilege",
+            "vlan_id",
+            "filter_id",
+            "session_timeout",
+            "idle_timeout",
+            "custom_attrs",
+        }
+        if "role" in columns or "scope" in columns or not new_columns.issubset(columns):
+            if is_sqlite:
+                connection.execute(
+                    text(
+                        """
+                        CREATE TABLE radius_policies_new (
+                            id INTEGER NOT NULL,
+                            name VARCHAR(128) NOT NULL,
+                            priority INTEGER NOT NULL,
+                            match_type VARCHAR(16) NOT NULL,
+                            match_value VARCHAR(255) NOT NULL,
+                            action VARCHAR(16) NOT NULL,
+                            privilege INTEGER NOT NULL DEFAULT 1,
+                            vlan_id INTEGER NOT NULL DEFAULT 0,
+                            filter_id VARCHAR(255) NOT NULL DEFAULT '',
+                            session_timeout INTEGER NOT NULL DEFAULT 0,
+                            idle_timeout INTEGER NOT NULL DEFAULT 0,
+                            custom_attrs JSON NOT NULL DEFAULT '[]',
+                            enabled BOOLEAN NOT NULL,
+                            remark TEXT NOT NULL,
+                            created_at DATETIME NOT NULL,
+                            updated_at DATETIME NOT NULL,
+                            PRIMARY KEY (id)
+                        )
+                        """
+                    )
+                )
+
+                def _expr(column: str, fallback: str) -> str:
+                    return f"COALESCE({column}, {fallback})" if column in columns else fallback
+
+                connection.execute(
+                    text(
+                        "INSERT INTO radius_policies_new (id, name, priority, match_type, "
+                        "match_value, action, privilege, vlan_id, filter_id, session_timeout, "
+                        "idle_timeout, custom_attrs, enabled, remark, created_at, updated_at) "
+                        "SELECT id, name, priority, match_type, match_value, action, "
+                        f"{_expr('privilege', '1')}, {_expr('vlan_id', '0')}, "
+                        f"{_expr('filter_id', "''")}, {_expr('session_timeout', '0')}, "
+                        f"{_expr('idle_timeout', '0')}, {_expr('custom_attrs', "'[]'")}, "
+                        "enabled, remark, created_at, updated_at FROM radius_policies"
+                    )
+                )
+                connection.execute(text("DROP TABLE radius_policies"))
+                connection.execute(
+                    text("ALTER TABLE radius_policies_new RENAME TO radius_policies")
+                )
+                connection.execute(
+                    text(
+                        "CREATE UNIQUE INDEX IF NOT EXISTS ix_radius_policies_name "
+                        "ON radius_policies (name)"
+                    )
+                )
+            else:
+                for column, ddl in (
+                    ("privilege", "privilege INTEGER NOT NULL DEFAULT 1"),
+                    ("vlan_id", "vlan_id INTEGER NOT NULL DEFAULT 0"),
+                    ("filter_id", "filter_id VARCHAR(255) NOT NULL DEFAULT ''"),
+                    ("session_timeout", "session_timeout INTEGER NOT NULL DEFAULT 0"),
+                    ("idle_timeout", "idle_timeout INTEGER NOT NULL DEFAULT 0"),
+                    ("custom_attrs", "custom_attrs JSON NOT NULL DEFAULT '[]'"),
+                ):
+                    _add_column(connection, "radius_policies", column, ddl)
+                for legacy in ("role", "scope"):
+                    _drop_column(connection, "radius_policies", legacy)
+
+    if "radius_audit_logs" in tables:
+        columns = _table_columns(connection, "radius_audit_logs")
+        if (
+            "server_id" in columns
+            or "server_name" in columns
+            or "nas_client_id" not in columns
+            or "nas_name" not in columns
+        ):
+            if is_sqlite:
+                connection.execute(
+                    text(
+                        """
+                        CREATE TABLE radius_audit_logs_new (
+                            id INTEGER NOT NULL,
+                            nas_client_id INTEGER,
+                            nas_name VARCHAR(128) NOT NULL DEFAULT '',
+                            username VARCHAR(128) NOT NULL,
+                            event_type VARCHAR(24) NOT NULL,
+                            status VARCHAR(16) NOT NULL,
+                            reply_code INTEGER,
+                            reply_message TEXT NOT NULL,
+                            nas_ip VARCHAR(64) NOT NULL,
+                            nas_identifier VARCHAR(128) NOT NULL,
+                            calling_station_id VARCHAR(128) NOT NULL,
+                            called_station_id VARCHAR(128) NOT NULL,
+                            session_id VARCHAR(128) NOT NULL,
+                            detail JSON NOT NULL,
+                            created_by VARCHAR(64) NOT NULL,
+                            created_at DATETIME NOT NULL,
+                            updated_at DATETIME NOT NULL,
+                            PRIMARY KEY (id)
+                        )
+                        """
+                    )
+                )
+                if "nas_name" in columns and "server_name" in columns:
+                    nas_name_expr = (
+                        "CASE WHEN COALESCE(nas_name, '') <> '' THEN nas_name "
+                        "ELSE COALESCE(server_name, '') END"
+                    )
+                elif "nas_name" in columns:
+                    nas_name_expr = "COALESCE(nas_name, '')"
+                elif "server_name" in columns:
+                    nas_name_expr = "COALESCE(server_name, '')"
+                else:
+                    nas_name_expr = "''"
+                nas_client_expr = (
+                    "nas_client_id" if "nas_client_id" in columns else "NULL"
+                )
+                connection.execute(
+                    text(
+                        "INSERT INTO radius_audit_logs_new (id, nas_client_id, nas_name, username, "
+                        "event_type, status, reply_code, reply_message, nas_ip, nas_identifier, "
+                        "calling_station_id, called_station_id, session_id, detail, created_by, "
+                        "created_at, updated_at) "
+                        "SELECT id, "
+                        f"{nas_client_expr}, {nas_name_expr}, username, event_type, status, "
+                        "reply_code, reply_message, nas_ip, nas_identifier, calling_station_id, "
+                        "called_station_id, session_id, detail, created_by, created_at, updated_at "
+                        "FROM radius_audit_logs"
+                    )
+                )
+                connection.execute(text("DROP TABLE radius_audit_logs"))
+                connection.execute(
+                    text("ALTER TABLE radius_audit_logs_new RENAME TO radius_audit_logs")
+                )
+                for index_sql in (
+                    "CREATE INDEX IF NOT EXISTS ix_radius_audit_logs_nas_client_id "
+                    "ON radius_audit_logs (nas_client_id)",
+                    "CREATE INDEX IF NOT EXISTS ix_radius_audit_logs_username "
+                    "ON radius_audit_logs (username)",
+                    "CREATE INDEX IF NOT EXISTS ix_radius_audit_logs_event_type "
+                    "ON radius_audit_logs (event_type)",
+                    "CREATE INDEX IF NOT EXISTS ix_radius_audit_logs_status "
+                    "ON radius_audit_logs (status)",
+                    "CREATE INDEX IF NOT EXISTS ix_radius_audit_event_created "
+                    "ON radius_audit_logs (event_type, created_at)",
+                ):
+                    connection.execute(text(index_sql))
+            else:
+                _add_column(
+                    connection, "radius_audit_logs", "nas_client_id", "nas_client_id INTEGER"
+                )
+                _add_column(
+                    connection,
+                    "radius_audit_logs",
+                    "nas_name",
+                    "nas_name VARCHAR(128) NOT NULL DEFAULT ''",
+                )
+                if "server_name" in columns:
+                    connection.execute(
+                        text(
+                            "UPDATE radius_audit_logs SET nas_name = server_name "
+                            "WHERE COALESCE(nas_name, '') = ''"
+                        )
+                    )
+                    _drop_column(connection, "radius_audit_logs", "server_name")
+                if "server_id" in columns:
+                    for foreign_key in inspect(connection).get_foreign_keys(
+                        "radius_audit_logs"
+                    ):
+                        if list(foreign_key.get("constrained_columns") or []) == [
+                            "server_id"
+                        ]:
+                            name = foreign_key.get("name")
+                            if name:
+                                quoted = connection.dialect.identifier_preparer.quote(name)
+                                connection.execute(
+                                    text(
+                                        f"ALTER TABLE radius_audit_logs "
+                                        f"DROP CONSTRAINT {quoted}"
+                                    )
+                                )
+                    _drop_column(connection, "radius_audit_logs", "server_id")
+                connection.execute(
+                    text(
+                        "CREATE INDEX IF NOT EXISTS ix_radius_audit_logs_nas_client_id "
+                        "ON radius_audit_logs (nas_client_id)"
+                    )
+                )
+    # 旧外部 RADIUS 服务器表已由 NAS 客户端与全局默认密钥替代
+    if "radius_servers" in tables:
+        _drop_table(connection, "radius_servers", cascade=not is_sqlite)
+
+
 def _drop_legacy_scheduled_tasks(connection, is_sqlite: bool) -> None:
     """定时任务表已由 schedules 更名为 scheduled_tasks，旧表数据直接清空。"""
     _drop_table(connection, "schedule_runs")
@@ -982,6 +1191,7 @@ def _migrate_legacy_schema() -> None:
         if is_sqlite:
             connection.exec_driver_sql("PRAGMA foreign_keys=OFF")
         try:
+            _migrate_radius_modules(connection, is_sqlite)
             _migrate_device_credentials(connection)
             _migrate_templates(connection)
             _migrate_collectors(connection)

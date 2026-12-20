@@ -1,6 +1,6 @@
 # NetAuto 网络自动化平台
 
-面向网络设备的 Web 自动化平台：**设备资产管理（含设备自动发现）+ 配置生成 + 批量下发 + 文件传输 + 信息采集 + 配置检查 + 配置对比 + 定时任务 + 业务工单（MAC 白名单 / IP-MAC 绑定 / 国际网权限）+ 3A 认证（RADIUS 认证 / 分权 / 审计）+ 外部通知 + 报表中心 + 系统日志 / RBAC**。
+面向网络设备的 Web 自动化平台：**设备资产管理（含设备自动发现）+ 配置生成 + 批量下发 + 文件传输 + 信息采集 + 配置检查 + 配置对比 + 定时任务 + 业务工单（MAC 白名单 / IP-MAC 绑定 / 国际网权限）+ 3A 认证（内嵌 RADIUS 认证 / 授权 / 计费审计）+ 外部通知 + 报表中心 + 系统日志 / RBAC**。
 
 当前采用 **前后端分离** 架构：
 
@@ -26,7 +26,7 @@
 | 配置对比 | 手动 / 下发前 / 定时备份，SHA256 变更标记，任意两份备份对比，Beyond Compare 风格并排差异，单份下载 |
 | 定时任务 | 自动备份、自动巡检（可多选采集模板）、自动保存（厂商保存命令）、AD 域同步（按 AD 域配置的同步范围与角色策略同步域用户）、传输文件清理（可配置保留天数）、设备自动发现（按 IP / 网段 / 范围，通过 SSH / Telnet 登录、SNMP v2c 团体名扫描，或 SNMP + CLI 混合模式（优先 SNMP，失败后回退 SSH，再失败回退 Telnet），扫描成功后直接把设备加入设备管理，并发数放在端口后面（与协议 / 端口同一行），纯 SNMP 的团体名与设备管理登录协议 / 登录端口在同一组三列布局中展示，SNMP + CLI 的团体名与 SSH / Telnet 端口在同一组三列布局中展示（不再单独选择登录协议 / 登录端口），账号 / 密码 / 特权密码保持同一行，默认 32、最大 64），统一使用 cron 表达式配置周期，支持多设备目标，定时执行、手动执行和运行记录（运行记录结果列显示完成百分比，支持展开查看消息详情） |
 | 系统设置 | SSH / Telnet 连接超时、文件传输超时等设备超时、备份保留、密码策略、日志轮转与 FTP/TFTP 服务器等运行期配置，保存后无需重启；页面均提供手动刷新，仅仪表盘页面在用户处于仪表盘界面且浏览器标签页可见时每 5 秒自动刷新（切到后台标签页或离开仪表盘时暂停请求），其他菜单页面由用户手动点击刷新；刷新保留表格已展开的详情行不会收起 |
-| 3A 认证 | 独立一级菜单：管理 RADIUS 服务器（共享密钥 Fernet 加密保存、地址与认证 / 计费端口、超时重试），在后台发起认证测试，按优先级配置认证分权策略（全部用户 / 用户名 / AD 组，放行并授权平台角色或拒绝，未命中默认拒绝），记录计费事件，统一查看认证 / 计费 / 平台登录审计日志并支持展开详情 |
+| 3A 认证 | 独立一级菜单，平台自身作为 RADIUS 服务端（独立 radius 容器 / 进程，监听 UDP 认证与计费端口）：服务端配置（监听地址 / 端口、全局默认共享密钥 Fernet 加密保存、默认厂商、认证源开关与顺序、运行状态心跳与请求计数）；NAS 客户端按单台 IP 或 CIDR 网段配置独立共享密钥与交换机厂商（Cisco / 华为 / H3C / 锐捷 / 通用，网段重叠按更具体前缀优先）；认证源支持本地用户（users 表）与 AD 域（复用 ldap.* 配置，任意 AD 账号绑定校验）；授权策略按优先级匹配全部用户 / 用户名 / AD 组 / 平台角色，放行时下发权限等级（0-15，按厂商映射 Cisco AVPair、华为 Exec-Privilege + AVPair、H3C Exec-Privilege + User-Role、锐捷 AVPair 兜底）、动态 VLAN（RFC 3580 Tunnel 属性）、Filter-Id、Session-Timeout / Idle-Timeout 与自定义厂商属性，未命中默认拒绝；计费请求维护会话记录（开始 / 更新 / 停止、流量与下线原因），后台认证测试与认证 / 计费 / 平台登录审计日志统一查看并支持展开详情；逐命令审计需 TACACS+（本期不含） |
 | 外部通知 | 独立一级菜单：管理邮件 SMTP、Webhook、企业微信机器人、钉钉机器人、飞书机器人通知渠道（密码 / 签名密钥等敏感字段加密保存且不回显，编辑留空保持原值），支持异步发送测试消息并记录发送状态、响应与错误原因 |
 | 报表中心 | 独立一级菜单：后台生成配置报表、合规报表、审计报表、巡检报告，列表展示生成状态与摘要，详情查看汇总与分表明细，支持导出 Excel；生成任务全部派发到后台线程 / Celery 执行 |
 | 日志管理 | 应用日志、业务日志、采集日志、系统日志写入 `logs/` 文件目录，默认按时间或大小（任一条件先到即轮转），所有日志类型统一按「保留历史文件数」自动清理 |
@@ -53,12 +53,12 @@
 | 形态 | 组成 | 适用场景 |
 | --- | --- | --- |
 | 本地开发 | Uvicorn（API）+ Vite（页面） | 日常开发、调试 |
-| 标准 Compose | web（Nginx）+ api + worker + beat + db + redis | 生产、批量下发、定时任务 |
+| 标准 Compose | web（Nginx）+ api + radius + worker + beat + db + redis | 生产、批量下发、定时任务、交换机 RADIUS 认证 / 计费 |
 | 小规模单机 | api + db，`TASK_MODE=eager` | 内网小规模、希望减少依赖 |
 
 - 开发模式不需要 Redis、worker、beat，任务在 API 进程内用线程执行。
 - `TASK_MODE=celery` 时，后端启动会探测 Redis 消息代理和在线 Worker：正常时自动任务由 Celery Beat 触发、所有任务投递到 Celery Worker；探测不可用时自动启动本地定时调度线程兜底，任务分发也会跳过 Celery 直接使用本地线程，避免任务静默排队或自动任务不执行。运行中后台监控线程每 15 秒检查 Worker 与 Beat 心跳（Beat 每 10 秒通过 `beat.heartbeat` 任务刷新 Redis 心跳键，TTL 30 秒），检测到 Worker 失联或 Beat 心跳过期时记录 `WARNING` 日志并动态启用本地定时调度兜底；任务回退本地线程时输出限频 60 秒的 `WARNING` 日志；Celery 恢复后记录 `INFO` 日志。
-- Compose 中 `web` 只负责静态页面与反向代理，`api` 只提供接口，`worker` 执行下发 / 采集 / 备份，`beat` 投递定时任务。
+- Compose 中 `web` 只负责静态页面与反向代理，`api` 只提供接口，`radius` 为独立 RADIUS 服务容器（认证 / 计费 UDP），`worker` 执行下发 / 采集 / 备份，`beat` 投递定时任务。
 - API 不再提供 `/` 页面，只返回服务信息；页面入口是 Vite（开发）或 Nginx（生产）。
 
 ---
@@ -76,6 +76,7 @@ NetAuto/
 │   │   ├── services/            # 批量下发、文件传输、采集、备份、调度、任务分发、设置、初始化、network/
 │   │   ├── workers/             # Celery 应用与任务
 │   │   ├── schemas.py
+│   │   ├── radius_server.py     # 独立 RADIUS 服务进程入口（python -m app.radius_server，UDP 认证 / 计费）
 │   │   └── main.py              # FastAPI 入口（仅 API，含 colorama 初始化）
 │   ├── scripts/
 │   │   ├── reset_database.py    # 清空并重建数据库
@@ -163,6 +164,8 @@ start_windows.bat
 > `start_windows.bat` 使用 UTF-8 编码，确保 Windows 命令行正常显示。
 >
 > 后端入口已调用 `colorama.init(autoreset=True)`，Windows `cmd` / PowerShell 下可正确转换 ANSI 颜色并自动复位。
+>
+> 3A 认证的 RADIUS 服务为独立进程，本地开发时需单独启动：在 `backend` 目录执行 `..\.venv\Scripts\python.exe -m app.radius_server`（Linux / macOS 使用 `../.venv/bin/python -m app.radius_server`），启动后按「3A 认证 → 服务端配置」中的地址 / 端口监听 UDP；Docker Compose 已由 `radius` 服务自动启动。
 
 ### 方式 A：Docker Compose（生产推荐）
 
@@ -206,6 +209,8 @@ docker compose up -d --build
 > `api`、`worker`、`beat` 通过 `env_file` 读取根目录 `.env`，因此访问令牌有效期等未在 Compose 中显式覆盖的配置同样生效；Compose 的 `environment` 优先级更高，数据库 / Redis / 生产环境等关键项仍由 `docker-compose.yml` 控制。设备连接超时、备份保留和日志轮转不再通过环境变量配置，统一在登录后的「系统设置」页面维护。
 >
 > `api`、`worker`、`beat` 共用同一个后端镜像，并共享宿主机 `./data/app` 与 `./logs` 目录（容器内 `/app/data`、`/app/logs`）；日志不会写入数据库。备份时请同时备份 `./data`（PostgreSQL / Redis / 应用数据）和 `./logs`。Celery Beat 的调度状态文件保存在 `./data/app/celerybeat-schedule`，容器重建后不会丢失进度。
+
+> 内嵌 RADIUS 服务以独立 Compose 服务 `radius` 运行（`python -m app.radius_server`），复用后端镜像，监听 UDP 认证 / 计费端口。`docker-compose.yml` 默认映射宿主机 UDP `1812`（认证）与 `1813`（计费）到容器，可通过 `.env` 中 `RADIUS_AUTH_HOST_PORT` / `RADIUS_AUTH_CONTAINER_PORT` / `RADIUS_ACCT_HOST_PORT` / `RADIUS_ACCT_CONTAINER_PORT` 调整。启用前请确认宿主机 UDP 端口未被占用并在防火墙 / 交换机侧放行；如在「3A 认证 → 服务端配置」中修改了认证 / 计费端口，需同步上述容器端口变量并执行 `docker compose up -d` 重建 `radius` 容器（服务端配置中的监听地址 / 端口在重启后生效）。服务端每 10 秒写入一次运行心跳，页面超过 45 秒未收到心跳显示离线。
 >
 > `api` 容器启动命令与开发启动脚本（`start_windows.bat` / `start_linux.sh`）均启用 `--timeout-graceful-shutdown 5`，收到停止信号后最多等待 5 秒关闭现有 HTTP 连接，不会无限等待；Compose 中 `api` / `worker` / `beat` 的 `stop_grace_period` 均为 `10s`。
 >
@@ -355,6 +360,13 @@ ENABLE_MOCK_DRIVER=false
 | `FTP_PASSIVE_PORTS` | Compose FTP 被动端口范围（宿主机与容器使用同一范围），需与系统设置被动端口范围一致 | `30000-30100` | Docker Compose |
 | `TFTP_HOST_PORT` | Compose TFTP 映射到宿主机的端口（UDP） | `69` | Docker Compose（启用内嵌 TFTP 时调整） |
 | `TFTP_CONTAINER_PORT` | Compose TFTP 容器内监听端口（UDP），需与系统设置 TFTP 端口一致 | `69` | Docker Compose |
+| `RADIUS_AUTH_HOST_PORT` | Compose RADIUS 认证服务映射到宿主机的端口（UDP） | `1812` | Docker Compose（改认证端口时调整） |
+| `RADIUS_AUTH_CONTAINER_PORT` | Compose RADIUS 认证服务容器内监听端口（UDP），需与 3A 服务端配置认证端口一致 | `1812` | Docker Compose |
+| `RADIUS_ACCT_HOST_PORT` | Compose RADIUS 计费服务映射到宿主机的端口（UDP） | `1813` | Docker Compose（改计费端口时调整） |
+| `RADIUS_ACCT_CONTAINER_PORT` | Compose RADIUS 计费服务容器内监听端口（UDP），需与 3A 服务端配置计费端口一致 | `1813` | Docker Compose |
+| `RADIUS_BIND_HOST` | 独立 RADIUS 服务监听地址（优先于页面服务端配置，Compose 固定 `0.0.0.0`） | 取页面配置（默认 `0.0.0.0`） | 容器 / 开发排查时可选 |
+| `RADIUS_AUTH_PORT` | 独立 RADIUS 服务认证监听端口（优先于页面配置） | 取页面配置（默认 `1812`） | 容器 / 开发排查时可选 |
+| `RADIUS_ACCT_PORT` | 独立 RADIUS 服务计费监听端口（优先于页面配置） | 取页面配置（默认 `1813`） | 容器 / 开发排查时可选 |
 | `BACKEND_PORT` | 本地开发后端端口 | `8000` | `start_windows.bat` / `start_linux.sh`（可写在 `.env`，外部变量优先） |
 | `FRONTEND_PORT` | 本地开发前端端口 | `5173`（未设置时可由 `VITE_PORT` 派生） | 同上 |
 | `VITE_PORT` | Vite 开发服务器端口 | `5173` | 直接跑前端 `npm run dev` 或启动脚本读取 `.env` / `FRONTEND_PORT` 派生 |
@@ -406,6 +418,7 @@ ENABLE_MOCK_DRIVER=false
 - 设置页面还提供“系统信息”面板：版本、运行环境、任务模式、数据库类型、时区、设备数、备份数、Mock 开关、日志目录；面板内表格紧贴卡片边框左右铺满并压缩单元格上下留白，保持紧凑易读。
 - FTP/TFTP 服务内嵌在 API 进程内运行（`pyftpdlib` FTP + 自研 UDP TFTP，兼容 RFC 1350 与 `blksize` / `timeout` / `tsize` 选项协商），共用共享根目录，支持上传、下载和覆盖；FTP 必须账号密码认证，禁止匿名访问；TFTP 协议本身无认证，仅能访问共享根目录内的文件（拒绝目录穿越）。保存该分组配置后立即按最新配置启停，API 进程启动时按上次保存的开关状态自动恢复，退出时停止服务。设置页「FTP/TFTP 服务器」标签页展示共享根目录、FTP/TFTP 运行状态与错误原因（如端口占用、密码未设置、共享根目录不可用）；保存配置时即使服务启动失败也不会阻断配置保存，错误会显示在状态面板中。
 - FTP/TFTP 服务仅建议在受信任内网使用，不要在公网直接暴露端口；服务运行在单个 API 进程内，请保持 `uvicorn` 单 worker 运行，多 worker 会争抢同一监听端口；Docker Compose 部署时需在 `.env` 中按需调整端口映射并与系统设置保持一致。
+- 平台内嵌 RADIUS 服务以独立进程 / 容器运行（`python -m app.radius_server`），UDP 监听认证（默认 1812）与计费（默认 1813）端口，由管理页面「3A 认证 → 服务端配置」维护全局开关、监听地址 / 端口、全局默认共享密钥（Fernet 加密保存，不回显明文）、默认厂商与认证源（本地用户 / AD 域及顺序）；「NAS 客户端」按单台 IP 或 CIDR 网段配置独立共享密钥与交换机厂商（网段重叠时更具体前缀优先，未匹配时回退全局默认密钥）。Access-Request 支持 PAP（User-Password）与 RFC 3579 Message-Authenticator，Accounting-Request 校验 Request Authenticator；认证源可复用平台 `users` 本地账号或 `ldap.*` 配置的任意 AD 域账号（绑定校验）。授权策略按优先级匹配全部用户 / 用户名 / AD 组 / 平台角色，放行时下发权限等级、动态 VLAN（RFC 3580 Tunnel 属性）、Filter-Id、Session-Timeout / Idle-Timeout 与厂商属性（Cisco `AVPair shell:priv-lvl`、华为 `Exec-Privilege` + `AVPair`、H3C `Exec-Privilege` + `User-Role`，锐捷按 `AVPair` 兜底并支持策略自定义厂商属性覆盖），未命中任何策略默认拒绝。当前审计范围为 RADIUS 认证 / 授权、计费会话与平台登录，逐命令审计需 TACACS+，不在本期范围。
 - 时间存储与展示：数据库统一按 UTC 保存时间，前端展示自动转换为浏览器本地时间；后端生成的文件名、导出文件时间、日志时间戳及定时任务 cron 调度统一按 `.env` 中 `TIMEZONE`（默认 `Asia/Shanghai`）转换。
 - `GET /api/system/settings/public` 返回前端需要的密码策略、高危命令检查开关与业务工单公开配置（不再包含轮询间隔）；`GET/PUT /api/system/settings` 仅管理员可用。
 - `GET /api/system/settings/layout-defaults` 返回全局默认表格列宽与分页大小（登录用户）；`PUT /api/system/settings/layout-defaults` 仅管理员可保存，配置保存在数据目录下的 `ui_layout_defaults.json` 文件（默认 `backend/data/ui_layout_defaults.json`，Docker 中为 `DATA_DIR`），项目启动时读取加载，不再写入数据库；保存后版本号递增，所有浏览器下次刷新或切换页面时会强制覆盖本地记录。
@@ -799,12 +812,13 @@ API 按菜单分组为多层路径：设备管理（设备管理、配置备份�
 | GET | `/api/network/business-logs` | 读取（支持 `q` 搜索、`level` 级别筛选、`page` / `page_size` 分页，管理员） |
 | POST | `/api/network/import/{kind}` | 导入台账（设备 / DHCP，Excel / CSV） |
 | GET | `/api/network/export/{kind}` | 导出台账或工单（Excel，支持状态 / 关键词筛选） |
-| GET/POST | `/api/aaa/servers` | RADIUS 服务器列表 / 新建（管理员） |
-| PUT/DELETE | `/api/aaa/servers/{id}` | 更新 / 删除 RADIUS 服务器（管理员） |
-| POST | `/api/aaa/auth-test` | 提交后台 RADIUS 认证测试（管理员，结果写入 AAA 审计日志） |
-| GET/POST | `/api/aaa/policies` | 认证分权策略列表 / 新建（管理员） |
-| PUT/DELETE | `/api/aaa/policies/{id}` | 更新 / 删除认证分权策略（管理员） |
-| POST | `/api/aaa/accounting` | 记录计费事件（管理员） |
+| GET/PUT | `/api/aaa/server-config` | 读取 / 保存平台 RADIUS 服务端配置与运行状态（管理员） |
+| GET/POST | `/api/aaa/nas-clients` | NAS 客户端列表 / 新建（独立共享密钥 + 厂商，管理员） |
+| PUT/DELETE | `/api/aaa/nas-clients/{id}` | 更新 / 删除 NAS 客户端（管理员） |
+| POST | `/api/aaa/auth-test` | 提交后台 RADIUS 认证 / 授权模拟测试（管理员，结果写入 AAA 审计日志） |
+| GET/POST | `/api/aaa/policies` | RADIUS 授权策略列表 / 新建（管理员） |
+| PUT/DELETE | `/api/aaa/policies/{id}` | 更新 / 删除 RADIUS 授权策略（管理员） |
+| GET | `/api/aaa/sessions` | RADIUS 计费会话列表（管理员，支持分页与筛选） |
 | GET | `/api/aaa/audit-logs` | 认证 / 计费 / 平台登录审计日志（管理员，支持分页与筛选） |
 | GET/POST | `/api/notifications/channels` | 通知渠道列表 / 新建（管理员，敏感配置加密保存不回显） |
 | PUT/DELETE | `/api/notifications/channels/{id}` | 更新 / 删除通知渠道（管理员） |
@@ -869,7 +883,7 @@ API 按菜单分组为多层路径：设备管理（设备管理、配置备份�
 - 执行记录统一展示并记录创建人：批量下发、信息采集、文件传输、备份与调度运行记录仅管理员可查看
 - 高危命令检查开关、提交前二次确认
 - 业务工单：独立网络设备 / DHCP 台账、命令模板、MAC 白名单 / IP-MAC 绑定 / 国际网权限三类工单（合并为工单申请页的三个标签页），按模块配置审批与下发确认、SSH / Telnet / PowerShell 下发、删除已生效工单自动撤销、台账 / 工单导出、业务日志
-- 3A 认证：RADIUS 服务器管理（加密共享密钥）、后台认证测试、认证分权策略（放行授权 / 拒绝）、计费事件记录与认证 / 计费 / 平台登录审计日志
+- 3A 认证：平台自身作为内嵌 RADIUS 服务端（独立 radius 容器 / 进程），服务端配置与全局默认密钥、按 IP / 网段配置 NAS 客户端独立密钥与厂商、本地 / AD 域认证源、授权策略（权限等级 / VLAN / 超时 / 过滤与厂商 VSA / 自定义属性）、后台模拟认证测试、计费会话维护与认证 / 计费 / 平台登录审计日志（逐命令审计需 TACACS+，本期不含）
 - 外部通知：邮件 SMTP、Webhook、企业微信 / 钉钉 / 飞书机器人渠道配置与后台异步发送、发送记录
 - 报表中心：配置 / 合规 / 审计 / 巡检报表后台生成、详情查看与 Excel 导出
 - 系统日志、RBAC、仪表盘

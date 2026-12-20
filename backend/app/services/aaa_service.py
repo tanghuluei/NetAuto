@@ -1,114 +1,433 @@
-"""3A 认证服务：RADIUS 客户端、认证分权策略与审计日志。"""
+"""3A 认证服务：平台内嵌 RADIUS 服务端业务逻辑。
+
+平台自身作为 RADIUS 服务端为交换机提供：
+- 认证：本地用户（users 表 local 账号）或 AD 域（复用 ldap.* 配置，任意 AD 账号绑定校验）；
+- 授权：按优先级匹配授权策略（全部 / 用户名 / AD 组 / 平台角色），下发权限等级、VLAN、超时与厂商 VSA；
+- 计费：处理 Accounting-Request start / interim / stop，维护计费会话并写入审计日志；
+- 审计：认证 / 授权 / 计费 / 平台登录日志统一写入 radius_audit_logs。
+
+协议编解码与厂商属性打包在 radius_protocol.py，独立服务进程入口为 app.radius_server。
+"""
 
 from __future__ import annotations
 
-import hashlib
 import ipaddress
 import logging
-import secrets
-import socket
 import struct
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.core.crypto import decrypt_value, encrypt_value
 from app.core.db import SessionLocal
-from app.models import RadiusAuditLog, RadiusPolicy, RadiusServer
+from app.core.security import verify_password
+from app.models import (
+    RadiusAuditLog,
+    RadiusNasClient,
+    RadiusPolicy,
+    RadiusRuntimeState,
+    RadiusServerConfig,
+    RadiusSession,
+    User,
+)
 from app.models.base import utcnow
+from app.services.ldap_service import (
+    LdapSyncError,
+    authenticate_ldap_user,
+    get_ad_user_groups,
+)
+from app.services.radius_protocol import (
+    ATTR_ACCT_AUTHENTIC,
+    ATTR_ACCT_INPUT_OCTETS,
+    ATTR_ACCT_OUTPUT_OCTETS,
+    ATTR_ACCT_SESSION_ID,
+    ATTR_ACCT_SESSION_TIME,
+    ATTR_ACCT_STATUS_TYPE,
+    ATTR_ACCT_TERMINATE_CAUSE,
+    ATTR_CALLED_STATION_ID,
+    ATTR_CALLING_STATION_ID,
+    ATTR_CHAP_PASSWORD,
+    ATTR_FILTER_ID,
+    ATTR_FRAMED_IP_ADDRESS,
+    ATTR_IDLE_TIMEOUT,
+    ATTR_MESSAGE_AUTHENTICATOR,
+    ATTR_NAS_IDENTIFIER,
+    ATTR_NAS_IP_ADDRESS,
+    ATTR_NAS_PORT,
+    ATTR_REPLY_MESSAGE,
+    ATTR_SESSION_TIMEOUT,
+    ATTR_USER_NAME,
+    ATTR_USER_PASSWORD,
+    RADIUS_ACCESS_ACCEPT,
+    RADIUS_ACCESS_REJECT,
+    RADIUS_ACCESS_REQUEST,
+    RADIUS_ACCOUNTING_REQUEST,
+    RadiusProtocolError,
+    all_attributes,
+    build_accounting_response,
+    build_authorization_attributes,
+    build_response_packet,
+    decode_ipaddr,
+    decode_string,
+    decode_uint,
+    decrypt_user_password,
+    describe_attributes,
+    first_attribute,
+    normalize_custom_attrs,
+    pack_string,
+    parse_packet,
+    verify_accounting_authenticator,
+    verify_message_authenticator,
+)
 
 logger = logging.getLogger(__name__)
 
-RADIUS_ACCESS_REQUEST = 1
-RADIUS_ACCESS_ACCEPT = 2
-RADIUS_ACCESS_REJECT = 3
-RADIUS_ACCESS_CHALLENGE = 11
+# 授权策略匹配方式、平台角色与厂商可选值
+POLICY_MATCH_TYPES = ("all", "user", "group", "role")
+POLICY_ROLE_VALUES = ("admin", "approver", "viewer")
+VENDOR_VALUES = ("cisco", "huawei", "h3c", "ruijie", "generic")
+VENDOR_LABELS = {
+    "cisco": "Cisco",
+    "huawei": "华为 Huawei",
+    "h3c": "华三 H3C",
+    "ruijie": "锐捷 Ruijie",
+    "generic": "通用",
+}
+AUTH_ORDER_VALUES = ("local_first", "ldap_first")
+# RADIUS 服务进程心跳超过该秒数未刷新视为离线
+RUNTIME_ONLINE_SECONDS = 45
 
-RADIUS_ATTR_NAMES: dict[int, str] = {
-    1: "User-Name",
-    2: "User-Password",
-    4: "NAS-IP-Address",
-    5: "NAS-Port",
-    6: "Service-Type",
-    7: "Framed-Protocol",
-    8: "Framed-IP-Address",
-    11: "Filter-Id",
-    18: "Reply-Message",
-    25: "Class",
-    26: "Vendor-Specific",
-    27: "Session-Timeout",
-    28: "Idle-Timeout",
-    30: "Called-Station-Id",
-    31: "Calling-Station-Id",
-    32: "NAS-Identifier",
-    40: "Acct-Status-Type",
-    44: "Acct-Session-Id",
-    60: "CHAP-Challenge",
-    79: "EAP-Message",
-    80: "Message-Authenticator",
+# RADIUS 服务端全局配置默认值（数据库无记录时使用）
+RADIUS_CONFIG_DEFAULTS: dict[str, Any] = {
+    "enabled": True,
+    "bind_host": "0.0.0.0",
+    "auth_port": 1812,
+    "acct_port": 1813,
+    "default_secret_enc": "",
+    "default_vendor": "generic",
+    "allow_local": True,
+    "allow_ldap": False,
+    "auth_order": "local_first",
+    "updated_by": "",
+}
+
+# Acct-Status-Type 值映射与审计可读名称
+ACCT_STATUS_TYPES = {
+    1: "start",
+    2: "stop",
+    3: "interim",
+    7: "accounting-on",
+    8: "accounting-off",
+}
+ACCT_STATUS_LABELS = {
+    "start": "计费开始",
+    "interim": "计费更新",
+    "stop": "计费停止",
+    "accounting-on": "计费上线",
+    "accounting-off": "计费下线",
+}
+# Acct-Terminate-Cause(49) 常用取值（RFC 2866），用于会话下线原因展示
+ACCT_TERMINATE_CAUSES = {
+    1: "User-Request",
+    2: "Idle-Timeout",
+    3: "Session-Timeout",
+    4: "Admin-Reset",
+    5: "Admin-Reboot",
+    6: "Port-Error",
+    7: "NAS-Error",
+    8: "NAS-Request",
+    9: "NAS-Reboot",
+    10: "Port-Unneeded",
+    11: "Port-Preempted",
+    12: "Port-Suspended",
+    13: "Service-Unavailable",
+    14: "Callback",
+    15: "User-Error",
+    16: "Host-Request",
 }
 
 
-def get_radius_servers(db: Session) -> list[RadiusServer]:
-    return db.query(RadiusServer).order_by(RadiusServer.id.asc()).all()
+# ==================== RADIUS 服务端配置 ====================
+def _as_utc(value: datetime | None) -> datetime | None:
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
 
 
-def serialize_radius_server(server: RadiusServer) -> dict[str, Any]:
+def get_radius_config_dict(db: Session) -> dict[str, Any]:
+    """读取服务端全局配置，数据库无记录时返回默认值。"""
+    config = db.get(RadiusServerConfig, 1)
+    data = dict(RADIUS_CONFIG_DEFAULTS)
+    if config is not None:
+        for key in data:
+            value = getattr(config, key, None)
+            if value is not None:
+                data[key] = value
+    data["enabled"] = bool(data["enabled"])
+    data["allow_local"] = bool(data["allow_local"])
+    data["allow_ldap"] = bool(data["allow_ldap"])
+    try:
+        data["auth_port"] = int(data["auth_port"] or 1812)
+        data["acct_port"] = int(data["acct_port"] or 1813)
+    except (TypeError, ValueError):
+        data["auth_port"] = 1812
+        data["acct_port"] = 1813
+    if data.get("default_vendor") not in VENDOR_VALUES:
+        data["default_vendor"] = "generic"
+    if data.get("auth_order") not in AUTH_ORDER_VALUES:
+        data["auth_order"] = "local_first"
+    return data
+
+
+def serialize_radius_server_config(db: Session) -> dict[str, Any]:
+    """返回管理页面配置与服务运行状态（不返回共享密钥明文）。"""
+    data = get_radius_config_dict(db)
     return {
-        "id": server.id,
-        "name": server.name,
-        "host": server.host,
-        "auth_port": server.auth_port,
-        "acct_port": server.acct_port,
-        "has_shared_secret": bool(server.shared_secret_enc),
-        "timeout": server.timeout,
-        "retries": server.retries,
-        "enabled": bool(server.enabled),
-        "description": server.description or "",
-        "created_at": server.created_at,
-        "updated_at": server.updated_at,
+        "enabled": data["enabled"],
+        "bind_host": data.get("bind_host") or "0.0.0.0",
+        "auth_port": data["auth_port"],
+        "acct_port": data["acct_port"],
+        "has_default_secret": bool(data.get("default_secret_enc")),
+        "default_vendor": data["default_vendor"],
+        "allow_local": data["allow_local"],
+        "allow_ldap": data["allow_ldap"],
+        "auth_order": data["auth_order"],
+        "updated_by": data.get("updated_by") or "",
+        "runtime": get_radius_runtime_status(db),
     }
 
 
-def save_radius_server(
+def save_radius_server_config(
+    db: Session, payload: dict[str, Any], username: str = ""
+) -> RadiusServerConfig:
+    """保存服务端配置；首次配置必须填写全局默认共享密钥，编辑留空保持原密钥。"""
+    existing = db.get(RadiusServerConfig, 1)
+    current = get_radius_config_dict(db)
+    next_data = dict(current)
+
+    for key in (
+        "enabled",
+        "allow_local",
+        "allow_ldap",
+    ):
+        if key in payload and payload[key] is not None:
+            next_data[key] = bool(payload[key])
+    if "bind_host" in payload and payload["bind_host"] is not None:
+        host = str(payload["bind_host"]).strip() or "0.0.0.0"
+        try:
+            ipaddress.ip_address(host)
+        except ValueError as exc:
+            raise ValueError("监听地址必须是合法的 IPv4 / IPv6 地址") from exc
+        next_data["bind_host"] = host
+    if "auth_port" in payload and payload["auth_port"] is not None:
+        next_data["auth_port"] = int(payload["auth_port"])
+    if "acct_port" in payload and payload["acct_port"] is not None:
+        next_data["acct_port"] = int(payload["acct_port"])
+    if "default_vendor" in payload and payload["default_vendor"] is not None:
+        vendor = str(payload["default_vendor"]).strip().lower()
+        if vendor not in VENDOR_VALUES:
+            raise ValueError("默认厂商不正确")
+        next_data["default_vendor"] = vendor
+    if "auth_order" in payload and payload["auth_order"] is not None:
+        order = str(payload["auth_order"]).strip()
+        if order not in AUTH_ORDER_VALUES:
+            raise ValueError("认证源顺序不正确")
+        next_data["auth_order"] = order
+
+    auth_port = int(next_data["auth_port"])
+    acct_port = int(next_data["acct_port"])
+    if auth_port < 1 or auth_port > 65535 or acct_port < 1 or acct_port > 65535:
+        raise ValueError("认证 / 计费端口必须在 1-65535 之间")
+    if auth_port == acct_port:
+        raise ValueError("认证端口与计费端口不能相同")
+    if not next_data["allow_local"] and not next_data["allow_ldap"]:
+        raise ValueError("至少启用一种认证源（本地用户或 AD 域）")
+
+    secret_raw = str(payload.get("default_secret") or "")
+    secret_enc = current.get("default_secret_enc") or ""
+    if secret_raw.strip():
+        secret_enc = encrypt_value(secret_raw)
+    if not secret_enc:
+        raise ValueError("请填写全局默认共享密钥")
+    next_data["default_secret_enc"] = secret_enc
+
+    if existing is None:
+        existing = RadiusServerConfig(id=1)
+        db.add(existing)
+    for key in RADIUS_CONFIG_DEFAULTS:
+        setattr(existing, key, next_data[key])
+    existing.updated_by = username or ""
+    db.commit()
+    db.refresh(existing)
+    return existing
+
+
+# ==================== NAS 客户端 ====================
+def get_radius_nas_clients(db: Session) -> list[RadiusNasClient]:
+    return db.query(RadiusNasClient).order_by(RadiusNasClient.id.asc()).all()
+
+
+def serialize_radius_nas_client(client: RadiusNasClient) -> dict[str, Any]:
+    return {
+        "id": client.id,
+        "name": client.name,
+        "ip_cidr": client.ip_cidr or "",
+        "vendor": client.vendor or "generic",
+        "vendor_label": VENDOR_LABELS.get(client.vendor or "generic", client.vendor or ""),
+        "has_shared_secret": bool(client.shared_secret_enc),
+        "enabled": bool(client.enabled),
+        "description": client.description or "",
+        "created_at": client.created_at,
+        "updated_at": client.updated_at,
+    }
+
+
+def normalize_nas_ip_cidr(raw: Any) -> str:
+    """校验并规范化 NAS 单台 IP 或 CIDR 网段。"""
+    text = str(raw or "").strip()
+    if not text:
+        raise ValueError("请填写 NAS IP 或网段")
+    try:
+        if "/" in text:
+            return str(ipaddress.ip_network(text, strict=False))
+        return str(ipaddress.ip_address(text))
+    except ValueError as exc:
+        raise ValueError("NAS 地址格式不正确，请填写 IPv4 / IPv6 地址或 CIDR 网段") from exc
+
+
+def _nas_network(client: RadiusNasClient) -> ipaddress.IPv4Network | ipaddress.IPv6Network | None:
+    try:
+        return ipaddress.ip_network(str(client.ip_cidr or "").strip(), strict=False)
+    except ValueError:
+        return None
+
+
+def save_radius_nas_client(
     db: Session,
     payload: dict[str, Any],
     *,
-    server: RadiusServer | None = None,
-) -> RadiusServer:
+    client: RadiusNasClient | None = None,
+) -> RadiusNasClient:
     name = str(payload.get("name") or "").strip()
     if not name:
-        raise ValueError("请填写 RADIUS 服务器名称")
-    duplicate = db.query(RadiusServer).filter(RadiusServer.name == name).first()
-    if duplicate is not None and (server is None or duplicate.id != server.id):
-        raise ValueError("RADIUS 服务器名称已存在")
-    host = str(payload.get("host") or "").strip()
-    if not host:
-        raise ValueError("请填写服务器地址")
-    secret = payload.get("shared_secret")
-    if server is None:
-        if not secret:
-            raise ValueError("请填写 RADIUS 共享密钥")
-        server = RadiusServer()
-        server.shared_secret_enc = encrypt_value(str(secret))
-        db.add(server)
-    elif secret:
-        server.shared_secret_enc = encrypt_value(str(secret))
-    elif not server.shared_secret_enc:
-        raise ValueError("请填写 RADIUS 共享密钥")
-    server.name = name
-    server.host = host
-    server.auth_port = int(payload.get("auth_port") or 1812)
-    server.acct_port = int(payload.get("acct_port") or 1813)
-    server.timeout = max(1, min(int(payload.get("timeout") or 3), 60))
-    server.retries = max(0, min(int(payload.get("retries") if payload.get("retries") is not None else 2), 10))
-    server.enabled = bool(payload.get("enabled", True))
-    server.description = str(payload.get("description") or "").strip()
+        raise ValueError("请填写 NAS 客户端名称")
+    duplicate = db.query(RadiusNasClient).filter(RadiusNasClient.name == name).first()
+    if duplicate is not None and (client is None or duplicate.id != client.id):
+        raise ValueError("NAS 客户端名称已存在")
+    ip_cidr = normalize_nas_ip_cidr(payload.get("ip_cidr"))
+    network = ipaddress.ip_network(ip_cidr, strict=False)
+    for item in db.query(RadiusNasClient).all():
+        if client is not None and item.id == client.id:
+            continue
+        other = _nas_network(item)
+        if other is not None and other == network:
+            raise ValueError(f"IP / 网段 {ip_cidr} 已被 NAS 客户端「{item.name}」使用")
+    vendor = str(payload.get("vendor") or "generic").strip().lower()
+    if vendor not in VENDOR_VALUES:
+        raise ValueError("厂商类型不正确")
+    secret_raw = str(payload.get("shared_secret") or "")
+    secret_enc = client.shared_secret_enc if client is not None else ""
+    if secret_raw.strip():
+        secret_enc = encrypt_value(secret_raw)
+    if not secret_enc:
+        raise ValueError("请填写 NAS 共享密钥")
+    if client is None:
+        client = RadiusNasClient()
+        db.add(client)
+    client.name = name
+    client.ip_cidr = ip_cidr
+    client.vendor = vendor
+    client.shared_secret_enc = secret_enc
+    client.enabled = bool(payload.get("enabled", True))
+    client.description = str(payload.get("description") or "").strip()
     db.commit()
-    db.refresh(server)
-    return server
+    db.refresh(client)
+    return client
 
 
+def _match_nas_client(db: Session, source_ip: str, nas_ip: str) -> RadiusNasClient | None:
+    """按来源 IP / NAS-IP-Address 匹配已启用 NAS 客户端，重叠网段优先更具体前缀。"""
+    clients = (
+        db.query(RadiusNasClient)
+        .filter(RadiusNasClient.enabled.is_(True))
+        .order_by(RadiusNasClient.id.asc())
+        .all()
+    )
+    if not clients:
+        return None
+    for ip_text in (source_ip, nas_ip):
+        text = str(ip_text or "").strip()
+        if not text:
+            continue
+        try:
+            address = ipaddress.ip_address(text)
+        except ValueError:
+            continue
+        matches: list[tuple[int, int, RadiusNasClient]] = []
+        for client in clients:
+            network = _nas_network(client)
+            if network is None or network.version != address.version:
+                continue
+            if address in network:
+                matches.append((network.prefixlen, client.id or 0, client))
+        if matches:
+            matches.sort(key=lambda item: (-item[0], item[1]))
+            return matches[0][2]
+    return None
+
+
+def _try_decrypt(value: str | None, label: str) -> str:
+    if not value:
+        return ""
+    try:
+        return decrypt_value(value)
+    except Exception:
+        logger.exception("解密 %s 失败，请重新保存对应配置", label)
+        return ""
+
+
+def resolve_radius_nas(
+    db: Session, source_ip: str = "", nas_ip: str = ""
+) -> dict[str, Any]:
+    """根据请求来源解析 NAS 客户端、共享密钥与厂商。
+
+    优先使用匹配到的 NAS 客户端独立密钥；未匹配或独立密钥不可用时回退全局默认密钥。
+    """
+    config = get_radius_config_dict(db)
+    client = _match_nas_client(db, source_ip, nas_ip)
+    nas_name = client.name if client is not None else (source_ip or nas_ip or "")
+    vendor = (
+        client.vendor
+        if client is not None and (client.vendor or "") in VENDOR_VALUES
+        else config["default_vendor"]
+    )
+    secret = ""
+    secret_source = "none"
+    if client is not None:
+        secret = _try_decrypt(client.shared_secret_enc, f"NAS 客户端「{client.name}」共享密钥")
+        if secret:
+            secret_source = "nas_client"
+    if not secret:
+        default_secret = _try_decrypt(config.get("default_secret_enc"), "RADIUS 全局默认共享密钥")
+        if default_secret:
+            secret = default_secret
+            secret_source = "default"
+    return {
+        "config": config,
+        "nas_client": client,
+        "nas_client_id": client.id if client is not None else None,
+        "nas_name": nas_name,
+        "vendor": vendor,
+        "secret": secret,
+        "secret_source": secret_source,
+    }
+
+
+# ==================== 授权策略 ====================
 def get_policy_list(db: Session) -> list[RadiusPolicy]:
     return (
         db.query(RadiusPolicy)
@@ -125,8 +444,12 @@ def serialize_radius_policy(policy: RadiusPolicy) -> dict[str, Any]:
         "match_type": policy.match_type,
         "match_value": policy.match_value or "",
         "action": policy.action,
-        "role": policy.role,
-        "scope": policy.scope or "",
+        "privilege": policy.privilege,
+        "vlan_id": policy.vlan_id,
+        "filter_id": policy.filter_id or "",
+        "session_timeout": policy.session_timeout,
+        "idle_timeout": policy.idle_timeout,
+        "custom_attrs": policy.custom_attrs or [],
         "enabled": bool(policy.enabled),
         "remark": policy.remark or "",
         "created_at": policy.created_at,
@@ -146,20 +469,55 @@ def save_radius_policy(
     duplicate = db.query(RadiusPolicy).filter(RadiusPolicy.name == name).first()
     if duplicate is not None and (policy is None or duplicate.id != policy.id):
         raise ValueError("策略名称已存在")
-    match_type = str(payload.get("match_type") or "all")
+    match_type = str(payload.get("match_type") or "all").strip()
+    if match_type not in POLICY_MATCH_TYPES:
+        raise ValueError("匹配方式不正确")
     match_value = str(payload.get("match_value") or "").strip()
-    if match_type in ("user", "group") and not match_value:
-        raise ValueError("按用户或组匹配时必须填写匹配内容")
+    if match_type != "all" and not match_value:
+        raise ValueError("按用户、AD 组或角色匹配时必须填写匹配内容")
+    if match_type == "role":
+        match_value = match_value.lower()
+        if match_value not in POLICY_ROLE_VALUES:
+            raise ValueError("按平台角色匹配时匹配内容仅支持 admin / approver / viewer")
+    action = str(payload.get("action") or "allow").strip()
+    if action not in ("allow", "deny"):
+        raise ValueError("授权动作不正确")
+    try:
+        privilege = int(payload.get("privilege", 1))
+        vlan_id = int(payload.get("vlan_id", 0))
+        session_timeout = int(payload.get("session_timeout", 0))
+        idle_timeout = int(payload.get("idle_timeout", 0))
+    except (TypeError, ValueError) as exc:
+        raise ValueError("权限等级、VLAN 与超时时间必须为整数") from exc
+    if privilege < 0 or privilege > 15:
+        raise ValueError("权限等级必须在 0-15 之间")
+    if vlan_id < 0 or vlan_id > 4094:
+        raise ValueError("VLAN ID 必须在 0-4094 之间（0 表示不下发）")
+    if session_timeout < 0 or session_timeout > 86400:
+        raise ValueError("Session-Timeout 必须在 0-86400 秒之间")
+    if idle_timeout < 0 or idle_timeout > 86400:
+        raise ValueError("Idle-Timeout 必须在 0-86400 秒之间")
+    filter_id = str(payload.get("filter_id") or "").strip()
+    if len(filter_id) > 255:
+        raise ValueError("Filter-Id 不能超过 255 个字符")
+    try:
+        custom_attrs = normalize_custom_attrs(payload.get("custom_attrs"))
+    except ValueError as exc:
+        raise ValueError(str(exc)) from exc
     if policy is None:
         policy = RadiusPolicy()
         db.add(policy)
     policy.name = name
     policy.priority = max(1, min(int(payload.get("priority") or 100), 9999))
     policy.match_type = match_type
-    policy.match_value = match_value if match_type != "all" else ""
-    policy.action = str(payload.get("action") or "allow")
-    policy.role = str(payload.get("role") or "viewer")
-    policy.scope = str(payload.get("scope") or "").strip()
+    policy.match_value = "" if match_type == "all" else match_value
+    policy.action = action
+    policy.privilege = privilege
+    policy.vlan_id = vlan_id
+    policy.filter_id = filter_id
+    policy.session_timeout = session_timeout
+    policy.idle_timeout = idle_timeout
+    policy.custom_attrs = custom_attrs
     policy.enabled = bool(payload.get("enabled", True))
     policy.remark = str(payload.get("remark") or "").strip()
     db.commit()
@@ -167,18 +525,35 @@ def save_radius_policy(
     return policy
 
 
+def _group_match_keys(groups: list[str] | None) -> set[str]:
+    """把 AD 组 DN / CN 展开为比较键：完整 DN、首段 RDN、CN 名称均支持匹配。"""
+    keys: set[str] = set()
+    for raw in groups or []:
+        text = str(raw or "").strip()
+        if not text:
+            continue
+        keys.add(text.casefold())
+        first = text.split(",", 1)[0].strip()
+        if first:
+            keys.add(first.casefold())
+            if "=" in first:
+                keys.add(first.split("=", 1)[1].strip().casefold())
+        if text.casefold().startswith("cn="):
+            keys.add(text[3:].split(",", 1)[0].strip().casefold())
+    keys.discard("")
+    return keys
+
+
 def evaluate_authorization(
     db: Session,
     username: str,
     groups: list[str] | None = None,
+    role: str = "",
 ) -> dict[str, Any]:
-    """按优先级匹配认证分权策略，返回命中的授权结果。
-
-    优先级数值越小越先匹配；未命中任何策略时默认拒绝并说明原因，
-    避免未授权账号被默认放行。
-    """
-    name = (username or "").strip().casefold()
-    group_names = {str(item).strip().casefold() for item in (groups or []) if str(item).strip()}
+    """按优先级匹配授权策略（数值越小越先匹配），未命中任何策略默认拒绝。"""
+    name = str(username or "").strip().casefold()
+    group_keys = _group_match_keys(groups)
+    role_key = str(role or "").strip().casefold()
     for policy in get_policy_list(db):
         if not policy.enabled:
             continue
@@ -188,11 +563,12 @@ def evaluate_authorization(
         elif policy.match_type == "user":
             matched = name == str(policy.match_value or "").strip().casefold()
         elif policy.match_type == "group":
+            expected = str(policy.match_value or "").strip()
+            if expected:
+                matched = _group_match_keys([expected]).intersection(group_keys) != set()
+        elif policy.match_type == "role":
             expected = str(policy.match_value or "").strip().casefold()
-            matched = bool(expected) and any(
-                group == expected or group.endswith("," + expected) or group.split(",")[0] == expected
-                for group in group_names
-            )
+            matched = bool(expected) and role_key == expected
         if not matched:
             continue
         return {
@@ -200,156 +576,220 @@ def evaluate_authorization(
             "policy_id": policy.id,
             "policy_name": policy.name,
             "action": policy.action,
-            "role": policy.role,
-            "scope": policy.scope or "",
+            "privilege": policy.privilege,
+            "vlan_id": policy.vlan_id,
+            "filter_id": policy.filter_id or "",
+            "session_timeout": policy.session_timeout,
+            "idle_timeout": policy.idle_timeout,
+            "custom_attrs": policy.custom_attrs or [],
         }
     return {
         "matched": False,
         "policy_id": None,
         "policy_name": "",
         "action": "deny",
-        "role": "",
-        "scope": "",
-        "reason": "未命中任何认证分权策略，默认拒绝",
+        "privilege": 0,
+        "vlan_id": 0,
+        "filter_id": "",
+        "session_timeout": 0,
+        "idle_timeout": 0,
+        "custom_attrs": [],
+        "reason": "未命中任何授权策略，默认拒绝",
     }
 
 
-def _encrypt_user_password(password: str, secret: bytes, authenticator: bytes) -> bytes:
-    """RFC 2865 User-Password 加密：16 字节分组异或链。"""
-    raw = password.encode("utf-8")
-    if len(raw) > 128:
-        raw = raw[:128]
-    padded = raw + b"\x00" * ((16 - len(raw) % 16) % 16)
-    result = b""
-    previous = authenticator
-    for offset in range(0, len(padded), 16):
-        block = hashlib.md5(secret + previous).digest()
-        chunk = bytes(a ^ b for a, b in zip(padded[offset : offset + 16], block))
-        result += chunk
-        previous = chunk
-    return result
+# ==================== 认证源（本地用户 / AD 域） ====================
+def _username_candidates(raw: str) -> list[str]:
+    """兼容 DOMAIN\\user、user@domain 写法，返回用于查找 / AD 绑定的候选用户名。"""
+    name = str(raw or "").strip()
+    result: list[str] = []
+    if "\\" in name:
+        result.append(name.split("\\", 1)[1].strip())
+    if "@" in name:
+        result.append(name.split("@", 1)[0].strip())
+    result.append(name)
+    deduped: list[str] = []
+    seen: set[str] = set()
+    for item in result:
+        if item and item.casefold() not in seen:
+            seen.add(item.casefold())
+            deduped.append(item)
+    return deduped
 
 
-def _pack_attribute(attr_type: int, value: bytes) -> bytes:
-    length = len(value) + 2
-    if length > 255:
-        value = value[:253]
-        length = 255
-    return struct.pack("!BB", attr_type, length) + value
+def _find_radius_user(db: Session, raw_username: str) -> User | None:
+    for candidate in _username_candidates(raw_username):
+        user = db.query(User).filter(User.username == candidate).first()
+        if user is not None:
+            return user
+        user = (
+            db.query(User)
+            .filter(func.lower(User.username) == candidate.lower())
+            .first()
+        )
+        if user is not None:
+            return user
+    return None
 
 
-def _build_access_request(
-    packet_id: int,
-    authenticator: bytes,
-    secret: bytes,
-    payload: dict[str, Any],
-) -> bytes:
-    attrs = bytearray()
-    attrs += _pack_attribute(1, str(payload["username"]).encode("utf-8"))
-    attrs += _pack_attribute(
-        2, _encrypt_user_password(str(payload["password"]), secret, authenticator)
+def authenticate_radius_user(
+    db: Session,
+    username: str,
+    password: str,
+    config: dict[str, Any] | None = None,
+) -> tuple[bool, str, str, str, User | None]:
+    """按配置认证本地用户或 AD 域账号。
+
+    返回 (是否通过, 失败原因, 认证源 local/ldap, 实际认证用户名, User 或 None)。
+    AD 认证源直接使用 ldap.* 配置与 bind 校验，可认证未同步到平台但存在于 AD 的账号。
+    """
+    raw = str(username or "").strip()
+    pwd = str(password or "")
+    candidates = _username_candidates(raw)
+    resolved = candidates[0] if candidates else raw
+    if not raw or not pwd:
+        return False, "用户名或密码错误", "", resolved, None
+    config = config or get_radius_config_dict(db)
+    user = _find_radius_user(db, raw)
+    if user is not None:
+        resolved = user.username
+    if user is not None and (user.source or "local") == "ldap" and not config.get("allow_ldap"):
+        return (
+            False,
+            "该账号为 AD 域账号，RADIUS 服务端未启用 AD 域认证源",
+            "ldap",
+            resolved,
+            user,
+        )
+    sources = (
+        ["local", "ldap"]
+        if config.get("auth_order") != "ldap_first"
+        else ["ldap", "local"]
     )
-    nas_ip = str(payload.get("nas_ip") or "").strip()
-    if nas_ip:
+    allowed = {
+        "local": bool(config.get("allow_local")),
+        "ldap": bool(config.get("allow_ldap")),
+    }
+    last_reason = "用户名或密码错误"
+    for source in sources:
+        if not allowed.get(source):
+            continue
+        if source == "local":
+            if user is None or (user.source or "local") != "local":
+                continue
+            if not user.is_active:
+                return False, "账号已禁用", "local", resolved, user
+            if verify_password(pwd, user.hashed_password):
+                return True, "", "local", resolved, user
+            last_reason = "用户名或密码错误"
+            continue
+        # AD 域认证
+        if user is not None and (user.source or "local") == "ldap" and not user.is_active:
+            return False, "账号已禁用", "ldap", resolved, user
         try:
-            attrs += _pack_attribute(4, ipaddress.IPv4Address(nas_ip).packed)
-        except ValueError:
-            pass
-    if payload.get("nas_identifier"):
-        attrs += _pack_attribute(32, str(payload["nas_identifier"]).encode("utf-8")[:253])
-    if payload.get("calling_station_id"):
-        attrs += _pack_attribute(31, str(payload["calling_station_id"]).encode("utf-8")[:253])
-    if payload.get("called_station_id"):
-        attrs += _pack_attribute(30, str(payload["called_station_id"]).encode("utf-8")[:253])
-    length = 20 + len(attrs)
-    return struct.pack("!BBH", RADIUS_ACCESS_REQUEST, packet_id & 0xFF, length) + authenticator + bytes(attrs)
+            ok, reason = authenticate_ldap_user(db, resolved, pwd)
+        except LdapSyncError as exc:
+            last_reason = str(exc)
+            continue
+        except Exception:
+            logger.exception("AD 域用户 %s 认证异常", resolved)
+            last_reason = "AD 域认证异常，请检查 AD 域配置"
+            continue
+        if ok:
+            return True, "", "ldap", resolved, user
+        if "未找到" in (reason or ""):
+            # 本地同名账号已存在时保持通用提示，避免对外泄露账号是否存在
+            if user is None:
+                last_reason = reason or "AD 域中未找到该账号"
+            continue
+        return False, reason or "AD 域认证失败", "ldap", resolved, user
+    return False, last_reason, "", resolved, user
 
 
-def _parse_response(data: bytes, request_authenticator: bytes, secret: bytes) -> dict[str, Any]:
-    if len(data) < 20:
-        raise ValueError("RADIUS 响应长度不足")
-    code, packet_id, length = struct.unpack("!BBH", data[:4])
-    if length < 20 or length > len(data):
-        raise ValueError("RADIUS 响应长度不正确")
-    response_authenticator = data[4:20]
-    body = data[20:length]
-    expected = hashlib.md5(
-        struct.pack("!BBH", code, packet_id, length) + request_authenticator + body + secret
-    ).digest()
-    verified = response_authenticator == expected
-    attributes: list[dict[str, Any]] = []
-    index = 0
-    while index + 2 <= len(body):
-        attr_type, attr_len = body[index], body[index + 1]
-        if attr_len < 2 or index + attr_len > len(body):
-            break
-        value = body[index + 2 : index + attr_len]
-        name = RADIUS_ATTR_NAMES.get(attr_type, f"Attr-{attr_type}")
-        if attr_type == 18:
-            decoded: Any = value.decode("utf-8", errors="replace")
-        elif attr_type in (4, 8) and len(value) == 4:
-            decoded = socket.inet_ntoa(value)
-        elif attr_type in (5, 6, 7, 27, 28, 40):
-            decoded = int.from_bytes(value, "big") if len(value) <= 4 else value.hex()
-        elif attr_type in (2, 80):
-            decoded = "<binary>"
-        else:
-            try:
-                decoded = value.decode("utf-8")
-            except UnicodeDecodeError:
-                decoded = value.hex()
-        attributes.append({"type": attr_type, "name": name, "value": decoded})
-        index += attr_len
+def parse_groups_input(raw: Any) -> list[str]:
+    """解析测试表单中逗号分隔的 AD 组字符串。"""
+    text = str(raw or "").replace("，", ",")
+    return [item.strip() for item in text.split(",") if item.strip()]
+
+
+def simulate_radius_auth(db: Session, payload: dict[str, Any]) -> dict[str, Any]:
+    """不经过 UDP，按与真实 Access-Request 相同的认证 / 授权逻辑模拟一次认证测试。"""
+    username = str(payload.get("username") or "").strip()
+    password = str(payload.get("password") or "")
+    config = get_radius_config_dict(db)
+    nas_client: RadiusNasClient | None = None
+    nas_client_id = payload.get("nas_client_id")
+    if nas_client_id:
+        try:
+            nas_client = db.get(RadiusNasClient, int(nas_client_id))
+        except (TypeError, ValueError):
+            nas_client = None
+    vendor = (
+        nas_client.vendor
+        if nas_client is not None and (nas_client.vendor or "") in VENDOR_VALUES
+        else config["default_vendor"]
+    )
+    ok, reason, auth_source, resolved_username, user = authenticate_radius_user(
+        db, username, password, config
+    )
+    if not ok:
+        return {
+            "ok": False,
+            "status": "reject",
+            "reply_code": RADIUS_ACCESS_REJECT,
+            "reply_message": reason or "认证失败",
+            "auth_source": auth_source,
+            "username": resolved_username or username,
+            "groups": [],
+            "authorization": None,
+            "reply_attributes": [],
+            "vendor": vendor,
+        }
+    groups: list[str] = []
+    if payload.get("groups"):
+        groups = parse_groups_input(payload.get("groups"))
+    elif auth_source == "ldap" and resolved_username:
+        groups = get_ad_user_groups(db, resolved_username)
+    role = user.role if user is not None else ""
+    authorization = evaluate_authorization(db, resolved_username, groups, role)
+    if authorization.get("action") != "allow":
+        return {
+            "ok": False,
+            "status": "reject",
+            "reply_code": RADIUS_ACCESS_REJECT,
+            "reply_message": authorization.get("reason") or "未命中授权策略，默认拒绝",
+            "auth_source": auth_source,
+            "username": resolved_username,
+            "groups": groups,
+            "authorization": authorization,
+            "reply_attributes": [],
+            "vendor": vendor,
+        }
+    _, described = build_authorization_attributes(authorization, vendor)
     return {
-        "code": code,
-        "identifier": packet_id,
-        "authenticator_verified": verified,
-        "attributes": attributes,
-        "reply_message": next(
-            (str(item["value"]) for item in attributes if item["name"] == "Reply-Message"),
-            "",
-        ),
+        "ok": True,
+        "status": "accept",
+        "reply_code": RADIUS_ACCESS_ACCEPT,
+        "reply_message": "认证通过",
+        "auth_source": auth_source,
+        "username": resolved_username,
+        "groups": groups,
+        "role": role,
+        "authorization": authorization,
+        "reply_attributes": described,
+        "vendor": vendor,
     }
 
 
-def _send_radius_packet(
-    host: str, port: int, packet: bytes, timeout: int, retries: int, secret: bytes,
-    request_authenticator: bytes,
-) -> dict[str, Any]:
-    address = socket.getaddrinfo(host, port, type=socket.SOCK_DGRAM)[0]
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
-        sock.settimeout(timeout)
-        last_error: Exception | None = None
-        attempts = max(1, retries + 1)
-        for _ in range(attempts):
-            try:
-                sock.sendto(packet, address[4])
-                data, _addr = sock.recvfrom(4096)
-                return _parse_response(data, request_authenticator, secret)
-            except socket.timeout as exc:
-                last_error = exc
-                continue
-            except Exception as exc:
-                last_error = exc
-                continue
-        if isinstance(last_error, socket.timeout):
-            raise TimeoutError(f"RADIUS 服务器 {host}:{port} 响应超时")
-        raise RuntimeError(f"RADIUS 请求失败：{last_error}")
-
-
-def _sanitize_detail(payload: dict[str, Any]) -> dict[str, Any]:
-    # 不保存明文密码
-    return {key: value for key, value in payload.items() if key != "password"}
-
-
+# ==================== 审计日志与计费会话 ====================
 def add_audit_log(
     db: Session,
     *,
     event_type: str,
     status: str,
     username: str = "",
-    server: RadiusServer | None = None,
-    server_name: str = "",
+    nas_client_id: int | None = None,
+    nas_name: str = "",
     reply_code: int | None = None,
     reply_message: str = "",
     nas_ip: str = "",
@@ -362,8 +802,8 @@ def add_audit_log(
     commit: bool = True,
 ) -> RadiusAuditLog:
     log = RadiusAuditLog(
-        server_id=server.id if server is not None else None,
-        server_name=server.name if server is not None else server_name,
+        nas_client_id=nas_client_id,
+        nas_name=nas_name or "",
         username=username or "",
         event_type=event_type,
         status=status,
@@ -389,8 +829,8 @@ def add_audit_log(
 def serialize_audit_log(log: RadiusAuditLog) -> dict[str, Any]:
     return {
         "id": log.id,
-        "server_id": log.server_id,
-        "server_name": log.server_name or "",
+        "nas_client_id": log.nas_client_id,
+        "nas_name": log.nas_name or "",
         "username": log.username or "",
         "event_type": log.event_type,
         "status": log.status,
@@ -407,160 +847,607 @@ def serialize_audit_log(log: RadiusAuditLog) -> dict[str, Any]:
     }
 
 
-def _execute_radius_auth(
-    db: Session, server: RadiusServer, payload: dict[str, Any]
-) -> dict[str, Any]:
-    """发送 RADIUS Access-Request 并计算授权结果（不写审计日志）。"""
-    username = str(payload.get("username") or "").strip()
-    if not server.enabled:
-        return {
-            "ok": False,
-            "status": "error",
-            "reply_code": None,
-            "reply_message": "RADIUS 服务器已停用",
-            "authorization": None,
-            "attributes": [],
-            "authenticator_verified": False,
-        }
-    try:
-        secret = decrypt_value(server.shared_secret_enc)
-    except Exception:
-        return {
-            "ok": False,
-            "status": "error",
-            "reply_code": None,
-            "reply_message": "RADIUS 共享密钥解密失败，请重新保存服务器配置",
-            "authorization": None,
-            "attributes": [],
-            "authenticator_verified": False,
-        }
-    secret_bytes = secret.encode("utf-8")
-    request_authenticator = secrets.token_bytes(16)
-    packet_id = secrets.randbelow(256)
-    try:
-        packet = _build_access_request(packet_id, request_authenticator, secret_bytes, payload)
-        response = _send_radius_packet(
-            server.host,
-            server.auth_port,
-            packet,
-            max(1, int(server.timeout or 3)),
-            max(0, int(server.retries or 0)),
-            secret_bytes,
-            request_authenticator,
-        )
-    except Exception as exc:
-        return {
-            "ok": False,
-            "status": "error",
-            "reply_code": None,
-            "reply_message": str(exc),
-            "authorization": None,
-            "attributes": [],
-            "authenticator_verified": False,
-        }
-    code = int(response["code"])
-    reply_message = str(response.get("reply_message") or "")
-    if code == RADIUS_ACCESS_ACCEPT:
-        status = "accept"
-        groups = payload.get("groups")
-        if isinstance(groups, str):
-            groups = [
-                item.strip()
-                for item in groups.replace("，", ",").split(",")
-                if item.strip()
-            ]
-        authorization = evaluate_authorization(db, username, groups or [])
-        if authorization.get("action") != "allow":
-            # RADIUS 认证通过但分权策略拒绝时，按未授权记录并返回拒绝
-            status = "reject"
-            reply_message = authorization.get("reason") or "认证分权策略拒绝该账号访问"
-            ok = False
-        else:
-            ok = True
-    elif code == RADIUS_ACCESS_REJECT:
-        status = "reject"
-        ok = False
-        authorization = evaluate_authorization(db, username, [])
-        reply_message = reply_message or "RADIUS 认证拒绝"
-    elif code == RADIUS_ACCESS_CHALLENGE:
-        status = "challenge"
-        ok = False
-        authorization = None
-        reply_message = reply_message or "RADIUS 服务器要求进一步挑战认证"
-    else:
-        status = "error"
-        ok = False
-        authorization = None
-        reply_message = reply_message or f"未知 RADIUS 响应码：{code}"
+def serialize_radius_session(session: RadiusSession) -> dict[str, Any]:
     return {
-        "ok": ok,
-        "status": status,
-        "reply_code": code,
-        "reply_message": reply_message,
-        "authorization": authorization,
-        "attributes": response.get("attributes", []),
-        "authenticator_verified": bool(response.get("authenticator_verified")),
+        "id": session.id,
+        "nas_client_id": session.nas_client_id,
+        "nas_name": session.nas_name or "",
+        "session_id": session.session_id or "",
+        "username": session.username or "",
+        "nas_ip": session.nas_ip or "",
+        "nas_identifier": session.nas_identifier or "",
+        "calling_station_id": session.calling_station_id or "",
+        "called_station_id": session.called_station_id or "",
+        "framed_ip": session.framed_ip or "",
+        "status": session.status,
+        "started_at": session.started_at,
+        "last_update_at": session.last_update_at,
+        "stopped_at": session.stopped_at,
+        "acct_session_time": session.acct_session_time,
+        "input_octets": session.input_octets,
+        "output_octets": session.output_octets,
+        "terminate_cause": session.terminate_cause or "",
+        "detail": session.detail or {},
     }
 
 
-def authenticate_with_radius(
+def _upsert_radius_session(
     db: Session,
-    server: RadiusServer,
-    payload: dict[str, Any],
     *,
-    created_by: str = "",
-) -> dict[str, Any]:
-    """向 RADIUS 服务器发送 Access-Request 并按分权策略返回授权结果。"""
-    username = str(payload.get("username") or "").strip()
-    result = _execute_radius_auth(db, server, payload)
-    detail = _sanitize_detail(payload)
-    detail["radius_attributes"] = result.get("attributes", [])
-    detail["authenticator_verified"] = bool(result.get("authenticator_verified"))
+    nas_client_id: int | None,
+    nas_name: str,
+    session_id: str,
+    username: str,
+    nas_ip: str,
+    nas_identifier: str,
+    calling_station_id: str,
+    called_station_id: str,
+    framed_ip: str,
+    acct_status: str,
+    acct_session_time: int | None,
+    input_octets: int | None,
+    output_octets: int | None,
+    terminate_cause: str,
+    extra_detail: dict[str, Any],
+) -> RadiusSession:
+    """按 Acct-Session-Id + 用户名 + NAS 维护计费会话记录。"""
+    query = db.query(RadiusSession)
+    if session_id:
+        query = query.filter(
+            RadiusSession.session_id == session_id,
+            func.lower(RadiusSession.username) == (username or "").lower(),
+            RadiusSession.nas_ip == (nas_ip or ""),
+        )
+    else:
+        query = query.filter(
+            func.lower(RadiusSession.username) == (username or "").lower(),
+            RadiusSession.nas_ip == (nas_ip or ""),
+            RadiusSession.nas_identifier == (nas_identifier or ""),
+        )
+    session = query.order_by(RadiusSession.id.desc()).first()
+    now = utcnow()
+    if session is None:
+        session = RadiusSession(
+            session_id=session_id or f"nas-{int(now.timestamp())}-{username or 'unknown'}",
+            username=username or "",
+            nas_ip=nas_ip or "",
+            nas_identifier=nas_identifier or "",
+        )
+        db.add(session)
+    if nas_client_id is not None:
+        session.nas_client_id = nas_client_id
+    if nas_name:
+        session.nas_name = nas_name
+    if nas_identifier:
+        session.nas_identifier = nas_identifier
+    if calling_station_id:
+        session.calling_station_id = calling_station_id
+    if called_station_id:
+        session.called_station_id = called_station_id
+    if framed_ip:
+        session.framed_ip = framed_ip
+    if acct_status == "start":
+        session.status = "active"
+        session.started_at = session.started_at or now
+        session.stopped_at = None
+    elif acct_status == "interim":
+        session.status = "active"
+        session.started_at = session.started_at or now
+        session.stopped_at = None
+    elif acct_status == "stop":
+        session.status = "stopped"
+        session.started_at = session.started_at or now
+        session.stopped_at = now
+    session.last_update_at = now
+    if acct_session_time is not None:
+        session.acct_session_time = acct_session_time
+    if input_octets is not None:
+        session.input_octets = input_octets
+    if output_octets is not None:
+        session.output_octets = output_octets
+    if terminate_cause:
+        session.terminate_cause = terminate_cause
+    previous_detail = session.detail if isinstance(session.detail, dict) else {}
+    session.detail = {
+        **previous_detail,
+        "last_event": acct_status,
+        "last_reported_at": now.isoformat(),
+        **extra_detail,
+    }
+    return session
+
+
+# ==================== 运行时状态心跳 ====================
+def get_radius_runtime_status(db: Session) -> dict[str, Any]:
+    state = db.get(RadiusRuntimeState, 1)
+    now = utcnow()
+    if state is None:
+        return {
+            "online": False,
+            "message": "未检测到 RADIUS 服务进程心跳，请确认独立 radius 服务/容器已启动",
+            "hostname": "",
+            "pid": 0,
+            "auth_port": 0,
+            "acct_port": 0,
+            "started_at": None,
+            "heartbeat_at": None,
+            "auth_requests": 0,
+            "auth_accepts": 0,
+            "auth_rejects": 0,
+            "acct_requests": 0,
+        }
+    heartbeat = _as_utc(state.heartbeat_at)
+    online = bool(
+        heartbeat is not None and (now - heartbeat).total_seconds() <= RUNTIME_ONLINE_SECONDS
+    )
+    if online:
+        message = "RADIUS 服务运行中"
+    elif heartbeat is None:
+        message = "RADIUS 服务已停止（无有效心跳）"
+    else:
+        message = "RADIUS 服务心跳超时，请确认独立 radius 服务/容器正在运行"
+    return {
+        "online": online,
+        "message": message,
+        "hostname": state.hostname or "",
+        "pid": state.pid or 0,
+        "auth_port": state.auth_port or 0,
+        "acct_port": state.acct_port or 0,
+        "started_at": state.started_at,
+        "heartbeat_at": state.heartbeat_at,
+        "auth_requests": state.auth_requests or 0,
+        "auth_accepts": state.auth_accepts or 0,
+        "auth_rejects": state.auth_rejects or 0,
+        "acct_requests": state.acct_requests or 0,
+    }
+
+
+def update_radius_runtime_state(
+    db: Session,
+    *,
+    instance_id: str,
+    hostname: str,
+    pid: int,
+    auth_port: int,
+    acct_port: int,
+    started_at: datetime | None,
+    auth_requests: int = 0,
+    auth_accepts: int = 0,
+    auth_rejects: int = 0,
+    acct_requests: int = 0,
+) -> None:
+    """独立 RADIUS 服务进程定期写入心跳与请求计数。"""
+    state = db.get(RadiusRuntimeState, 1)
+    now = utcnow()
+    if state is None:
+        state = RadiusRuntimeState(id=1)
+        db.add(state)
+    state.instance_id = instance_id or ""
+    state.hostname = hostname or ""
+    state.pid = int(pid or 0)
+    state.auth_port = int(auth_port or 0)
+    state.acct_port = int(acct_port or 0)
+    state.started_at = started_at
+    state.heartbeat_at = now
+    state.auth_requests = int(auth_requests)
+    state.auth_accepts = int(auth_accepts)
+    state.auth_rejects = int(auth_rejects)
+    state.acct_requests = int(acct_requests)
+    state.updated_at = now
+    db.commit()
+
+
+def mark_radius_runtime_stopped(db: Session, instance_id: str = "") -> None:
+    state = db.get(RadiusRuntimeState, 1)
+    if state is None:
+        return
+    if instance_id and state.instance_id and state.instance_id != instance_id:
+        return
+    state.heartbeat_at = None
+    state.updated_at = utcnow()
+    db.commit()
+
+
+# ==================== Access-Request 处理 ====================
+def _reject_response(
+    packet: dict[str, Any], secret: bytes, message: str, include_ma: bool
+) -> bytes:
+    return build_response_packet(
+        RADIUS_ACCESS_REJECT,
+        packet["identifier"],
+        packet["authenticator"],
+        secret,
+        [pack_string(ATTR_REPLY_MESSAGE, message)],
+        include_message_authenticator=include_ma,
+    )
+
+
+def handle_radius_access_request(
+    db: Session, raw: bytes, source_ip: str = ""
+) -> bytes | None:
+    """处理 Access-Request：认证 -> 授权策略 -> 生成 Accept / Reject 响应并写审计日志。"""
+    try:
+        packet = parse_packet(raw)
+    except RadiusProtocolError as exc:
+        add_audit_log(
+            db,
+            event_type="auth",
+            status="error",
+            reply_message=f"RADIUS 报文格式错误：{exc}",
+            nas_ip=source_ip or "",
+            detail={"source_ip": source_ip, "error": str(exc)},
+            created_by="radius-server",
+        )
+        return None
+    if packet["code"] != RADIUS_ACCESS_REQUEST:
+        return None
+
+    username = decode_string(first_attribute(packet, ATTR_USER_NAME)).strip()
+    nas_ip_attr = decode_ipaddr(first_attribute(packet, ATTR_NAS_IP_ADDRESS))
+    nas_ip = nas_ip_attr or source_ip or ""
+    nas_identifier = decode_string(first_attribute(packet, ATTR_NAS_IDENTIFIER)).strip()
+    calling_station_id = decode_string(
+        first_attribute(packet, ATTR_CALLING_STATION_ID)
+    ).strip()
+    called_station_id = decode_string(
+        first_attribute(packet, ATTR_CALLED_STATION_ID)
+    ).strip()
+    ma_present = bool(all_attributes(packet, ATTR_MESSAGE_AUTHENTICATOR))
+    resolved_nas = resolve_radius_nas(db, source_ip, nas_ip)
+    config = resolved_nas["config"]
+    nas_client_id = resolved_nas["nas_client_id"]
+    nas_name = resolved_nas["nas_name"]
+    vendor = resolved_nas["vendor"]
+    secret = resolved_nas["secret"]
+    base_detail: dict[str, Any] = {
+        "source_ip": source_ip,
+        "nas_ip_attr": nas_ip_attr,
+        "nas_identifier": nas_identifier,
+        "nas_client_id": nas_client_id,
+        "nas_name": nas_name,
+        "vendor": vendor,
+        "secret_source": resolved_nas["secret_source"],
+        "message_authenticator": ma_present,
+        "request_attributes": describe_attributes(packet),
+    }
+
+    def write_log(status: str, code: int | None, message: str, extra: dict[str, Any] | None = None) -> None:
+        add_audit_log(
+            db,
+            event_type="auth",
+            status=status,
+            username=username,
+            nas_client_id=nas_client_id,
+            nas_name=nas_name,
+            reply_code=code,
+            reply_message=message,
+            nas_ip=nas_ip,
+            nas_identifier=nas_identifier,
+            calling_station_id=calling_station_id,
+            called_station_id=called_station_id,
+            detail={**base_detail, **(extra or {})},
+            created_by="radius-server",
+        )
+
+    if not secret:
+        write_log(
+            "error",
+            None,
+            "未匹配到可用共享密钥（请配置 NAS 客户端独立密钥或全局默认密钥）",
+        )
+        return None
+
+    # 已按来源匹配到 NAS 客户端时只使用该客户端独立密钥（或密钥解密失败时回退的全局默认密钥）
+    if ma_present:
+        secret_bytes = secret.encode("utf-8")
+        if not verify_message_authenticator(packet, secret_bytes):
+            write_log("error", None, "Message-Authenticator 校验失败，已丢弃请求")
+            return None
+
+    secret_bytes = secret.encode("utf-8")
+    include_ma = ma_present
+
+    if not config.get("enabled"):
+        message = "RADIUS 服务已停用"
+        write_log("reject", RADIUS_ACCESS_REJECT, message)
+        return _reject_response(packet, secret_bytes, message, include_ma)
+
+    user_password_attr = first_attribute(packet, ATTR_USER_PASSWORD)
+    if user_password_attr is None:
+        message = (
+            "仅支持 PAP（User-Password）认证"
+            if first_attribute(packet, ATTR_CHAP_PASSWORD) is not None
+            else "缺少 User-Password 属性"
+        )
+        write_log("reject", RADIUS_ACCESS_REJECT, message)
+        return _reject_response(packet, secret_bytes, message, include_ma)
+    try:
+        password = decrypt_user_password(
+            user_password_attr, secret_bytes, packet["authenticator"]
+        )
+    except RadiusProtocolError:
+        message = "User-Password 解密失败"
+        write_log("reject", RADIUS_ACCESS_REJECT, message)
+        return _reject_response(packet, secret_bytes, message, include_ma)
+
+    ok, reason, auth_source, resolved_username, user = authenticate_radius_user(
+        db, username, password, config
+    )
+    if not ok:
+        message = reason or "用户名或密码错误"
+        write_log(
+            "reject",
+            RADIUS_ACCESS_REJECT,
+            message,
+            {
+                "auth_source": auth_source,
+                "resolved_username": resolved_username,
+                "authentication": "failed",
+            },
+        )
+        return _reject_response(packet, secret_bytes, message, include_ma)
+
+    groups: list[str] = []
+    if auth_source == "ldap" and resolved_username:
+        groups = get_ad_user_groups(db, resolved_username)
+    role = user.role if user is not None else ""
+    authorization = evaluate_authorization(db, resolved_username, groups, role)
+    if authorization.get("action") != "allow":
+        message = authorization.get("reason") or "未命中授权策略，默认拒绝"
+        write_log(
+            "reject",
+            RADIUS_ACCESS_REJECT,
+            message,
+            {
+                "auth_source": auth_source,
+                "resolved_username": resolved_username,
+                "authentication": "success",
+                "groups": groups,
+                "role": role,
+                "authorization": authorization,
+            },
+        )
+        return _reject_response(packet, secret_bytes, message, include_ma)
+
+    packed_attrs, described_attrs = build_authorization_attributes(
+        authorization, vendor
+    )
+    write_log(
+        "accept",
+        RADIUS_ACCESS_ACCEPT,
+        "认证通过",
+        {
+            "auth_source": auth_source,
+            "resolved_username": resolved_username,
+            "authentication": "success",
+            "role": role,
+            "groups": groups,
+            "authorization": authorization,
+            "reply_attributes": described_attrs,
+        },
+    )
+    return build_response_packet(
+        RADIUS_ACCESS_ACCEPT,
+        packet["identifier"],
+        packet["authenticator"],
+        secret_bytes,
+        packed_attrs,
+        include_message_authenticator=include_ma,
+    )
+
+
+# ==================== Accounting-Request 处理 ====================
+def _decode_gigawords(packet: dict[str, Any], low_attr: int, high_attr: int) -> int | None:
+    low = decode_uint(first_attribute(packet, low_attr))
+    if low is None:
+        return None
+    high = decode_uint(first_attribute(packet, high_attr)) or 0
+    return (int(high) << 32) + int(low)
+
+
+def handle_radius_accounting_request(
+    db: Session, raw: bytes, source_ip: str = ""
+) -> bytes | None:
+    """处理 Accounting-Request：校验报文、维护会话并写计费审计日志，返回 Accounting-Response。"""
+    try:
+        packet = parse_packet(raw)
+    except RadiusProtocolError as exc:
+        add_audit_log(
+            db,
+            event_type="accounting",
+            status="error",
+            reply_message=f"RADIUS 计费报文格式错误：{exc}",
+            nas_ip=source_ip or "",
+            detail={"source_ip": source_ip, "error": str(exc)},
+            created_by="radius-server",
+        )
+        return None
+    if packet["code"] != RADIUS_ACCOUNTING_REQUEST:
+        return None
+
+    username = decode_string(first_attribute(packet, ATTR_USER_NAME)).strip()
+    nas_ip_attr = decode_ipaddr(first_attribute(packet, ATTR_NAS_IP_ADDRESS))
+    nas_ip = nas_ip_attr or source_ip or ""
+    nas_identifier = decode_string(first_attribute(packet, ATTR_NAS_IDENTIFIER)).strip()
+    calling_station_id = decode_string(
+        first_attribute(packet, ATTR_CALLING_STATION_ID)
+    ).strip()
+    called_station_id = decode_string(
+        first_attribute(packet, ATTR_CALLED_STATION_ID)
+    ).strip()
+    session_id = decode_string(first_attribute(packet, ATTR_ACCT_SESSION_ID)).strip()
+    resolved_nas = resolve_radius_nas(db, source_ip, nas_ip)
+    config = resolved_nas["config"]
+    nas_client_id = resolved_nas["nas_client_id"]
+    nas_name = resolved_nas["nas_name"]
+    secret = resolved_nas["secret"]
+    base_detail: dict[str, Any] = {
+        "source_ip": source_ip,
+        "nas_ip_attr": nas_ip_attr,
+        "nas_identifier": nas_identifier,
+        "nas_client_id": nas_client_id,
+        "nas_name": nas_name,
+        "secret_source": resolved_nas["secret_source"],
+        "request_attributes": describe_attributes(packet),
+    }
+
+    if not secret:
+        add_audit_log(
+            db,
+            event_type="accounting",
+            status="error",
+            username=username,
+            nas_client_id=nas_client_id,
+            nas_name=nas_name,
+            reply_message="未匹配到可用共享密钥（请配置 NAS 客户端独立密钥或全局默认密钥）",
+            nas_ip=nas_ip,
+            nas_identifier=nas_identifier,
+            calling_station_id=calling_station_id,
+            called_station_id=called_station_id,
+            session_id=session_id,
+            detail=base_detail,
+            created_by="radius-server",
+        )
+        return None
+
+    # 校验 Accounting-Request 鉴权字（Response Authenticator 使用同一密钥计算）
+    secret_bytes = secret.encode("utf-8")
+    if not verify_accounting_authenticator(packet, secret_bytes):
+        add_audit_log(
+            db,
+            event_type="accounting",
+            status="error",
+            username=username,
+            nas_client_id=nas_client_id,
+            nas_name=nas_name,
+            reply_message="Accounting-Request 鉴权失败，已丢弃请求",
+            nas_ip=nas_ip,
+            nas_identifier=nas_identifier,
+            calling_station_id=calling_station_id,
+            called_station_id=called_station_id,
+            session_id=session_id,
+            detail=base_detail,
+            created_by="radius-server",
+        )
+        return None
+
+    if not config.get("enabled"):
+        add_audit_log(
+            db,
+            event_type="accounting",
+            status="error",
+            username=username,
+            nas_client_id=nas_client_id,
+            nas_name=nas_name,
+            reply_message="RADIUS 服务已停用",
+            nas_ip=nas_ip,
+            nas_identifier=nas_identifier,
+            calling_station_id=calling_station_id,
+            called_station_id=called_station_id,
+            session_id=session_id,
+            detail={**base_detail, "acct_status": "disabled"},
+            created_by="radius-server",
+        )
+        return None
+
+    acct_status_type = decode_uint(first_attribute(packet, ATTR_ACCT_STATUS_TYPE)) or 0
+    acct_status = ACCT_STATUS_TYPES.get(int(acct_status_type), f"unknown-{acct_status_type}")
+    status_label = ACCT_STATUS_LABELS.get(acct_status, f"计费事件({acct_status_type})")
+    framed_ip = decode_ipaddr(first_attribute(packet, ATTR_FRAMED_IP_ADDRESS))
+    acct_session_time = decode_uint(first_attribute(packet, ATTR_ACCT_SESSION_TIME))
+    input_octets = _decode_gigawords(packet, ATTR_ACCT_INPUT_OCTETS, 52)
+    output_octets = _decode_gigawords(packet, ATTR_ACCT_OUTPUT_OCTETS, 53)
+    # Acct-Terminate-Cause 为整型枚举，转成可读名称；未知取值保留原始数字
+    terminate_cause_code = decode_uint(
+        first_attribute(packet, ATTR_ACCT_TERMINATE_CAUSE)
+    )
+    terminate_cause = (
+        ACCT_TERMINATE_CAUSES.get(
+            int(terminate_cause_code), str(terminate_cause_code)
+        )
+        if terminate_cause_code is not None
+        else ""
+    )
+    nas_port = decode_uint(first_attribute(packet, ATTR_NAS_PORT))
+    acct_authentic = decode_uint(first_attribute(packet, ATTR_ACCT_AUTHENTIC))
+    extra_detail: dict[str, Any] = {
+        "acct_status_type": acct_status_type,
+        "acct_status": acct_status,
+        "nas_port": nas_port,
+        "acct_authentic": acct_authentic,
+        "framed_ip": framed_ip,
+        "terminate_cause_code": terminate_cause_code,
+    }
+
+    if acct_status in ("start", "interim", "stop"):
+        _upsert_radius_session(
+            db,
+            nas_client_id=nas_client_id,
+            nas_name=nas_name,
+            session_id=session_id,
+            username=username,
+            nas_ip=nas_ip,
+            nas_identifier=nas_identifier,
+            calling_station_id=calling_station_id,
+            called_station_id=called_station_id,
+            framed_ip=framed_ip,
+            acct_status=acct_status,
+            acct_session_time=acct_session_time,
+            input_octets=input_octets,
+            output_octets=output_octets,
+            terminate_cause=terminate_cause,
+            extra_detail=extra_detail,
+        )
+
+    detail = {
+        **base_detail,
+        **extra_detail,
+        "acct_session_time": acct_session_time,
+        "input_octets": input_octets,
+        "output_octets": output_octets,
+        "terminate_cause": terminate_cause,
+    }
     add_audit_log(
         db,
-        event_type="auth",
-        status=result["status"],
+        event_type="accounting",
+        status="success",
         username=username,
-        server=server,
-        reply_code=result.get("reply_code"),
-        reply_message=result.get("reply_message") or "",
-        nas_ip=str(payload.get("nas_ip") or ""),
-        nas_identifier=str(payload.get("nas_identifier") or ""),
-        calling_station_id=str(payload.get("calling_station_id") or ""),
-        called_station_id=str(payload.get("called_station_id") or ""),
-        detail={**detail, "authorization": result.get("authorization")},
-        created_by=created_by,
+        nas_client_id=nas_client_id,
+        nas_name=nas_name,
+        reply_code=5,
+        reply_message=status_label,
+        nas_ip=nas_ip,
+        nas_identifier=nas_identifier,
+        calling_station_id=calling_station_id,
+        called_station_id=called_station_id,
+        session_id=session_id,
+        detail=detail,
+        created_by="radius-server",
     )
-    return {
-        "ok": result["ok"],
-        "status": result["status"],
-        "reply_code": result.get("reply_code"),
-        "reply_message": result.get("reply_message") or "",
-        "authorization": result.get("authorization"),
-        "attributes": result.get("attributes", []),
-    }
+    return build_accounting_response(
+        packet["identifier"], packet["authenticator"], secret_bytes
+    )
+
+
+# ==================== 后台认证测试与平台登录审计 ====================
+def _sanitize_detail(payload: dict[str, Any]) -> dict[str, Any]:
+    # 不保存明文密码
+    return {key: value for key, value in payload.items() if key != "password"}
 
 
 def run_radius_auth_test(
     log_id: int,
-    server_id: int,
     payload: dict[str, Any],
     created_by: str = "",
 ) -> None:
-    """后台执行 RADIUS 认证测试并回写预创建的待处理审计日志。"""
+    """后台执行模拟认证测试并回写预创建的待处理审计日志。"""
     db = SessionLocal()
     try:
         log = db.get(RadiusAuditLog, log_id)
-        server = db.get(RadiusServer, server_id)
         if log is None:
             return
-        if server is None:
-            log.status = "error"
-            log.reply_message = "RADIUS 服务器不存在或已被删除"
-            db.commit()
-            return
         try:
-            result = _execute_radius_auth(db, server, payload)
+            result = simulate_radius_auth(db, payload)
         except Exception as exc:
             logger.exception("执行 RADIUS 认证测试失败: %s", log_id)
             result = {
@@ -568,15 +1455,32 @@ def run_radius_auth_test(
                 "status": "error",
                 "reply_code": None,
                 "reply_message": str(exc),
+                "auth_source": "",
+                "username": str(payload.get("username") or ""),
+                "groups": [],
                 "authorization": None,
-                "attributes": [],
-                "authenticator_verified": False,
+                "reply_attributes": [],
             }
-        detail = log.detail if isinstance(log.detail, dict) else {}
-        detail = {**detail, **_sanitize_detail(payload)}
-        detail["radius_attributes"] = result.get("attributes", [])
-        detail["authenticator_verified"] = bool(result.get("authenticator_verified"))
-        detail["authorization"] = result.get("authorization")
+        nas_client_id = payload.get("nas_client_id")
+        nas_client: RadiusNasClient | None = None
+        if nas_client_id:
+            try:
+                nas_client = db.get(RadiusNasClient, int(nas_client_id))
+            except (TypeError, ValueError):
+                nas_client = None
+        existing = log.detail if isinstance(log.detail, dict) else {}
+        detail = {
+            **existing,
+            "simulated": True,
+            "request": _sanitize_detail(payload),
+            "auth_source": result.get("auth_source") or "",
+            "groups": result.get("groups") or [],
+            "authorization": result.get("authorization"),
+            "reply_attributes": result.get("reply_attributes") or [],
+            "vendor": result.get("vendor") or "",
+        }
+        log.nas_client_id = nas_client.id if nas_client is not None else None
+        log.nas_name = nas_client.name if nas_client is not None else ""
         log.status = str(result.get("status") or "error")
         log.reply_code = result.get("reply_code")
         log.reply_message = str(result.get("reply_message") or "")
@@ -585,38 +1489,6 @@ def run_radius_auth_test(
         db.commit()
     finally:
         db.close()
-
-
-def record_accounting_event(
-    db: Session,
-    payload: dict[str, Any],
-    *,
-    server: RadiusServer | None = None,
-    created_by: str = "",
-) -> RadiusAuditLog:
-    status_labels = {"start": "计费开始", "interim": "计费更新", "stop": "计费停止"}
-    acct_status = str(payload.get("status") or "start")
-    detail = {
-        "acct_status_type": acct_status,
-        "acct_status_label": status_labels.get(acct_status, acct_status),
-        **(payload.get("detail") or {}),
-    }
-    # 计费事件若指定了服务器则关联服务器名称，否则作为通用 AAA 计费记录
-    return add_audit_log(
-        db,
-        event_type="accounting",
-        status="success",
-        username=str(payload.get("username") or ""),
-        server=server,
-        server_name=server.name if server is not None else "",
-        reply_message=status_labels.get(acct_status, acct_status),
-        nas_ip=str(payload.get("nas_ip") or ""),
-        session_id=str(payload.get("session_id") or ""),
-        calling_station_id=str(payload.get("calling_station_id") or ""),
-        called_station_id=str(payload.get("called_station_id") or ""),
-        detail=detail,
-        created_by=created_by,
-    )
 
 
 def record_platform_login_audit(
