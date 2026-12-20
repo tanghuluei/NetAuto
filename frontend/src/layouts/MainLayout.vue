@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch, type Component } from 'vue'
+import { computed, nextTick, ref, watch, type Component } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   ArrowDown,
@@ -153,6 +153,8 @@ const openedGroups = computed(() =>
 const accountVisible = ref(false)
 // 小屏幕下侧边菜单默认隐藏，通过页头按钮以浮层方式展开
 const mobileMenuOpen = ref(false)
+// 菜单实例：路由切换时主动展开当前页面所在分组，避免通过路由链接跳转后激活项被折叠隐藏
+const menuRef = ref<{ open: (index: string) => void; close: (index: string) => void } | null>(null)
 // AD 域同步用户密码由域控管理，不允许触发平台强制改密
 const forceChangePassword = computed(
   () => !!auth.user?.must_change_password && auth.user?.source !== 'ldap'
@@ -170,6 +172,20 @@ watch(
   () => route.path,
   () => {
     mobileMenuOpen.value = false
+  }
+)
+
+// el-menu 的 default-openeds 只在初始化生效，路由切换后需手动打开当前分组
+watch(
+  () => route.path,
+  async () => {
+    await nextTick()
+    const activeGroup = openedGroups.value[0]
+    if (activeGroup) {
+      menuRef.value?.open(activeGroup)
+      return
+    }
+    visibleGroups.value.forEach((group) => menuRef.value?.close(group.title))
   }
 )
 
@@ -206,6 +222,7 @@ function handleCommand(command: string) {
       </div>
       <div class="logo-sub">网络自动化平台</div>
       <el-menu
+        ref="menuRef"
         :default-active="route.path"
         :default-openeds="openedGroups"
         unique-opened

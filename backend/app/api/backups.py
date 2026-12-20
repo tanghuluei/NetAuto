@@ -12,7 +12,7 @@ from app.core.db import get_db
 from app.core.deps import get_current_user, get_or_404, require_admin
 from app.models import Backup, User
 
-router = APIRouter(prefix="/backups", tags=["网络自动化-配置备份"])
+router = APIRouter(prefix="/backups", tags=["设备管理-配置备份"])
 
 MAX_DIFF_ROWS = 20000
 

@@ -8,7 +8,7 @@ from app.core.config import get_settings
 from app.core.crypto import encrypt_value
 from app.core.system_log import write_system_log
 from app.core.db import get_db
-from app.core.deps import get_current_user, require_admin
+from app.core.deps import require_admin
 from app.models import (
     Collector,
     Device,
@@ -45,8 +45,8 @@ def _next_run(cron: str) -> datetime:
 
 
 def _validate_refs(db: Session, payload: ScheduledTaskIn) -> list[Device]:
-    # 传输文件清理 / 设备自动发现不面向已登记设备，无需目标设备与采集模板
-    if payload.kind in ("transfer_cleanup", "discover"):
+    # 传输文件清理 / 设备自动发现 / AD 域同步不面向已登记设备，无需目标设备与采集模板
+    if payload.kind in ("transfer_cleanup", "discover", "ldap_sync"):
         return []
     if payload.kind in ("collector", "inspect"):
         if not payload.collector_ids:
@@ -260,7 +260,7 @@ def _save_targets(
 def list_scheduled_tasks(
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=500),
-    _: User = Depends(get_current_user),
+    _: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
     # 预加载目标设备，避免定时任务数据增多后列表逐条查询产生 N+1
@@ -384,7 +384,7 @@ def list_scheduled_task_runs(
     scheduled_task_id: int,
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=500),
-    user: User = Depends(get_current_user),
+    _: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
     _get_scheduled_task(db, scheduled_task_id)
