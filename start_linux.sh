@@ -141,102 +141,21 @@ else
     echo "[3/3] 前端依赖已安装，跳过"
 fi
 
-# ---------- 6. 启动后端、独立服务器与前端 ----------
-BACKEND_PID=""
-RADIUS_PID=""
-FILE_SERVER_PID=""
-WORKER_PID=""
-BEAT_PID=""
-
-cleanup() {
-    for pid in "$FILE_SERVER_PID" "$RADIUS_PID" "$BEAT_PID" "$WORKER_PID" "$BACKEND_PID"; do
-        if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
-            kill "$pid" 2>/dev/null || true
-        fi
-    done
-    for pid in "$FILE_SERVER_PID" "$RADIUS_PID" "$BEAT_PID" "$WORKER_PID" "$BACKEND_PID"; do
-        if [ -n "$pid" ]; then
-            wait "$pid" 2>/dev/null || true
-        fi
-    done
-}
-trap cleanup EXIT INT TERM
+# ---------- 6. 通过看门狗启动整套本地业务 ----------
+# 本地模式：看门狗先拉起 API，健康后拉起文件服务器、RADIUS、Celery（可选）与前端；
+# API 卡死或异常退出时停止全部业务进程并退出，看门狗不保留，数据库与 Redis 不受管理。
+mkdir -p logs
 
 echo ""
 echo "启动后端: http://localhost:$BACKEND_PORT"
 echo "启动前端: http://localhost:$VITE_PORT"
 echo "API 文档: http://localhost:$BACKEND_PORT/api/docs"
-echo "独立服务器: RADIUS 与文件服务器（FTP/TFTP）进程"
+echo "独立服务器: RADIUS 与文件服务器（FTP/TFTP）由看门狗在 API 健康后启动"
 echo "初始管理员: admin / ${INITIAL_ADMIN_PASSWORD:-admin123}（首次登录强制改密）"
 echo "重置管理员密码: cd backend && ../.venv/bin/python -m scripts.reset_admin_password --password <新密码>"
-echo "按 Ctrl+C 同时停止前后端与独立服务器进程。"
+echo "业务日志: logs/api.log / frontend.log / file-server.log / radius-server.log / watchdog.log 等"
+echo "按 Ctrl+C 正常停止全部业务；API 异常时看门狗会停止全部业务进程并退出且不保留。"
 echo ""
 
-(
-    cd backend
-    exec "../.venv/bin/python" -m uvicorn app.main:app --reload --reload-dir app --host 0.0.0.0 --port "$BACKEND_PORT" --timeout-graceful-shutdown 5
-) &
-BACKEND_PID=$!
-
-# 等待后端健康检查通过，避免前端首次请求直接失败
-READY=0
-for ((i = 0; i < 60; i++)); do
-    if ! kill -0 "$BACKEND_PID" 2>/dev/null; then
-        echo "[错误] 后端启动失败，请查看上方日志。"
-        exit 1
-    fi
-    if "$VENV_PY" - "$BACKEND_PORT" <<'PY' >/dev/null 2>&1
-import sys
-import urllib.request
-
-port = sys.argv[1]
-try:
-    urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=1)
-except Exception:
-    raise SystemExit(1)
-PY
-    then
-        READY=1
-        break
-    fi
-    sleep 1
-done
-
-if [ "$READY" -ne 1 ]; then
-    echo "[错误] 后端健康检查超时，请查看上方日志。"
-    exit 1
-fi
-
-mkdir -p logs
-
-# 独立服务器进程：FTP/TFTP 文件服务器与 RADIUS 服务，各自独立进程并自动同步页面配置
-echo "启动独立文件服务器进程（FTP/TFTP，日志位于 logs/file-server.log）"
-(
-    cd backend
-    exec "../.venv/bin/python" -m app.servers.file_server
-) >> "$PWD/logs/file-server.log" 2>&1 &
-FILE_SERVER_PID=$!
-echo "启动独立 RADIUS 服务进程（日志位于 logs/radius-server.log）"
-(
-    cd backend
-    exec "../.venv/bin/python" -m app.servers.radius_server
-) >> "$PWD/logs/radius-server.log" 2>&1 &
-RADIUS_PID=$!
-
-# TASK_MODE=celery 时同时启动 Worker 与 Beat，避免仅启动 API 导致任务全部回退本地线程
-if [ "${TASK_MODE:-}" = "celery" ]; then
-    echo "任务模式 TASK_MODE=celery：同时启动 Celery Worker 与 Beat（日志位于 logs/celery-*.log）"
-    (
-        cd backend
-        exec "../.venv/bin/python" -m celery -A app.workers.celery_app.celery_app worker --pool=threads --concurrency=4 -l info
-    ) >> "$PWD/logs/celery-worker.log" 2>&1 &
-    WORKER_PID=$!
-    (
-        cd backend
-        exec "../.venv/bin/python" -m celery -A app.workers.celery_app.celery_app beat -l info --schedule data/celerybeat-schedule
-    ) >> "$PWD/logs/celery-beat.log" 2>&1 &
-    BEAT_PID=$!
-fi
-
-cd frontend
-npm run dev
+cd backend
+exec "$VENV_PY" -m scripts.watchdog local

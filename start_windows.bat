@@ -127,41 +127,26 @@ if not exist "frontend\node_modules" (
     echo [3/4] 前端依赖已安装，跳过
 )
 
-rem ---------- 5. 启动后端与前端 ----------
-echo [4/4] 正在启动后端与前端...
-
-start "NetAuto 后端" /D "%~dp0backend" cmd /k ""%VENV_PY%" -m uvicorn app.main:app --reload --reload-dir app --host 0.0.0.0 --port %BACKEND_PORT% --timeout-graceful-shutdown 5"
-
-rem 等待后端完成建表 / 数据库迁移（最多 30 秒），避免独立服务器进程与 API 同时初始化数据库
-set "BACKEND_WAIT=0"
-:wait_backend_health
-"%VENV_PY%" -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:%BACKEND_PORT%/health', timeout=1)" >nul 2>nul
-if not errorlevel 1 goto backend_ready
-set /a BACKEND_WAIT+=1
-if %BACKEND_WAIT% GEQ 30 goto backend_health_timeout
-timeout /t 1 /nobreak >nul
-goto wait_backend_health
-:backend_health_timeout
-echo [警告] 后端健康检查超时，仍继续启动独立服务器进程，请检查后端窗口日志。
-:backend_ready
-
-rem 独立服务器进程：FTP/TFTP 文件服务器与 RADIUS 服务，各自独立进程并自动同步页面配置
-start "NetAuto 文件服务器" /D "%~dp0backend" cmd /k ""%VENV_PY%" -m app.servers.file_server"
-start "NetAuto RADIUS 服务" /D "%~dp0backend" cmd /k ""%VENV_PY%" -m app.servers.radius_server"
-rem TASK_MODE=celery 时同时启动 Worker 与 Beat，避免仅启动 API 导致任务全部回退本地线程
-if /I "%TASK_MODE%"=="celery" (
-    echo 任务模式 TASK_MODE=celery: 正在同时启动 Celery Worker 与 Beat...
-    start "NetAuto Worker" /D "%~dp0backend" cmd /k ""%VENV_PY%" -m celery -A app.workers.celery_app.celery_app worker --pool=threads --concurrency=4 -l info"
-    start "NetAuto Beat" /D "%~dp0backend" cmd /k ""%VENV_PY%" -m celery -A app.workers.celery_app.celery_app beat -l info --schedule data\celerybeat-schedule"
-)
-start "NetAuto 前端" /D "%~dp0frontend" cmd /k "npm run dev"
-
+rem ---------- 5. 通过看门狗启动整套本地业务 ----------
+rem 本地模式：看门狗先拉起 API，健康后拉起文件服务器、RADIUS、Celery（可选）与前端；
+rem API 卡死或异常退出时停止全部业务进程并退出，看门狗不保留，数据库与 Redis 不受管理。
+echo [4/4] 正在启动本地 API 看门狗...
 echo.
 echo 前端地址: http://localhost:%VITE_PORT%
 echo API 文档: http://localhost:%BACKEND_PORT%/api/docs
-echo 独立服务器: 文件服务器（FTP/TFTP）与 RADIUS 服务已在独立窗口启动。
 echo 初始管理员: admin / %INITIAL_ADMIN_PASSWORD%（未配置时开发环境默认 admin123，首次登录强制改密）。
 echo 重置管理员密码: 进入 backend 目录后执行 ..\.venv\Scripts\python.exe -m scripts.reset_admin_password --password ^<新密码^>
-echo 关闭弹出的命令行窗口即可停止对应服务（含独立 RADIUS / 文件服务器进程）。
+echo 业务日志: logs\api.log / frontend.log / file-server.log / radius-server.log / watchdog.log 等。
+echo 按 Ctrl+C 正常停止全部业务；API 异常时看门狗会停止全部业务进程并退出且不保留。
 echo.
-endlocal
+
+pushd "%~dp0backend"
+"%VENV_PY%" -m scripts.watchdog local
+set "WATCHDOG_EXIT=%ERRORLEVEL%"
+popd
+if not "%WATCHDOG_EXIT%"=="0" (
+    echo.
+    echo [提示] 看门狗已退出（退出码=%WATCHDOG_EXIT%）。若为 API 异常，全部业务进程已停止，请查看 logs\watchdog.log 后重新运行本脚本。
+    pause
+)
+endlocal & exit /b %WATCHDOG_EXIT%

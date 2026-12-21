@@ -6,6 +6,8 @@ __pycache__/
 backend/data/celerybeat-schedule*
 backend/data/transfers/
 backend/data/netauto.init.lock
+# Office 临时锁文件（如 ~$NetAuto使用说明书.docx），不纳入版本管理
+~$*
 
 
 * text=auto eol=lf
