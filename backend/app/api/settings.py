@@ -10,11 +10,13 @@ from app.core.db import engine, get_db
 from app.core.deps import get_current_user, require_admin
 from app.models import Backup, Device, User
 from app.schemas import LayoutDefaultsIn, SystemSettingsUpdate
+from app.services.scheduler_service import local_scheduler_running
 from app.services.settings_service import (
     get_public_settings,
     get_settings_items,
     update_settings,
 )
+from app.services.task_runner import runtime_status
 from app.services.ui_layout_service import (
     get_layout_defaults,
     save_layout_defaults,
@@ -102,11 +104,19 @@ def system_info(
     _: User = Depends(require_admin), db: Session = Depends(get_db)
 ):
     settings = get_settings()
+    runtime = runtime_status()
     return {
         "app_name": settings.app_name,
         "version": __version__,
         "app_env": settings.app_env,
         "task_mode": settings.task_mode,
+        # 统一运行模式：task_mode 是配置值，runtime_mode 是分发 / 调度 / 设备锁实际遵循的状态
+        "runtime_mode": runtime["mode"],
+        "runtime_reason": runtime["reason"],
+        "runtime_degraded_since": runtime["degraded_since"],
+        "runtime_grace_remaining_seconds": runtime["grace_remaining_seconds"],
+        "fallback_pending": runtime["fallback_pending"],
+        "local_scheduler_running": local_scheduler_running(),
         "database": engine.dialect.name,
         "timezone": settings.timezone,
         "server_time": datetime.now(timezone.utc).isoformat(),

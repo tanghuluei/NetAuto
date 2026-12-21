@@ -124,6 +124,8 @@ class Settings(BaseSettings):
     database_url: str = f"sqlite:///{(PROJECT_ROOT / 'backend' / 'data' / 'netauto.db').as_posix()}"
     redis_url: str = "redis://localhost:6379/0"
     task_mode: str = "eager"  # eager | celery
+    # Celery 运行中失联时，设备锁为在途任务保留的宽限期（秒），0 表示立即降级
+    celery_degrade_grace_seconds: int = 60
     data_dir: str = "./backend/data"
 
     credential_key: str = ""
@@ -176,6 +178,12 @@ class Settings(BaseSettings):
     @classmethod
     def _validate_device_types(cls, value: str) -> str:
         return ",".join(_parse_device_option_list(value, "DEVICE_TYPES", filename=False))
+
+    @field_validator("celery_degrade_grace_seconds", mode="after")
+    @classmethod
+    def _clamp_degrade_grace(cls, value: int) -> int:
+        # 宽限期过长会让设备锁在 Redis 故障后长时间不可用，限制在 0~3600 秒
+        return max(0, min(int(value), 3600))
 
     @field_validator("database_url", mode="after")
     @classmethod

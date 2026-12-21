@@ -19,7 +19,11 @@ from app.services.scheduler_service import (
     stop_celery_fallback_monitor,
     stop_local_scheduler,
 )
-from app.services.task_runner import celery_runtime_status
+from app.services.task_runner import (
+    celery_runtime_status,
+    initialize_runtime_mode,
+    runtime_status,
+)
 from app.services.ui_layout_service import load_layout_defaults
 
 logger = logging.getLogger(__name__)
@@ -45,26 +49,38 @@ async def lifespan(_: FastAPI):
     enable_legacy_ssh_algorithms()
     # 启动时读取数据目录下的全局默认布局配置（列宽 / 分页大小）
     load_layout_defaults()
-    # eager 模式直接使用本地定时调度；celery 模式启动时探测 broker 与 Worker，
-    # 不可用时自动启动本地定时调度线程兜底，运行中由监控线程持续检查 Worker / Beat
+    # 启动时初始化统一运行模式：eager 直接本地；celery 探测 broker 与 Worker，
+    # 不可用时降级为 degraded_local（任务 / 定时调度回退本地，设备锁按 Redis 可达性决定），
+    # 运行中由监控线程持续检查 Worker / Beat 并统一维护降级与恢复流程
     local_scheduler_enabled = False
     celery_startup_healthy = False
     if settings.task_mode != "celery":
+        initialize_runtime_mode(False, "未启用 Celery 任务模式（eager）")
         local_scheduler_enabled = True
     else:
         ready, reason = celery_runtime_status(refresh=True)
+        initialize_runtime_mode(ready, reason)
         celery_startup_healthy = ready
         if ready:
             logger.info("Celery 任务模式已启用，消息代理与 Worker 正常，自动任务由 Celery Beat 触发")
         else:
             logger.warning(
-                "Celery 任务模式已启用但服务不可用（%s），自动任务改用本地定时调度线程兜底",
+                "Celery 任务模式已启用但服务不可用（%s），统一运行模式降级为 degraded_local："
+                "自动任务改用本地定时调度线程，任务回退本地线程；"
+                "设备锁仅在 Redis 端口不可达时降级为进程内锁（仅单 API 实例安全）",
                 reason,
             )
             local_scheduler_enabled = True
         start_celery_fallback_monitor(celery_startup_healthy)
     if local_scheduler_enabled:
         start_local_scheduler()
+    status = runtime_status()
+    logger.info(
+        "任务运行模式: %s%s（本地待处理任务 %s 个）",
+        status["mode"],
+        f"（{status['reason']}）" if status["reason"] else "",
+        status["fallback_pending"],
+    )
     # FTP/TFTP 已拆分为独立进程（python -m app.servers.file_server），API 进程不再启停监听
     try:
         yield

@@ -30,10 +30,19 @@ from app.services.task_history_cleanup import (
     cleanup_task_history,
 )
 from app.services.task_runner import (
+    RUNTIME_MODE_CELERY,
+    RUNTIME_MODE_DEGRADED,
+    begin_runtime_recovery,
     celery_beat_heartbeat_alive,
     celery_runtime_status,
+    complete_runtime_recovery,
     dispatch_collector_runs,
     dispatch_scheduled_task,
+    fallback_pending_count,
+    fallback_queue_idle,
+    mark_runtime_degraded,
+    runtime_mode,
+    set_runtime_monitor_active,
 )
 from app.services.transfer_service import (
     TRANSFER_FILE_RETENTION_DAYS,
@@ -672,52 +681,96 @@ def _local_loop(stop_event: threading.Event) -> None:
 
 
 def _celery_monitor_loop(initial_healthy: bool) -> None:
-    """定期检查 Celery Worker / Beat 状态，失联时动态启动本地调度兜底并记录日志。"""
+    """定期检查 Celery Worker / Beat 状态，统一维护降级与恢复流程。
+
+    失联：切换到 degraded_local，启动本地定时调度兜底；
+    恢复：进入 recovering，先停止本地调度线程，再等待本地回退队列排空，
+    最后切回 celery，避免本地任务与 Celery 任务同时操作同一台设备。
+    """
+    set_runtime_monitor_active(True)
     was_healthy = initial_healthy
     beat_seen = False
     beat_missing_since: float | None = None
     first_check = True
     last_detail = ""
-    while not _celery_monitor_stop.wait(_CELERY_MONITOR_INTERVAL_SECONDS):
-        try:
-            ready, reason = celery_runtime_status(refresh=True)
-            beat_alive = celery_beat_heartbeat_alive() if ready else False
-            now = time.monotonic()
-            beat_problem = ""
-            if beat_alive:
-                beat_seen = True
-                beat_missing_since = None
-            elif beat_seen:
-                # 心跳键有 TTL，曾出现过但已不存在说明 Beat 已失联
-                beat_problem = "Celery Beat 心跳已过期"
-            else:
-                if beat_missing_since is None:
-                    beat_missing_since = now
-                if now - beat_missing_since >= _CELERY_BEAT_STARTUP_GRACE_SECONDS:
-                    beat_problem = "启动后未检测到 Celery Beat 心跳"
-            healthy = ready and not beat_problem
-            if not healthy:
-                start_local_scheduler()
-                detail = reason if not ready else beat_problem
-                # 启动时已由 main 记录不可用告警，首次监控不重复输出；故障原因变化时补记
-                if was_healthy or (not first_check and detail != last_detail):
-                    logger.warning(
-                        "检测到 Celery 运行异常（%s），已启用本地定时调度线程兜底", detail
-                    )
-                last_detail = detail
-            elif not was_healthy:
-                # 恢复后停止本地兜底线程，避免与 Celery Beat 同时轮询定时任务和清理日志
-                stop_local_scheduler()
-                logger.info(
-                    "Celery 运行恢复正常，自动任务继续由 Celery Beat 触发，已停止本地定时调度兜底线程"
-                )
-                last_detail = ""
-            else:
-                last_detail = ""
-            was_healthy = healthy
-            first_check = False
-        except Exception:
-            logger.exception("Celery 运行状态监控失败")
+    recovery_wait_logged = False
+    try:
+        while not _celery_monitor_stop.wait(_CELERY_MONITOR_INTERVAL_SECONDS):
+            try:
+                ready, reason = celery_runtime_status(refresh=True)
+                beat_alive = celery_beat_heartbeat_alive() if ready else False
+                now = time.monotonic()
+                beat_problem = ""
+                if beat_alive:
+                    beat_seen = True
+                    beat_missing_since = None
+                elif beat_seen:
+                    # 心跳键有 TTL，曾出现过但已不存在说明 Beat 已失联
+                    beat_problem = "Celery Beat 心跳已过期"
+                else:
+                    if beat_missing_since is None:
+                        beat_missing_since = now
+                    if now - beat_missing_since >= _CELERY_BEAT_STARTUP_GRACE_SECONDS:
+                        beat_problem = "启动后未检测到 Celery Beat 心跳"
+                healthy = ready and not beat_problem
+                if not healthy:
+                    detail = reason if not ready else beat_problem
+                    became_degraded = mark_runtime_degraded(detail)
+                    recovery_wait_logged = False
+                    start_local_scheduler()
+                    # 启动时已由 main 记录不可用告警，首次监控不重复输出；
+                    # 运行中失联或故障原因变化时补记
+                    if became_degraded or was_healthy or (
+                        not first_check and detail != last_detail
+                    ):
+                        logger.warning(
+                            "检测到 Celery 运行异常（%s），已启用本地定时调度线程兜底",
+                            detail,
+                        )
+                    last_detail = detail
+                    was_healthy = False
+                else:
+                    mode = runtime_mode()
+                    if mode == RUNTIME_MODE_CELERY:
+                        if not was_healthy:
+                            logger.info(
+                                "Celery 运行恢复正常，自动任务继续由 Celery Beat 触发"
+                            )
+                        last_detail = ""
+                        was_healthy = True
+                    else:
+                        if mode == RUNTIME_MODE_DEGRADED:
+                            begin_runtime_recovery()
+                        # 先停本地调度线程；线程若仍在执行当前轮次，下个周期再继续
+                        if local_scheduler_running():
+                            stop_local_scheduler()
+                        if local_scheduler_running():
+                            if not recovery_wait_logged:
+                                logger.info(
+                                    "Celery 已恢复，等待本地定时调度线程当前轮次结束"
+                                )
+                                recovery_wait_logged = True
+                        elif not fallback_queue_idle():
+                            if not recovery_wait_logged:
+                                logger.info(
+                                    "Celery 已恢复，等待本地回退任务排空（剩余 %s 个）",
+                                    fallback_pending_count(),
+                                )
+                                recovery_wait_logged = True
+                        else:
+                            complete_runtime_recovery()
+                            logger.info(
+                                "Celery 运行恢复正常，本地回退任务已排空，"
+                                "自动任务继续由 Celery Beat 触发"
+                            )
+                            last_detail = ""
+                            recovery_wait_logged = False
+                            was_healthy = True
+                first_check = False
+            except Exception:
+                logger.exception("Celery 运行状态监控失败")
+    finally:
+        set_runtime_monitor_active(False)
 
 
 def start_celery_fallback_monitor(initial_healthy: bool) -> None:
@@ -749,6 +802,12 @@ def stop_celery_fallback_monitor() -> None:
             thread is None or not thread.is_alive()
         ):
             _celery_monitor_thread = None
+
+
+def local_scheduler_running() -> bool:
+    """本地定时调度线程是否仍在运行。"""
+    with _local_thread_lock:
+        return _local_thread is not None and _local_thread.is_alive()
 
 
 def start_local_scheduler() -> None:

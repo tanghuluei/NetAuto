@@ -186,6 +186,40 @@ function formatBytes(value?: number): string {
   return `${size.toFixed(index === 0 ? 0 : 1)} ${units[index]}`
 }
 
+// 统一运行模式：task_mode 是配置值，runtime_mode 是分发 / 调度 / 设备锁实际遵循的状态
+const runtimeModeText = computed(() => {
+  const info = systemInfo.value
+  if (!info) return '-'
+  if (info.task_mode !== 'celery') return '本地线程（eager）'
+  if (info.runtime_mode === 'celery') return 'Celery'
+  if (info.runtime_mode === 'recovering') return '恢复中（recovering）'
+  if (info.runtime_mode === 'degraded_local') return '本地降级（degraded_local）'
+  return info.runtime_mode || '-'
+})
+
+const runtimeModeTagType = computed<'success' | 'warning' | 'danger' | 'info'>(() => {
+  const info = systemInfo.value
+  if (!info || info.task_mode !== 'celery') return 'info'
+  if (info.runtime_mode === 'celery') return 'success'
+  if (info.runtime_mode === 'recovering') return 'warning'
+  return 'danger'
+})
+
+const runtimeModeDetail = computed(() => {
+  const info = systemInfo.value
+  if (!info) return ''
+  const parts: string[] = []
+  if (info.runtime_reason) parts.push(info.runtime_reason)
+  if (info.runtime_grace_remaining_seconds) {
+    parts.push(`设备锁宽限期剩余 ${info.runtime_grace_remaining_seconds} 秒`)
+  }
+  if (info.fallback_pending) parts.push(`本地待处理任务 ${info.fallback_pending} 个`)
+  if (info.local_scheduler_running && info.task_mode === 'celery') {
+    parts.push('本地定时调度线程运行中')
+  }
+  return parts.join('；')
+})
+
 // 切换设置分组时同步到 URL，刷新或分享后仍停留在同一分组
 watch(activeTab, (tab) => {
   if (!tab || route.query.tab === tab) return
@@ -218,6 +252,12 @@ onMounted(() => {
         <el-descriptions-item label="版本">{{ systemInfo.version }}</el-descriptions-item>
         <el-descriptions-item label="环境">{{ systemInfo.app_env }}</el-descriptions-item>
         <el-descriptions-item label="任务模式">{{ systemInfo.task_mode }}</el-descriptions-item>
+        <el-descriptions-item label="运行模式">
+          <el-tooltip v-if="runtimeModeDetail" :content="runtimeModeDetail" placement="top">
+            <el-tag :type="runtimeModeTagType" size="small">{{ runtimeModeText }}</el-tag>
+          </el-tooltip>
+          <el-tag v-else :type="runtimeModeTagType" size="small">{{ runtimeModeText }}</el-tag>
+        </el-descriptions-item>
         <el-descriptions-item label="数据库">{{ systemInfo.database }}</el-descriptions-item>
         <el-descriptions-item label="时区">{{ systemInfo.timezone }}</el-descriptions-item>
         <el-descriptions-item label="设备数">{{ systemInfo.device_count }}</el-descriptions-item>
@@ -236,6 +276,13 @@ onMounted(() => {
                 : '未生成'
               : '-'
           }}
+        </el-descriptions-item>
+        <el-descriptions-item
+          v-if="systemInfo.task_mode === 'celery' && runtimeModeDetail"
+          label="运行说明"
+          :span="4"
+        >
+          {{ runtimeModeDetail }}
         </el-descriptions-item>
         <el-descriptions-item label="服务器时间" :span="4">
           {{ formatTime(systemInfo.server_time) }}

@@ -4,9 +4,17 @@ Redis 模式特性：
 - 锁带过期时间（默认 5 分钟），持锁期间由后台心跳线程持续续期，任务结束释放；
 - 抢不到锁时轮询等待（单次默认 15 秒），最多重试 2 次；
 - 释放/续期均先校验 token，避免锁过期被其他任务抢占后误删/误续期；
-- Redis 连接设置连接/读写超时并复用进程内客户端，避免 Redis 故障拖死工作线程；
-- 多进程模式（task_mode=celery）下 Redis 不可用时直接失败（fail-closed），
-  不再静默降级为进程内锁导致跨进程失去互斥。
+- Redis 连接设置连接/读写超时并复用进程内客户端，避免 Redis 故障拖死工作线程。
+
+锁策略统一由 task_runner 的运行模式决定（见 device_lock_policy）：
+- celery：使用 Redis 锁，失败时 fail-closed；
+- degraded_local / recovering 且本次降级周期尚未使用进程内锁：Redis 端口仍可达时
+  继续使用 Redis 锁，Worker 不在线不改变锁语义；
+- Redis 不可达：宽限期内 fail-closed（等待在途任务收尾），宽限期结束后降级为
+  进程内锁；一旦启用进程内锁，本次降级周期保持同一锁域，直到 Celery 恢复且本地
+  回退队列排空后切回 Redis 锁；
+- eager：直接使用进程内锁。
+进程内锁只在单 API 实例内互斥，多 API 实例部署必须恢复 Redis，避免跨实例并发操作设备。
 """
 
 import logging
@@ -16,6 +24,7 @@ import uuid
 
 from app.core.config import get_settings
 from app.drivers.base import DriverError
+from app.services.task_runner import device_lock_policy
 
 logger = logging.getLogger(__name__)
 
@@ -52,6 +61,23 @@ _guard = threading.Lock()
 _redis_client = None
 _redis_client_url = ""
 _redis_client_lock = threading.Lock()
+# 降级为进程内锁时只告警一次，避免每台设备 / 每次任务重复刷屏
+_local_fallback_logged = False
+_local_fallback_log_lock = threading.Lock()
+
+
+def _log_local_lock_fallback(reason: str) -> None:
+    """首次使用进程内锁时告警，提示单 API 实例限制。"""
+    global _local_fallback_logged
+    with _local_fallback_log_lock:
+        if _local_fallback_logged:
+            return
+        _local_fallback_logged = True
+    logger.warning(
+        "设备锁降级为进程内锁（%s）；进程内锁仅保证单 API 实例内互斥，"
+        "多 API 实例部署请恢复 Redis 后再操作设备",
+        reason,
+    )
 
 
 def _get_redis_client():
@@ -185,14 +211,18 @@ def device_lock(
     retries：抢锁失败后的重试次数；
     ttl：Redis 模式下锁过期时间（持锁期间后台自动续期）。
     """
-    settings = get_settings()
     key = f"netauto:lock:device:{device_id}"
+    policy, policy_reason = device_lock_policy()
 
-    if settings.task_mode == "celery":
+    if policy == "blocked":
+        # 刚从健康 Celery 进入降级：等待在途任务收尾，期间保持 fail-closed
+        raise DriverError(f"设备锁暂不可用：{policy_reason}")
+
+    if policy == "redis":
         try:
             client = _get_redis_client()
         except Exception as exc:
-            logger.error("Redis 客户端初始化失败，多进程模式下拒绝降级为进程内设备锁", exc_info=True)
+            logger.error("Redis 客户端初始化失败，拒绝降级为进程内设备锁", exc_info=True)
             raise DriverError("设备锁服务（Redis）不可用，请稍后重试") from exc
 
         redis_error: Exception | None = None
@@ -218,6 +248,9 @@ def device_lock(
             raise DriverError("设备锁服务（Redis）不可用，请稍后重试") from redis_error
         raise DriverError("设备正在被其他任务操作，请稍后重试")
 
+    # 仅 Redis 端口不可达且宽限期结束后进入本地锁；多 API 实例下无法跨进程互斥
+    if get_settings().task_mode == "celery":
+        _log_local_lock_fallback(policy_reason)
     for attempt in range(retries + 1):
         lock = _acquire_local_lock(str(device_id), timeout)
         if lock is not None:

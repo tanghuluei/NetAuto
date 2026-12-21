@@ -44,7 +44,7 @@
 - 后端：Python 3.11+（Docker 使用 3.12）+ FastAPI + SQLAlchemy 2.0 + Pydantic v2
 - 设备交互：Netmiko（SSH / Telnet；定时任务自动发现 CLI 使用 paramiko / 原生 Telnet），驱动层可扩展 NETCONF / SNMP / RESTCONF
 - 模板与解析：Jinja2（沙箱）+ TextFSM
-- 任务：Celery + Redis（开发模式可退回单进程线程，无需 Redis；Celery 模式启动时探测消息代理与在线 Worker，不可用自动回退本地线程与本机定时调度）
+- 任务：Celery + Redis（开发模式可退回单进程线程，无需 Redis；Celery 模式统一维护运行模式，启动探测或运行中失联时降级本地线程与本机定时调度，并同步调整设备锁策略）
 - 数据库：PostgreSQL（开发可用 SQLite）
 - 前端：Vue 3 + TypeScript + Vite + Element Plus + Pinia
 - 部署：前后端分离；开发用 Vite，生产用 Nginx + FastAPI
@@ -58,7 +58,8 @@
 | 小规模单机 | api + db，`TASK_MODE=eager` | 内网小规模、希望减少依赖（独立服务器进程可按需启动） |
 
 - 开发模式不需要 Redis、worker、beat，任务在 API 进程内用线程执行。
-- `TASK_MODE=celery` 时，后端启动会探测 Redis 消息代理和在线 Worker：正常时自动任务由 Celery Beat 触发、所有任务投递到 Celery Worker；探测不可用时自动启动本地定时调度线程兜底，任务分发也会跳过 Celery 直接使用本地线程，避免任务静默排队或自动任务不执行。运行中后台监控线程每 15 秒检查 Worker 与 Beat 心跳（Beat 每 10 秒通过 `beat.heartbeat` 任务刷新 Redis 心跳键，TTL 30 秒），检测到 Worker 失联或 Beat 心跳过期时记录 `WARNING` 日志并动态启用本地定时调度兜底；任务回退本地线程时输出限频 60 秒的 `WARNING` 日志；Celery 恢复后记录 `INFO` 日志并停止本地兜底线程，避免与 Celery Beat 重复轮询。Celery 任务执行状态由业务表维护，不保存执行结果到 Redis（`task_ignore_result`），避免持续堆积 `celery-task-meta-*` 结果键。
+- `TASK_MODE=celery` 时统一运行模式由后端维护（`celery` / `degraded_local` / `recovering`），任务分发、定时调度与设备锁共用同一状态：正常时自动任务由 Celery Beat 触发、所有任务投递到 Celery Worker；启动探测或运行中监控发现 Redis 消息代理、在线 Worker、Beat 心跳异常时切换为 `degraded_local`，自动启动本地定时调度线程并将任务回退本地线程（任务回退日志限频 60 秒），避免任务静默排队或自动任务不执行。运行中后台监控线程每 15 秒检查 Worker 与 Beat 心跳（Beat 每 10 秒通过 `beat.heartbeat` 任务刷新 Redis 心跳键，TTL 30 秒）。设备锁按统一运行模式与 Redis 端点可达性降级：Redis 端口不可达时，健康 Celery 失联后的宽限期（`CELERY_DEGRADE_GRACE_SECONDS`，默认 60 秒）内保持失败以等待在途任务收尾，宽限期结束后使用进程内锁；Redis 可达但没有在线 Worker 时仍使用 Redis 锁；本次降级周期一旦启用进程内锁，会保持到 Celery 恢复并排空本地回退队列后才切回 Redis 锁，避免同一批任务跨锁域并发操作设备。Celery 恢复后进入 `recovering`：先停止本地定时调度线程并等待本地回退队列排空，再切回 `celery`，避免本地任务与 Celery 任务同时操作同一台设备。Celery 任务执行状态由业务表维护，不保存执行结果到 Redis（`task_ignore_result`），避免持续堆积 `celery-task-meta-*` 结果键。
+- 降级时设备锁在 Redis 端口不可达且宽限期结束后使用 API 进程内锁，仅在单 API 实例部署下安全；横向扩展多个 API 实例前必须恢复 Redis，避免跨实例并发操作同一台设备。系统设置页面「系统信息」展示当前运行模式、降级原因、设备锁宽限期剩余时间与本地待处理任务数，便于观察降级与恢复状态。
 - Compose 中 `web` 只负责静态页面与反向代理，`api` 只提供接口，`servers` 容器统一运行 RADIUS 与 FTP/TFTP 文件服务器两个独立进程（`sh start_servers.sh`），`worker` 执行下发 / 采集 / 备份，`beat` 投递定时任务。
 - API 不再提供 `/` 页面，只返回服务信息；页面入口是 Vite（开发）或 Nginx（生产）。
 
@@ -342,8 +343,9 @@ ENABLE_MOCK_DRIVER=false
 | `SECRET_KEY` | 登录 Token（JWT）签名密钥 | 每次登录、校验 Token 时使用 | 一个不安全的开发默认值 | **生产必填**，至少 32 位随机字符串 |
 | `ACCESS_TOKEN_EXPIRE_MINUTES` | 登录 Token 有效期（分钟） | 登录签发 Token 时使用 | `720`（12 小时） | 可选 |
 | `DATABASE_URL` | 数据库连接地址 | 启动时连接数据库 | 本地 SQLite：`backend/data/netauto.db` | 本地可选；Compose 会自动覆盖为 PostgreSQL |
-| `REDIS_URL` | Redis 地址，用于 Celery 任务队列和跨进程设备锁；Celery 模式启动时会探测端口连通性 | 仅 `TASK_MODE=celery` 时使用 | `redis://localhost:6379/0` | `eager` 开发模式可不配；`celery` 模式需要（任务派发在启动探测不可用时回退本地线程；设备锁在 Redis 不可用时直接失败，不再降级为进程内锁） |
-| `TASK_MODE` | 任务执行模式：`eager` 单进程线程；`celery` 独立 Worker/Beat（启动探测不可用时回退本地线程与本地定时调度） | 启动时决定任务执行方式 | `eager` | 可选；生产 Compose 用 `celery` |
+| `REDIS_URL` | Redis 地址，用于 Celery 任务队列和跨进程设备锁；Celery 模式启动时会探测端口连通性 | 仅 `TASK_MODE=celery` 时使用 | `redis://localhost:6379/0` | `eager` 开发模式可不配；`celery` 模式需要（任务派发在不可用时回退本地线程；设备锁仅在 Redis 端口不可达且宽限期结束后降级为进程内锁，本次降级周期保持到 Celery 恢复并排空本地队列；Redis 可达但 Worker 不在线时仍使用 Redis 锁） |
+| `TASK_MODE` | 任务执行模式：`eager` 单进程线程；`celery` 独立 Worker/Beat（统一运行模式在启动探测或运行中失联时降级为 `degraded_local`，恢复时经 `recovering` 排空本地队列后切回） | 启动时决定任务执行方式 | `eager` | 可选；生产 Compose 用 `celery` |
+| `CELERY_DEGRADE_GRACE_SECONDS` | Celery 运行中失联后，设备锁为在途任务保留的宽限期（秒）；期间 Redis 端口不可达时设备操作失败，宽限期结束后降级为进程内锁 | 仅 `TASK_MODE=celery` 且 Redis 端口不可达时生效 | `60` | 可选，范围 0~3600；`0` 表示立即降级 |
 | `DATA_DIR` | 运行数据目录，存放上传/下载中转文件、FTP/TFTP 共享根目录（默认其下的 `file_server`）等 | 启动时初始化目录 | `./backend/data`（相对项目根目录） | 可选；Compose 设为 `/app/data` |
 | `CREDENTIAL_KEY` | 设备密码、网络设备密码、传输作业密码的 Fernet 加密密钥 | 保存/读取加密凭据时使用 | 空字符串；为空时开发环境会从 `SECRET_KEY` 派生 | **生产必填**，且必须显式配置 |
 | `AUTO_CREATE_TABLES` | 启动时自动建表、初始化管理员和业务种子数据 | 启动时使用 | `true` | 可选 |
@@ -552,7 +554,7 @@ send_command / send_config / save_config / get_config
 - **执行日志**：目标设备列表展示设备名称与设备 IP（`device_ip`，旧记录从设备表回填）并支持分页，分页条固定在详情抽屉底部；展开目标设备仅展示执行日志、不再展示消息与下发配置内容；日志去除任务 / 设备 / 开始时间等头部信息（旧日志按 `------` 分隔线自动截取），带时间戳的下发命令以 `> ` 开头用蓝色高亮显示，失败 / 错误等带时间戳的日志行红色高亮显示（连接、备份等普通信息保持常规颜色），设备命令回显原样展示不添加时间戳；日志黑框随内容自适应高度、不出现内部滚动；开启失败即停且命令失败时，结束日志 `执行结束，状态: failed` 后追加「由于开启了失败即停，后续命令不会执行。」，未开启失败即停不追加；刷新时保留已展开的目标设备日志，不会自动收起；同一时间只允许展开一行，展开新行时自动收起其他行。目标设备表格支持「条/页」与「跳转」分页。
 - **并发**：按记录设置的并发数（1~32）开线程池执行，每个目标执行前占用进程内全局并发槽位，与文件传输、自动发现、配置检查、采集、定时任务等业务共享单进程全局 64 并发上限；超出上限的工作线程等待槽位后再执行，不会丢弃任务。
 - **失败即停**：`stop_on_error=true` 时，设备返回常见命令报错（如 `% Invalid input`、`Error: Unrecognized command`、`Wrong parameter`、`syntax error`）或命令超时后，立即停止下发该设备的后续命令并标记失败；`stop_on_error=false` 时继续执行剩余命令，但设备仍标记失败并记录首个错误。连接失败 / 超时只影响当前设备，不会跳过其他设备；失败日志仅记录简明错误信息和对应命令输出，不再输出完整 Traceback。
-- **设备锁**：Celery 模式使用 Redis（Redis 连接 / 读写超时 3 秒，Redis 不可用时直接报错，不再静默退化为进程内锁），eager 模式使用进程内锁。锁默认 5 分钟过期，持锁期间后台心跳自动续期；未抢到锁时单次等待 15 秒（原 300 秒），最多重试 2 次，仍失败则报「设备正在被其他任务操作」；释放 / 续期均校验 token，避免误删其他任务的锁。
+- **设备锁**：按统一运行模式选择锁：`celery` 模式使用 Redis（Redis 连接 / 读写超时 3 秒，Redis 异常时直接报错，不静默降级）；`degraded_local` / `recovering` 模式下，若本次降级周期尚未启用进程内锁且 Redis 端口可达（或正处于恢复排空阶段）则继续使用 Redis，仅 Redis 端口不可达且宽限期结束后降级为进程内锁；一旦启用进程内锁，本次降级周期保持进程内锁，直到恢复 `celery` 且本地回退队列排空后切回 Redis；`eager` 模式直接使用进程内锁。进程内锁只在单 API 实例内互斥，多 API 实例部署必须恢复 Redis。锁默认 5 分钟过期，持锁期间后台心跳自动续期；未抢到锁时单次等待 15 秒（原 300 秒），最多重试 2 次，仍失败则报「设备正在被其他任务操作」；释放 / 续期均校验 token，避免误删其他任务的锁。
 - **系统日志**：创建 / 编辑 / 删除、手工执行命令、备份、模板变更等都会写系统日志。
 
 ### 4. 信息采集
@@ -662,7 +664,7 @@ send_command / send_config / save_config / get_config
 
 除传输文件清理、历史任务记录清理与 AD 域同步外，其余定时任务类型（自动备份 / 自动巡检 / 自动保存 / 设备自动发现）均支持统一并发数字段 `max_concurrency`（1~32，默认 20，旧客户端自动发现提交 `discover_concurrency` 时兼容换算）：定时备份 / 保存在任务线程内按并发数开线程池逐台处理并占用进程内全局并发槽位，自动巡检派发采集运行时透传任务并发数；AD 域同步为单次执行，不使用并发数配置且不占用全局并发槽位。所有类型的定时任务（备份 / 巡检 / 保存 / 传输文件清理 / 历史任务记录清理 / 自动发现 / AD 域同步）均由调度检查创建运行记录后派发到后台执行（Celery 或本地线程），调度本身不等待耗时任务完成，也不会因为某个长时间任务阻塞其他到期任务；运行记录状态支持 `queued`（排队中）、`running`（执行中）、`success`、`partial`、`failed`，页面「立即执行」同样走后台派发并返回排队记录，通过手动点击刷新或打开运行记录查看最终结果。到期检查会原子推进 `next_run_at` / `last_run_at` 后再派发，避免 Celery beat 并发检查重复触发同一任务。调度检查同时会回收僵尸任务记录：所有后台任务类型（定时任务、批量下发任务 / 目标、信息采集任务 / 运行记录、配置检查运行 / 结果、文件传输作业 / 目标、外部通知发送记录、报表记录及 RADIUS 后台认证测试记录）在后台执行期间每 60 秒刷新记录字段 `heartbeat_at`（各任务 API 序列化结果同步返回该字段）；回收时优先按 `heartbeat_at`（旧记录无心跳时回退 `started_at` / `created_at`）判断是否存活；`pending` / `queued` 超过 6 小时仍未开始（派发丢失或 Worker 长期不可用）或 `running` 超过 12 小时无心跳且未回写结果（Worker 异常中断）的记录会被标记为失败并写入原因，避免永久停留；已被回收为失败的记录不会在任务迟到回写结果时被改回成功，正常运行的长时间任务因持续刷新心跳不会被误判。
 
-Celery 模式（消息代理、在线 Worker 与 Beat 心跳均正常）下由 beat 每分钟扫描一次；eager 开发模式、启动探测不可用或运行中检测到 Worker / Beat 失联时使用进程内本地调度线程定时检查，也可手动调用接口或在 Celery 模式下使用。定时任务页面支持创建、编辑、启停、立即执行和查看运行记录。传输文件清理与历史任务记录清理均不会默认创建，只有用户新建并启用对应定时任务后才会执行；没有对应任务时后端不做任何中转文件清理 / 历史任务记录清理。历史任务记录清理执行后运行记录消息会汇总本次各类记录与文件删除数量；删除历史记录后 SQLite 的空闲页会被后续写入复用，数据库文件不会自动缩小（需要时可手动执行 `VACUUM` 释放空间），PostgreSQL 由 autovacuum 自动回收。
+统一运行模式为 `celery`（消息代理、在线 Worker 与 Beat 心跳均正常）时由 beat 每分钟扫描一次；eager 开发模式与 `degraded_local` 模式使用进程内本地调度线程定时检查。运行中检测到 Worker / Beat 失联时切换为 `degraded_local` 并启动本地调度线程；Celery 恢复后先进入 `recovering`，停止本地调度线程并等待本地回退队列排空后再切回 `celery`，确保同一时刻只有一种调度来源。也可手动调用接口或在 Celery 模式下使用。定时任务页面支持创建、编辑、启停、立即执行和查看运行记录。传输文件清理与历史任务记录清理均不会默认创建，只有用户新建并启用对应定时任务后才会执行；没有对应任务时后端不做任何中转文件清理 / 历史任务记录清理。历史任务记录清理执行后运行记录消息会汇总本次各类记录与文件删除数量；删除历史记录后 SQLite 的空闲页会被后续写入复用，数据库文件不会自动缩小（需要时可手动执行 `VACUUM` 释放空间），PostgreSQL 由 autovacuum 自动回收。
 
 ### 9. 业务工单
 
@@ -893,7 +895,7 @@ API 按菜单分组为多层路径：设备管理（设备管理、配置备份�
 ## 十、面向 500~5000 台设备的部署建议
 
 1. **PostgreSQL + 多 Celery worker**：按机房 / 厂商拆队列，worker 并发按设备性能调优。
-2. **Redis 设备锁**保证跨 worker 互斥。
+2. **Redis 设备锁**保证跨 worker 互斥；Redis 不可达时统一运行模式降级为 `degraded_local`，设备锁在宽限期结束后降级为进程内锁，因此降级期间只能运行单个 API 实例，恢复 Redis 后再扩容 API。
 3. **连接与超时**：通过系统设置控制超时；单任务并发数限制 1~32，每个进程内所有并发业务共享全局 64 并发槽位，大批量任务可拆分为多个定时任务或分批执行。
 4. **大对象存储**：备份记录（用于配置对比）可改存 MinIO / 对象存储；采集原始输出已落文件，数据库只存索引与结构化结果。
 5. **可观测性**：任务 / 设备指标接入 Prometheus，日志集中采集。

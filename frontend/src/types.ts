@@ -701,6 +701,13 @@ export interface SystemInfo {
   version: string
   app_env: string
   task_mode: string
+  /** 统一运行模式：celery / degraded_local / recovering（分发、调度、设备锁共用） */
+  runtime_mode?: string
+  runtime_reason?: string
+  runtime_degraded_since?: string | null
+  runtime_grace_remaining_seconds?: number
+  fallback_pending?: number
+  local_scheduler_running?: boolean
   database: string
   timezone: string
   server_time: string
