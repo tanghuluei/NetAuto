@@ -724,7 +724,8 @@ def _celery_monitor_loop(initial_healthy: bool) -> None:
                         not first_check and detail != last_detail
                     ):
                         logger.warning(
-                            "检测到 Celery 运行异常（%s），已启用本地定时调度线程兜底",
+                            "检测到 Celery 运行异常（%s），所有后台任务回退本地线程执行，"
+                            "并启用本地定时调度线程兜底",
                             detail,
                         )
                     last_detail = detail
@@ -734,7 +735,8 @@ def _celery_monitor_loop(initial_healthy: bool) -> None:
                     if mode == RUNTIME_MODE_CELERY:
                         if not was_healthy:
                             logger.info(
-                                "Celery 运行恢复正常，自动任务继续由 Celery Beat 触发"
+                                "Celery 运行恢复正常，所有后台任务继续由 Celery Worker 执行，"
+                                "定时任务自动触发由 Celery Beat 调度"
                             )
                         last_detail = ""
                         was_healthy = True
@@ -761,7 +763,7 @@ def _celery_monitor_loop(initial_healthy: bool) -> None:
                             complete_runtime_recovery()
                             logger.info(
                                 "Celery 运行恢复正常，本地回退任务已排空，"
-                                "自动任务继续由 Celery Beat 触发"
+                                "所有后台任务继续由 Celery Worker 执行，定时任务自动触发由 Celery Beat 调度"
                             )
                             last_detail = ""
                             recovery_wait_logged = False

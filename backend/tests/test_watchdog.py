@@ -17,7 +17,7 @@ BACKEND_DIR = Path(__file__).resolve().parents[1]
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
-from scripts.watchdog import (  # noqa: E402
+from app.watchdog import (  # noqa: E402
     API_SERVICE,
     DEPENDENT_START_ORDER,
     DEPENDENT_STOP_ORDER,
@@ -31,6 +31,7 @@ from scripts.watchdog import (  # noqa: E402
     WatchdogConfig,
     probe_health,
     recover_docker_stack,
+    service_log_path,
     wait_for_manual_recovery,
 )
 
@@ -99,6 +100,14 @@ class TestConfigAndGuard(unittest.TestCase):
         with self.assertRaises(ValueError):
             WatchdogConfig.from_env("http://x/health", {"WATCHDOG_POLL_INTERVAL": "0"})
 
+    def test_default_max_recoveries_is_two(self) -> None:
+        # Docker 单次故障默认最多恢复 2 次（首次 + 1 次重试）
+        self.assertEqual(WatchdogConfig("http://127.0.0.1:8000/health").max_recoveries, 2)
+        self.assertEqual(
+            WatchdogConfig.from_env("http://127.0.0.1:8000/health", {}).max_recoveries,
+            2,
+        )
+
     def test_startup_grace_then_timeout(self) -> None:
         cfg = make_config(startup_grace=5.0)
         guard = ApiGuard(cfg)
@@ -160,6 +169,27 @@ class _HealthHandler(BaseHTTPRequestHandler):
 
     def log_message(self, format: str, *args: object) -> None:  # noqa: A002
         return
+
+
+class TestServiceLogLayout(unittest.TestCase):
+    def test_service_logs_live_under_server_log_service_folder(self) -> None:
+        import unittest.mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with unittest.mock.patch.dict(os.environ, {"LOG_DIR": tmp}):
+                for service in (
+                    "api",
+                    "frontend",
+                    "file-server",
+                    "radius-server",
+                    "celery-worker",
+                    "celery-beat",
+                    "watchdog",
+                ):
+                    expected = Path(tmp) / "server.log" / service / f"{service}.log"
+                    self.assertEqual(service_log_path(service), expected)
+                with self.assertRaises(ValueError):
+                    service_log_path("db")
 
 
 class TestProbeHealth(unittest.TestCase):
@@ -482,7 +512,7 @@ class TestSingleInstanceLock(unittest.TestCase):
                 env["PYTHONPATH"] = str(BACKEND_DIR)
                 code = (
                     "from pathlib import Path; "
-                    "from scripts.watchdog import SingleInstanceLock; "
+                    "from app.watchdog import SingleInstanceLock; "
                     "lock = SingleInstanceLock(Path(r'%s')); "
                     "lock.acquire(); lock.release()" % lock_path
                 )
@@ -506,7 +536,7 @@ class TestSingleInstanceLock(unittest.TestCase):
                     "-c",
                     (
                         "from pathlib import Path; "
-                        "from scripts.watchdog import SingleInstanceLock; "
+                        "from app.watchdog import SingleInstanceLock; "
                         "lock = SingleInstanceLock(Path(r'%s')); "
                         "lock.acquire(); lock.release()" % lock_path
                     ),

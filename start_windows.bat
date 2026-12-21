@@ -136,17 +136,17 @@ echo 前端地址: http://localhost:%VITE_PORT%
 echo API 文档: http://localhost:%BACKEND_PORT%/api/docs
 echo 初始管理员: admin / %INITIAL_ADMIN_PASSWORD%（未配置时开发环境默认 admin123，首次登录强制改密）。
 echo 重置管理员密码: 进入 backend 目录后执行 ..\.venv\Scripts\python.exe -m scripts.reset_admin_password --password ^<新密码^>
-echo 业务日志: logs\api.log / frontend.log / file-server.log / radius-server.log / watchdog.log 等。
+echo 业务日志: logs\server.log 下各服务目录（api / frontend / file-server / radius-server / celery-worker / celery-beat / watchdog）。
 echo 按 Ctrl+C 正常停止全部业务；API 异常时看门狗会停止全部业务进程并退出且不保留。
 echo.
 
 pushd "%~dp0backend"
-"%VENV_PY%" -m scripts.watchdog local
+"%VENV_PY%" -m app.watchdog local
 set "WATCHDOG_EXIT=%ERRORLEVEL%"
 popd
 if not "%WATCHDOG_EXIT%"=="0" (
     echo.
-    echo [提示] 看门狗已退出（退出码=%WATCHDOG_EXIT%）。若为 API 异常，全部业务进程已停止，请查看 logs\watchdog.log 后重新运行本脚本。
+    echo [提示] 看门狗已退出（退出码=%WATCHDOG_EXIT%）。若为 API 异常，全部业务进程已停止，请查看 logs\server.log\watchdog\watchdog.log 后重新运行本脚本。
     pause
 )
 endlocal & exit /b %WATCHDOG_EXIT%

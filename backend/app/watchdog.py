@@ -36,7 +36,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping, Protocol, Sequence
 
-# scripts/watchdog.py -> backend -> 项目根目录
+# app/watchdog.py -> backend -> 项目根目录
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 ROOT_DIR = BACKEND_DIR.parent
 
@@ -68,6 +68,32 @@ def get_log_dir() -> Path:
     if (ROOT_DIR / "frontend").exists() or (ROOT_DIR / ".venv").exists():
         return ROOT_DIR / "logs"
     return BACKEND_DIR / "logs"
+
+
+# 服务运行日志统一放在 logs/server.log/<服务名>/<服务名>.log，
+# 与 logs/app.log、tasks/、collectors/、system_logs/ 等应用日志分开，便于按服务排查。
+SERVICE_LOG_ROOT_NAME = "server.log"
+SERVICE_LOG_FILENAMES: dict[str, str] = {
+    "api": "api.log",
+    "frontend": "frontend.log",
+    "file-server": "file-server.log",
+    "radius-server": "radius-server.log",
+    "celery-worker": "celery-worker.log",
+    "celery-beat": "celery-beat.log",
+    "watchdog": "watchdog.log",
+}
+
+
+def service_log_dir(service: str) -> Path:
+    """返回单个服务的日志目录：logs/server.log/<service>。"""
+    if service not in SERVICE_LOG_FILENAMES:
+        raise ValueError(f"未知服务日志类型：{service}")
+    return get_log_dir() / SERVICE_LOG_ROOT_NAME / service
+
+
+def service_log_path(service: str) -> Path:
+    """返回单个服务的日志文件：logs/server.log/<service>/<service>.log。"""
+    return service_log_dir(service) / SERVICE_LOG_FILENAMES[service]
 
 
 # ---------------------------------------------------------------------------
@@ -141,7 +167,8 @@ class WatchdogConfig:
     failure_threshold: int = 3
     startup_grace: float = 120.0
     stop_timeout: float = 20.0
-    max_recoveries: int = 3
+    # Docker 单次故障默认最多恢复 2 次（首次恢复 + 1 次重试），仍失败则进入待人工处理状态
+    max_recoveries: int = 2
     recovery_backoff: tuple[float, ...] = (5.0, 15.0, 30.0)
 
     @classmethod
@@ -159,7 +186,7 @@ class WatchdogConfig:
             failure_threshold=_env_int(env, "WATCHDOG_FAILURE_THRESHOLD", 3, minimum=1),
             startup_grace=_env_float(env, "WATCHDOG_STARTUP_GRACE", 120.0),
             stop_timeout=_env_float(env, "WATCHDOG_STOP_TIMEOUT", 20.0),
-            max_recoveries=_env_int(env, "WATCHDOG_MAX_RECOVERIES", 3, minimum=1),
+            max_recoveries=_env_int(env, "WATCHDOG_MAX_RECOVERIES", 2, minimum=1),
             recovery_backoff=_env_backoff(env, "WATCHDOG_RECOVERY_BACKOFF", "5,15,30"),
         )
 
@@ -271,9 +298,9 @@ class ApiGuard:
 
 
 def setup_logging(mode: str) -> logging.Logger:
-    """配置同时输出到控制台与 logs/watchdog.log 的日志器。"""
-    log_dir = get_log_dir()
-    log_dir.mkdir(parents=True, exist_ok=True)
+    """配置同时输出到控制台与 logs/server.log/watchdog/watchdog.log 的日志器。"""
+    log_path = service_log_path("watchdog")
+    log_path.parent.mkdir(parents=True, exist_ok=True)
     logger = logging.getLogger(f"netauto.watchdog.{mode}")
     logger.setLevel(logging.INFO)
     logger.propagate = False
@@ -293,7 +320,7 @@ def setup_logging(mode: str) -> logging.Logger:
     stream_handler = logging.StreamHandler(sys.stdout)
     stream_handler.setFormatter(formatter)
     stream_handler.addFilter(mode_filter)
-    file_handler = logging.FileHandler(log_dir / "watchdog.log", encoding="utf-8")
+    file_handler = logging.FileHandler(log_path, encoding="utf-8")
     file_handler.setFormatter(formatter)
     file_handler.addFilter(mode_filter)
     logger.addHandler(stream_handler)
@@ -636,12 +663,12 @@ class LocalStack:
         name: str,
         command: Sequence[str],
         cwd: Path,
-        log_name: str,
+        service: str,
     ) -> ManagedProcess:
-        """启动单个子进程并把输出追加写入 logs/<log_name>。"""
-        log_dir = get_log_dir()
-        log_dir.mkdir(parents=True, exist_ok=True)
-        log_path = log_dir / log_name
+        """启动单个子进程并把输出追加写入 logs/server.log/<service>/<service>.log。"""
+        log_path = service_log_path(service)
+        # 每个服务只在启动时创建自己的日志子目录，再打开追加写入的日志句柄
+        log_path.parent.mkdir(parents=True, exist_ok=True)
         log_handle = open(log_path, "ab", buffering=0)
 
         env = os.environ.copy()
@@ -711,9 +738,12 @@ class LocalStack:
                 port,
                 "--timeout-graceful-shutdown",
                 "5",
+                # Uvicorn 日志统一带本地时间戳，--reload 父进程启动日志也带时间
+                "--log-config",
+                "uvicorn_log_config.json",
             ],
             BACKEND_DIR,
-            "api.log",
+            "api",
         )
 
     def start_dependents(self) -> None:
@@ -722,9 +752,10 @@ class LocalStack:
             return
         self._dependents_started = True
 
+        # 第四列为服务标识，对应 logs/server.log/<服务>/<服务>.log 子目录与文件名
         specs: list[tuple[str, Sequence[str], Path, str]] = [
-            ("文件服务器", [sys.executable, "-m", "app.servers.file_server"], BACKEND_DIR, "file-server.log"),
-            ("RADIUS 服务", [sys.executable, "-m", "app.servers.radius_server"], BACKEND_DIR, "radius-server.log"),
+            ("文件服务器", [sys.executable, "-m", "app.servers.file_server"], BACKEND_DIR, "file-server"),
+            ("RADIUS 服务", [sys.executable, "-m", "app.servers.radius_server"], BACKEND_DIR, "radius-server"),
         ]
         if os.environ.get("TASK_MODE", "").strip().lower() == "celery":
             specs.extend(
@@ -744,7 +775,7 @@ class LocalStack:
                             "info",
                         ],
                         BACKEND_DIR,
-                        "celery-worker.log",
+                        "celery-worker",
                     ),
                     (
                         "Celery Beat",
@@ -761,7 +792,7 @@ class LocalStack:
                             "data/celerybeat-schedule",
                         ],
                         BACKEND_DIR,
-                        "celery-beat.log",
+                        "celery-beat",
                     ),
                 ]
             )
@@ -769,10 +800,10 @@ class LocalStack:
         npm = shutil.which("npm.cmd" if os.name == "nt" else "npm") or shutil.which("npm")
         if not npm:
             raise RuntimeError("未找到 npm，无法启动前端开发服务器")
-        specs.append(("前端 Vite", [npm, "run", "dev"], ROOT_DIR / "frontend", "frontend.log"))
+        specs.append(("前端 Vite", [npm, "run", "dev"], ROOT_DIR / "frontend", "frontend"))
 
-        for name, command, cwd, log_name in specs:
-            self.dependents.append(self._start(name, command, cwd, log_name))
+        for name, command, cwd, service in specs:
+            self.dependents.append(self._start(name, command, cwd, service))
 
     def stop_all(self, timeout: float) -> None:
         """统一清理：先停依赖服务（倒序），最后停止 API。"""
@@ -1222,7 +1253,10 @@ def _log_local_commands(logger: logging.Logger) -> None:
     port = os.environ.get("BACKEND_PORT", "8000")
     vite_port = os.environ.get("VITE_PORT") or os.environ.get("FRONTEND_PORT") or "5173"
     logger.info("本地 API 地址：http://localhost:%s ，前端地址：http://localhost:%s", port, vite_port)
-    logger.info("各业务日志写入 %s：api.log / frontend.log / file-server.log / radius-server.log 等", get_log_dir())
+    logger.info(
+        "各服务日志写入 %s/<服务>/<服务>.log（如 api/api.log、frontend/frontend.log、watchdog/watchdog.log 等）",
+        get_log_dir() / SERVICE_LOG_ROOT_NAME,
+    )
     logger.info("按 Ctrl+C 正常停止全部服务；API 异常时看门狗会自动清理并退出，不保留")
 
 
@@ -1380,7 +1414,7 @@ def run_docker(config: WatchdogConfig, logger: logging.Logger) -> int:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """命令行入口：python -m scripts.watchdog local|docker。"""
+    """命令行入口：python -m app.watchdog local|docker。"""
     parser = argparse.ArgumentParser(description="NetAuto API 看门狗")
     parser.add_argument("mode", choices=("local", "docker"), help="local=本地停机模式，docker=自动恢复模式")
     args = parser.parse_args(argv)

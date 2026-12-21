@@ -86,9 +86,9 @@ services:
     build:
       context: ./backend
       dockerfile: Dockerfile
-    command: ["python", "-m", "scripts.watchdog", "docker"]
+    command: ["python", "-m", "app.watchdog", "docker"]
     environment:
-      # 看门狗容器日志目录（挂载到宿主机 ./logs，便于与 api.log 等一起排查）
+      # 看门狗容器日志目录（挂载到宿主机 ./logs，看门狗日志写入 server.log/watchdog/watchdog.log）
       LOG_DIR: /app/logs
       # 直接通过 Compose 网络探测 API 健康检查，不依赖容器 healthcheck 刷新周期
       WATCHDOG_API_URL: http://api:8000/health
@@ -98,7 +98,7 @@ services:
       WATCHDOG_FAILURE_THRESHOLD: "${WATCHDOG_FAILURE_THRESHOLD:-3}"
       WATCHDOG_STARTUP_GRACE: "${WATCHDOG_STARTUP_GRACE:-120}"
       WATCHDOG_STOP_TIMEOUT: "${WATCHDOG_STOP_TIMEOUT:-20}"
-      WATCHDOG_MAX_RECOVERIES: "${WATCHDOG_MAX_RECOVERIES:-3}"
+      WATCHDOG_MAX_RECOVERIES: "${WATCHDOG_MAX_RECOVERIES:-2}"
       WATCHDOG_RECOVERY_BACKOFF: "${WATCHDOG_RECOVERY_BACKOFF:-5,15,30}"
     depends_on:
       # 与 api 一样等待数据库 / Redis 就绪后再开始启动宽限期计时，避免首次初始化较慢被误判为 API 故障

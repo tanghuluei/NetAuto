@@ -9,6 +9,10 @@ from app import __version__
 from app.api.router import api_router
 from app.core.config import get_settings
 from app.core.db import init_db
+from app.core.health_access_log import (
+    install_health_access_summary,
+    shutdown_health_access_summary,
+)
 from app.core.log_setup import cleanup_old_logs, setup_logging
 from app.drivers.ssh_compat import enable_legacy_ssh_algorithms
 from app.services.bootstrap import ensure_admin, validate_production_settings
@@ -44,6 +48,8 @@ async def lifespan(_: FastAPI):
         ensure_admin()
         ensure_network_seed()
     setup_logging(runtime=True)
+    # 过滤 Uvicorn 对 /health 的逐条访问日志，改由后台线程每小时输出一条汇总，避免刷屏
+    install_health_access_summary()
     cleanup_old_logs(runtime=True)
     # 老固件设备只支持 SHA-1 KEX / ssh-rsa，启动时内置补回旧算法
     enable_legacy_ssh_algorithms()
@@ -62,11 +68,14 @@ async def lifespan(_: FastAPI):
         initialize_runtime_mode(ready, reason)
         celery_startup_healthy = ready
         if ready:
-            logger.info("Celery 任务模式已启用，消息代理与 Worker 正常，自动任务由 Celery Beat 触发")
+            logger.info(
+                "Celery 任务模式已启用：消息代理与 Worker 正常，所有后台任务均由 Celery Worker 执行，"
+                "定时任务的自动触发由 Celery Beat 调度"
+            )
         else:
             logger.warning(
                 "Celery 任务模式已启用但服务不可用（%s），统一运行模式降级为 degraded_local："
-                "自动任务改用本地定时调度线程，任务回退本地线程；"
+                "所有后台任务改由本地线程执行，定时任务的自动触发改用本地定时调度线程；"
                 "设备锁仅在 Redis 端口不可达时降级为进程内锁（仅单 API 实例安全）",
                 reason,
             )
@@ -88,6 +97,8 @@ async def lifespan(_: FastAPI):
         if settings.task_mode == "celery":
             stop_celery_fallback_monitor()
         stop_local_scheduler()
+        # 应用关闭时停止健康检查访问汇总线程，避免后台线程残留在测试或重载进程中
+        shutdown_health_access_summary()
 
 
 app = FastAPI(

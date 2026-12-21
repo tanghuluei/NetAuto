@@ -191,11 +191,29 @@ class _TimezoneFormatter(logging.Formatter):
         return dt.strftime("%Y-%m-%d %H:%M:%S") + f",{int(record.msecs):03d}"
 
 
+def _configure_uvicorn_logging(formatter: logging.Formatter) -> None:
+    """统一 Uvicorn 自带日志的输出格式，补上与业务日志一致的本地时间戳。
+
+    Uvicorn 在加载应用前就配置了自己的日志器且 propagate=False，默认格式只有
+    "INFO: ..." 没有时间；这里在 setup_logging 时接管其已有 handler 的格式，
+    不改变日志级别、输出目标与 /health 访问日志过滤逻辑。
+    """
+    seen: set[int] = set()
+    for name in ("uvicorn", "uvicorn.error", "uvicorn.access"):
+        for handler in logging.getLogger(name).handlers:
+            if id(handler) in seen:
+                continue
+            seen.add(id(handler))
+            handler.setFormatter(formatter)
+
+
 def setup_logging(runtime: bool = False) -> None:
     """配置控制台和文件日志；runtime=True 时读取数据库中的运行期设置。"""
     settings = _effective_settings(runtime)
     level = logging.DEBUG if settings.debug else logging.INFO
     formatter = _TimezoneFormatter(_FORMAT)
+    # Uvicorn 日志器不向 root 传播，需要单独设置 formatter 才能带上时间戳
+    _configure_uvicorn_logging(formatter)
 
     with _LOCK:
         root = logging.getLogger()
