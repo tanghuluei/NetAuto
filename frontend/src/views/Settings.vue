@@ -41,7 +41,7 @@ function applySettingsToForm(list: SystemSettingItem[]) {
   }
 }
 
-const rotationMode = computed(() => form['log.rotation'] || 'time+size')
+const rotationMode = computed(() => form['log.rotation'] || 'time')
 
 const SELECT_OPTION_LABELS: Record<string, string> = {
   time: '时间',

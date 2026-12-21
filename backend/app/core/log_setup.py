@@ -136,7 +136,7 @@ class _RotationPolicy:
 
 def _resolve_when(raw) -> tuple[str, bool]:
     """把界面上的 daily/weekly/monthly 映射为 handler 参数 (when, 是否按月)。"""
-    value = str(raw or "weekly").strip()
+    value = str(raw or "daily").strip()
     lowered = value.lower()
     if lowered in ("daily", "day"):
         # 每天 00:00 轮转（按日期分桶）
@@ -159,12 +159,12 @@ def _rotation_policy_from_settings(settings) -> _RotationPolicy:
     mode = str(getattr(settings, "log_rotation", "time") or "time").lower()
     if mode not in _LOG_ROTATION_MODES:
         mode = "time"
-    backup_count = int(getattr(settings, "log_backup_count", 14) or 0)
+    backup_count = int(getattr(settings, "log_backup_count", 90) or 0)
     max_bytes = 0
     if mode in ("size", "time+size"):
         max_bytes = int(getattr(settings, "log_max_bytes", 1024 * 1024) or 0)
         max_bytes = max(1024, max_bytes)
-    when, monthly = _resolve_when(getattr(settings, "log_when", "weekly"))
+    when, monthly = _resolve_when(getattr(settings, "log_when", "daily"))
     return _RotationPolicy(
         mode=mode,
         when=when,
@@ -1089,7 +1089,7 @@ def _remove_empty_dirs(base: Path) -> None:
 def cleanup_old_logs(runtime: bool = True) -> int:
     """所有类型日志统一按「保留历史日志文件数」清理，返回删除的文件数。"""
     settings = _effective_settings(runtime)
-    keep = int(getattr(settings, "log_backup_count", 14) or 0)
+    keep = int(getattr(settings, "log_backup_count", 90) or 0)
     if keep <= 0:
         return 0
     root = _log_root()

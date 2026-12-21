@@ -140,10 +140,10 @@ class Settings(BaseSettings):
     log_dir: str = "./logs"
     # 以下为系统设置默认值，不读取环境变量；实际值由系统设置页面保存到数据库
     # time = 按时间轮转，size = 按大小轮转，time+size = 时间或大小（任一先到即轮转）
-    log_rotation: str = "time+size"
-    log_when: str = "midnight"
+    log_rotation: str = "time"
+    log_when: str = "daily"
     log_max_bytes: int = 1024 * 1024
-    log_backup_count: int = 14
+    log_backup_count: int = 90
 
     # 设备交互默认值，不读取环境变量；实际值由系统设置页面保存到数据库
     # SSH 与 Telnet 连接超时分开配置：SSH 默认 16 秒，Telnet 默认 2 秒
