@@ -366,24 +366,26 @@ onMounted(() => {
         </el-descriptions-item>
         <el-descriptions-item label="进行中任务">{{ systemInfo.active_task_count ?? 0 }}</el-descriptions-item>
         <el-descriptions-item label="启用定时任务">{{ systemInfo.scheduled_enabled_count ?? 0 }}</el-descriptions-item>
-        <el-descriptions-item label="最近触发时间" :span="2">
+        <el-descriptions-item label="最近触发时间">
           {{ formatTime(systemInfo.scheduled_last_run_at) }}
         </el-descriptions-item>
-        <el-descriptions-item
-          v-if="systemInfo.task_mode === 'celery' && runtimeModeDetail"
-          label="运行说明"
-          :span="4"
-        >
-          {{ runtimeModeDetail }}
-        </el-descriptions-item>
       </el-descriptions>
+      <!-- 运行说明为长文本，放在表格下方单行展示，避免破坏每行 4 组的固定列宽布局 -->
+      <div
+        v-if="systemInfo.task_mode === 'celery' && runtimeModeDetail"
+        class="system-info-runtime-note"
+        :title="runtimeModeDetail"
+      >
+        <span class="system-info-runtime-note-label">运行说明</span>
+        <span class="system-info-runtime-note-text">{{ runtimeModeDetail }}</span>
+      </div>
 
       <!-- 数据规模：业务数据量概览 -->
       <div class="system-info-section-title">数据规模</div>
       <el-descriptions :column="4" border size="small">
         <el-descriptions-item label="设备数">{{ systemInfo.device_count }}</el-descriptions-item>
         <el-descriptions-item label="备份数">{{ systemInfo.backup_count }}</el-descriptions-item>
-        <el-descriptions-item label="用户数（启用 / 总数）">{{ userCountText }}</el-descriptions-item>
+        <el-descriptions-item label="用户数（启用/总数）">{{ userCountText }}</el-descriptions-item>
         <el-descriptions-item label="数据库">{{ databaseText }}</el-descriptions-item>
       </el-descriptions>
 
@@ -404,7 +406,7 @@ onMounted(() => {
         <el-descriptions-item label="已运行时长">{{ formatDuration(systemInfo.uptime_seconds) }}</el-descriptions-item>
         <el-descriptions-item label="服务器时间">{{ formatTime(systemInfo.server_time) }}</el-descriptions-item>
         <el-descriptions-item label="启动时间">{{ formatTime(systemInfo.started_at) }}</el-descriptions-item>
-        <el-descriptions-item label="日志目录" :span="2">
+        <el-descriptions-item label="日志目录">
           {{ logInfo?.log_dir || '-' }}
         </el-descriptions-item>
         <el-descriptions-item label="应用日志">
@@ -416,10 +418,10 @@ onMounted(() => {
               : '-'
           }}
         </el-descriptions-item>
-        <el-descriptions-item label="数据目录" :span="2">
+        <el-descriptions-item label="数据目录">
           {{ systemInfo.data_dir || '-' }}
         </el-descriptions-item>
-        <el-descriptions-item label="数据盘可用" :span="2">
+        <el-descriptions-item label="数据盘可用">
           {{ diskFreeText }}
         </el-descriptions-item>
       </el-descriptions>
@@ -433,7 +435,7 @@ onMounted(() => {
           :label="group.label"
           :name="group.key"
         >
-          <el-form label-width="180px" class="setting-form">
+          <el-form label-width="220px" class="setting-form">
             <el-form-item
               v-for="item in group.items"
               :key="item.key"
@@ -528,18 +530,53 @@ onMounted(() => {
   padding: 0;
 }
 
+/* 三组描述表共用固定列宽：首列标签定宽、其余 4 个值列等宽，table-layout: fixed 保证跨表列线纵向对齐 */
 .system-info-card :deep(.el-descriptions__table) {
   width: 100%;
+  table-layout: fixed;
 }
 
 .system-info-card :deep(.el-descriptions__cell) {
   padding: 3px 10px;
   line-height: 20px;
+  overflow-wrap: anywhere;
 }
 
 .system-info-card :deep(.el-descriptions__label) {
-  width: 1%;
+  width: 150px;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 运行说明：位于运行状态表格下方，与首列标签同宽，长文本单行省略 + title 查看全文 */
+.system-info-runtime-note {
+  display: flex;
+  align-items: center;
+  gap: 0;
+  padding: 3px 0;
+  border-top: 1px solid var(--el-border-color-lighter);
+}
+
+.system-info-runtime-note-label {
+  flex: 0 0 150px;
+  padding: 0 10px;
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+  line-height: 20px;
+  white-space: nowrap;
+}
+
+.system-info-runtime-note-text {
+  flex: 1;
+  min-width: 0;
+  padding: 0 10px;
+  font-size: 12px;
+  line-height: 20px;
+  color: var(--el-text-color-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* 系统信息分组标题：沿用设置页紧凑风格，浅色底紧贴上方描述表边框 */
@@ -553,6 +590,11 @@ onMounted(() => {
 
 .setting-form {
   max-width: none;
+}
+
+/* 系统设置标签统一单行展示，避免长标签（如“自动发现最长执行时长（小时）”）换行挤压行高 */
+.setting-form :deep(.el-form-item__label) {
+  white-space: nowrap;
 }
 
 .setting-row {
