@@ -142,7 +142,7 @@ class Settings(BaseSettings):
     # time = 按时间轮转，size = 按大小轮转，time+size = 时间或大小（任一先到即轮转）
     log_rotation: str = "time+size"
     log_when: str = "midnight"
-    log_max_bytes: int = 10 * 1024 * 1024
+    log_max_bytes: int = 1024 * 1024
     log_backup_count: int = 14
 
     # 设备交互默认值，不读取环境变量；实际值由系统设置页面保存到数据库

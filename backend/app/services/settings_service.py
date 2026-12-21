@@ -101,10 +101,10 @@ SETTING_DEFINITIONS: list[dict[str, Any]] = [
         "group_label": "日志轮转",
         "label": "单文件大小上限（字节）",
         "type": "int",
-        "default": 10485760,
+        "default": 1048576,
         "min": 1024,
         "max": 1073741824,
-        "description": "按大小轮转或时间或大小轮转时使用；默认 10 MB。",
+        "description": "按大小轮转或时间或大小轮转时使用；默认 1 MB（1048576 字节）。",
     },
     {
         "key": "log.backup_count",

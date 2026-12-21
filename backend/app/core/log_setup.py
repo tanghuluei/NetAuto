@@ -162,7 +162,7 @@ def _rotation_policy_from_settings(settings) -> _RotationPolicy:
     backup_count = int(getattr(settings, "log_backup_count", 14) or 0)
     max_bytes = 0
     if mode in ("size", "time+size"):
-        max_bytes = int(getattr(settings, "log_max_bytes", 10 * 1024 * 1024) or 0)
+        max_bytes = int(getattr(settings, "log_max_bytes", 1024 * 1024) or 0)
         max_bytes = max(1024, max_bytes)
     when, monthly = _resolve_when(getattr(settings, "log_when", "weekly"))
     return _RotationPolicy(

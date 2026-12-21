@@ -115,7 +115,7 @@ def _deploy_log_rotation_policy():
         max_bytes = max(int(runtime.log_max_bytes or 0), 1024)
         backup_count = max(int(runtime.log_backup_count or 0), 0)
     except Exception:
-        max_bytes, backup_count = 10 * 1024 * 1024, 14
+        max_bytes, backup_count = 1024 * 1024, 14
     return size_rotation_policy(max_bytes, backup_count)
 
 
