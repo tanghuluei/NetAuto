@@ -324,12 +324,13 @@ class ScheduledTask(Base, TimestampMixin):
     name: Mapped[str] = mapped_column(String(128))
     kind: Mapped[str] = mapped_column(
         String(32), default="backup"
-    )  # backup | collector | inspect | save | transfer_cleanup | discover | ldap_sync
+    )  # backup | collector | inspect | save | transfer_cleanup | discover | ldap_sync | history_cleanup
     # 自动巡检可选择多个采集模板
     collector_ids: Mapped[list] = mapped_column(JSON, default=list)
     cron: Mapped[str] = mapped_column(String(64), default="0 2 * * *")
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
-    # 传输文件清理的保留天数，仅 transfer_cleanup 使用；默认 3 天
+    # 保留天数：transfer_cleanup（传输文件清理，默认 3 天）与
+    # history_cleanup（任务历史清理，默认 90 天）使用
     retention_days: Mapped[int] = mapped_column(Integer, default=3)
     # 设备自动发现配置（仅 discover 使用），凭据加密保存
     discover_targets: Mapped[str] = mapped_column(Text, default="")

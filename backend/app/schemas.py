@@ -249,13 +249,16 @@ class ScheduledTaskIn(BaseModel):
         "transfer_cleanup",
         "discover",
         "ldap_sync",
+        "history_cleanup",
     ] = "backup"
     collector_ids: list[int] = Field(default_factory=list)
     device_ids: list[int] = Field(default_factory=list)
     cron: str = "0 2 * * *"
     enabled: bool = True
-    # 传输文件清理保留天数，仅 transfer_cleanup 使用
-    retention_days: int = Field(default=3, ge=1, le=365)
+    # 保留天数：transfer_cleanup（传输文件清理，默认 3 天、最大 365 天）与
+    # history_cleanup（任务历史清理，默认 90 天、最大 3650 天）使用；
+    # 任务历史清理未显式提交时由接口层按默认 90 天填充
+    retention_days: int = Field(default=3, ge=1, le=3650)
     # 设备自动发现配置（仅 discover 使用）；编辑时密码留空表示保持原值
     discover_targets: str = Field(default="", max_length=20000)
     # snmp+cli：SNMP + CLI 混合协议，按 SNMP → SSH → Telnet 逐级回退

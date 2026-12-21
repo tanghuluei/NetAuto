@@ -23,6 +23,7 @@ from app.schemas import ScheduledTaskIn
 from app.services.concurrency import clamp_task_concurrency
 from app.services.discovery_service import validate_discover_targets
 from app.services.scheduler_service import execute_scheduled_task
+from app.services.task_history_cleanup import DEFAULT_HISTORY_RETENTION_DAYS
 
 router = APIRouter(prefix="/scheduled-tasks", tags=["系统管理-定时任务"])
 
@@ -42,8 +43,18 @@ def _next_run(cron: str) -> datetime:
 
 
 def _validate_refs(db: Session, payload: ScheduledTaskIn) -> list[Device]:
-    # 传输文件清理 / 设备自动发现 / AD 域同步不面向已登记设备，无需目标设备与采集模板
-    if payload.kind in ("transfer_cleanup", "discover", "ldap_sync"):
+    # 传输文件清理 / 任务历史清理 / 设备自动发现 / AD 域同步不面向已登记设备，无需目标设备与采集模板
+    if payload.kind in (
+        "transfer_cleanup",
+        "history_cleanup",
+        "discover",
+        "ldap_sync",
+    ):
+        # 传输文件清理保留天数上限保持 365 天，任务历史清理允许最长 3650 天
+        if payload.kind == "transfer_cleanup" and payload.retention_days > 365:
+            raise HTTPException(
+                status_code=400, detail="传输文件清理保留天数不能超过 365 天"
+            )
         return []
     if payload.kind in ("collector", "inspect"):
         if not payload.collector_ids:
@@ -238,6 +249,16 @@ def _prepare_discover(
     }
 
 
+def _resolve_retention_days(payload: ScheduledTaskIn) -> int:
+    """解析保留天数：任务历史清理未显式提交 retention_days 时默认 90 天。"""
+    if (
+        payload.kind == "history_cleanup"
+        and "retention_days" not in payload.model_fields_set
+    ):
+        return DEFAULT_HISTORY_RETENTION_DAYS
+    return payload.retention_days
+
+
 def _save_targets(
     db: Session, scheduled_task: ScheduledTask, devices: list[Device]
 ) -> None:
@@ -289,7 +310,7 @@ def create_scheduled_task(
         collector_ids=payload.collector_ids,
         cron=payload.cron,
         enabled=payload.enabled,
-        retention_days=payload.retention_days,
+        retention_days=_resolve_retention_days(payload),
         max_concurrency=clamp_task_concurrency(payload.max_concurrency),
         next_run_at=_next_run(payload.cron),
         **discover_data,
@@ -331,7 +352,7 @@ def update_scheduled_task(
         scheduled_task.next_run_at = _next_run(payload.cron)
     scheduled_task.cron = payload.cron
     scheduled_task.enabled = payload.enabled
-    scheduled_task.retention_days = payload.retention_days
+    scheduled_task.retention_days = _resolve_retention_days(payload)
     scheduled_task.max_concurrency = clamp_task_concurrency(payload.max_concurrency)
     for field, value in discover_data.items():
         setattr(scheduled_task, field, value)

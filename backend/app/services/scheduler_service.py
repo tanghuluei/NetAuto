@@ -25,6 +25,10 @@ from app.services.task_heartbeat import (
     STALE_RUNNING_TASK_HOURS,
     TaskHeartbeat,
 )
+from app.services.task_history_cleanup import (
+    DEFAULT_HISTORY_RETENTION_DAYS,
+    cleanup_task_history,
+)
 from app.services.task_runner import (
     celery_beat_heartbeat_alive,
     celery_runtime_status,
@@ -253,7 +257,36 @@ def _execute_scheduled_task_body(
             f"已清理 {cleaned} 个任务的中转文件（保留 {retention_days} 天）",
         )
 
-    # 定时任务并发数（1~32）；传输文件清理无需并发，已在上面提前返回
+    # 任务历史清理只处理已结束的后台任务历史记录与关联文件，不依赖设备；
+    # 仅删除超过保留天数的终态记录，运行中 / 排队中记录与 RADIUS 审计日志不清理
+    if scheduled_task.kind == "history_cleanup":
+        retention_days = int(
+            scheduled_task.retention_days or DEFAULT_HISTORY_RETENTION_DAYS
+        )
+        stats = cleanup_task_history(db, retention_days)
+        labels = (
+            ("scheduled_task_runs", "定时任务运行记录"),
+            ("batch_deploy_tasks", "批量下发任务"),
+            ("batch_deploy_targets", "批量下发目标"),
+            ("collection_tasks", "信息采集任务"),
+            ("collector_runs", "采集运行记录"),
+            ("config_check_runs", "配置检查运行"),
+            ("config_check_results", "配置检查结果"),
+            ("transfer_jobs", "文件传输作业"),
+            ("transfer_targets", "文件传输目标"),
+            ("notification_logs", "外部通知记录"),
+            ("report_records", "报表记录"),
+        )
+        parts = [
+            f"{label} {stats[key]} 条" for key, label in labels if stats.get(key)
+        ]
+        detail = "、".join(parts) if parts else "没有需要清理的历史记录"
+        message = f"已清理 {retention_days} 天前的任务历史：{detail}"
+        if stats.get("files"):
+            message += f"；同步删除任务日志 / 传输中转文件 {stats['files']} 个"
+        return _finish_run(db, run, "success", 1, 1, 0, message)
+
+    # 定时任务并发数（1~32）；传输文件清理 / 任务历史清理无需并发，已在上面提前返回
     concurrency = clamp_task_concurrency(getattr(scheduled_task, "max_concurrency", None))
 
     if scheduled_task.kind == "ldap_sync":

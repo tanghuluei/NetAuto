@@ -66,9 +66,14 @@ const dialogVisible = ref(false)
 const dialogMode = ref<'create' | 'edit'>('create')
 const saving = ref(false)
 const formRef = ref<FormInstance>()
-type ScheduledFormKind = 'backup' | 'inspect' | 'save' | 'transfer_cleanup' | 'discover' | 'ldap_sync'
+type ScheduledFormKind = 'backup' | 'inspect' | 'save' | 'transfer_cleanup' | 'discover' | 'ldap_sync' | 'history_cleanup'
 
-// 定时任务统一并发数：默认 20，单任务上限 32（与后端保持一致；传输文件清理不使用）
+// 定时任务统一并发数：默认 20，单任务上限 32（与后端保持一致；传输文件清理 / 任务历史清理不使用）
+// 任务历史清理默认保留 90 天，传输文件清理默认保留 3 天（与后端默认值一致）
+const DEFAULT_HISTORY_RETENTION_DAYS = 90
+const DEFAULT_TRANSFER_RETENTION_DAYS = 3
+const MAX_HISTORY_RETENTION_DAYS = 3650
+const MAX_TRANSFER_RETENTION_DAYS = 365
 const DEFAULT_MAX_CONCURRENCY = 20
 const MAX_CONCURRENCY = 32
 
@@ -92,7 +97,7 @@ const form = reactive({
   discover_password: '',
   discover_enable_password: '',
   discover_community: '',
-  // 任务并发数（1~32，所有任务类型通用；transfer_cleanup 不使用）
+  // 任务并发数（1~32，所有任务类型通用；transfer_cleanup / history_cleanup 不使用）
   max_concurrency: DEFAULT_MAX_CONCURRENCY,
   has_discover_password: false,
   has_discover_enable_password: false,
@@ -115,6 +120,7 @@ const kindOptions = [
   { label: '自动巡检', value: 'inspect' },
   { label: '自动保存', value: 'save' },
   { label: '传输文件清理', value: 'transfer_cleanup' },
+  { label: '任务历史清理', value: 'history_cleanup' },
   { label: '设备自动发现', value: 'discover' },
   { label: 'AD 域同步', value: 'ldap_sync' }
 ]
@@ -131,6 +137,7 @@ const kindMap: Record<string, { label: string; type: TagType }> = {
   collector: { label: '自动巡检', type: 'warning' },
   save: { label: '自动保存', type: 'success' },
   transfer_cleanup: { label: '传输文件清理', type: 'info' },
+  history_cleanup: { label: '任务历史清理', type: 'info' },
   discover: { label: '设备自动发现', type: 'primary' },
   ldap_sync: { label: 'AD 域同步', type: 'success' }
 }
@@ -185,8 +192,11 @@ function runPercent(run: ScheduledTaskRun) {
 }
 
 function targetText(row: ScheduledTask) {
-  // 传输文件清理面向全部传输任务，AD 域同步面向 AD 域用户，均不选择目标设备
+  // 传输文件清理面向全部传输任务，任务历史清理面向全部任务历史，AD 域同步面向 AD 域用户，均不选择目标设备
   if (row.kind === 'transfer_cleanup') return '全部传输任务'
+  if (row.kind === 'history_cleanup') {
+    return `清理保留 ${row.retention_days ?? DEFAULT_HISTORY_RETENTION_DAYS} 天前的任务历史`
+  }
   if (row.kind === 'ldap_sync') return 'AD 域同步用户'
   if (row.kind === 'discover') {
     const targets = (row.discover_targets || '')
@@ -306,7 +316,7 @@ function openCreate() {
     device_ids: [],
     cron: '0 2 * * *',
     enabled: true,
-    retention_days: 3,
+    retention_days: DEFAULT_TRANSFER_RETENTION_DAYS,
     max_concurrency: DEFAULT_MAX_CONCURRENCY
   })
   resetDiscoverFields()
@@ -327,7 +337,11 @@ function openEdit(row: ScheduledTask) {
     device_ids: [...(row.device_ids || [])],
     cron: row.cron,
     enabled: row.enabled,
-    retention_days: row.retention_days ?? 3,
+    retention_days:
+      row.retention_days ??
+      (row.kind === 'history_cleanup'
+        ? DEFAULT_HISTORY_RETENTION_DAYS
+        : DEFAULT_TRANSFER_RETENTION_DAYS),
     discover_targets: row.discover_targets || '',
     discover_protocol: row.discover_protocol || 'ssh',
     discover_port:
@@ -367,6 +381,15 @@ function handleDiscoverProtocolChange(value: string) {
   form.discover_port = discoverDefaultPort(value)
 }
 
+// 切换任务类型时套用对应保留天数默认值（任务历史清理 90 天 / 传输文件清理 3 天）
+function handleKindChange(value: string) {
+  if (value === 'history_cleanup') {
+    form.retention_days = DEFAULT_HISTORY_RETENTION_DAYS
+  } else if (value === 'transfer_cleanup') {
+    form.retention_days = DEFAULT_TRANSFER_RETENTION_DAYS
+  }
+}
+
 async function submitForm() {
   if (!formRef.value || saving.value) return
   try {
@@ -374,7 +397,10 @@ async function submitForm() {
   } catch {
     return
   }
-  if (!['transfer_cleanup', 'discover', 'ldap_sync'].includes(form.kind) && !form.device_ids.length) {
+  if (
+    !['transfer_cleanup', 'history_cleanup', 'discover', 'ldap_sync'].includes(form.kind) &&
+    !form.device_ids.length
+  ) {
     ElMessage.warning('请至少选择一台目标设备')
     return
   }
@@ -454,14 +480,16 @@ async function submitForm() {
     }
   }
 
-  // 提交前统一收敛并发数（所有类型共用；transfer_cleanup 提交默认值）
+  // 提交前统一收敛并发数（所有类型共用；transfer_cleanup / history_cleanup 提交默认值）
   normalizeConcurrency()
 
   const payload = {
     name: form.name.trim(),
     kind: form.kind,
     collector_ids: form.kind === 'inspect' ? form.collector_ids : [],
-    device_ids: ['transfer_cleanup', 'discover', 'ldap_sync'].includes(form.kind) ? [] : form.device_ids,
+    device_ids: ['transfer_cleanup', 'history_cleanup', 'discover', 'ldap_sync'].includes(form.kind)
+      ? []
+      : form.device_ids,
     cron: form.cron.trim(),
     enabled: form.enabled,
     retention_days: form.retention_days,
@@ -496,7 +524,9 @@ async function submitForm() {
         ? form.discover_community
         : '',
     max_concurrency:
-      form.kind === 'transfer_cleanup' ? DEFAULT_MAX_CONCURRENCY : form.max_concurrency,
+      form.kind === 'transfer_cleanup' || form.kind === 'history_cleanup'
+        ? DEFAULT_MAX_CONCURRENCY
+        : form.max_concurrency,
     // 自动发现设备自动加入设备管理的区域 / 类型与登录配置
     discover_region: form.kind === 'discover' ? form.discover_region : '',
     discover_device_type: form.kind === 'discover' ? form.discover_device_type : '',
@@ -550,7 +580,11 @@ async function toggleEnabled(row: ScheduledTask) {
       device_ids: row.device_ids || [],
       cron: row.cron,
       enabled: row.enabled,
-      retention_days: row.retention_days ?? 3,
+      retention_days:
+        row.retention_days ??
+        (row.kind === 'history_cleanup'
+          ? DEFAULT_HISTORY_RETENTION_DAYS
+          : DEFAULT_TRANSFER_RETENTION_DAYS),
       discover_targets: row.discover_targets || '',
       discover_protocol: row.discover_protocol || 'ssh',
       discover_port:
@@ -698,6 +732,7 @@ onMounted(() => {
           <el-option label="自动巡检" value="inspect" />
           <el-option label="自动保存" value="save" />
           <el-option label="传输文件清理" value="transfer_cleanup" />
+          <el-option label="任务历史清理" value="history_cleanup" />
           <el-option label="设备自动发现" value="discover" />
           <el-option label="AD 域同步" value="ldap_sync" />
         </el-select>
@@ -803,7 +838,7 @@ onMounted(() => {
           </el-col>
           <el-col :span="12">
             <el-form-item label="任务类型" prop="kind">
-              <el-select v-model="form.kind" style="width: 100%">
+              <el-select v-model="form.kind" style="width: 100%" @change="handleKindChange">
                 <el-option
                   v-for="item in kindOptions"
                   :key="item.value"
@@ -832,16 +867,32 @@ onMounted(() => {
             />
           </el-select>
         </el-form-item>
-        <el-form-item v-if="form.kind === 'transfer_cleanup'" label="保留天数">
+        <el-form-item v-if="form.kind === 'history_cleanup'" label="清理说明">
+          <div class="form-tip form-tip--indent" style="padding-left: 0">
+            清理超过保留天数的已结束任务历史：定时任务运行记录、批量下发任务及目标、信息采集任务及运行记录、配置检查运行及结果、文件传输作业及目标、外部通知发送记录、报表记录，并同步删除对应任务日志与传输中转文件；执行中 / 排队中记录与 RADIUS 审计日志不会被清理。
+          </div>
+        </el-form-item>
+        <el-form-item
+          v-if="form.kind === 'transfer_cleanup' || form.kind === 'history_cleanup'"
+          label="保留天数"
+        >
           <el-input-number
             v-model="form.retention_days"
             :min="1"
-            :max="365"
+            :max="
+              form.kind === 'history_cleanup'
+                ? MAX_HISTORY_RETENTION_DAYS
+                : MAX_TRANSFER_RETENTION_DAYS
+            "
             controls-position="right"
             style="width: 140px"
           />
           <span style="margin-left: 10px; font-size: 12px; color: var(--el-text-color-secondary)">
-            任务完成超过该天数后，自动清理服务端上传 / 下载中转文件
+            {{
+              form.kind === 'history_cleanup'
+                ? '任务结束时间超过该天数后，自动清理历史记录及关联日志 / 中转文件'
+                : '任务完成超过该天数后，自动清理服务端上传 / 下载中转文件'
+            }}
           </span>
         </el-form-item>
         <template v-else-if="form.kind === 'discover'">
@@ -1101,9 +1152,13 @@ onMounted(() => {
         <el-form-item v-else label="目标设备">
           <DevicePicker v-model="form.device_ids" placeholder="请选择目标设备" />
         </el-form-item>
-        <!-- 除自动发现（并发数在端口后）与传输文件清理外，其余任务类型统一展示并发数 -->
+        <!-- 除自动发现（并发数在端口后）、传输文件清理与任务历史清理外，其余任务类型统一展示并发数 -->
         <el-row
-          v-if="form.kind !== 'discover' && form.kind !== 'transfer_cleanup'"
+          v-if="
+            form.kind !== 'discover' &&
+            form.kind !== 'transfer_cleanup' &&
+            form.kind !== 'history_cleanup'
+          "
           :gutter="12"
         >
           <el-col :span="12">
