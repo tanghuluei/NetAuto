@@ -90,6 +90,7 @@ NetAuto/
 │   │   ├── reset_database.py    # 清空并重建数据库
 │   │   └── smoke_test.py        # 冒烟测试（使用 Mock 驱动）
 │   ├── tests/
+│   │   ├── test_celery_heartbeat_log.py # Celery Beat 心跳任务日志汇总单元测试
 │   │   ├── test_health_access_log.py # /health 访问日志汇总过滤单元测试
 │   │   └── test_watchdog.py     # 看门狗单元测试（python -m unittest discover -s tests）
 │   ├── requirements.txt
@@ -274,7 +275,7 @@ python -m app.watchdog docker
 
 **本地模式（`local`）**
 
-- 由 `start_windows.bat` / `start_linux.sh` 启动：先拉起 API，健康后拉起文件服务器、RADIUS、Celery Worker / Beat（`TASK_MODE=celery` 时）和前端 Vite；后端服务（API / 文件服务器 / RADIUS / Celery / 看门狗）日志统一写入 `logs/backend/app.log`，前端 Vite 日志写入 `logs/frontend/frontend.log`（不再弹出独立服务窗口，也不再按服务生成独立日志文件）；API 对 `/health` 的逐条访问日志不再逐条输出，改为后台线程每小时输出一条汇总日志，其他接口访问日志保持原样。
+- 由 `start_windows.bat` / `start_linux.sh` 启动：先拉起 API，健康后拉起文件服务器、RADIUS、Celery Worker / Beat（`TASK_MODE=celery` 时）和前端 Vite；后端服务（API / 文件服务器 / RADIUS / Celery / 看门狗）日志统一写入 `logs/backend/app.log`，前端 Vite 日志写入 `logs/frontend/frontend.log`（不再弹出独立服务窗口，也不再按服务生成独立日志文件）；API 对 `/health` 的逐条访问日志不再逐条输出，改为后台线程每小时输出一条汇总日志（`[最近 1 小时] 探测 N 次，正常 X 次，异常 Y 次；异常时间：...`），其他接口访问日志保持原样；Celery Beat 每 10 秒的 `beat.heartbeat` 心跳任务逐条日志同样过滤，改为每小时一条汇总并记录每次异常时间与原因。
 - 看门狗作为父进程精确托管启动的子进程树（Windows 使用 Job Object + 仅针对托管根 PID 的 `taskkill /T` 兜底；Linux / macOS 使用独立会话 / 进程组），不会按 `python.exe` / `node.exe` 进程名误杀其他进程。
 - API 异常（启动宽限期超时、连续健康检查失败或进程退出）后，按“前端 → Celery Beat / Worker → RADIUS → 文件服务器 → API”顺序停止全部业务进程并退出，整套业务停机等待排查；看门狗不保留、不自动重启业务。
 - 数据库与 Redis 不在管理范围内，不会被停止或修改。
@@ -560,7 +561,8 @@ logs/
 - 后端统一日志 `backend/app.log` 由 `TimedRotatingFileHandler` / `RotatingFileHandler` 负责轮转，参数可在系统设置“日志轮转”中修改，保存后立即重建 Handler；看门狗与看门狗启动的后端子进程都写入同一个 `backend/app.log`，`logs/server.log/` 旧目录不再生成新文件（历史文件可手动清理）。
 - 日志写入去重：本地看门狗启动的子进程通过环境变量 `NETAUTO_LOG_STDOUT_CAPTURED=1` 告知应用日志配置“stdout 已被重定向到 app.log”，从而不再添加控制台处理器，也不给 Uvicorn 重复挂载文件处理器；Docker 容器或手动启动（未设置该变量）时仍保留控制台输出，并由后端自动把 Uvicorn 日志也写入 app.log。
 - API 服务日志（含 Uvicorn 启动、运行与访问日志）统一带本地时区时间戳，与业务日志格式一致。
-- API 对 `/health` 的请求由看门狗周期性探测；为避免逐条访问日志刷屏，`uvicorn.access` 中的 `GET /health` 记录会被汇总过滤，由后台线程每小时输出一条“API 健康检查访问汇总”日志（统计总次数、HTTP 200 与异常次数，无请求的周期不输出），其他接口访问日志保持原样。
+- API 对 `/health` 的请求由看门狗周期性探测；为避免逐条访问日志刷屏，`uvicorn.access` 中的 `GET /health` 记录会被汇总过滤，由后台线程每小时通过 `app.health_access` 输出一条汇总日志：`[最近 1 小时] 探测 N 次，正常 X 次，异常 Y 次；异常时间：YYYY-MM-DD HH:MM:SS（HTTP 状态码）...`（正常指 HTTP 200，异常记录每次发生时间与状态码；无请求的周期不输出），其他接口访问日志保持原样。
+- Celery Beat 每 10 秒投递的 `beat.heartbeat` 心跳任务：Celery Beat 投递与 Worker 接收 / 执行产生的 INFO 逐条日志会被过滤（WARNING 及以上异常仍实时输出，不影响其他 Celery 任务日志），每次心跳任务执行结果在 `record_celery_beat_heartbeat()` 中累计（成功刷新 Redis 心跳键为正常，异常记录发生时间与原因），由后台线程每小时通过 `app.celery_heartbeat` 输出一条汇总日志：`[最近 1 小时] 探测 N 次，正常 X 次，异常 Y 次；异常时间：YYYY-MM-DD HH:MM:SS（原因）...`，无心跳的周期不输出；汇总日志独立写入 `logs/backend/app.log`，不受 Celery 接管 root 日志器影响。
 - 业务日志写入 `network/deploy.log`，按文件大小轮转；系统日志页「业务日志」标签页支持关键词搜索、告警级别筛选和分页浏览。
 - 任务日志统一归档到 `task/<任务类型>/<执行时间>/...`，执行时间目录精确到秒（系统配置时区 `YYYY-MM-DD_HH-mm-ss`）：批量下发为 `task/batch_deploy/<YYYY-MM-DD_HH-mm-ss>/task_<id>/target_<id>.log`（同一任务的所有目标设备共用任务开始时间目录），信息采集为 `task/collector/<YYYY-MM-DD_HH-mm-ss>/collector_<id>/run_<id>.log`；系统日志仍按日期目录保存，数据库只存 `log_path`，前端详情页按需读取文件内容。
 - 单设备下发日志、单次采集日志均可直接下载。

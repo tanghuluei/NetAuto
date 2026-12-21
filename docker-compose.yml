@@ -203,7 +203,8 @@ services:
     build:
       context: ./backend
       dockerfile: Dockerfile
-    command: ["celery", "-A", "app.workers.celery_app.celery_app", "worker", "-l", "info", "-c", "8"]
+    # 与本地看门狗启动方式一致使用线程池（单进程多线程），保证 beat.heartbeat 小时汇总在同一进程内累计为一条日志
+    command: ["celery", "-A", "app.workers.celery_app.celery_app", "worker", "--pool=threads", "--concurrency=8", "-l", "info"]
     env_file:
       - .env
     environment:

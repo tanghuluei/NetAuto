@@ -1,24 +1,24 @@
 @echo off
-chcp 65001 >nul
+chcp 936 >nul
 setlocal
 cd /d "%~dp0"
 
-echo ============================================================ 
-echo NetAuto 开发启动脚本（Windows）
-echo 后端：FastAPI，仅提供 API；前端：Vite 开发服务器。
-echo 可通过 BACKEND_PORT / FRONTEND_PORT 修改端口。
-echo ============================================================
+rem ============================================================ 
+rem NetAuto ���������ű���Windows��
+rem ��ˣ�FastAPI�����ṩ API��ǰ�ˣ�Vite ������������
+rem ��ͨ�� BACKEND_PORT / FRONTEND_PORT �޸Ķ˿ڡ�
+rem ============================================================
 
-echo ---------- 0. 读取根目录 .env 环境变量 ----------
-echo 启动时先读取根目录 .env 并导出到当前进程环境；外部已设置的变量优先，不覆盖。
+rem ---------- 0. ��ȡ��Ŀ¼ .env �������� ----------
+rem ����ʱ�ȶ�ȡ��Ŀ¼ .env ����������ǰ���̻������ⲿ�����õı������ȣ������ǡ�
 if exist ".env" (
     for /f "usebackq eol=# tokens=1,* delims==" %%A in (".env") do (
         if not "%%A"=="" if not defined %%A set "%%A=%%B"
     )
 )
-echo 以下默认值仅在外部未设置且 .env 未配置时生效。
-echo SECRET_KEY / CREDENTIAL_KEY：轮换后已加密保存的设备密码将无法解密；
-echo 初始管理员固定为 admin，初始密码由 INITIAL_ADMIN_PASSWORD 决定（开发默认 admin123，生产必须显式配置），重置密码见 scripts\reset_admin_password.py。
+rem ����Ĭ��ֵ�����ⲿδ������ .env δ����ʱ��Ч��
+rem SECRET_KEY / CREDENTIAL_KEY���ֻ����Ѽ��ܱ�����豸���뽫�޷����ܣ�
+rem ��ʼ����Ա�̶�Ϊ admin����ʼ������ INITIAL_ADMIN_PASSWORD ����������Ĭ�� admin123������������ʽ���ã������������ scripts\reset_admin_password.py��
 if not defined SECRET_KEY set "SECRET_KEY=cm4R7tuB4gc61Yn-EUPz4aBRDshpwQamenZK7Sb-p7Sikuywog8Lj4YAy8omyxXA"
 if not defined CREDENTIAL_KEY set "CREDENTIAL_KEY=cJ59xlkRSyQN-TF4zzx7hhbUXuob_IkBydjkLld-Vsc="
 if not defined BACKEND_PORT set "BACKEND_PORT=8000"
@@ -28,10 +28,10 @@ if not defined FRONTEND_PORT set "FRONTEND_PORT=%VITE_PORT%"
 if not defined VITE_API_PROXY set "VITE_API_PROXY=http://localhost:%BACKEND_PORT%"
 
 echo ========================================
-echo   NetAuto 网络自动化平台
+echo   NetAuto �����Զ���ƽ̨
 echo ========================================
 
-echo ---------- 1. 检查 Python ----------
+echo ---------- 1. ��� Python ----------
 set "PY_CMD=python"
 set "PY_ARGS="
 
@@ -46,25 +46,25 @@ if not errorlevel 1 (
 
 %PY_CMD% %PY_ARGS% --version >nul 2>nul
 if errorlevel 1 (
-    echo [错误] 未找到 Python，请先安装 Python 3.11 或更高版本。
+    echo [����] δ�ҵ� Python�����Ȱ�װ Python 3.11 ����߰汾��
     pause
     exit /b 1
 )
 
 %PY_CMD% %PY_ARGS% -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)" >nul 2>nul
 if errorlevel 1 (
-    echo [错误] Python 版本过低，需要 3.11 或更高版本。
+    echo [����] Python �汾���ͣ���Ҫ 3.11 ����߰汾��
     pause
     exit /b 1
 )
-echo [检查] Python 版本正常
+echo [���] Python �汾����
 
-echo ---------- 2. 创建虚拟环境并安装后端依赖 ----------
+echo ---------- 2. �������⻷������װ������� ----------
 if not exist ".venv\Scripts\python.exe" (
-    echo [1/4] 正在创建虚拟环境 .venv
+    echo [1/4] ���ڴ������⻷�� .venv
     %PY_CMD% %PY_ARGS% -m venv .venv
     if errorlevel 1 (
-        echo [错误] 虚拟环境创建失败。
+        echo [����] ���⻷������ʧ�ܡ�
         pause
         exit /b 1
     )
@@ -72,7 +72,7 @@ if not exist ".venv\Scripts\python.exe" (
 
 set "VENV_PY=%CD%\.venv\Scripts\python.exe"
 
-rem 与 Linux 启动脚本一致：requirements.txt 有更新（如新增 ldap3）时自动重装依赖
+rem �� Linux �����ű�һ�£�requirements.txt �и��£������� ldap3��ʱ�Զ���װ����
 set "NEED_INSTALL=0"
 if not exist ".venv\.requirements.stamp" (
     set "NEED_INSTALL=1"
@@ -81,63 +81,63 @@ if not exist ".venv\.requirements.stamp" (
     if not errorlevel 1 set "NEED_INSTALL=1"
 )
 if "%NEED_INSTALL%"=="1" (
-    echo [2/4] 正在安装后端依赖...
+    echo [2/4] ���ڰ�װ�������...
     "%VENV_PY%" -m pip install -r backend\requirements.txt
     if errorlevel 1 (
-        echo [错误] 后端依赖安装失败。
+        echo [����] ���������װʧ�ܡ�
         pause
         exit /b 1
     )
     type nul > ".venv\.requirements.stamp"
 ) else (
-    echo [2/4] 后端依赖已安装，跳过
+    echo [2/4] ��������Ѱ�װ������
 )
 
-echo ---------- 3. 准备根目录 .env ----------
+echo ---------- 3. ׼����Ŀ¼ .env ----------
 if not exist ".env" (
     if exist ".env.example" (
         copy /Y ".env.example" ".env" >nul
-        echo [提示] 已从 .env.example 创建根目录 .env
-        echo        请按需修改 SECRET_KEY、CREDENTIAL_KEY。
+        echo [��ʾ] �Ѵ� .env.example ������Ŀ¼ .env
+        echo        �밴���޸� SECRET_KEY��CREDENTIAL_KEY��
     ) else (
-        echo [警告] 未找到根目录 .env，请参考 .env.example 创建。
+        echo [����] δ�ҵ���Ŀ¼ .env����ο� .env.example ������
     )
 )
 
-echo ---------- 4. 安装前端依赖 ----------
+echo ---------- 4. ��װǰ������ ----------
 where npm >nul 2>nul
 if errorlevel 1 (
-    echo [错误] 未找到 npm，请先安装 Node.js 20 或更高版本。
+    echo [����] δ�ҵ� npm�����Ȱ�װ Node.js 20 ����߰汾��
     pause
     exit /b 1
 )
 
 if not exist "frontend\node_modules" (
-    echo [3/4] 正在安装前端依赖...
+    echo [3/4] ���ڰ�װǰ������...
     pushd frontend
     call npm install --no-audit --no-fund
     if errorlevel 1 (
         popd
-        echo [错误] 前端依赖安装失败。
+        echo [����] ǰ��������װʧ�ܡ�
         pause
         exit /b 1
     )
     popd
 ) else (
-    echo [3/4] 前端依赖已安装，跳过
+    echo [3/4] ǰ�������Ѱ�װ������
 )
 
-echo ---------- 5. 通过看门狗启动整套本地业务 ----------
-echo 本地模式：看门狗先拉起 API，健康后拉起文件服务器、RADIUS、Celery（可选）与前端；
-echo API 卡死或异常退出时停止全部业务进程并退出，看门狗不保留，数据库与 Redis 不受管理。
-echo [4/4] 正在启动本地 API 看门狗...
+echo ---------- 5. ͨ�����Ź��������ױ���ҵ�� ----------
+echo ����ģʽ�����Ź������� API�������������ļ���������RADIUS��Celery����ѡ����ǰ�ˣ�
+echo API �������쳣�˳�ʱֹͣȫ��ҵ����̲��˳������Ź������������ݿ��� Redis ���ܹ�����
+echo [4/4] ������������ API ���Ź�...
 echo.
-echo 前端地址: http://localhost:%VITE_PORT%
-echo API 文档: http://localhost:%BACKEND_PORT%/api/docs
-echo 初始管理员: admin / %INITIAL_ADMIN_PASSWORD%（未配置时开发环境默认 admin123，首次登录强制改密）。
-echo 重置管理员密码: 进入 backend 目录后执行 ..\.venv\Scripts\python.exe -m scripts.reset_admin_password --password ^<新密码^>
-echo 业务日志: 后端统一日志 logs\backend\app.log（api / file-server / radius-server / celery-worker / celery-beat / watchdog），前端日志 logs\frontend\frontend.log。
-echo 按 Ctrl+C 正常停止全部业务；API 异常时看门狗会停止全部业务进程并退出且不保留。
+echo ǰ�˵�ַ: http://localhost:%VITE_PORT%
+echo API �ĵ�: http://localhost:%BACKEND_PORT%/api/docs
+echo ��ʼ����Ա: admin / %INITIAL_ADMIN_PASSWORD%��δ����ʱ��������Ĭ�� admin123���״ε�¼ǿ�Ƹ��ܣ���
+echo ���ù���Ա����: ���� backend Ŀ¼��ִ�� ..\.venv\Scripts\python.exe -m scripts.reset_admin_password --password ^<������^>
+echo ҵ����־: ���ͳһ��־ logs\backend\app.log��api / file-server / radius-server / celery-worker / celery-beat / watchdog����ǰ����־ logs\frontend\frontend.log��
+echo �� Ctrl+C ����ֹͣȫ��ҵ��API �쳣ʱ���Ź���ֹͣȫ��ҵ����̲��˳��Ҳ�������
 echo.
 
 pushd "%~dp0backend"
@@ -146,7 +146,7 @@ set "WATCHDOG_EXIT=%ERRORLEVEL%"
 popd
 if not "%WATCHDOG_EXIT%"=="0" (
     echo.
-    echo [提示] 看门狗已退出（退出码=%WATCHDOG_EXIT%）。若为 API 异常，全部业务进程已停止，请查看 logs\backend\app.log（netauto.watchdog.* 日志）后重新运行本脚本。
+    echo [��ʾ] ���Ź����˳����˳���=%WATCHDOG_EXIT%������Ϊ API �쳣��ȫ��ҵ�������ֹͣ����鿴 logs\backend\app.log��netauto.watchdog.* ��־�����������б��ű���
     pause
 )
 endlocal & exit /b %WATCHDOG_EXIT%

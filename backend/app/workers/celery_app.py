@@ -2,12 +2,25 @@ from datetime import timedelta
 
 from celery import Celery
 from celery.schedules import crontab
+from celery.signals import after_setup_logger, after_setup_task_logger
 
+from app.core.celery_heartbeat_log import install_celery_heartbeat_log_filter
 from app.core.config import get_settings
 from app.core.log_setup import setup_logging
 
 settings = get_settings()
 setup_logging()
+# 过滤 beat.heartbeat 心跳任务逐条日志（由 task_runner 累计后每小时汇总输出）
+install_celery_heartbeat_log_filter()
+
+
+def _reinstall_heartbeat_log_filter(**_kwargs: object) -> None:
+    """Celery CLI 完成日志配置后再次确保心跳日志过滤器存在（幂等）。"""
+    install_celery_heartbeat_log_filter()
+
+
+after_setup_logger.connect(_reinstall_heartbeat_log_filter, weak=False)
+after_setup_task_logger.connect(_reinstall_heartbeat_log_filter, weak=False)
 
 celery_app = Celery(
     "netauto",

@@ -17,6 +17,7 @@ import time
 from datetime import datetime, timezone
 from urllib.parse import urlparse
 
+from app.core.celery_heartbeat_log import record_celery_heartbeat_result
 from app.core.config import get_settings
 
 logger = logging.getLogger(__name__)
@@ -467,10 +468,14 @@ def _log_local_fallback(reason: str) -> None:
 
 
 def record_celery_beat_heartbeat() -> None:
-    """Celery Beat 通过定时任务刷新心跳键，供 API 进程判断 Beat 是否存活。"""
-    settings = get_settings()
+    """Celery Beat 通过定时任务刷新心跳键，供 API 进程判断 Beat 是否存活。
+
+    每次心跳任务执行结果计入小时汇总（成功刷新 Redis 为正常，异常记录发生时间与
+    原因），不再逐条输出日志，避免每 10 秒一次的刷屏。
+    """
     client = None
     try:
+        settings = get_settings()
         import redis
 
         client = redis.Redis.from_url(
@@ -482,7 +487,9 @@ def record_celery_beat_heartbeat() -> None:
             ex=CELERY_BEAT_HEARTBEAT_TTL_SECONDS,
         )
     except Exception as exc:
-        logger.warning("写入 Celery Beat 心跳失败: %s", exc)
+        record_celery_heartbeat_result(False, f"写入心跳失败：{exc}")
+    else:
+        record_celery_heartbeat_result(True)
     finally:
         if client is not None:
             try:

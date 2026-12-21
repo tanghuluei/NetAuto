@@ -3,8 +3,10 @@
 看门狗每隔几秒请求一次 /health，如果按 Uvicorn 默认访问日志逐条输出会占满日志文件。
 本模块在 uvicorn.access 日志器上挂载过滤器：
 
-- 命中 GET /health（可带查询参数）的访问记录不再逐条输出，只在内存中累计次数与状态码；
+- 命中 GET /health（可带查询参数）的访问记录不再逐条输出，只在内存中累计次数、
+  状态码以及每次异常的发生时间；
 - 后台本地线程每个汇总周期（默认 1 小时）通过 app.health_access 日志器输出一条汇总，
+  格式为“[最近 1 小时] 探测 N 次，正常 X 次，异常 Y 次；异常时间：...”；
   无健康检查请求的周期不输出，避免空转刷屏；
 - 其他接口的访问日志保持原样，不受影响。
 """
@@ -16,6 +18,9 @@ import threading
 import time
 from collections import Counter
 from dataclasses import dataclass, field
+from datetime import datetime
+
+from app.core.timeutil import local_tz
 
 # 默认每小时输出一次汇总
 DEFAULT_SUMMARY_INTERVAL_SECONDS = 3600.0
@@ -32,6 +37,8 @@ class HealthAccessStats:
     ok: int
     errors: int
     status_counts: dict[int, int] = field(default_factory=dict)
+    # 每次异常的发生时间与状态码，按发生顺序记录：(本地时间字符串, HTTP 状态码)
+    anomalies: list[tuple[str, int]] = field(default_factory=list)
 
 
 class HealthAccessSummary(logging.Filter):
@@ -54,6 +61,7 @@ class HealthAccessSummary(logging.Filter):
         self._ok = 0
         self._errors = 0
         self._status_counts: Counter[int] = Counter()
+        self._anomalies: list[tuple[str, int]] = []
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -88,6 +96,11 @@ class HealthAccessSummary(logging.Filter):
                 self._ok += 1
             else:
                 self._errors += 1
+                # 记录每次异常的发生时间（使用日志记录的创建时间按系统时区转换）
+                stamp = datetime.fromtimestamp(record.created, local_tz()).strftime(
+                    "%Y-%m-%d %H:%M:%S"
+                )
+                self._anomalies.append((stamp, status))
         # 返回 False 表示该条访问日志不再交给后续处理器输出
         return False
 
@@ -134,24 +147,25 @@ class HealthAccessSummary(logging.Filter):
                 ok=self._ok,
                 errors=self._errors,
                 status_counts=dict(self._status_counts),
+                anomalies=list(self._anomalies),
             )
             self._total = 0
             self._ok = 0
             self._errors = 0
             self._status_counts.clear()
+            self._anomalies.clear()
 
         message = (
-            f"API 健康检查访问汇总：{self._format_window()} GET {HEALTH_PATH} 共 "
-            f"{stats.total} 次（HTTP 200：{stats.ok} 次，异常：{stats.errors} 次）"
+            f"[{self._format_window()}] 探测 {stats.total} 次，正常 {stats.ok} 次，"
+            f"异常 {stats.errors} 次"
         )
-        if stats.errors:
+        # 写清楚每次异常的发生时间及状态码，便于按时间点回溯
+        if stats.anomalies:
             detail = "、".join(
-                f"{code}×{count}"
-                for code, count in sorted(stats.status_counts.items())
-                if code != 200
+                f"{stamp}（HTTP {status}）" if status else f"{stamp}（状态未知）"
+                for stamp, status in stats.anomalies
             )
-            if detail:
-                message += f"，异常状态：{detail}"
+            message += f"；异常时间：{detail}"
         self._report_logger.info(message)
         return stats
 

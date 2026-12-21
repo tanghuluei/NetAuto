@@ -81,13 +81,17 @@ class TestHealthAccessSummary(unittest.TestCase):
         self.assertEqual(stats.ok, 2)
         self.assertEqual(stats.errors, 1)
         self.assertEqual(stats.status_counts, {200: 2, 503: 1})
+        # 异常记录包含发生时间与状态码
+        self.assertEqual(len(stats.anomalies), 1)
+        anomaly_stamp, anomaly_status = stats.anomalies[0]
+        self.assertRegex(anomaly_stamp, r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$")
+        self.assertEqual(anomaly_status, 503)
         self.assertEqual(len(self.report_handler.records), 1)
         message = self.report_handler.records[0].getMessage()
-        self.assertIn("最近 1 小时", message)
-        self.assertIn("共 3 次", message)
-        self.assertIn("HTTP 200：2 次", message)
-        self.assertIn("异常：1 次", message)
-        self.assertIn("503×1", message)
+        self.assertIn("[最近 1 小时] 探测 3 次，正常 2 次，异常 1 次", message)
+        self.assertIn(f"异常时间：{anomaly_stamp}（HTTP 503）", message)
+        # 正常请求不写入异常时间明细
+        self.assertNotIn("HTTP 200）", message)
         # 汇总后计数清零，无新请求再次 flush 不重复输出
         self.assertIsNone(self.summary.flush())
         self.assertEqual(len(self.report_handler.records), 1)
@@ -108,7 +112,10 @@ class TestHealthAccessSummary(unittest.TestCase):
         finally:
             self.summary.stop()
         self.assertEqual(len(self.report_handler.records), 1)
-        self.assertIn("共 1 次", self.report_handler.records[0].getMessage())
+        self.assertIn(
+            "探测 1 次，正常 1 次，异常 0 次",
+            self.report_handler.records[0].getMessage(),
+        )
 
 
 if __name__ == "__main__":
