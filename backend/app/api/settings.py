@@ -1,4 +1,9 @@
+import os
+import platform
+import shutil
+import socket
 from datetime import datetime, timezone
+from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.orm import Session
@@ -8,7 +13,17 @@ from app.core.system_log import write_system_log
 from app.core.config import get_settings
 from app.core.db import engine, get_db
 from app.core.deps import get_current_user, require_admin
-from app.models import Backup, Device, User
+from app.models import (
+    Backup,
+    BatchDeployTask,
+    CollectionTask,
+    ConfigCheckRun,
+    Device,
+    ScheduledTask,
+    ScheduledTaskRun,
+    TransferJob,
+    User,
+)
 from app.schemas import LayoutDefaultsIn, SystemSettingsUpdate
 from app.services.scheduler_service import local_scheduler_running
 from app.services.settings_service import (
@@ -16,13 +31,73 @@ from app.services.settings_service import (
     get_settings_items,
     update_settings,
 )
-from app.services.task_runner import runtime_status
+from app.services.task_runner import (
+    celery_beat_heartbeat_alive,
+    device_lock_policy,
+    redis_status,
+    runtime_status,
+)
 from app.services.ui_layout_service import (
     get_layout_defaults,
     save_layout_defaults,
 )
 
 router = APIRouter(prefix="/settings", tags=["系统管理-系统设置"])
+
+# API 进程启动时间：用于系统信息面板展示已运行时长（未启动时的时长不含重启前历史）
+_PROCESS_STARTED_AT = datetime.now(timezone.utc)
+# 视为进行中的任务状态：pending / queued 为排队，running 为执行中
+_ACTIVE_TASK_STATUSES = ("pending", "queued", "running")
+
+
+def _as_utc_iso(value: datetime | None) -> str | None:
+    """把数据库中的 UTC 时间（SQLite 可能为无时区）统一转为带时区的 ISO 字符串。"""
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc).isoformat()
+
+
+def _active_task_count(db: Session) -> int:
+    """统计各类异步任务中排队或执行中的总数，用于判断是否存在积压。"""
+    total = 0
+    for model in (
+        BatchDeployTask,
+        CollectionTask,
+        ConfigCheckRun,
+        TransferJob,
+        ScheduledTaskRun,
+    ):
+        total += (
+            db.query(model)
+            .filter(model.status.in_(_ACTIVE_TASK_STATUSES))
+            .count()
+        )
+    return total
+
+
+def _sqlite_database_size_bytes() -> int | None:
+    """SQLite 返回数据库文件大小；PostgreSQL 或内存库返回 None（前端显示 -）。"""
+    if engine.dialect.name != "sqlite":
+        return None
+    database = engine.url.database
+    if not database or database == ":memory:":
+        return None
+    try:
+        path = Path(database)
+        return path.stat().st_size if path.exists() else None
+    except OSError:
+        return None
+
+
+def _data_disk_usage() -> tuple[int | None, int | None]:
+    """返回数据目录所在分区的总容量与剩余容量（字节），失败时返回 (None, None)。"""
+    try:
+        usage = shutil.disk_usage(get_settings().data_path)
+        return usage.total, usage.free
+    except OSError:
+        return None, None
 
 
 @router.get("/public")
@@ -105,6 +180,22 @@ def system_info(
 ):
     settings = get_settings()
     runtime = runtime_status()
+    # 设备锁实际后端（redis / local / blocked）与原因：降级时比只看 runtime_mode 更精确
+    lock_backend, lock_reason = device_lock_policy()
+    celery_mode = settings.task_mode == "celery"
+    # Redis 与 Beat 心跳仅 Celery 模式有意义，eager 模式不发起探测，返回 None 由前端显示「不适用」
+    redis = redis_status() if celery_mode else {"reachable": None, "address": None}
+    beat_alive = celery_beat_heartbeat_alive() if celery_mode else None
+    # 启动时间与运行时长同一时刻计算，避免前端时钟偏差
+    now = datetime.now(timezone.utc)
+    disk_total, disk_free = _data_disk_usage()
+    last_scheduled_run = (
+        db.query(ScheduledTask.last_run_at)
+        .filter(ScheduledTask.last_run_at.isnot(None))
+        .order_by(ScheduledTask.last_run_at.desc())
+        .limit(1)
+        .scalar()
+    )
     return {
         "app_name": settings.app_name,
         "version": __version__,
@@ -117,10 +208,37 @@ def system_info(
         "runtime_grace_remaining_seconds": runtime["grace_remaining_seconds"],
         "fallback_pending": runtime["fallback_pending"],
         "local_scheduler_running": local_scheduler_running(),
+        # 运行健康：Celery Beat 心跳、Redis 可达性（仅地址不含密码）、设备锁后端
+        "beat_alive": beat_alive,
+        "redis_reachable": redis["reachable"],
+        "redis_address": redis["address"],
+        "lock_backend": lock_backend,
+        "lock_reason": lock_reason,
+        # 任务积压与定时任务概览
+        "active_task_count": _active_task_count(db),
+        "scheduled_enabled_count": (
+            db.query(ScheduledTask).filter(ScheduledTask.enabled.is_(True)).count()
+        ),
+        "scheduled_last_run_at": _as_utc_iso(last_scheduled_run),
         "database": engine.dialect.name,
+        "database_size_bytes": _sqlite_database_size_bytes(),
         "timezone": settings.timezone,
-        "server_time": datetime.now(timezone.utc).isoformat(),
+        "server_time": now.isoformat(),
         "device_count": db.query(Device).count(),
         "backup_count": db.query(Backup).count(),
+        "user_count": db.query(User).count(),
+        "active_user_count": (
+            db.query(User).filter(User.is_active.is_(True)).count()
+        ),
         "mock_driver_enabled": settings.enable_mock_driver,
+        # 运行环境：宿主与进程基础信息（全部标准库采集，无敏感信息）
+        "hostname": socket.gethostname(),
+        "pid": os.getpid(),
+        "os_info": f"{platform.system()} {platform.release()}".strip(),
+        "python_version": platform.python_version(),
+        "started_at": _PROCESS_STARTED_AT.isoformat(),
+        "uptime_seconds": max(0, int((now - _PROCESS_STARTED_AT).total_seconds())),
+        "data_dir": str(settings.data_path),
+        "disk_total_bytes": disk_total,
+        "disk_free_bytes": disk_free,
     }

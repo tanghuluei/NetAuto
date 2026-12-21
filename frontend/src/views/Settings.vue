@@ -174,9 +174,9 @@ function resetItem(item: SystemSettingItem) {
   form[item.key] = settingToFormValue(item, item.default)
 }
 
-function formatBytes(value?: number): string {
+function formatBytes(value?: number | null): string {
   if (!value) return '0 B'
-  const units = ['B', 'KB', 'MB', 'GB']
+  const units = ['B', 'KB', 'MB', 'GB', 'TB']
   let size = value
   let index = 0
   while (size >= 1024 && index < units.length - 1) {
@@ -184,6 +184,19 @@ function formatBytes(value?: number): string {
     index += 1
   }
   return `${size.toFixed(index === 0 ? 0 : 1)} ${units[index]}`
+}
+
+// 运行时长按「天 / 小时 / 分」展示，不足 1 分钟显示秒，便于观察 API 进程是否刚重启
+function formatDuration(seconds?: number | null): string {
+  if (seconds == null) return '-'
+  const total = Math.max(0, Math.floor(seconds))
+  const days = Math.floor(total / 86400)
+  const hours = Math.floor((total % 86400) / 3600)
+  const minutes = Math.floor((total % 3600) / 60)
+  if (days > 0) return `${days} 天 ${hours} 小时 ${minutes} 分`
+  if (hours > 0) return `${hours} 小时 ${minutes} 分`
+  if (minutes > 0) return `${minutes} 分`
+  return `${total} 秒`
 }
 
 // 统一运行模式：task_mode 是配置值，runtime_mode 是分发 / 调度 / 设备锁实际遵循的状态
@@ -220,6 +233,71 @@ const runtimeModeDetail = computed(() => {
   return parts.join('；')
 })
 
+// 设备锁实际后端：降级时只有仍为 Redis 锁才可跨 API 实例安全并发，单独用标签突出
+const lockBackendText = computed(() => {
+  const backend = systemInfo.value?.lock_backend
+  if (backend === 'redis') return 'Redis 锁'
+  if (backend === 'local') return '进程内锁'
+  if (backend === 'blocked') return '等待收尾（blocked）'
+  return backend || '-'
+})
+
+const lockBackendTagType = computed<'success' | 'warning' | 'danger' | 'info'>(() => {
+  const backend = systemInfo.value?.lock_backend
+  if (backend === 'redis') return 'success'
+  if (backend === 'blocked') return 'danger'
+  if (backend === 'local') return 'warning'
+  return 'info'
+})
+
+// Celery Beat 心跳：eager 模式后端返回 null，视为不适用
+const beatText = computed(() => {
+  const alive = systemInfo.value?.beat_alive
+  if (alive === null || alive === undefined) return '不适用'
+  return alive ? '存活' : '未检测到心跳'
+})
+
+const beatTagType = computed<'success' | 'danger' | 'info'>(() => {
+  const alive = systemInfo.value?.beat_alive
+  if (alive === null || alive === undefined) return 'info'
+  return alive ? 'success' : 'danger'
+})
+
+// Redis 连接：显示 host:port 与可达性，后端不返回账号密码
+const redisText = computed(() => {
+  const reachable = systemInfo.value?.redis_reachable
+  if (reachable === null || reachable === undefined) return '不适用'
+  return reachable ? '可达' : '不可达'
+})
+
+const redisTagType = computed<'success' | 'danger' | 'info'>(() => {
+  const reachable = systemInfo.value?.redis_reachable
+  if (reachable === null || reachable === undefined) return 'info'
+  return reachable ? 'success' : 'danger'
+})
+
+// 数据库类型 + SQLite 文件大小（PostgreSQL 不采集库大小）
+const databaseText = computed(() => {
+  const info = systemInfo.value
+  if (!info) return '-'
+  if (info.database_size_bytes == null) return info.database
+  return `${info.database}（${formatBytes(info.database_size_bytes)}）`
+})
+
+// 用户数按「启用 / 总数」展示
+const userCountText = computed(() => {
+  const info = systemInfo.value
+  if (!info) return '-'
+  return `${info.active_user_count ?? '-'} / ${info.user_count ?? '-'}`
+})
+
+// 数据目录所在分区剩余 / 总容量
+const diskFreeText = computed(() => {
+  const info = systemInfo.value
+  if (!info || info.disk_free_bytes == null || info.disk_total_bytes == null) return '-'
+  return `${formatBytes(info.disk_free_bytes)} 可用 / 共 ${formatBytes(info.disk_total_bytes)}`
+})
+
 // 切换设置分组时同步到 URL，刷新或分享后仍停留在同一分组
 watch(activeTab, (tab) => {
   if (!tab || route.query.tab === tab) return
@@ -247,10 +325,9 @@ onMounted(() => {
       <template #header>
         <span class="card-header">系统信息</span>
       </template>
+      <!-- 运行状态：任务模式、Celery / Redis / 设备锁健康与任务积压，故障时一眼定位 -->
+      <div class="system-info-section-title">运行状态</div>
       <el-descriptions :column="4" border size="small">
-        <el-descriptions-item label="服务">{{ systemInfo.app_name }}</el-descriptions-item>
-        <el-descriptions-item label="版本">{{ systemInfo.version }}</el-descriptions-item>
-        <el-descriptions-item label="环境">{{ systemInfo.app_env }}</el-descriptions-item>
         <el-descriptions-item label="任务模式">{{ systemInfo.task_mode }}</el-descriptions-item>
         <el-descriptions-item label="运行模式">
           <el-tooltip v-if="runtimeModeDetail" :content="runtimeModeDetail" placement="top">
@@ -258,13 +335,75 @@ onMounted(() => {
           </el-tooltip>
           <el-tag v-else :type="runtimeModeTagType" size="small">{{ runtimeModeText }}</el-tag>
         </el-descriptions-item>
-        <el-descriptions-item label="数据库">{{ systemInfo.database }}</el-descriptions-item>
-        <el-descriptions-item label="时区">{{ systemInfo.timezone }}</el-descriptions-item>
+        <el-descriptions-item label="Celery Beat">
+          <el-tag :type="beatTagType" size="small">{{ beatText }}</el-tag>
+        </el-descriptions-item>
+        <el-descriptions-item label="Redis">
+          <el-tooltip
+            v-if="systemInfo.redis_address"
+            :content="`消息代理 / 设备锁地址：${systemInfo.redis_address}`"
+            placement="top"
+          >
+            <el-tag :type="redisTagType" size="small">{{ redisText }}</el-tag>
+          </el-tooltip>
+          <el-tag v-else :type="redisTagType" size="small">{{ redisText }}</el-tag>
+        </el-descriptions-item>
+        <el-descriptions-item label="设备锁">
+          <el-tooltip v-if="systemInfo.lock_reason" :content="systemInfo.lock_reason" placement="top">
+            <el-tag :type="lockBackendTagType" size="small">{{ lockBackendText }}</el-tag>
+          </el-tooltip>
+          <el-tag v-else :type="lockBackendTagType" size="small">{{ lockBackendText }}</el-tag>
+        </el-descriptions-item>
+        <el-descriptions-item label="降级开始时间">
+          {{ formatTime(systemInfo.runtime_degraded_since) }}
+        </el-descriptions-item>
+        <el-descriptions-item label="设备锁宽限期">
+          {{ systemInfo.runtime_grace_remaining_seconds ? `${systemInfo.runtime_grace_remaining_seconds} 秒` : '-' }}
+        </el-descriptions-item>
+        <el-descriptions-item label="本地待处理任务">{{ systemInfo.fallback_pending ?? 0 }}</el-descriptions-item>
+        <el-descriptions-item label="本地调度线程">
+          {{ systemInfo.local_scheduler_running ? '运行中' : '未启动' }}
+        </el-descriptions-item>
+        <el-descriptions-item label="进行中任务">{{ systemInfo.active_task_count ?? 0 }}</el-descriptions-item>
+        <el-descriptions-item label="启用定时任务">{{ systemInfo.scheduled_enabled_count ?? 0 }}</el-descriptions-item>
+        <el-descriptions-item label="最近触发时间" :span="2">
+          {{ formatTime(systemInfo.scheduled_last_run_at) }}
+        </el-descriptions-item>
+        <el-descriptions-item
+          v-if="systemInfo.task_mode === 'celery' && runtimeModeDetail"
+          label="运行说明"
+          :span="4"
+        >
+          {{ runtimeModeDetail }}
+        </el-descriptions-item>
+      </el-descriptions>
+
+      <!-- 数据规模：业务数据量概览 -->
+      <div class="system-info-section-title">数据规模</div>
+      <el-descriptions :column="4" border size="small">
         <el-descriptions-item label="设备数">{{ systemInfo.device_count }}</el-descriptions-item>
         <el-descriptions-item label="备份数">{{ systemInfo.backup_count }}</el-descriptions-item>
+        <el-descriptions-item label="用户数（启用 / 总数）">{{ userCountText }}</el-descriptions-item>
+        <el-descriptions-item label="数据库">{{ databaseText }}</el-descriptions-item>
+      </el-descriptions>
+
+      <!-- 运行环境：服务版本、宿主与进程基础信息、日志与磁盘 -->
+      <div class="system-info-section-title">运行环境</div>
+      <el-descriptions :column="4" border size="small">
+        <el-descriptions-item label="服务">{{ systemInfo.app_name }}</el-descriptions-item>
+        <el-descriptions-item label="版本">{{ systemInfo.version }}</el-descriptions-item>
+        <el-descriptions-item label="环境">{{ systemInfo.app_env }}</el-descriptions-item>
         <el-descriptions-item label="Mock 驱动">
           {{ systemInfo.mock_driver_enabled ? '已启用' : '已关闭' }}
         </el-descriptions-item>
+        <el-descriptions-item label="主机名">{{ systemInfo.hostname || '-' }}</el-descriptions-item>
+        <el-descriptions-item label="进程 PID">{{ systemInfo.pid ?? '-' }}</el-descriptions-item>
+        <el-descriptions-item label="操作系统">{{ systemInfo.os_info || '-' }}</el-descriptions-item>
+        <el-descriptions-item label="Python">{{ systemInfo.python_version || '-' }}</el-descriptions-item>
+        <el-descriptions-item label="时区">{{ systemInfo.timezone }}</el-descriptions-item>
+        <el-descriptions-item label="已运行时长">{{ formatDuration(systemInfo.uptime_seconds) }}</el-descriptions-item>
+        <el-descriptions-item label="服务器时间">{{ formatTime(systemInfo.server_time) }}</el-descriptions-item>
+        <el-descriptions-item label="启动时间">{{ formatTime(systemInfo.started_at) }}</el-descriptions-item>
         <el-descriptions-item label="日志目录" :span="2">
           {{ logInfo?.log_dir || '-' }}
         </el-descriptions-item>
@@ -277,15 +416,11 @@ onMounted(() => {
               : '-'
           }}
         </el-descriptions-item>
-        <el-descriptions-item
-          v-if="systemInfo.task_mode === 'celery' && runtimeModeDetail"
-          label="运行说明"
-          :span="4"
-        >
-          {{ runtimeModeDetail }}
+        <el-descriptions-item label="数据目录" :span="2">
+          {{ systemInfo.data_dir || '-' }}
         </el-descriptions-item>
-        <el-descriptions-item label="服务器时间" :span="4">
-          {{ formatTime(systemInfo.server_time) }}
+        <el-descriptions-item label="数据盘可用" :span="2">
+          {{ diskFreeText }}
         </el-descriptions-item>
       </el-descriptions>
     </el-card>
@@ -405,6 +540,15 @@ onMounted(() => {
 .system-info-card :deep(.el-descriptions__label) {
   width: 1%;
   white-space: nowrap;
+}
+
+/* 系统信息分组标题：沿用设置页紧凑风格，浅色底紧贴上方描述表边框 */
+.system-info-section-title {
+  padding: 6px 10px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--el-text-color-primary);
+  background: var(--el-fill-color-light);
 }
 
 .setting-form {

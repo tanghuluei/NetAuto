@@ -708,12 +708,41 @@ export interface SystemInfo {
   runtime_grace_remaining_seconds?: number
   fallback_pending?: number
   local_scheduler_running?: boolean
+  /** Celery Beat 心跳是否存活；eager 模式为 null 表示不适用 */
+  beat_alive?: boolean | null
+  /** Redis 端口是否可达；eager 模式为 null 表示不适用 */
+  redis_reachable?: boolean | null
+  /** Redis 地址（仅 host:port，不含账号密码） */
+  redis_address?: string | null
+  /** 设备锁实际后端：redis / local / blocked */
+  lock_backend?: string
+  lock_reason?: string
+  /** 各类异步任务中排队或执行中的总数 */
+  active_task_count?: number
+  /** 已启用的定时任务数 */
+  scheduled_enabled_count?: number
+  /** 最近一次定时任务触发时间 */
+  scheduled_last_run_at?: string | null
   database: string
+  /** SQLite 数据库文件大小（字节）；PostgreSQL 为 null */
+  database_size_bytes?: number | null
   timezone: string
   server_time: string
   device_count: number
   backup_count: number
+  user_count?: number
+  active_user_count?: number
   mock_driver_enabled: boolean
+  /** 宿主与进程运行环境信息 */
+  hostname?: string
+  pid?: number
+  os_info?: string
+  python_version?: string
+  started_at?: string
+  uptime_seconds?: number
+  data_dir?: string
+  disk_total_bytes?: number | null
+  disk_free_bytes?: number | null
 }
 
 export interface LogInfo {

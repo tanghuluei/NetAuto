@@ -298,6 +298,19 @@ def _redis_endpoint_reachable_cached() -> bool:
     return reachable
 
 
+def redis_status() -> dict:
+    """返回 Redis 端口可达性与地址（不含账号密码），供系统信息面板展示。
+
+    复用设备锁使用的 5 秒可达性缓存，避免每次打开设置页都阻塞建连。
+    """
+    settings = get_settings()
+    host, port = _redis_endpoint(settings.redis_url)
+    return {
+        "reachable": _redis_endpoint_reachable_cached(),
+        "address": f"{host}:{port}",
+    }
+
+
 def device_lock_policy() -> tuple[str, str]:
     """返回设备锁策略（redis / local / blocked）及原因。
 
