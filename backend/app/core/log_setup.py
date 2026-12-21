@@ -412,18 +412,6 @@ def _backup_path_for(path: Path) -> Path:
     return candidate
 
 
-def _is_backup_timestamp(value: str) -> bool:
-    """判断字符串是否为 YYYY-MM-DD_HH-MM-SS 格式的轮转时间戳。"""
-    return bool(
-        len(value) == 19
-        and value[4] == "-"
-        and value[7] == "-"
-        and value[10] == "_"
-        and value[13] == "-"
-        and value[16] == "-"
-    )
-
-
 def _new_backup_pattern(base: Path) -> re.Pattern[str]:
     """匹配新命名格式的轮转备份：<源日志名>_<时间戳>[_序号]<后缀>。"""
     return re.compile(
@@ -433,12 +421,10 @@ def _new_backup_pattern(base: Path) -> re.Pattern[str]:
 
 
 def _log_backup_meta_key(base: Path, item: Path) -> tuple[int, object, int, str]:
-    """生成轮转备份的新旧排序键：优先按文件名内时间戳与同秒序号，兼容旧版命名。
+    """生成轮转备份的新旧排序键：按文件名内时间戳与同秒序号排序。
 
-    新格式为 <源日志名>_<时间戳>[-序号].log；旧格式 app.log.<时间戳>[.序号]
-    与 app.log.数字 仍参与排序和清理。备份文件重命名不会刷新文件修改时间，
-    同一秒内多次轮转的 mtime 可能相同；按名称中的时间戳和序号排序可稳定区分新旧，
-    避免清理时误删较新的备份。
+    备份文件重命名不会刷新文件修改时间，同一秒内多次轮转的 mtime 可能相同；
+    按名称中的时间戳和序号排序可稳定区分新旧，避免清理时误删较新的备份。
     """
     new_match = _new_backup_pattern(base).match(item.name)
     if new_match:
@@ -448,15 +434,6 @@ def _log_backup_meta_key(base: Path, item: Path) -> tuple[int, object, int, str]
             int(new_match.group(2)) if new_match.group(2) else 0,
             item.name,
         )
-    prefix = f"{base.name}."
-    suffix = item.name[len(prefix):] if item.name.startswith(prefix) else item.name
-    parts = suffix.split(".")
-    head = parts[0]
-    if _is_backup_timestamp(head):
-        index = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 0
-        return (1, head, index, item.name)
-    if head.isdigit():
-        return (0, int(head), 0, item.name)
     return (0, 0, 0, item.name)
 
 
@@ -1038,26 +1015,17 @@ def _prune_files(files: list[Path], keep: int) -> int:
 
 
 def _log_backup_files(path: Path) -> list[Path]:
-    """返回指定日志文件的历史备份（排除当前活跃文件与隐藏临时文件）。
-
-    同时识别新格式 <源日志名>_<时间戳>.log 与旧格式 <日志名>.log.<时间戳>，
-    保证升级前已存在的旧轮转备份仍可被保留数量清理，不会永久残留。
-    """
+    """返回指定日志文件的历史备份（仅匹配 <源日志名>_<时间戳>[_序号].log）。"""
     try:
-        found: dict[str, Path] = {}
         new_pattern = _new_backup_pattern(path)
-        for item in path.parent.glob(f"{path.stem}_*{path.suffix}"):
-            if (
-                item.is_file()
-                and item != path
-                and not item.name.startswith(".")
-                and new_pattern.match(item.name)
-            ):
-                found[item.name] = item
-        for item in path.parent.glob(f"{path.name}.*"):
-            if item.is_file() and item != path and not item.name.startswith("."):
-                found[item.name] = item
-        return list(found.values())
+        return [
+            item
+            for item in path.parent.glob(f"{path.stem}_*{path.suffix}")
+            if item.is_file()
+            and item != path
+            and not item.name.startswith(".")
+            and new_pattern.match(item.name)
+        ]
     except OSError:
         return []
 

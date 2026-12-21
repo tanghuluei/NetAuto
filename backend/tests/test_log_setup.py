@@ -431,7 +431,7 @@ class TestNewestFirstLogs(unittest.TestCase):
             old = 1700000000 + index
             os.utime(backup, (old, old))
             backups.append(backup)
-        # 旧版命名备份同样参与清理，避免升级后残留
+        # 旧版 日志名.log.时间戳 命名不再纳入轮转备份管理
         legacy_backup = active.with_name(f"{active.name}.2025-12-31_00-00-00")
         legacy_backup.write_text("legacy\n", encoding="utf-8")
         os.utime(legacy_backup, (1600000000, 1600000000))
@@ -448,7 +448,8 @@ class TestNewestFirstLogs(unittest.TestCase):
             if item.is_file()
         ]
         self.assertEqual(len(remaining), 2)
-        self.assertFalse(legacy_backup.exists())
+        # 旧命名文件不参与备份识别与清理
+        self.assertTrue(legacy_backup.exists())
 
     def test_cross_process_writes_share_log_without_corruption(self) -> None:
         path = app_log_path()
