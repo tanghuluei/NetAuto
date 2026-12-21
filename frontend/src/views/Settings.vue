@@ -371,16 +371,6 @@ onMounted(() => {
           {{ formatTime(systemInfo.scheduled_last_run_at) }}
         </el-descriptions-item>
       </el-descriptions>
-      <!-- 运行说明为长文本，放在表格下方单行展示，避免破坏每行 4 组的固定列宽布局 -->
-      <div
-        v-if="systemInfo.task_mode === 'celery' && runtimeModeDetail"
-        class="system-info-runtime-note"
-        :title="runtimeModeDetail"
-      >
-        <span class="system-info-runtime-note-label">运行说明</span>
-        <span class="system-info-runtime-note-text">{{ runtimeModeDetail }}</span>
-      </div>
-
       <!-- 数据规模：业务数据量概览 -->
       <div class="system-info-section-title">数据规模</div>
       <el-descriptions :column="4" border size="small">
@@ -550,36 +540,6 @@ onMounted(() => {
 
 .system-info-card :deep(.el-descriptions__label) {
   width: 150px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-/* 运行说明：位于运行状态表格下方，与首列标签同宽，长文本单行省略 + title 查看全文 */
-.system-info-runtime-note {
-  display: flex;
-  align-items: center;
-  gap: 0;
-  padding: 3px 0;
-  border-top: 1px solid var(--el-border-color-lighter);
-}
-
-.system-info-runtime-note-label {
-  flex: 0 0 150px;
-  padding: 0 10px;
-  color: var(--el-text-color-secondary);
-  font-size: 12px;
-  line-height: 20px;
-  white-space: nowrap;
-}
-
-.system-info-runtime-note-text {
-  flex: 1;
-  min-width: 0;
-  padding: 0 10px;
-  font-size: 12px;
-  line-height: 20px;
-  color: var(--el-text-color-secondary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
