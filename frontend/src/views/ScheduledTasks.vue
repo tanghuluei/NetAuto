@@ -855,10 +855,15 @@ onMounted(() => {
             </el-form-item>
           </el-col>
         </el-row>
-        <!-- 并发数紧邻任务类型下方并与任务类型列对齐；仅自动备份 / 自动巡检 / 自动保存使用
-             （设备自动发现的并发数位于协议端口行，传输文件清理 / 历史任务记录清理 / AD 域同步无并发） -->
+        <!-- 目标设备与并发数同一行：左列目标设备（与任务名称列对齐），右列并发数（与任务类型列对齐）；
+             仅自动备份 / 自动巡检 / 自动保存使用（设备自动发现的并发数位于协议端口行，其余类型无并发） -->
         <el-row v-if="['backup', 'inspect', 'save'].includes(form.kind)" :gutter="12">
-          <el-col :span="12" :offset="12">
+          <el-col :span="12">
+            <el-form-item label="目标设备">
+              <DevicePicker v-model="form.device_ids" placeholder="请选择目标设备" />
+            </el-form-item>
+          </el-col>
+          <el-col :span="12">
             <el-form-item label="并发数">
               <el-input-number
                 v-model="form.max_concurrency"
@@ -1177,9 +1182,6 @@ onMounted(() => {
             </div>
           </el-form-item>
         </template>
-        <el-form-item v-else label="目标设备">
-          <DevicePicker v-model="form.device_ids" placeholder="请选择目标设备" />
-        </el-form-item>
         <el-row :gutter="12">
           <el-col :span="18">
             <el-form-item label="cron 表达式" prop="cron">
