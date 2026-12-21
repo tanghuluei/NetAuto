@@ -106,7 +106,7 @@ def send_notification(
     admin: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
-    "提交外部通知发送任务，由后台线程 / Celery 实际发送并回写发送记录。"
+    "提交外部通知发送任务，由异步后台任务（Celery Worker 或本地线程）实际发送并回写发送记录。"
     channel = db.get(NotificationChannel, channel_id)
     if channel is None:
         raise HTTPException(status_code=404, detail="通知渠道不存在")

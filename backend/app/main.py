@@ -69,14 +69,15 @@ async def lifespan(_: FastAPI):
         celery_startup_healthy = ready
         if ready:
             logger.info(
-                "Celery 任务模式已启用：消息代理与 Worker 正常，所有后台任务均由 Celery Worker 执行，"
-                "定时任务的自动触发由 Celery Beat 调度"
+                "Celery 任务模式已启用：消息代理与 Worker 正常，异步业务任务（含定时任务执行）"
+                "由 Celery Worker 执行，Celery Beat 仅负责按计划投递定时任务触发"
             )
         else:
             logger.warning(
                 "Celery 任务模式已启用但服务不可用（%s），统一运行模式降级为 degraded_local："
-                "所有后台任务改由本地线程执行，定时任务的自动触发改用本地定时调度线程；"
-                "设备锁仅在 Redis 端口不可达时降级为进程内锁（仅单 API 实例安全）",
+                "异步业务任务改由 API 本地线程池执行，到期定时任务改由本地调度线程检查并"
+                "同样回退本地线程执行；设备锁仅在 Redis 端口不可达时降级为进程内锁"
+                "（仅单 API 实例安全）",
                 reason,
             )
             local_scheduler_enabled = True
