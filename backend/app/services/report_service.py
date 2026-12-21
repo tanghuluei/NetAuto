@@ -54,6 +54,7 @@ def serialize_report(record: ReportRecord, *, include_content: bool = False) -> 
         "created_by": record.created_by or "",
         "started_at": record.started_at,
         "finished_at": record.finished_at,
+        "heartbeat_at": record.heartbeat_at,
         "created_at": record.created_at,
     }
     if include_content:
@@ -536,7 +537,10 @@ def execute_report(report_id: int) -> None:
     原子抢占 pending/queued -> running，重复派发时仅一方执行；
     结果更新使用条件过滤，避免覆盖其他执行者已写入的终态。
     """
+    from app.services.task_heartbeat import TaskHeartbeat
+
     db = SessionLocal()
+    heartbeat: TaskHeartbeat | None = None
     try:
         record = db.get(ReportRecord, report_id)
         if record is None:
@@ -561,6 +565,8 @@ def execute_report(report_id: int) -> None:
         if not claimed:
             return
         db.refresh(record)
+        heartbeat = TaskHeartbeat(ReportRecord, report_id)
+        heartbeat.start()
         values: dict = {}
         try:
             result = generate_report_content(db, record.report_type, record.params or {})
@@ -586,6 +592,8 @@ def execute_report(report_id: int) -> None:
         ).update(values, synchronize_session=False)
         db.commit()
     finally:
+        if heartbeat is not None:
+            heartbeat.stop()
         db.close()
 
 

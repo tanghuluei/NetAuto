@@ -433,6 +433,30 @@ def _ensure_columns() -> None:
                 "password_enc",
                 "password_enc TEXT NOT NULL DEFAULT ''",
             )
+        # 后台任务心跳列：执行期间定期刷新，僵尸任务回收按最近心跳判断是否仍在运行；
+        # 旧库启动时自动补列，兼容 SQLite 与 PostgreSQL 的时间类型
+        heartbeat_type = "DATETIME" if _is_sqlite else "TIMESTAMP WITH TIME ZONE"
+        for heartbeat_table in (
+            "batch_deploy_targets",
+            "batch_deploy_tasks",
+            "collection_tasks",
+            "collector_runs",
+            "config_check_results",
+            "config_check_runs",
+            "notification_logs",
+            "radius_audit_logs",
+            "report_records",
+            "scheduled_task_runs",
+            "transfer_jobs",
+            "transfer_targets",
+        ):
+            if heartbeat_table in tables:
+                _add_column(
+                    connection,
+                    heartbeat_table,
+                    "heartbeat_at",
+                    f"heartbeat_at {heartbeat_type}",
+                )
         _migrate_config_check_branches(connection)
         _migrate_config_check_unified(connection)
 
@@ -829,6 +853,7 @@ def _migrate_radius_modules(connection, is_sqlite: bool) -> None:
                             created_by VARCHAR(64) NOT NULL,
                             created_at DATETIME NOT NULL,
                             updated_at DATETIME NOT NULL,
+                            heartbeat_at DATETIME,
                             PRIMARY KEY (id)
                         )
                         """
@@ -848,16 +873,20 @@ def _migrate_radius_modules(connection, is_sqlite: bool) -> None:
                 nas_client_expr = (
                     "nas_client_id" if "nas_client_id" in columns else "NULL"
                 )
+                heartbeat_expr = (
+                    "heartbeat_at" if "heartbeat_at" in columns else "NULL"
+                )
                 connection.execute(
                     text(
                         "INSERT INTO radius_audit_logs_new (id, nas_client_id, nas_name, username, "
                         "event_type, status, reply_code, reply_message, nas_ip, nas_identifier, "
                         "calling_station_id, called_station_id, session_id, detail, created_by, "
-                        "created_at, updated_at) "
+                        "created_at, updated_at, heartbeat_at) "
                         "SELECT id, "
                         f"{nas_client_expr}, {nas_name_expr}, username, event_type, status, "
                         "reply_code, reply_message, nas_ip, nas_identifier, calling_station_id, "
-                        "called_station_id, session_id, detail, created_by, created_at, updated_at "
+                        "called_station_id, session_id, detail, created_by, created_at, updated_at, "
+                        f"{heartbeat_expr} "
                         "FROM radius_audit_logs"
                     )
                 )
@@ -1106,6 +1135,7 @@ def _rebuild_sqlite_collector_runs(connection) -> None:
                 error TEXT NOT NULL,
                 started_at DATETIME,
                 finished_at DATETIME,
+                heartbeat_at DATETIME,
                 created_by VARCHAR(64) NOT NULL,
                 created_at DATETIME NOT NULL,
                 updated_at DATETIME NOT NULL,
@@ -1117,6 +1147,8 @@ def _rebuild_sqlite_collector_runs(connection) -> None:
             """
         )
     )
+    old_columns = _table_columns(connection, "collector_runs")
+    heartbeat_expr = "heartbeat_at" if "heartbeat_at" in old_columns else "NULL"
     columns = (
         "id, collection_task_id, collector_id, collector_name, device_id, "
         "device_name, status, raw, result, log_path, error, started_at, "
@@ -1124,8 +1156,8 @@ def _rebuild_sqlite_collector_runs(connection) -> None:
     )
     connection.execute(
         text(
-            f"INSERT INTO collector_runs_new ({columns}) "
-            f"SELECT {columns} FROM collector_runs"
+            f"INSERT INTO collector_runs_new ({columns}, heartbeat_at) "
+            f"SELECT {columns}, {heartbeat_expr} FROM collector_runs"
         )
     )
     connection.execute(text("DROP TABLE collector_runs"))
@@ -1415,6 +1447,8 @@ def init_db() -> None:
                 Base.metadata.create_all(bind=engine)
                 _ensure_columns()
                 _migrate_legacy_schema()
+                # 旧库重建部分表（如 collector_runs / radius_audit_logs）时可能未包含新增列，再补一次保证结构完整
+                _ensure_columns()
                 _init_done = True
                 last_error = None
                 break

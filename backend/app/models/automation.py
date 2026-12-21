@@ -79,6 +79,10 @@ class BatchDeployTask(Base, TimestampMixin):
     finished_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    # 最近一次任务心跳时间（后台执行期间定期刷新，用于僵尸任务回收）
+    heartbeat_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     message: Mapped[str] = mapped_column(Text, default="")
 
     targets: Mapped[list["BatchDeployTarget"]] = relationship(
@@ -107,6 +111,9 @@ class BatchDeployTarget(Base, TimestampMixin):
         DateTime(timezone=True), nullable=True
     )
     finished_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    heartbeat_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
 
@@ -194,6 +201,10 @@ class CollectorRun(Base, TimestampMixin):
     finished_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    # 最近一次任务心跳时间（后台执行期间定期刷新，用于僵尸任务回收）
+    heartbeat_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     created_by: Mapped[str] = mapped_column(String(64), default="")
 
     collection_task: Mapped["CollectionTask | None"] = relationship(
@@ -220,6 +231,10 @@ class CollectionTask(Base, TimestampMixin):
         DateTime(timezone=True), nullable=True
     )
     finished_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    # 最近一次任务心跳时间（后台执行期间定期刷新，用于僵尸任务回收）
+    heartbeat_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
 
@@ -256,6 +271,10 @@ class TransferJob(Base, TimestampMixin):
     finished_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    # 最近一次任务心跳时间（后台执行期间定期刷新，用于僵尸任务回收）
+    heartbeat_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     message: Mapped[str] = mapped_column(Text, default="")
 
     targets: Mapped[list["TransferTarget"]] = relationship(
@@ -289,6 +308,9 @@ class TransferTarget(Base, TimestampMixin):
         DateTime(timezone=True), nullable=True
     )
     finished_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    heartbeat_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
 
@@ -388,6 +410,10 @@ class ScheduledTaskRun(Base, TimestampMixin):
         DateTime(timezone=True), nullable=True
     )
     finished_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    # 最近一次任务心跳时间（后台执行期间定期刷新，用于僵尸任务回收）
+    heartbeat_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
 
@@ -538,6 +564,10 @@ class ConfigCheckRun(Base, TimestampMixin):
     finished_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    # 最近一次任务心跳时间（后台执行期间定期刷新，用于僵尸任务回收）
+    heartbeat_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
 
     results: Mapped[list["ConfigCheckResult"]] = relationship(
         back_populates="run",
@@ -567,6 +597,10 @@ class ConfigCheckResult(Base, TimestampMixin):
         DateTime(timezone=True), nullable=True
     )
     finished_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    # 单台设备读取配置期间刷新心跳，配合运行记录心跳用于僵尸任务回收
+    heartbeat_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
 

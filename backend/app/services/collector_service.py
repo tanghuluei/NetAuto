@@ -24,6 +24,7 @@ from app.models import (
 from app.models.base import utcnow
 from app.services.device_service import open_driver
 from app.services.locks import device_lock
+from app.services.task_heartbeat import TaskHeartbeat
 
 # 全局采集并发上限：所有采集任务共享，避免多个任务各自开满并发导致线程/设备连接失控
 GLOBAL_COLLECT_MAX_WORKERS = 32
@@ -106,6 +107,7 @@ def execute_run(run_id: int) -> None:
     db = SessionLocal()
     run: CollectorRun | None = None
     driver = None
+    heartbeat: TaskHeartbeat | None = None
     try:
         run = db.get(CollectorRun, run_id)
         if run is None:
@@ -133,6 +135,8 @@ def execute_run(run_id: int) -> None:
             return
         db.commit()
         db.refresh(run)
+        heartbeat = TaskHeartbeat(CollectorRun, run_id)
+        heartbeat.start()
         run.log_path = log_path
         write_log(
             run.log_path,
@@ -226,6 +230,8 @@ def execute_run(run_id: int) -> None:
             except Exception:
                 db.rollback()
     finally:
+        if heartbeat is not None:
+            heartbeat.stop()
         if driver is not None:
             # 断开连接异常不影响任务结果
             try:
@@ -240,11 +246,14 @@ def execute_run(run_id: int) -> None:
         db.close()
 
 
-def refresh_collection_task_status(db, task_id: int | None) -> None:
+def refresh_collection_task_status(
+    db, task_id: int | None, commit: bool = True
+) -> None:
     """根据该任务下全部运行记录刷新 CollectionTask 状态（计数）。
 
     使用单条 SQL 聚合 + 条件更新（WHERE status != 'cancelled'），
     避免多线程各自读整行后回写互相覆盖、取消状态被回滚。
+    commit=False 供僵尸回收由调用方统一提交本类型回收结果。
     """
     if not task_id:
         return
@@ -273,7 +282,8 @@ def refresh_collection_task_status(db, task_id: int | None) -> None:
         # 已取消的任务不允许被子任务完成结果改回成功/失败/部分成功
         query = query.filter(CollectionTask.status != "cancelled")
     query.update(values, synchronize_session=False)
-    db.commit()
+    if commit:
+        db.commit()
 
 
 def _run_with_global_slot(run_id: int) -> None:
@@ -314,19 +324,27 @@ def execute_runs(run_ids: list[int]) -> None:
     for task_id, ids in groups.items():
         concurrency = task_concurrency.get(task_id, 1)
         workers = min(max(1, concurrency), len(ids), GLOBAL_COLLECT_MAX_WORKERS)
-        if workers <= 1:
-            for run_id in ids:
-                _run_with_global_slot(run_id)
-            continue
-        with ThreadPoolExecutor(
-            max_workers=workers, thread_name_prefix="collect-" + str(task_id)
-        ) as pool:
-            futures = [pool.submit(_run_with_global_slot, run_id) for run_id in ids]
-            for future in as_completed(futures):
-                try:
-                    future.result()
-                except Exception:
-                    continue
+        # 集合任务状态为 running 时整组执行期间保持心跳，避免长批次任务被僵尸回收
+        task_heartbeat = TaskHeartbeat(CollectionTask, task_id) if task_id else None
+        if task_heartbeat is not None:
+            task_heartbeat.start()
+        try:
+            if workers <= 1:
+                for run_id in ids:
+                    _run_with_global_slot(run_id)
+                continue
+            with ThreadPoolExecutor(
+                max_workers=workers, thread_name_prefix="collect-" + str(task_id)
+            ) as pool:
+                futures = [pool.submit(_run_with_global_slot, run_id) for run_id in ids]
+                for future in as_completed(futures):
+                    try:
+                        future.result()
+                    except Exception:
+                        continue
+        finally:
+            if task_heartbeat is not None:
+                task_heartbeat.stop()
     db = SessionLocal()
     try:
         for tid in task_ids:

@@ -30,6 +30,7 @@ from app.drivers.ssh_compat import enable_legacy_ssh_algorithms
 from app.models import Device, TransferJob, TransferTarget
 from app.models.base import utcnow
 from app.services.locks import device_lock
+from app.services.task_heartbeat import TaskHeartbeat
 
 CHUNK = 64 * 1024
 DEFAULT_PORTS = {"sftp": 22, "scp": 22, "ftp": 21, "tftp": 69}
@@ -887,6 +888,7 @@ def _run_target(target_id: int) -> None:
     db = SessionLocal()
     target: TransferTarget | None = None
     progress: _Progress | None = None
+    heartbeat: TaskHeartbeat | None = None
     try:
         target = db.get(TransferTarget, target_id)
         if target is None:
@@ -934,6 +936,8 @@ def _run_target(target_id: int) -> None:
         if not claimed:
             return
         db.refresh(target)
+        heartbeat = TaskHeartbeat(TransferTarget, target_id)
+        heartbeat.start()
 
         protocol = job.protocol
         override_port = getattr(job, "port", None) or None
@@ -1055,6 +1059,8 @@ def _run_target(target_id: int) -> None:
             except Exception:
                 db.rollback()
     finally:
+        if heartbeat is not None:
+            heartbeat.stop()
         if target is not None:
             try:
                 _refresh_job(db, target.job_id)
@@ -1177,6 +1183,7 @@ def _refresh_job(db: Session, job_id: int) -> None:
 
 def run_transfer_job(job_id: int) -> None:
     db = SessionLocal()
+    heartbeat: TaskHeartbeat | None = None
     try:
         job = db.get(TransferJob, job_id)
         if job is None:
@@ -1204,6 +1211,8 @@ def run_transfer_job(job_id: int) -> None:
         if not claimed:
             # 非 pending/queued 的作业（运行中/已完成/已取消）不重复执行
             return
+        heartbeat = TaskHeartbeat(TransferJob, job_id)
+        heartbeat.start()
         target_ids = [
             row[0]
             for row in db.query(TransferTarget.id)
@@ -1246,6 +1255,8 @@ def run_transfer_job(job_id: int) -> None:
         except Exception:
             db.rollback()
     finally:
+        if heartbeat is not None:
+            heartbeat.stop()
         db.close()
 
 
@@ -1492,6 +1503,7 @@ def update_transfer_job(
     job.transferred_bytes = 0
     job.started_at = None
     job.finished_at = None
+    job.heartbeat_at = None
     job.message = ""
 
     _add_transfer_targets(

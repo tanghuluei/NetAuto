@@ -254,6 +254,10 @@ class RadiusAuditLog(Base, TimestampMixin):
     # 请求属性、授权结果与额外诊断信息
     detail: Mapped[dict] = mapped_column(JSON, default=dict)
     created_by: Mapped[str] = mapped_column(String(64), default="")
+    # 后台认证测试执行期间定期刷新，用于判断 pending 记录是否仍在运行
+    heartbeat_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
 
 
 class NotificationChannel(Base, TimestampMixin):
@@ -296,6 +300,10 @@ class NotificationLog(Base, TimestampMixin):
     finished_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    # 最近一次任务心跳时间（后台执行期间定期刷新，用于僵尸任务回收）
+    heartbeat_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
 
 
 class ReportRecord(Base, TimestampMixin):
@@ -322,3 +330,8 @@ class ReportRecord(Base, TimestampMixin):
     finished_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    # 最近一次任务心跳时间（后台执行期间定期刷新，用于僵尸任务回收）
+    heartbeat_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+

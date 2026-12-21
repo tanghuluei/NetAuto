@@ -66,6 +66,7 @@ _RUNTIME_MANAGED_FIELDS = frozenset(
         "telnet_connect_timeout",
         "command_timeout",
         "transfer_io_timeout",
+        "discover_max_duration_hours",
     }
 )
 
@@ -149,6 +150,8 @@ class Settings(BaseSettings):
     command_timeout: int = 60
     # SCP / SFTP 通道空闲超时（秒），不读取环境变量
     transfer_io_timeout: int = 10
+    # 自动发现单次执行最长时长（小时），0 表示不限制，不读取环境变量
+    discover_max_duration_hours: int = 12
     log_max_chars: int = 20000
     # 备份保留默认 90 天、每台设备 20 份
     backup_retention_days: int = 90

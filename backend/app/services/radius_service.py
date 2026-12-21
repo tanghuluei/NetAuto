@@ -1375,6 +1375,7 @@ def serialize_audit_log(log: RadiusAuditLog) -> dict[str, Any]:
         "detail": log.detail or {},
         "created_by": log.created_by or "",
         "created_at": log.created_at,
+        "heartbeat_at": log.heartbeat_at,
     }
 
 
@@ -2705,11 +2706,17 @@ def run_radius_auth_test(
     created_by: str = "",
 ) -> None:
     """后台执行模拟认证测试并回写预创建的待处理审计日志。"""
+    from app.services.task_heartbeat import TaskHeartbeat
+
     db = SessionLocal()
+    heartbeat: TaskHeartbeat | None = None
     try:
         log = db.get(RadiusAuditLog, log_id)
         if log is None:
             return
+        # 认证测试记录创建即 pending，执行期间刷新心跳，僵尸回收按心跳判断是否仍存活
+        heartbeat = TaskHeartbeat(RadiusAuditLog, log_id, statuses=("pending", "running"))
+        heartbeat.start()
         try:
             result = simulate_radius_auth(db, payload)
         except Exception as exc:
@@ -2743,15 +2750,28 @@ def run_radius_auth_test(
             "reply_attributes": result.get("reply_attributes") or [],
             "vendor": result.get("vendor") or "",
         }
-        log.nas_client_id = nas_client.id if nas_client is not None else None
-        log.nas_name = nas_client.name if nas_client is not None else ""
-        log.status = str(result.get("status") or "error")
-        log.reply_code = result.get("reply_code")
-        log.reply_message = str(result.get("reply_message") or "")
-        log.detail = detail
-        log.created_by = created_by or log.created_by or ""
+        # 迟到的认证测试结果不覆盖已被僵尸回收为 error 的记录
+        db.query(RadiusAuditLog).filter(
+            RadiusAuditLog.id == log_id,
+            RadiusAuditLog.status == "pending",
+        ).update(
+            {
+                RadiusAuditLog.nas_client_id: (
+                    nas_client.id if nas_client is not None else None
+                ),
+                RadiusAuditLog.nas_name: nas_client.name if nas_client is not None else "",
+                RadiusAuditLog.status: str(result.get("status") or "error"),
+                RadiusAuditLog.reply_code: result.get("reply_code"),
+                RadiusAuditLog.reply_message: str(result.get("reply_message") or ""),
+                RadiusAuditLog.detail: detail,
+                RadiusAuditLog.created_by: created_by or log.created_by or "",
+            },
+            synchronize_session=False,
+        )
         db.commit()
     finally:
+        if heartbeat is not None:
+            heartbeat.stop()
         db.close()
 
 

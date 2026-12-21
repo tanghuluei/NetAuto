@@ -190,6 +190,8 @@ export interface BatchDeployTask {
   created_at?: string
   started_at?: string | null
   finished_at?: string | null
+  /** 最近一次后台任务心跳时间，用于僵尸任务回收判断 */
+  heartbeat_at?: string | null
   message?: string
 }
 
@@ -205,6 +207,7 @@ export interface BatchDeployTarget {
   backup_id?: number | null
   started_at?: string | null
   finished_at?: string | null
+  heartbeat_at?: string | null
 }
 
 export interface BatchDeployDetail extends BatchDeployTask {
@@ -243,6 +246,7 @@ export interface TransferTarget {
   message?: string
   started_at?: string | null
   finished_at?: string | null
+  heartbeat_at?: string | null
 }
 
 export interface TransferJob {
@@ -264,6 +268,7 @@ export interface TransferJob {
   created_at?: string
   started_at?: string | null
   finished_at?: string | null
+  heartbeat_at?: string | null
   message?: string
 }
 
@@ -294,6 +299,7 @@ export interface CollectorRun {
   created_at?: string
   started_at?: string | null
   finished_at?: string | null
+  heartbeat_at?: string | null
 }
 
 export interface CollectionTask {
@@ -312,6 +318,7 @@ export interface CollectionTask {
   created_at?: string
   started_at?: string | null
   finished_at?: string | null
+  heartbeat_at?: string | null
 }
 
 export interface CollectionTaskDetail extends CollectionTask {
@@ -461,6 +468,7 @@ export interface ConfigCheckResult {
   detail?: ConfigCheckDetail | null
   started_at?: string | null
   finished_at?: string | null
+  heartbeat_at?: string | null
 }
 
 export interface ConfigCheckRun {
@@ -478,6 +486,7 @@ export interface ConfigCheckRun {
   created_at?: string
   started_at?: string | null
   finished_at?: string | null
+  heartbeat_at?: string | null
 }
 
 export interface ConfigCheckRunDetail extends ConfigCheckRun {
@@ -677,6 +686,7 @@ export interface ScheduledTaskRun {
   created_at?: string
   started_at?: string | null
   finished_at?: string | null
+  heartbeat_at?: string | null
 }
 
 export interface SystemInfo {
@@ -1072,6 +1082,7 @@ export interface RadiusAuditLog {
   detail?: Record<string, any>
   created_by?: string
   created_at?: string
+  heartbeat_at?: string | null
 }
 
 // ---------- 外部通知 ----------
@@ -1100,6 +1111,7 @@ export interface NotificationLog {
   created_by?: string
   created_at?: string
   finished_at?: string | null
+  heartbeat_at?: string | null
 }
 
 // ---------- 报表中心 ----------
@@ -1122,5 +1134,6 @@ export interface ReportRecord {
   created_at?: string
   started_at?: string | null
   finished_at?: string | null
+  heartbeat_at?: string | null
   content?: { sections?: ReportSection[] }
 }

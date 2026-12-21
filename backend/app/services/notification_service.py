@@ -273,6 +273,7 @@ def serialize_log(log: NotificationLog) -> dict[str, Any]:
         "created_by": log.created_by or "",
         "created_at": log.created_at,
         "finished_at": log.finished_at,
+        "heartbeat_at": log.heartbeat_at,
     }
 
 
@@ -468,7 +469,10 @@ def execute_send_log(log_id: int) -> None:
     原子抢占 pending/queued -> running，重复派发时仅发送一次；
     异常处理先回滚失效事务，再使用独立更新把失败状态落库，避免记录长期停留 pending。
     """
+    from app.services.task_heartbeat import TaskHeartbeat
+
     db = SessionLocal()
+    heartbeat: TaskHeartbeat | None = None
     try:
         log = db.get(NotificationLog, log_id)
         if log is None:
@@ -489,6 +493,8 @@ def execute_send_log(log_id: int) -> None:
         if not claimed:
             return
         db.refresh(log)
+        heartbeat = TaskHeartbeat(NotificationLog, log_id)
+        heartbeat.start()
         channel = db.get(NotificationChannel, log.channel_id) if log.channel_id else None
         if channel is None:
             db.query(NotificationLog).filter(
@@ -558,4 +564,6 @@ def execute_send_log(log_id: int) -> None:
         except Exception:
             db.rollback()
     finally:
+        if heartbeat is not None:
+            heartbeat.stop()
         db.close()

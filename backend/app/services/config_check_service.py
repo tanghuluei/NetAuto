@@ -35,6 +35,7 @@ from app.models import (
 )
 from app.models.base import utcnow
 from app.services.device_service import fetch_config
+from app.services.task_heartbeat import TaskHeartbeat
 
 logger = logging.getLogger(__name__)
 
@@ -1165,9 +1166,12 @@ def create_config_check_run(
 
 
 def _finish_with_error(db: Session, run: ConfigCheckRun, message: str) -> None:
-    """标记整次检查失败：仅当运行记录仍为 running 时更新，避免覆盖并发执行结果。"""
+    """标记整次检查失败：仅更新仍 pending 的结果行，且仅运行记录仍为 running 时更新。"""
     finished_at = utcnow()
-    db.query(ConfigCheckResult).filter(ConfigCheckResult.run_id == run.id).update(
+    db.query(ConfigCheckResult).filter(
+        ConfigCheckResult.run_id == run.id,
+        ConfigCheckResult.status == "pending",
+    ).update(
         {
             ConfigCheckResult.status: "error",
             ConfigCheckResult.message: message,
@@ -1194,6 +1198,7 @@ def execute_run(run_id: int) -> None:
     """后台执行一次配置检查；每台设备检查完立即提交，前端可轮询进度。"""
     db = SessionLocal()
     run: ConfigCheckRun | None = None
+    heartbeat: TaskHeartbeat | None = None
     try:
         run = db.get(ConfigCheckRun, run_id)
         if run is None:
@@ -1218,6 +1223,8 @@ def execute_run(run_id: int) -> None:
             return
         db.commit()
         db.refresh(run)
+        heartbeat = TaskHeartbeat(ConfigCheckRun, run_id)
+        heartbeat.start()
 
         rule = db.get(ConfigCheckRule, run.rule_id) if run.rule_id else None
         if rule is None:
@@ -1250,64 +1257,72 @@ def execute_run(run_id: int) -> None:
             result_id = result.id
             device_id = result.device_id
             device_name = result.device_name
-            device = db.get(Device, device_id) if device_id else None
-            started = utcnow()
-            detail: dict[str, Any] | None = None
-            status = "error"
-            message = ""
-            updated_device_name = None
-            if device is None:
-                status = "error"
-                message = "设备已被删除"
-            else:
-                updated_device_name = None
-                try:
-                    config, actual_source, fallback = load_device_config(
-                        db, device, run.source
-                    )
-                except (DriverError, RuntimeError) as exc:
-                    status = "error"
-                    message = f"读取配置失败: {exc}"
-                except Exception as exc:  # 单台设备异常不影响其它设备
-                    logger.exception("配置检查读取配置失败: device=%s", device_name)
-                    status = "error"
-                    message = f"读取配置失败: {exc}"
-                else:
-                    detail = evaluate_unified(config, steps, branches, block_config)
-                    # 记录实际使用的配置来源与回退原因，前端据此提示
-                    detail["source"] = actual_source
-                    detail["fallback"] = fallback
-                    status = "passed" if detail["passed"] else "failed"
-                    summary = summarize_result(detail)
-                    message = f"[回退] {fallback}；{summary}" if fallback else summary
-            finished = utcnow()
-            if status == "passed":
-                passed += 1
-            else:
-                failed += 1
-            values: dict[str, Any] = {
-                "status": status,
-                "message": message,
-                "started_at": started,
-                "finished_at": finished,
-            }
-            if detail is not None:
-                values["detail"] = detail
-            # 条件更新仅在运行记录仍为 running 时推进，避免覆盖已失败/已完成记录
-            db.query(ConfigCheckResult).filter(
-                ConfigCheckResult.id == result_id,
-                ConfigCheckResult.run_id == run_id,
-            ).update(values, synchronize_session=False)
-            db.query(ConfigCheckRun).filter(
-                ConfigCheckRun.id == run_id, ConfigCheckRun.status == "running"
-            ).update(
-                {
-                    "passed": passed,
-                    "failed": failed,
-                },
-                synchronize_session=False,
+            # 单台结果读取配置期间保持心跳，避免运行记录心跳正常但结果行长期 pending
+            result_heartbeat = TaskHeartbeat(
+                ConfigCheckResult, result_id, statuses=("pending",)
             )
-            db.commit()
+            result_heartbeat.start()
+            try:
+                device = db.get(Device, device_id) if device_id else None
+                started = utcnow()
+                detail: dict[str, Any] | None = None
+                status = "error"
+                message = ""
+                updated_device_name = None
+                if device is None:
+                    status = "error"
+                    message = "设备已被删除"
+                else:
+                    updated_device_name = None
+                    try:
+                        config, actual_source, fallback = load_device_config(
+                            db, device, run.source
+                        )
+                    except (DriverError, RuntimeError) as exc:
+                        status = "error"
+                        message = f"读取配置失败: {exc}"
+                    except Exception as exc:  # 单台设备异常不影响其它设备
+                        logger.exception("配置检查读取配置失败: device=%s", device_name)
+                        status = "error"
+                        message = f"读取配置失败: {exc}"
+                    else:
+                        detail = evaluate_unified(config, steps, branches, block_config)
+                        # 记录实际使用的配置来源与回退原因，前端据此提示
+                        detail["source"] = actual_source
+                        detail["fallback"] = fallback
+                        status = "passed" if detail["passed"] else "failed"
+                        summary = summarize_result(detail)
+                        message = f"[回退] {fallback}；{summary}" if fallback else summary
+                finished = utcnow()
+                if status == "passed":
+                    passed += 1
+                else:
+                    failed += 1
+                values: dict[str, Any] = {
+                    "status": status,
+                    "message": message,
+                    "started_at": started,
+                    "finished_at": finished,
+                }
+                if detail is not None:
+                    values["detail"] = detail
+                # 条件更新仅在运行记录仍为 running 时推进，避免覆盖已失败/已完成记录
+                db.query(ConfigCheckResult).filter(
+                    ConfigCheckResult.id == result_id,
+                    ConfigCheckResult.run_id == run_id,
+                ).update(values, synchronize_session=False)
+                db.query(ConfigCheckRun).filter(
+                    ConfigCheckRun.id == run_id, ConfigCheckRun.status == "running"
+                ).update(
+                    {
+                        "passed": passed,
+                        "failed": failed,
+                    },
+                    synchronize_session=False,
+                )
+                db.commit()
+            finally:
+                result_heartbeat.stop()
 
         final_status = "success" if failed == 0 else "failed"
         db.query(ConfigCheckRun).filter(
@@ -1325,13 +1340,26 @@ def execute_run(run_id: int) -> None:
         logger.exception("配置检查执行失败: run=%s", run_id)
         try:
             db.rollback()
+            finished_at = utcnow()
+            # 兜底失败时把仍 pending 的结果行一并标记异常，避免残留 pending
+            db.query(ConfigCheckResult).filter(
+                ConfigCheckResult.run_id == run_id,
+                ConfigCheckResult.status == "pending",
+            ).update(
+                {
+                    ConfigCheckResult.status: "error",
+                    ConfigCheckResult.message: f"执行失败: {exc}",
+                    ConfigCheckResult.finished_at: finished_at,
+                },
+                synchronize_session=False,
+            )
             db.query(ConfigCheckRun).filter(
                 ConfigCheckRun.id == run_id, ConfigCheckRun.status == "running"
             ).update(
                 {
                     ConfigCheckRun.status: "failed",
                     ConfigCheckRun.message: f"执行失败: {exc}",
-                    ConfigCheckRun.finished_at: utcnow(),
+                    ConfigCheckRun.finished_at: finished_at,
                 },
                 synchronize_session=False,
             )
@@ -1339,4 +1367,6 @@ def execute_run(run_id: int) -> None:
         except Exception:  # pragma: no cover - 数据库不可用时无需再抛错
             db.rollback()
     finally:
+        if heartbeat is not None:
+            heartbeat.stop()
         db.close()

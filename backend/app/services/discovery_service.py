@@ -12,7 +12,7 @@ import subprocess
 import threading
 import time
 from collections.abc import Iterator
-from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from concurrent.futures import ALL_COMPLETED, FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 
 from app.core.crypto import decrypt_value, encrypt_value
@@ -1570,6 +1570,17 @@ def _run_discover_task(db, scheduled_task: ScheduledTask) -> dict:
     max_workers = clamp_discover_concurrency(
         getattr(scheduled_task, "discover_concurrency", None)
     )
+    # 单次自动发现最长执行时长：系统设置运行时读取，0 表示不限制；使用单调时钟避免系统时间跳变影响
+    max_duration_hours = max(
+        0, min(int(get_runtime_settings(db).discover_max_duration_hours or 0), 168)
+    )
+    deadline = (
+        time.monotonic() + max_duration_hours * 3600
+        if max_duration_hours > 0
+        else None
+    )
+    deadline_reached = False
+    cancelled_pending = 0
     total = 0
     succeeded = 0
     failed = 0
@@ -1596,8 +1607,12 @@ def _run_discover_task(db, scheduled_task: ScheduledTask) -> dict:
     exhausted = False
 
     def submit_next() -> bool:
-        nonlocal total, exhausted
-        if exhausted:
+        nonlocal total, exhausted, deadline_reached
+        if exhausted or deadline_reached:
+            return False
+        # 超时后不再提交新目标，已提交任务在下方取消或等待结束
+        if deadline is not None and time.monotonic() >= deadline:
+            deadline_reached = True
             return False
         try:
             host = next(host_iter)
@@ -1608,72 +1623,115 @@ def _run_discover_task(db, scheduled_task: ScheduledTask) -> dict:
         pending.add(executor.submit(scan, host))
         return True
 
+    def handle_done(done) -> None:
+        """处理已完成目标：扫描失败记失败明细，扫描成功写入设备管理。"""
+        nonlocal succeeded, failed, cancelled_pending
+        for future in done:
+            if future.cancelled():
+                cancelled_pending += 1
+                continue
+            host, result, error = future.result()
+            if result is None:
+                failed += 1
+                errors.append(error or f"{host} 自动发现失败")
+                continue
+            # 扫描成功后直接写入设备管理：校验厂商、区域类型，并处理名称冲突
+            vendor = (result.vendor or "").strip()
+            name = (result.name or "").strip() or result.host
+            if not vendor:
+                failed += 1
+                errors.append(f"{result.host} 缺少设备厂商，未加入设备管理")
+                continue
+            try:
+                get_vendor_meta(vendor)
+                if vendor == "mock" and not mock_enabled():
+                    raise RuntimeError("Mock 驱动未启用，请选择真实厂商")
+            except Exception as exc:
+                failed += 1
+                errors.append(f"{result.host} 无法加入设备管理：{exc}")
+                continue
+            device_name = _unique_device_name(name, existing_names)
+            # 混合协议按实际成功通道写入设备管理登录协议与端口，其余协议保持固定写入
+            actual_protocol, actual_port = resolve_device_login(result)
+            device = Device(
+                name=device_name,
+                host=result.host,
+                port=actual_port,
+                vendor=vendor,
+                region=classification["region"],
+                device_type=classification["device_type"],
+                protocol=actual_protocol,
+                source="discovery",
+                username=device_username,
+                password_enc=password_enc,
+                enable_password_enc=enable_password_enc,
+                model=result.model or "",
+                description=description,
+            )
+            try:
+                # 每台设备单独提交，单条写入失败时回滚该条，不影响已成功加入的设备
+                db.add(device)
+                db.commit()
+            except Exception as exc:
+                db.rollback()
+                failed += 1
+                errors.append(f"{result.host} 设备保存失败：{exc}")
+                continue
+            succeeded += 1
+            existing_names.add(device_name)
+
     try:
         # 保持最多 2 倍并发数的运行 / 等待任务，大网段按窗口持续提交，避免一次性创建大量任务
         while len(pending) < max_workers * 2 and submit_next():
             pass
         while pending:
-            done, pending = wait(pending, return_when=FIRST_COMPLETED)
-            for future in done:
-                host, result, error = future.result()
-                if result is None:
-                    failed += 1
-                    errors.append(error or f"{host} 自动发现失败")
-                    continue
-                # 扫描成功后直接写入设备管理：校验厂商、区域类型，并处理名称冲突
-                vendor = (result.vendor or "").strip()
-                name = (result.name or "").strip() or result.host
-                if not vendor:
-                    failed += 1
-                    errors.append(f"{result.host} 缺少设备厂商，未加入设备管理")
-                    continue
-                try:
-                    get_vendor_meta(vendor)
-                    if vendor == "mock" and not mock_enabled():
-                        raise RuntimeError("Mock 驱动未启用，请选择真实厂商")
-                except Exception as exc:
-                    failed += 1
-                    errors.append(f"{result.host} 无法加入设备管理：{exc}")
-                    continue
-                device_name = _unique_device_name(name, existing_names)
-                # 混合协议按实际成功通道写入设备管理登录协议与端口，其余协议保持固定写入
-                actual_protocol, actual_port = resolve_device_login(result)
-                device = Device(
-                    name=device_name,
-                    host=result.host,
-                    port=actual_port,
-                    vendor=vendor,
-                    region=classification["region"],
-                    device_type=classification["device_type"],
-                    protocol=actual_protocol,
-                    source="discovery",
-                    username=device_username,
-                    password_enc=password_enc,
-                    enable_password_enc=enable_password_enc,
-                    model=result.model or "",
-                    description=description,
+            if deadline_reached:
+                break
+            if deadline is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    deadline_reached = True
+                    break
+                done, pending = wait(
+                    pending, timeout=remaining, return_when=FIRST_COMPLETED
                 )
-                try:
-                    # 每台设备单独提交，单条写入失败时回滚该条，不影响已成功加入的设备
-                    db.add(device)
-                    db.commit()
-                except Exception as exc:
-                    db.rollback()
-                    failed += 1
-                    errors.append(f"{result.host} 设备保存失败：{exc}")
-                    continue
-                succeeded += 1
-                existing_names.add(device_name)
+                if not done:
+                    # 等待超时仍有任务在运行：停止提交并进入收尾，等待已开始目标结束
+                    deadline_reached = True
+                    break
+            else:
+                done, pending = wait(pending, return_when=FIRST_COMPLETED)
+            handle_done(done)
             while len(pending) < max_workers * 2 and submit_next():
                 pass
+        if deadline_reached:
+            # 取消尚未开始的任务，已开始的任务等待完成并回收结果，避免线程泄漏
+            for future in list(pending):
+                if future.cancel():
+                    pending.discard(future)
+                    cancelled_pending += 1
+            if pending:
+                done, pending = wait(pending, return_when=ALL_COMPLETED)
+                handle_done(done)
+                pending = set()
     finally:
         executor.shutdown(wait=True, cancel_futures=True)
     db.commit()
 
-    status = "success" if failed == 0 else ("partial" if succeeded else "failed")
+    if deadline_reached:
+        # 达到最长执行时长：只要有成功发现即为部分成功，否则失败
+        status = "partial" if succeeded else "failed"
+    else:
+        status = "success" if failed == 0 else ("partial" if succeeded else "failed")
     message = f"发现并加入 {succeeded} 台，失败 {failed} 台"
     if skipped:
         message += f"，跳过已存在 {skipped} 台"
+    if deadline_reached:
+        message += (
+            f"；达到最长执行时长 {max_duration_hours} 小时，已停止提交剩余目标"
+        )
+        if cancelled_pending:
+            message += f"（取消未开始目标 {cancelled_pending} 个）"
     if errors:
         message += "；" + "；".join(errors)
     return {

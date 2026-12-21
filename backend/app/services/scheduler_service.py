@@ -17,6 +17,12 @@ from app.services.device_service import open_driver
 from app.services.discovery_service import run_discover_task
 from app.services.ldap_service import sync_ldap_users
 from app.services.locks import device_lock
+from app.services.stale_task_recovery import recover_stale_background_tasks
+from app.services.task_heartbeat import (
+    STALE_PENDING_TASK_HOURS,
+    STALE_RUNNING_TASK_HOURS,
+    TaskHeartbeat,
+)
 from app.services.task_runner import (
     celery_beat_heartbeat_alive,
     celery_runtime_status,
@@ -39,9 +45,9 @@ _celery_monitor_thread: threading.Thread | None = None
 _CELERY_MONITOR_INTERVAL_SECONDS = 15
 _CELERY_BEAT_STARTUP_GRACE_SECONDS = 45
 # 僵尸运行记录回收阈值：queued 超时通常说明任务派发丢失或 Worker 长期不可用；
-# running 阈值放宽，避免把自动发现 / 批量备份等长耗时任务误判为 Worker 中断。
-_STALE_QUEUED_RUN_HOURS = 6
-_STALE_RUNNING_RUN_HOURS = 12
+# running 阈值按最近心跳判断，执行期间每分钟刷新 heartbeat_at，长耗时任务不会被误判为 Worker 中断。
+_STALE_QUEUED_RUN_HOURS = STALE_PENDING_TASK_HOURS
+_STALE_RUNNING_RUN_HOURS = STALE_RUNNING_TASK_HOURS
 
 
 def _aware(value: datetime | None) -> datetime | None:
@@ -73,7 +79,7 @@ def _finish_run(
     failed: int,
     message: str,
 ) -> ScheduledTaskRun:
-    """回写运行结果：仅当记录仍为 running 时更新，避免覆盖已被回收/标记失败的记录。"""
+    """回写运行结果：仅当记录仍为 queued/running 时更新，避免覆盖已被回收/标记失败的记录。"""
     finished_at = utcnow()
     values = {
         "status": status,
@@ -86,11 +92,14 @@ def _finish_run(
     }
     updated = (
         db.query(ScheduledTaskRun)
-        .filter(ScheduledTaskRun.id == run.id, ScheduledTaskRun.status == "running")
+        .filter(
+            ScheduledTaskRun.id == run.id,
+            ScheduledTaskRun.status.in_(("queued", "running")),
+        )
         .update(values, synchronize_session=False)
     )
     if updated == 0:
-        # 运行记录已不在 running（被回收为失败等）：只回写计数与消息，不覆盖终态
+        # 运行记录已不在 queued/running（被回收为失败等）：只回写计数与消息，不覆盖终态
         db.query(ScheduledTaskRun).filter(ScheduledTaskRun.id == run.id).update(
             {
                 "total": total,
@@ -101,7 +110,11 @@ def _finish_run(
             synchronize_session=False,
         )
     db.commit()
-    refreshed = db.get(ScheduledTaskRun, run.id)
+    # Session 配置 expire_on_commit=False 且此处为条件批量更新：
+    # 必须使身份映射中的旧对象过期，确保返回对象读取到最新状态
+    run_id = run.id
+    db.expire(run)
+    refreshed = db.get(ScheduledTaskRun, run_id)
     return refreshed or run
 
 
@@ -292,6 +305,7 @@ def _execute_scheduled_task_body(
 def execute_scheduled_task_run(run_id: int) -> None:
     """后台执行指定运行记录：独立数据库会话加载任务，完成或失败后回写状态。"""
     db = SessionLocal()
+    heartbeat: TaskHeartbeat | None = None
     try:
         run = db.get(ScheduledTaskRun, run_id)
         if run is None:
@@ -317,6 +331,9 @@ def execute_scheduled_task_run(run_id: int) -> None:
             return
         db.commit()
         db.refresh(run)
+        # 执行期间（含自动发现主循环）每分钟刷新心跳，避免长耗时任务被僵尸记录回收误判失败
+        heartbeat = TaskHeartbeat(ScheduledTaskRun, run_id)
+        heartbeat.start()
         scheduled_task = (
             db.get(ScheduledTask, run.scheduled_task_id)
             if run.scheduled_task_id
@@ -338,6 +355,8 @@ def execute_scheduled_task_run(run_id: int) -> None:
     except Exception:
         logger.exception("处理定时任务运行记录 %s 失败", run_id)
     finally:
+        if heartbeat is not None:
+            heartbeat.stop()
         db.close()
 
 
@@ -407,7 +426,12 @@ def recover_stale_scheduled_task_runs(
         db.query(ScheduledTaskRun)
         .filter(
             ScheduledTaskRun.status == "queued",
-            ScheduledTaskRun.created_at < queued_cutoff,
+            # 优先使用心跳（若有），旧记录无心跳时回退创建时间
+            func.coalesce(
+                ScheduledTaskRun.heartbeat_at,
+                ScheduledTaskRun.created_at,
+            )
+            < queued_cutoff,
         )
         .update(
             {
@@ -425,8 +449,13 @@ def recover_stale_scheduled_task_runs(
         db.query(ScheduledTaskRun)
         .filter(
             ScheduledTaskRun.status == "running",
-            ScheduledTaskRun.started_at.isnot(None),
-            ScheduledTaskRun.started_at < running_cutoff,
+            # 优先使用最近心跳时间判断存活，旧记录无心跳时回退开始 / 创建时间
+            func.coalesce(
+                ScheduledTaskRun.heartbeat_at,
+                ScheduledTaskRun.started_at,
+                ScheduledTaskRun.created_at,
+            )
+            < running_cutoff,
         )
         .update(
             {
@@ -434,7 +463,7 @@ def recover_stale_scheduled_task_runs(
                 ScheduledTaskRun.failed: ScheduledTaskRun.total,
                 ScheduledTaskRun.finished_at: now,
                 ScheduledTaskRun.message: (
-                    f"执行超过 {_STALE_RUNNING_RUN_HOURS} 小时未回写结果，"
+                    f"执行超过 {_STALE_RUNNING_RUN_HOURS} 小时无心跳且未回写结果，"
                     "可能 Worker 异常中断"
                 ),
             },
@@ -460,6 +489,12 @@ def check_due_scheduled_tasks() -> None:
             recover_stale_scheduled_task_runs(db, now)
         except Exception:
             logger.exception("回收超时定时任务运行记录失败")
+            db.rollback()
+        # 其他后台任务类型（批量下发 / 采集 / 配置检查 / 传输 / 通知 / 报表 / RADIUS 认证测试）同样按心跳回收
+        try:
+            recover_stale_background_tasks(db, now)
+        except Exception:
+            logger.exception("回收超时后台任务记录失败")
             db.rollback()
         scheduled_tasks = db.query(ScheduledTask).filter(ScheduledTask.enabled.is_(True)).all()
         for scheduled_task in scheduled_tasks:

@@ -167,6 +167,7 @@ def update_batch_deploy(
     task.status = "pending"
     task.started_at = None
     task.finished_at = None
+    task.heartbeat_at = None
     task.message = ""
     db.commit()
     db.refresh(task)

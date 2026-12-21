@@ -746,6 +746,7 @@ def update_collection_task(
     task.status = "running"
     task.started_at = utcnow()
     task.finished_at = None
+    task.heartbeat_at = None
     db.query(CollectorRun).filter(
         CollectorRun.collection_task_id == task_id
     ).delete(synchronize_session=False)

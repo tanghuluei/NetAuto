@@ -106,6 +106,7 @@ def batch_deploy_dict(task, with_targets: bool = False) -> dict[str, Any]:
         "created_at": iso(task.created_at),
         "started_at": iso(task.started_at),
         "finished_at": iso(task.finished_at),
+        "heartbeat_at": iso(task.heartbeat_at),
         "message": task.message,
     }
     if with_targets:
@@ -135,6 +136,7 @@ def batch_deploy_target_dict(target) -> dict[str, Any]:
         "backup_id": target.backup_id,
         "started_at": iso(target.started_at),
         "finished_at": iso(target.finished_at),
+        "heartbeat_at": iso(target.heartbeat_at),
     }
 
 
@@ -169,6 +171,7 @@ def collection_task_dict(
         "created_at": iso(task.created_at),
         "started_at": iso(task.started_at),
         "finished_at": iso(task.finished_at),
+        "heartbeat_at": iso(task.heartbeat_at),
         "total": 0,
         "succeeded": 0,
         "failed": 0,
@@ -220,6 +223,7 @@ def run_dict(run, with_result: bool = False) -> dict[str, Any]:
         "created_at": iso(run.created_at),
         "started_at": iso(run.started_at),
         "finished_at": iso(run.finished_at),
+        "heartbeat_at": iso(run.heartbeat_at),
     }
     if with_result:
         data["result"] = run.result or {}
@@ -253,6 +257,7 @@ def transfer_job_dict(job, with_targets: bool = False) -> dict[str, Any]:
         "created_at": iso(job.created_at),
         "started_at": iso(job.started_at),
         "finished_at": iso(job.finished_at),
+        "heartbeat_at": iso(job.heartbeat_at),
         "message": job.message,
     }
     if with_targets:
@@ -278,6 +283,7 @@ def transfer_target_dict(target) -> dict[str, Any]:
         "message": target.message,
         "started_at": iso(target.started_at),
         "finished_at": iso(target.finished_at),
+        "heartbeat_at": iso(target.heartbeat_at),
     }
 
 
@@ -340,6 +346,7 @@ def scheduled_task_run_dict(run) -> dict[str, Any]:
         "created_at": iso(run.created_at),
         "started_at": iso(run.started_at),
         "finished_at": iso(run.finished_at),
+        "heartbeat_at": iso(run.heartbeat_at),
     }
 
 
@@ -438,6 +445,7 @@ def config_check_result_dict(result) -> dict[str, Any]:
         "detail": result.detail or {},
         "started_at": iso(result.started_at),
         "finished_at": iso(result.finished_at),
+        "heartbeat_at": iso(result.heartbeat_at),
     }
 
 
@@ -457,6 +465,7 @@ def config_check_run_dict(run, with_results: bool = False) -> dict[str, Any]:
         "created_at": iso(run.created_at),
         "started_at": iso(run.started_at),
         "finished_at": iso(run.finished_at),
+        "heartbeat_at": iso(run.heartbeat_at),
     }
     if with_results:
         data["results"] = [

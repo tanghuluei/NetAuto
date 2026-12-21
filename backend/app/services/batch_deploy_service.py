@@ -13,6 +13,7 @@ from app.services.backup_service import store_backup
 from app.services.device_service import _safe_disconnect, open_driver, run_commands
 from app.services.locks import device_lock
 from app.services.settings_service import get_runtime_settings
+from app.services.task_heartbeat import TaskHeartbeat
 
 MAX_LOG_CHARS = 20_000
 
@@ -71,11 +72,12 @@ def create_batch_deploy(db: Session, payload, username: str) -> BatchDeployTask:
     return task
 
 
-def refresh_task_counts(db: Session, task_id: int) -> None:
+def refresh_task_counts(db: Session, task_id: int, commit: bool = True) -> None:
     """按目标状态聚合刷新任务计数与终态。
 
     使用聚合查询 + 单条条件更新，避免多线程各自读取整行后提交相互覆盖；
     任务已取消时不会把状态改回成功/失败。
+    commit=False 供僵尸回收由调用方统一提交本类型回收结果。
     """
     rows = (
         db.query(BatchDeployTarget.status, func.count(BatchDeployTarget.id))
@@ -116,7 +118,8 @@ def refresh_task_counts(db: Session, task_id: int) -> None:
         # 已取消任务保持 cancelled，不回写终态与完成时间
         query = query.filter(BatchDeployTask.status != "cancelled")
     query.update(values, synchronize_session=False)
-    db.commit()
+    if commit:
+        db.commit()
 
 
 def execute_target(target_id: int) -> None:
@@ -125,6 +128,7 @@ def execute_target(target_id: int) -> None:
     target: BatchDeployTarget | None = None
     claimed = False
     driver = None
+    heartbeat: TaskHeartbeat | None = None
     try:
         target = db.get(BatchDeployTarget, target_id)
         if target is None:
@@ -180,6 +184,8 @@ def execute_target(target_id: int) -> None:
         if not claimed:
             return
         db.refresh(target)
+        heartbeat = TaskHeartbeat(BatchDeployTarget, target_id)
+        heartbeat.start()
         # 执行日志只保留执行过程（不再写任务 / 设备 / 开始时间等头部信息）
         write_log(log_path, "", append=False)
 
@@ -333,6 +339,8 @@ def execute_target(target_id: int) -> None:
             except Exception:
                 db.rollback()
     finally:
+        if heartbeat is not None:
+            heartbeat.stop()
         # 断开连接异常不影响下发结果
         _safe_disconnect(driver)
         if target is not None:
@@ -350,6 +358,7 @@ def execute_target(target_id: int) -> None:
 
 def run_batch_deploy(task_id: int) -> None:
     db = SessionLocal()
+    heartbeat: TaskHeartbeat | None = None
     try:
         task = db.get(BatchDeployTask, task_id)
         if task is None:
@@ -377,6 +386,8 @@ def run_batch_deploy(task_id: int) -> None:
         if not claimed:
             # 非 pending/queued 的任务（运行中/已完成/失败/已取消）不重复执行
             return
+        heartbeat = TaskHeartbeat(BatchDeployTask, task_id)
+        heartbeat.start()
 
         target_ids = [
             row[0]
@@ -408,4 +419,6 @@ def run_batch_deploy(task_id: int) -> None:
                     )
         refresh_task_counts(db, task_id)
     finally:
+        if heartbeat is not None:
+            heartbeat.stop()
         db.close()

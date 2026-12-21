@@ -472,6 +472,7 @@ def update_run(
     run.message = ""
     run.started_at = None
     run.finished_at = None
+    run.heartbeat_at = None
     for device in devices:
         db.add(
             ConfigCheckResult(
