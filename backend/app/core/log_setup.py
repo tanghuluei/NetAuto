@@ -5,6 +5,9 @@
 - 多进程写入安全：所有日志写入均先获取进程间文件锁，再以“临时文件 + 原子替换”方式
   头插写入，不长期持有目标日志文件句柄，因此 Windows 下多进程轮转不会再因文件被
   其他进程打开而重命名失败；日志按批次刷新（默认 0.5 秒），避免每条日志重写整个文件。
+- 轮转策略热同步：API 启动及保存系统设置时把运行期轮转策略原子写入
+  logs/.log_rotation_policy.json；各进程的共享写入器在刷新时按文件修改时间检测并
+  自动切换策略，watchdog、独立服务、Celery 与前端日志无需重启即可应用最新配置。
 - 任务日志统一归档：logs/task/<任务类型>/<YYYY-MM-DD_HH-mm-ss>/<任务目录>/<日志文件>
   - 批量下发：logs/task/batch_deploy/<YYYY-MM-DD_HH-mm-ss>/task_<id>/target_<id>.log
   - 信息采集：logs/task/collector/<YYYY-MM-DD_HH-mm-ss>/collector_<id>/run_<id>.log
@@ -17,6 +20,7 @@ from __future__ import annotations
 
 import atexit
 import hashlib
+import json
 import logging
 import os
 import threading
@@ -32,6 +36,12 @@ from app.core.timeutil import format_local, local_tz, now_local
 # 后端统一运行日志目录与文件名：logs/backend/app.log
 BACKEND_LOG_DIR_NAME = "backend"
 APP_LOG_FILENAME = "app.log"
+FRONTEND_LOG_DIR_NAME = "frontend"
+FRONTEND_LOG_FILENAME = "frontend.log"
+NETWORK_LOG_DIR_NAME = "network"
+NETWORK_LOG_FILENAME = "deploy.log"
+# 跨进程共享的轮转策略快照文件名（位于 logs 根目录，由 API 进程发布）
+SHARED_ROTATION_POLICY_FILENAME = ".log_rotation_policy.json"
 # 环境变量：子进程输出已由看门狗通过管道统一写入 app.log 时置为 1；
 # 此时子进程只把日志写到控制台流（stdout/stderr），不再自行打开 app.log，避免多进程持有同一文件句柄
 STDOUT_CAPTURED_ENV = "NETAUTO_LOG_STDOUT_CAPTURED"
@@ -55,6 +65,10 @@ _LOG_FLUSH_INTERVAL_SECONDS = 0.5
 _LOG_FLUSH_MAX_PENDING_CHARS = 256 * 1024
 # 进程间文件锁等待上限（秒）
 _INTERPROCESS_LOCK_TIMEOUT_SECONDS = 5.0
+# 共享轮转策略文件读取缓存：按 (路径, mtime_ns, size) 判断是否需要重新读取
+_POLICY_CACHE_LOCK = threading.Lock()
+_POLICY_CACHE_KEY: tuple[str, int, int] | None = None
+_POLICY_CACHE_VALUE: _RotationPolicy | None = None
 
 
 def _log_file_lock(path: Path) -> threading.RLock:
@@ -172,6 +186,100 @@ def size_rotation_policy(max_bytes: int, backup_count: int) -> _RotationPolicy:
         max_bytes=max(1024, int(max_bytes or 0)),
         backup_count=max(0, int(backup_count or 0)),
     )
+
+
+def rotation_policy_file() -> Path:
+    """返回跨进程共享的日志轮转策略快照路径：logs/.log_rotation_policy.json。"""
+    return _log_root() / SHARED_ROTATION_POLICY_FILENAME
+
+
+def _encode_rotation_policy(policy: _RotationPolicy) -> bytes:
+    """把轮转策略序列化为 UTF-8 JSON，供各进程共享读取。"""
+    payload = {
+        "mode": policy.mode,
+        "when": policy.when,
+        "monthly": policy.monthly,
+        "max_bytes": policy.max_bytes,
+        "backup_count": policy.backup_count,
+    }
+    return json.dumps(payload, ensure_ascii=False).encode("utf-8")
+
+
+def _decode_rotation_policy(raw: bytes) -> _RotationPolicy | None:
+    """解析并校验共享策略文件内容，格式异常时返回 None 回退旧策略。"""
+    try:
+        data = json.loads(raw.decode("utf-8"))
+        if not isinstance(data, dict):
+            return None
+        mode = str(data.get("mode") or "").strip().lower()
+        if mode not in _LOG_ROTATION_MODES:
+            return None
+        monthly = bool(data.get("monthly", False))
+        when = str(data.get("when") or "W0").strip() or "W0"
+        if monthly:
+            when = "midnight"
+        backup_count = max(0, int(data.get("backup_count", 0) or 0))
+        raw_max = int(data.get("max_bytes", 0) or 0)
+        max_bytes = (
+            max(1024, raw_max) if mode in ("size", "time+size") else 0
+        )
+    except (UnicodeDecodeError, ValueError, TypeError):
+        return None
+    return _RotationPolicy(
+        mode=mode,
+        when=when,
+        monthly=monthly,
+        max_bytes=max_bytes,
+        backup_count=backup_count,
+    )
+
+
+def publish_rotation_policy(policy: _RotationPolicy) -> None:
+    """原子发布轮转策略快照，其他进程在下次刷新日志时自动检测并生效。"""
+    global _POLICY_CACHE_KEY, _POLICY_CACHE_VALUE
+    path = rotation_policy_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = _encode_rotation_policy(policy)
+    with _log_file_lock(path):
+        with _interprocess_file_lock(path):
+            _write_bytes_atomic(path, payload)
+    # 同一进程内发布后立即失效缓存，无需等待文件 mtime 变化
+    with _POLICY_CACHE_LOCK:
+        _POLICY_CACHE_KEY = None
+        _POLICY_CACHE_VALUE = None
+
+
+def publish_rotation_policy_from_settings(settings) -> _RotationPolicy:
+    """根据运行期设置生成并发布共享轮转策略（API 启动与保存设置时调用）。"""
+    policy = _rotation_policy_from_settings(settings)
+    publish_rotation_policy(policy)
+    return policy
+
+
+def load_shared_rotation_policy(
+    fallback: _RotationPolicy | None = None,
+) -> _RotationPolicy | None:
+    """读取共享轮转策略（按 mtime/size 缓存）；文件缺失或损坏时返回 fallback。"""
+    global _POLICY_CACHE_KEY, _POLICY_CACHE_VALUE
+    path = rotation_policy_file()
+    try:
+        stat = path.stat()
+    except OSError:
+        return fallback
+    key = (str(path), stat.st_mtime_ns, stat.st_size)
+    with _POLICY_CACHE_LOCK:
+        if key == _POLICY_CACHE_KEY:
+            cached = _POLICY_CACHE_VALUE
+            return cached if cached is not None else fallback
+    try:
+        raw = path.read_bytes()
+    except OSError:
+        return fallback
+    decoded = _decode_rotation_policy(raw)
+    with _POLICY_CACHE_LOCK:
+        _POLICY_CACHE_KEY = key
+        _POLICY_CACHE_VALUE = decoded
+    return decoded if decoded is not None else fallback
 
 
 def _rotation_time_bucket(timestamp: float, when: str, monthly: bool):
@@ -296,28 +404,45 @@ def _backup_path_for(path: Path) -> Path:
     return candidate
 
 
+def _log_backup_meta_key(base: Path, item: Path) -> tuple[int, object, int, str]:
+    """生成轮转备份的新旧排序键：优先按文件名内时间戳与同秒序号，兼容旧版数字序号。
+
+    备份文件重命名不会刷新文件修改时间，同一秒内多次轮转的 mtime 可能相同；
+    按名称中的时间戳和 .序号 排序可稳定区分新旧，避免清理时误删较新的备份。
+    """
+    prefix = f"{base.name}."
+    suffix = item.name[len(prefix):] if item.name.startswith(prefix) else item.name
+    parts = suffix.split(".")
+    head = parts[0]
+    if (
+        len(head) == 19
+        and head[4] == "-"
+        and head[7] == "-"
+        and head[10] == "_"
+        and head[13] == "-"
+        and head[16] == "-"
+    ):
+        index = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 0
+        return (1, head, index, item.name)
+    if head.isdigit():
+        return (0, int(head), 0, item.name)
+    return (0, 0, 0, item.name)
+
+
+def _sorted_log_backups(base: Path, backups: list[Path]) -> list[Path]:
+    """按新旧倒序排列轮转备份（最新的在最前）。"""
+    return sorted(
+        backups,
+        key=lambda item: _log_backup_meta_key(base, item),
+        reverse=True,
+    )
+
+
 def _prune_rotation_backups(path: Path, backup_count: int) -> None:
     """轮转后仅保留最近 backup_count 个历史备份文件。"""
     if backup_count <= 0:
         return
-    try:
-        backups = [
-            item
-            for item in path.parent.glob(f"{path.name}.*")
-            if item.is_file() and item != path and not item.name.startswith(".")
-        ]
-    except OSError:
-        return
-    if len(backups) <= backup_count:
-        return
-
-    def _mtime(item: Path) -> float:
-        try:
-            return item.stat().st_mtime
-        except OSError:
-            return 0.0
-
-    backups.sort(key=_mtime, reverse=True)
+    backups = _sorted_log_backups(path, _log_backup_files(path))
     for old in backups[backup_count:]:
         try:
             old.unlink()
@@ -407,11 +532,17 @@ class NewestFirstLogWriter:
         path: Path,
         *,
         rotation: _RotationPolicy | None = None,
+        follow_shared_policy: bool = False,
         flush_interval: float = _LOG_FLUSH_INTERVAL_SECONDS,
         max_pending_chars: int = _LOG_FLUSH_MAX_PENDING_CHARS,
     ) -> None:
         self.path = Path(path)
+        # 显式传入/环境默认策略作为共享策略文件缺失或异常时的兜底
+        self._base_rotation = rotation
+        self._follow_shared_policy = follow_shared_policy
         self._rotation = rotation
+        if follow_shared_policy:
+            self._current_rotation()
         self._flush_interval = max(0.05, float(flush_interval))
         self._max_pending_chars = max(1024, int(max_pending_chars))
         self._pending: list[str] = []
@@ -423,13 +554,29 @@ class NewestFirstLogWriter:
         self._thread: threading.Thread | None = None
         self._closed = False
 
-    @property
-    def rotation(self) -> _RotationPolicy | None:
+    def _current_rotation(self) -> _RotationPolicy | None:
+        """返回当前应使用的轮转策略；启用共享策略时每次按文件变更自动刷新。"""
+        if self._follow_shared_policy:
+            self._rotation = load_shared_rotation_policy(self._base_rotation)
         return self._rotation
 
+    @property
+    def rotation(self) -> _RotationPolicy | None:
+        return self._current_rotation()
+
     def set_rotation(self, rotation: _RotationPolicy | None) -> None:
-        """更新轮转策略（系统设置变更后由新的 handler 同步过来）。"""
-        self._rotation = rotation
+        """更新兜底轮转策略（系统设置变更后由新的 handler 同步过来）。"""
+        self._base_rotation = rotation
+        if not self._follow_shared_policy:
+            self._rotation = rotation
+        else:
+            self._current_rotation()
+
+    def enable_shared_policy(self, enabled: bool = True) -> None:
+        """开启/关闭跟随共享轮转策略文件（所有运行日志写入器默认开启）。"""
+        self._follow_shared_policy = bool(enabled)
+        if self._follow_shared_policy:
+            self._current_rotation()
 
     def _ensure_thread_locked(self) -> None:
         if self._closed:
@@ -458,7 +605,7 @@ class NewestFirstLogWriter:
             need_flush = self._pending_chars >= self._max_pending_chars
         if closed:
             try:
-                prepend_file_text(self.path, text, rotation=self._rotation)
+                prepend_file_text(self.path, text, rotation=self._current_rotation())
             except Exception:
                 pass
             return
@@ -486,10 +633,12 @@ class NewestFirstLogWriter:
                 pending = self._pending
                 self._pending = []
                 self._pending_chars = 0
-            # 缓冲按时间顺序收集（旧→新），头插时需要翻转为新→旧；每条文本内部行序不变
+            # 缓冲按时间顺序收集（旧→新），头插时需要翻转为新→旧；每条文本内部行序不变；
+            # 每次刷新前检查共享策略文件，API 保存设置后无需重启即可自动应用新轮转参数
             text = "".join(reversed(pending))
+            rotation = self._current_rotation()
             try:
-                prepend_file_text(self.path, text, rotation=self._rotation)
+                prepend_file_text(self.path, text, rotation=rotation)
             except Exception:
                 # 写入失败（如外部程序长时间独占文件）时把本批放回缓冲头部，等待下次刷新重试
                 with self._lock:
@@ -547,18 +696,32 @@ _SHARED_WRITERS_LOCK = threading.Lock()
 
 
 def get_shared_log_writer(
-    path: Path, *, rotation: _RotationPolicy | None = None
+    path: Path,
+    *,
+    rotation: _RotationPolicy | None = None,
+    follow_shared_policy: bool = False,
 ) -> NewestFirstLogWriter:
-    """获取按路径共享的日志写入器，使同进程内日志与子进程输出共用同一缓冲区。"""
+    """获取按路径共享的日志写入器，使同进程内日志与子进程输出共用同一缓冲区。
+
+    follow_shared_policy=True 时写入器会动态跟随 logs/.log_rotation_policy.json，
+    使 watchdog、独立服务、Celery 等非 API 进程无需重启即可应用页面保存的轮转设置。
+    """
     target = Path(path)
     key = str(target.resolve(strict=False))
     with _SHARED_WRITERS_LOCK:
         writer = _SHARED_WRITERS.get(key)
         if writer is None:
-            writer = NewestFirstLogWriter(target, rotation=rotation)
+            writer = NewestFirstLogWriter(
+                target,
+                rotation=rotation,
+                follow_shared_policy=follow_shared_policy,
+            )
             _SHARED_WRITERS[key] = writer
-        elif rotation is not None:
-            writer.set_rotation(rotation)
+        else:
+            if rotation is not None:
+                writer.set_rotation(rotation)
+            if follow_shared_policy:
+                writer.enable_shared_policy(True)
         return writer
 
 
@@ -589,10 +752,14 @@ atexit.register(flush_shared_log_writers)
 
 
 def _build_file_handler(settings) -> logging.Handler:
-    """构造写入 logs/backend/app.log 的最新日志置顶文件处理器。"""
+    """构造写入 logs/backend/app.log 的最新日志置顶文件处理器（跟随共享轮转策略）。"""
     log_file = app_log_path()
     policy = _rotation_policy_from_settings(settings)
-    writer = get_shared_log_writer(log_file, rotation=policy)
+    writer = get_shared_log_writer(
+        log_file,
+        rotation=policy,
+        follow_shared_policy=True,
+    )
     return _NewestFirstFileHandler(writer)
 
 
@@ -646,6 +813,13 @@ def setup_logging(runtime: bool = False) -> None:
     同时挂到 Uvicorn 日志器上，使 Uvicorn 日志也进入 app.log。
     """
     settings = _effective_settings(runtime)
+    if runtime:
+        # API 启动/保存设置时把数据库中的最新轮转参数发布到共享策略文件，
+        # 供 watchdog、独立服务、Celery、前端等进程动态读取
+        try:
+            publish_rotation_policy_from_settings(settings)
+        except Exception:  # noqa: BLE001 - 策略发布失败不应阻断进程启动
+            pass
     level = logging.DEBUG if settings.debug else logging.INFO
     formatter = _TimezoneFormatter(_FORMAT)
     stdout_captured = stdout_captured_to_log()
@@ -689,8 +863,9 @@ def build_app_file_handler() -> logging.Handler:
     """构造写入 logs/backend/app.log 的最新日志置顶文件处理器。
 
     供看门狗、Celery 汇总日志等独立日志器复用与业务进程一致的日志文件路径、
-    格式与轮转配置；仅读取环境配置（不访问数据库），以便看门狗在未挂载数据目录时
-    也能使用。处理器通过共享写入器批量头插写入，不长期持有文件句柄。
+    格式与轮转配置；不访问数据库，而是通过 logs/.log_rotation_policy.json 跟随
+    API 发布的最新轮转策略，因此页面保存设置后无需重启即可生效。处理器通过共享
+    写入器批量头插写入，不长期持有文件句柄。
     """
     handler = _build_file_handler(_effective_settings(runtime=False))
     handler.setFormatter(build_app_formatter())
@@ -831,6 +1006,39 @@ def _prune_files(files: list[Path], keep: int) -> int:
     return removed
 
 
+def _log_backup_files(path: Path) -> list[Path]:
+    """返回指定日志文件的历史备份（排除当前活跃文件与隐藏临时文件）。"""
+    try:
+        return [
+            item
+            for item in path.parent.glob(f"{path.name}.*")
+            if item.is_file() and item != path and not item.name.startswith(".")
+        ]
+    except OSError:
+        return []
+
+
+def _prune_log_backups(path: Path, keep: int) -> int:
+    """清理运行日志历史备份，始终保留活跃日志本身，返回删除的文件数。"""
+    if keep <= 0:
+        return 0
+    backups = _sorted_log_backups(path, _log_backup_files(path))
+    if len(backups) <= keep:
+        return 0
+    removed = 0
+    now = time.time()
+    for old in backups[keep:]:
+        try:
+            # 跳过 1 分钟内刚生成的备份，避免与并发轮转竞争
+            if now - old.stat().st_mtime < 60:
+                continue
+            old.unlink()
+            removed += 1
+        except OSError:
+            pass
+    return removed
+
+
 def prune_empty_task_dirs(relpath: str) -> None:
     """删除任务日志文件所在的空目录并逐级向上清理，仅限 logs/task 目录内部。
 
@@ -874,12 +1082,15 @@ def cleanup_old_logs(runtime: bool = True) -> int:
         return 0
     root = _log_root()
     removed = 0
-    # 后端统一运行日志及其轮转文件位于 logs/backend/app.log*
-    backend_dir = root / BACKEND_LOG_DIR_NAME
-    app_files = [
-        path for path in backend_dir.glob(f"{APP_LOG_FILENAME}*") if path.is_file()
-    ]
-    removed += _prune_files(app_files, keep)
+    # 运行日志家族按“保留历史日志文件数”清理历史备份，活跃文件本身不参与删除；
+    # 覆盖后端 app.log、前端 frontend.log、业务日志 network/deploy.log 的轮转备份
+    log_families = (
+        root / BACKEND_LOG_DIR_NAME / APP_LOG_FILENAME,
+        root / FRONTEND_LOG_DIR_NAME / FRONTEND_LOG_FILENAME,
+        root / NETWORK_LOG_DIR_NAME / NETWORK_LOG_FILENAME,
+    )
+    for base_path in log_families:
+        removed += _prune_log_backups(base_path, keep)
     # 清理空目录前稍微等待，避免与正在创建子目录的写入线程竞争
     should_prune_dirs = (
         time.time() - getattr(cleanup_old_logs, "_last_dir_prune", 0.0) > 300

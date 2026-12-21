@@ -83,7 +83,7 @@ SETTING_DEFINITIONS: list[dict[str, Any]] = [
         "type": "select",
         "default": "time+size",
         "options": ["time", "size", "time+size"],
-        "description": "time = 按时间轮转；size = 按大小轮转；time+size = 时间或大小（任一条件先到即轮转）。保存后立即应用。",
+        "description": "time = 按时间轮转；size = 按大小轮转；time+size = 时间或大小（任一条件先到即轮转）。保存后立即同步应用到 API、watchdog、独立服务、Celery 与前端日志，无需重启。",
     },
     {
         "key": "log.when",
@@ -115,7 +115,7 @@ SETTING_DEFINITIONS: list[dict[str, Any]] = [
         "default": 14,
         "min": 0,
         "max": 3650,
-        "description": "所有类型日志（应用日志、任务日志、采集日志、系统日志）统一按此数量保留最近的日志文件，超出部分自动清理；0 表示不清理。",
+        "description": "所有类型日志（应用日志、前端日志、业务日志、任务日志、采集日志、系统日志）统一按此数量保留最近的日志文件/轮转备份，超出部分自动清理，当前活跃日志不会被删除；0 表示不清理。保存后立即同步应用到所有进程，无需重启。",
     },
     {
         "key": "backup.retention_days",

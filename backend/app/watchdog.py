@@ -526,13 +526,21 @@ class _FallbackPrependLogHandler(logging.Handler):
             self.handleError(record)
 
 
-def _log_writer_for(log_path: Path, *, backend_app: bool):
-    """获取日志共享写入器；后端日志复用 app.log 轮转策略，前端日志只做置顶写入。"""
+def _log_writer_for(log_path: Path, *, backend_app: bool = True):
+    """获取日志共享写入器。
+
+    后端 app.log 与前端 frontend.log 均遵循系统设置中的日志轮转策略，并动态跟随
+    API 发布的共享轮转策略文件；backend_app 参数保留用于兼容调用方。
+    """
     try:
         from app.core.log_setup import app_log_rotation_policy, get_shared_log_writer
 
-        policy = app_log_rotation_policy() if backend_app else None
-        return get_shared_log_writer(log_path, rotation=policy)
+        policy = app_log_rotation_policy()
+        return get_shared_log_writer(
+            log_path,
+            rotation=policy,
+            follow_shared_policy=True,
+        )
     except Exception:  # noqa: BLE001 - 极端环境下退回最小兜底写入器
         return _FallbackPrependWriter(log_path)
 

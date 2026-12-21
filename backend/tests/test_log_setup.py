@@ -26,9 +26,14 @@ from app.core.log_setup import (  # noqa: E402
     app_log_path,
     build_app_file_handler,
     build_app_formatter,
+    cleanup_old_logs,
     close_shared_log_writers,
+    load_shared_rotation_policy,
     prepend_file_text,
+    publish_rotation_policy,
+    publish_rotation_policy_from_settings,
     read_log,
+    rotation_policy_file,
     write_log,
 )
 
@@ -242,6 +247,166 @@ class TestNewestFirstLogs(unittest.TestCase):
             item for item in path.parent.glob(f"{path.name}.*") if item.is_file()
         )
         self.assertEqual(len(backups), 2)
+
+    def test_shared_rotation_policy_updates_existing_writer_without_restart(self) -> None:
+        path = app_log_path()
+        fallback = _RotationPolicy(
+            mode="size",
+            when="midnight",
+            monthly=False,
+            max_bytes=1024 * 1024,
+            backup_count=2,
+        )
+        writer = NewestFirstLogWriter(
+            path,
+            rotation=fallback,
+            follow_shared_policy=True,
+            flush_interval=10.0,
+        )
+        # 发布按大小 1024 字节轮转策略后，已创建的写入器无需重建即可应用
+        publish_rotation_policy(
+            _RotationPolicy(
+                mode="size",
+                when="midnight",
+                monthly=False,
+                max_bytes=1024,
+                backup_count=1,
+            )
+        )
+        for index in range(3):
+            writer.write(f"line-{index}-" + "x" * 600 + "\n")
+            writer.flush()
+        backups = sorted(
+            item for item in path.parent.glob(f"{path.name}.*") if item.is_file()
+        )
+        self.assertEqual(len(backups), 1)
+        self.assertEqual(load_shared_rotation_policy().max_bytes, 1024)
+        # 再次放宽大小上限，后续刷新不再触发轮转（策略热更新）
+        publish_rotation_policy(
+            _RotationPolicy(
+                mode="size",
+                when="midnight",
+                monthly=False,
+                max_bytes=1024 * 1024,
+                backup_count=1,
+            )
+        )
+        k = len(backups)
+        for index in range(3, 6):
+            writer.write(f"line-{index}-" + "x" * 600 + "\n")
+            writer.flush()
+        backups_after = sorted(
+            item for item in path.parent.glob(f"{path.name}.*") if item.is_file()
+        )
+        self.assertEqual(len(backups_after), k)
+        self.assertTrue(path.read_text(encoding="utf-8").startswith("line-5-"))
+
+    def test_shared_rotation_policy_applies_in_other_process(self) -> None:
+        path = app_log_path()
+        publish_rotation_policy(
+            _RotationPolicy(
+                mode="size",
+                when="midnight",
+                monthly=False,
+                max_bytes=1024,
+                backup_count=2,
+            )
+        )
+        script = (
+            "import sys\n"
+            "sys.path.insert(0, sys.argv[1])\n"
+            "from pathlib import Path\n"
+            "from app.core.log_setup import NewestFirstLogWriter, _RotationPolicy, app_log_path\n"
+            "fallback = _RotationPolicy('size', 'midnight', False, 1024 * 1024, 2)\n"
+            "writer = NewestFirstLogWriter(app_log_path(), rotation=fallback, follow_shared_policy=True, flush_interval=10.0)\n"
+            "for i in range(4):\n"
+            "    writer.write(f'child-{i}-' + 'x' * 600 + '\\n')\n"
+            "    writer.flush()\n"
+        )
+        env = os.environ.copy()
+        env["PYTHONPATH"] = str(BACKEND_DIR)
+        env["LOG_DIR"] = self._tmp.name
+        proc = subprocess.run(
+            [sys.executable, "-c", script, str(BACKEND_DIR)],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        backups = sorted(
+            item for item in path.parent.glob(f"{path.name}.*") if item.is_file()
+        )
+        self.assertEqual(len(backups), 2)
+        self.assertTrue(path.read_text(encoding="utf-8").startswith("child-3-"))
+
+    def test_frontend_log_follows_shared_rotation_policy(self) -> None:
+        from app.watchdog import frontend_log_path
+
+        publish_rotation_policy(
+            _RotationPolicy(
+                mode="size",
+                when="midnight",
+                monthly=False,
+                max_bytes=1024,
+                backup_count=2,
+            )
+        )
+        path = frontend_log_path()
+        writer = log_setup.get_shared_log_writer(
+            path,
+            rotation=_RotationPolicy("size", "midnight", False, 1024 * 1024, 2),
+            follow_shared_policy=True,
+        )
+        for index in range(4):
+            writer.write(f"vite-{index}-" + "x" * 600 + "\n")
+            writer.flush()
+        backups = sorted(
+            item for item in path.parent.glob(f"{path.name}.*") if item.is_file()
+        )
+        self.assertEqual(len(backups), 2)
+        self.assertTrue(path.read_text(encoding="utf-8").startswith("vite-3-"))
+
+    def test_publish_policy_from_settings_and_cleanup_keeps_active_log(self) -> None:
+        runtime = mock.Mock(
+            log_rotation="size",
+            log_when="midnight",
+            log_max_bytes=2048,
+            log_backup_count=2,
+        )
+        published = publish_rotation_policy_from_settings(runtime)
+        self.assertEqual(published.mode, "size")
+        self.assertEqual(rotation_policy_file().exists(), True)
+        loaded = load_shared_rotation_policy()
+        self.assertEqual(loaded.max_bytes, 2048)
+        self.assertEqual(loaded.backup_count, 2)
+
+        # 清理只删除超过保留数的 frontend.log 历史备份，不删除活跃日志
+        from app.watchdog import frontend_log_path
+
+        active = frontend_log_path()
+        active.parent.mkdir(parents=True, exist_ok=True)
+        active.write_text("active\n", encoding="utf-8")
+        backups = []
+        for index in range(4):
+            backup = active.with_name(f"{active.name}.2026-01-0{index + 1}_00-00-00")
+            backup.write_text(f"old-{index}\n", encoding="utf-8")
+            old = 1700000000 + index
+            os.utime(backup, (old, old))
+            backups.append(backup)
+        fake_settings = mock.Mock(log_backup_count=2)
+        with mock.patch.object(
+            log_setup, "_effective_settings", return_value=fake_settings
+        ):
+            removed = cleanup_old_logs(runtime=False)
+        self.assertGreaterEqual(removed, 2)
+        self.assertTrue(active.exists())
+        remaining = [
+            item
+            for item in active.parent.glob(f"{active.name}.*")
+            if item.is_file()
+        ]
+        self.assertEqual(len(remaining), 2)
 
     def test_cross_process_writes_share_log_without_corruption(self) -> None:
         path = app_log_path()

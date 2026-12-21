@@ -1,4 +1,4 @@
-"""业务日志：写入 logs/network/deploy.log，最新条目置顶，支持按大小轮转、筛选与分页读取。"""
+"""业务日志：写入 logs/network/deploy.log，最新条目置顶，跟随共享日志轮转策略并支持筛选与分页读取。"""
 
 from __future__ import annotations
 
@@ -102,9 +102,12 @@ def deploy_log_path() -> Path:
 
 
 def _deploy_log_rotation_policy():
-    """读取当前日志配置生成 deploy.log 的大小轮转策略，失败时使用默认值。"""
-    from app.core.log_setup import size_rotation_policy
+    """读取当前轮转策略：优先共享策略文件，缺失时回退运行期配置或默认大小轮转。"""
+    from app.core.log_setup import load_shared_rotation_policy, size_rotation_policy
 
+    shared = load_shared_rotation_policy()
+    if shared is not None:
+        return shared
     try:
         from app.services.settings_service import get_runtime_settings
 
