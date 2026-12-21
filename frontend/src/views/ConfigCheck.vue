@@ -560,12 +560,28 @@ const editRunId = ref<number | null>(null)
 const runRuleId = ref<number | null>(null)
 const runSource = ref<'live' | 'backup'>('live')
 const runDeviceIds = ref<number[]>([])
+// 本次检查并发数：默认 20，范围 1~32（与后端校验保持一致）
+const DEFAULT_RUN_MAX_CONCURRENCY = 20
+const MAX_RUN_CONCURRENCY = 32
+const runMaxConcurrency = ref(DEFAULT_RUN_MAX_CONCURRENCY)
+
+// 规范化检查并发数：非法值回退默认值，低于 1 自动取 1，高于 32 自动取 32
+function normalizeRunMaxConcurrency(value: unknown) {
+  const number = Number(value)
+  if (!Number.isFinite(number)) return DEFAULT_RUN_MAX_CONCURRENCY
+  return Math.min(Math.max(Math.round(number), 1), MAX_RUN_CONCURRENCY)
+}
+
+function clampRunMaxConcurrency() {
+  runMaxConcurrency.value = normalizeRunMaxConcurrency(runMaxConcurrency.value)
+}
 
 function openRunDialog(rule?: ConfigCheckRule) {
   editRunId.value = null
   runRuleId.value = rule?.id ?? rules.value[0]?.id ?? null
   runSource.value = 'live'
   runDeviceIds.value = []
+  runMaxConcurrency.value = DEFAULT_RUN_MAX_CONCURRENCY
   runVisible.value = true
   if (!rules.value.length) loadRules()
 }
@@ -594,6 +610,10 @@ async function openEditRun(row: ConfigCheckRun) {
     runRuleId.value = row.rule_id ?? null
     runSource.value = row.source === 'backup' ? 'backup' : 'live'
     runDeviceIds.value = [...deviceIds]
+    // 编辑回显并发数并收敛到 1~32，旧记录缺省时使用默认值 20
+    runMaxConcurrency.value = normalizeRunMaxConcurrency(
+      row.max_concurrency ?? DEFAULT_RUN_MAX_CONCURRENCY
+    )
     runVisible.value = true
     if (!rules.value.length) loadRules()
   } catch (error) {
@@ -610,10 +630,13 @@ async function submitRun() {
     ElMessage.warning('请选择至少一台目标设备')
     return
   }
+  // 提交前再次收敛并发数，避免手动输入越界值
+  clampRunMaxConcurrency()
   const payload = {
     rule_id: runRuleId.value,
     device_ids: runDeviceIds.value,
-    source: runSource.value
+    source: runSource.value,
+    max_concurrency: runMaxConcurrency.value
   }
   const isEdit = editRunId.value != null
   runSaving.value = true
@@ -840,6 +863,21 @@ onMounted(() => {
             <el-radio-button value="live">实时抓取运行配置</el-radio-button>
             <el-radio-button value="backup">使用最近一次备份</el-radio-button>
           </el-radio-group>
+        </el-form-item>
+        <el-form-item label="并发数">
+          <el-input-number
+            v-model="runMaxConcurrency"
+            :min="1"
+            :max="MAX_RUN_CONCURRENCY"
+            :step="1"
+            step-strictly
+            controls-position="right"
+            style="width: 200px"
+            @change="clampRunMaxConcurrency"
+          />
+          <span class="form-tip" style="margin-left: 10px">
+            同时检查的设备数上限（1~{{ MAX_RUN_CONCURRENCY }}，默认 {{ DEFAULT_RUN_MAX_CONCURRENCY }}）
+          </span>
         </el-form-item>
         <el-form-item label="目标设备">
           <DevicePicker v-model="runDeviceIds" />
@@ -1088,6 +1126,7 @@ onMounted(() => {
           <el-descriptions :column="4" border size="small">
             <el-descriptions-item label="检查规则">{{ detail.rule_name }}</el-descriptions-item>
             <el-descriptions-item label="请求来源">{{ sourceLabel(detail.source) }}</el-descriptions-item>
+            <el-descriptions-item label="并发数">{{ detail.max_concurrency ?? DEFAULT_RUN_MAX_CONCURRENCY }}</el-descriptions-item>
             <el-descriptions-item label="状态">
               <el-tag :type="runStatusInfo(detail.status).type" size="small">
                 {{ runStatusInfo(detail.status).label }}

@@ -1,6 +1,7 @@
 import logging
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import func
@@ -13,6 +14,7 @@ from app.models import Collector, Device, ScheduledTask, ScheduledTaskRun
 from app.models.base import utcnow
 from app.services.backup_service import create_backup
 from app.services.collector_service import create_runs
+from app.services.concurrency import clamp_task_concurrency, global_concurrency_slot
 from app.services.device_service import open_driver
 from app.services.discovery_service import run_discover_task
 from app.services.ldap_service import sync_ldap_users
@@ -148,6 +150,89 @@ def create_scheduled_task_run(
     return run
 
 
+def _save_device_config(device_id: int) -> str | None:
+    """在进程内全局并发槽位内保存单台设备配置；成功返回 None，失败返回错误信息。"""
+    with global_concurrency_slot():
+        db = SessionLocal()
+        driver = None
+        try:
+            device = db.get(Device, device_id)
+            if device is None:
+                return "设备已被删除"
+            with device_lock(device.id):
+                driver = open_driver(device)
+                driver.connect()
+                # 定时保存使用 Netmiko 官方 save_config()，由 Netmiko 处理厂商确认交互
+                driver.save_config_official()
+            return None
+        except Exception as exc:
+            return str(exc)
+        finally:
+            if driver is not None:
+                try:
+                    driver.disconnect()
+                except Exception:
+                    pass
+            db.close()
+
+
+def _backup_device_config(device_id: int, username: str) -> str | None:
+    """在进程内全局并发槽位内备份单台设备；成功返回 None，失败返回错误信息。"""
+    with global_concurrency_slot():
+        db = SessionLocal()
+        try:
+            device = db.get(Device, device_id)
+            if device is None:
+                return "设备已被删除"
+            create_backup(db, device, "scheduled", username or "scheduler")
+            return None
+        except Exception as exc:
+            return str(exc)
+        finally:
+            db.close()
+
+
+def _run_device_jobs(
+    devices: list[Device],
+    concurrency: int,
+    worker,
+    label: str = "scheduled",
+) -> tuple[int, int, list[str]]:
+    """按任务并发数执行设备级任务并汇总成功 / 失败数量与错误明细。"""
+    device_names = {device.id: device.name for device in devices}
+    succeeded = 0
+    failed = 0
+    errors: list[str] = []
+
+    def record(device_id: int, error: str | None) -> None:
+        nonlocal succeeded, failed
+        if error is None:
+            succeeded += 1
+        else:
+            failed += 1
+            errors.append(f"{device_names.get(device_id, device_id)}: {error}")
+
+    workers = min(concurrency, len(devices)) if devices else 0
+    if workers <= 1:
+        for device in devices:
+            try:
+                record(device.id, worker(device.id))
+            except Exception as exc:
+                record(device.id, str(exc))
+        return succeeded, failed, errors
+    with ThreadPoolExecutor(
+        max_workers=workers, thread_name_prefix=f"{label}-{devices[0].id}"
+    ) as pool:
+        futures = {pool.submit(worker, device.id): device.id for device in devices}
+        for future in as_completed(futures):
+            device_id = futures[future]
+            try:
+                record(device_id, future.result())
+            except Exception as exc:
+                record(device_id, str(exc))
+    return succeeded, failed, errors
+
+
 def _execute_scheduled_task_body(
     db, scheduled_task: ScheduledTask, run: ScheduledTaskRun
 ) -> ScheduledTaskRun:
@@ -168,12 +253,16 @@ def _execute_scheduled_task_body(
             f"已清理 {cleaned} 个任务的中转文件（保留 {retention_days} 天）",
         )
 
+    # 定时任务并发数（1~32）；传输文件清理无需并发，已在上面提前返回
+    concurrency = clamp_task_concurrency(getattr(scheduled_task, "max_concurrency", None))
+
     if scheduled_task.kind == "ldap_sync":
         # AD 域同步任务不依赖本地设备，按 AD 域配置的同步范围与角色策略执行
         trigger = "cron" if run.trigger == "cron" else "manual"
         run_id = run.id
         try:
-            stats = sync_ldap_users(db)
+            with global_concurrency_slot():
+                stats = sync_ldap_users(db)
         except Exception as exc:
             db.rollback()
             try:
@@ -245,7 +334,7 @@ def _execute_scheduled_task_body(
             return _finish_run(
                 db, run, "failed", len(devices), 0, 0, "没有匹配采集模板厂商的目标设备"
             )
-        dispatch_collector_runs([item.id for item in collector_runs])
+        dispatch_collector_runs([item.id for item in collector_runs], concurrency=concurrency)
         return _finish_run(
             db,
             run,
@@ -257,48 +346,26 @@ def _execute_scheduled_task_body(
         )
 
     if kind == "save":
-        succeeded = 0
-        failed = 0
-        errors: list[str] = []
-        for device in devices:
-            driver = None
-            try:
-                with device_lock(device.id):
-                    driver = open_driver(device)
-                    driver.connect()
-                    # 定时保存使用 Netmiko 官方 save_config()，由 Netmiko 处理厂商确认交互
-                    driver.save_config_official()
-                succeeded += 1
-            except Exception as exc:
-                failed += 1
-                errors.append(f"{device.name}: {exc}")
-            finally:
-                if driver is not None:
-                    try:
-                        driver.disconnect()
-                    except Exception:
-                        pass
+        succeeded, failed, errors = _run_device_jobs(
+            devices, concurrency, _save_device_config, label="scheduled-save"
+        )
         status = "success" if failed == 0 else ("partial" if succeeded else "failed")
         message = f"成功 {succeeded} 台，失败 {failed} 台"
         if errors:
-            message += "；" + "；".join(errors[:5])
+            message += "：" + "；".join(errors[:5])
         return _finish_run(db, run, status, len(devices), succeeded, failed, message)
 
     # 默认按自动备份处理
-    succeeded = 0
-    failed = 0
-    errors = []
-    for device in devices:
-        try:
-            create_backup(db, device, "scheduled", username or "scheduler")
-            succeeded += 1
-        except Exception as exc:
-            failed += 1
-            errors.append(f"{device.name}: {exc}")
+    succeeded, failed, errors = _run_device_jobs(
+        devices,
+        concurrency,
+        lambda device_id: _backup_device_config(device_id, username),
+        label="scheduled-backup",
+    )
     status = "success" if failed == 0 else ("partial" if succeeded else "failed")
     message = f"成功 {succeeded} 台，失败 {failed} 台"
     if errors:
-        message += "；" + "；".join(errors[:5])
+        message += "：" + "；".join(errors[:5])
     return _finish_run(db, run, status, len(devices), succeeded, failed, message)
 
 

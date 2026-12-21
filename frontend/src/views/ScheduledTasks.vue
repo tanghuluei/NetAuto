@@ -68,9 +68,9 @@ const saving = ref(false)
 const formRef = ref<FormInstance>()
 type ScheduledFormKind = 'backup' | 'inspect' | 'save' | 'transfer_cleanup' | 'discover' | 'ldap_sync'
 
-// 设备自动发现并发数：默认 32，内置最大 64（超过自动按 64 提交）
-const DEFAULT_DISCOVER_CONCURRENCY = 32
-const MAX_DISCOVER_CONCURRENCY = 64
+// 定时任务统一并发数：默认 20，单任务上限 32（与后端保持一致；传输文件清理不使用）
+const DEFAULT_MAX_CONCURRENCY = 20
+const MAX_CONCURRENCY = 32
 
 const form = reactive({
   id: null as number | null,
@@ -92,7 +92,8 @@ const form = reactive({
   discover_password: '',
   discover_enable_password: '',
   discover_community: '',
-  discover_concurrency: DEFAULT_DISCOVER_CONCURRENCY,
+  // 任务并发数（1~32，所有任务类型通用；transfer_cleanup 不使用）
+  max_concurrency: DEFAULT_MAX_CONCURRENCY,
   has_discover_password: false,
   has_discover_enable_password: false,
   has_discover_community: false,
@@ -259,15 +260,15 @@ function handleDiscoverLoginProtocolChange(value: string) {
   form.discover_login_port = discoverLoginDefaultPort(value)
 }
 
-function normalizeDiscoverConcurrency() {
-  const value = Number(form.discover_concurrency)
-  const normalized = Number.isFinite(value)
-    ? Math.round(value)
-    : DEFAULT_DISCOVER_CONCURRENCY
-  form.discover_concurrency = Math.min(
-    Math.max(normalized, 1),
-    MAX_DISCOVER_CONCURRENCY
-  )
+// 规范化任务并发数：非法值回退默认值，低于 1 自动取 1，高于 32 自动取 32
+function normalizeConcurrencyValue(value: unknown) {
+  const number = Number(value)
+  if (!Number.isFinite(number)) return DEFAULT_MAX_CONCURRENCY
+  return Math.min(Math.max(Math.round(number), 1), MAX_CONCURRENCY)
+}
+
+function normalizeConcurrency() {
+  form.max_concurrency = normalizeConcurrencyValue(form.max_concurrency)
 }
 
 function resetDiscoverFields() {
@@ -281,7 +282,6 @@ function resetDiscoverFields() {
     discover_password: '',
     discover_enable_password: '',
     discover_community: '',
-    discover_concurrency: DEFAULT_DISCOVER_CONCURRENCY,
     has_discover_password: false,
     has_discover_enable_password: false,
     has_discover_community: false,
@@ -306,7 +306,8 @@ function openCreate() {
     device_ids: [],
     cron: '0 2 * * *',
     enabled: true,
-    retention_days: 3
+    retention_days: 3,
+    max_concurrency: DEFAULT_MAX_CONCURRENCY
   })
   resetDiscoverFields()
   dialogMode.value = 'create'
@@ -337,7 +338,10 @@ function openEdit(row: ScheduledTask) {
     discover_password: '',
     discover_enable_password: '',
     discover_community: '',
-    discover_concurrency: row.discover_concurrency || DEFAULT_DISCOVER_CONCURRENCY,
+    // 兼容历史自动发现并发字段，统一回显到 max_concurrency 并收敛到 1~32
+    max_concurrency: normalizeConcurrencyValue(
+      row.max_concurrency ?? row.discover_concurrency
+    ),
     has_discover_password: Boolean(row.has_discover_password),
     has_discover_enable_password: Boolean(row.has_discover_enable_password),
     has_discover_community: Boolean(row.has_discover_community),
@@ -450,9 +454,8 @@ async function submitForm() {
     }
   }
 
-  if (form.kind === 'discover') {
-    normalizeDiscoverConcurrency()
-  }
+  // 提交前统一收敛并发数（所有类型共用；transfer_cleanup 提交默认值）
+  normalizeConcurrency()
 
   const payload = {
     name: form.name.trim(),
@@ -492,8 +495,8 @@ async function submitForm() {
       (form.discover_protocol === 'snmp' || form.discover_protocol === 'snmp+cli')
         ? form.discover_community
         : '',
-    discover_concurrency:
-      form.kind === 'discover' ? form.discover_concurrency : DEFAULT_DISCOVER_CONCURRENCY,
+    max_concurrency:
+      form.kind === 'transfer_cleanup' ? DEFAULT_MAX_CONCURRENCY : form.max_concurrency,
     // 自动发现设备自动加入设备管理的区域 / 类型与登录配置
     discover_region: form.kind === 'discover' ? form.discover_region : '',
     discover_device_type: form.kind === 'discover' ? form.discover_device_type : '',
@@ -555,7 +558,9 @@ async function toggleEnabled(row: ScheduledTask) {
       discover_ssh_port: row.discover_ssh_port || 22,
       discover_telnet_port: row.discover_telnet_port || 23,
       discover_username: row.discover_username || '',
-      discover_concurrency: row.discover_concurrency || DEFAULT_DISCOVER_CONCURRENCY,
+      max_concurrency: normalizeConcurrencyValue(
+        row.max_concurrency ?? row.discover_concurrency
+      ),
       // 启用状态切换不修改已保存的自动发现密码 / 团体名
       discover_password: '',
       discover_enable_password: '',
@@ -917,14 +922,14 @@ onMounted(() => {
             <el-col :span="8">
               <el-form-item label="并发数">
                 <el-input-number
-                  v-model="form.discover_concurrency"
+                  v-model="form.max_concurrency"
                   :min="1"
-                  :max="MAX_DISCOVER_CONCURRENCY"
+                  :max="MAX_CONCURRENCY"
                   :step="1"
                   step-strictly
                   controls-position="right"
                   style="width: 100%"
-                  @change="normalizeDiscoverConcurrency"
+                  @change="normalizeConcurrency"
                 />
               </el-form-item>
             </el-col>
@@ -1096,6 +1101,30 @@ onMounted(() => {
         <el-form-item v-else label="目标设备">
           <DevicePicker v-model="form.device_ids" placeholder="请选择目标设备" />
         </el-form-item>
+        <!-- 除自动发现（并发数在端口后）与传输文件清理外，其余任务类型统一展示并发数 -->
+        <el-row
+          v-if="form.kind !== 'discover' && form.kind !== 'transfer_cleanup'"
+          :gutter="12"
+        >
+          <el-col :span="12">
+            <el-form-item label="并发数">
+              <el-input-number
+                v-model="form.max_concurrency"
+                :min="1"
+                :max="MAX_CONCURRENCY"
+                :step="1"
+                step-strictly
+                controls-position="right"
+                style="width: 100%"
+                @change="normalizeConcurrency"
+              />
+              <div class="form-tip">
+                同一时间并发执行的设备数上限（1~{{ MAX_CONCURRENCY }}，默认
+                {{ DEFAULT_MAX_CONCURRENCY }}）
+              </div>
+            </el-form-item>
+          </el-col>
+        </el-row>
         <el-row :gutter="12">
           <el-col :span="18">
             <el-form-item label="cron 表达式" prop="cron">

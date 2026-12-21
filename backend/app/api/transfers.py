@@ -22,6 +22,7 @@ from app.core.deps import get_current_user, get_or_404, require_admin
 from app.core.system_log import write_system_log
 from app.models import TransferJob, TransferTarget, User
 from app.schemas import TransferIn
+from app.services.concurrency import clamp_task_concurrency
 from app.services.task_runner import dispatch_transfer
 from app.services.transfer_service import (
     create_transfer_job,
@@ -155,7 +156,7 @@ def create_transfer(
         device_ids=ids,
         remote_path=remote_path,
         port=port_value,
-        concurrency=concurrency,
+        concurrency=clamp_task_concurrency(concurrency, default=5),
         username=username,
         password=password,
     )
@@ -248,7 +249,7 @@ def update_transfer(
         device_ids=ids,
         remote_path=remote_path,
         port=port_value,
-        concurrency=concurrency,
+        concurrency=clamp_task_concurrency(concurrency, default=5),
         username=username,
         password=password,
     )

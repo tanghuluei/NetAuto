@@ -19,6 +19,7 @@ from app.models import (
     User,
 )
 from app.schemas import ConfigCheckRuleIn, ConfigCheckRuleUpdate, ConfigCheckRunIn
+from app.services.concurrency import clamp_task_concurrency
 from app.services.config_check_service import (
     create_config_check_run,
     legacy_block_branch,
@@ -427,7 +428,14 @@ def create_run(
     db: Session = Depends(get_db),
 ):
     rule, device_ids, _ = _validate_run_payload(db, payload)
-    run = create_config_check_run(db, rule, device_ids, payload.source, user.username)
+    run = create_config_check_run(
+        db,
+        rule,
+        device_ids,
+        payload.source,
+        user.username,
+        max_concurrency=payload.max_concurrency,
+    )
     dispatch = dispatch_config_check(run.id)
     write_system_log(
         user,
@@ -465,6 +473,7 @@ def update_run(
     run.rule_name = rule.name
     run.device_ids = device_ids
     run.source = payload.source
+    run.max_concurrency = clamp_task_concurrency(payload.max_concurrency)
     run.status = "pending"
     run.total = len(devices)
     run.passed = 0

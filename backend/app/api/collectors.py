@@ -32,6 +32,7 @@ from app.schemas import (
     TextFSMValidateIn,
 )
 from app.services.collector_service import create_runs
+from app.services.concurrency import clamp_task_concurrency
 from app.services.task_runner import dispatch_collector_runs
 
 router = APIRouter(prefix="/collectors", tags=["配置管理-信息采集"])
@@ -502,7 +503,7 @@ def create_collection_task(
         status="running",
         collector_ids=[c.id for c in collectors],
         device_ids=payload.device_ids,
-        max_concurrency=payload.max_concurrency,
+        max_concurrency=clamp_task_concurrency(payload.max_concurrency),
         created_by=user.username,
         started_at=utcnow(),
     )
@@ -742,7 +743,7 @@ def update_collection_task(
     task.name = payload.name.strip() or task.name
     task.collector_ids = [c.id for c in collectors]
     task.device_ids = payload.device_ids
-    task.max_concurrency = payload.max_concurrency
+    task.max_concurrency = clamp_task_concurrency(payload.max_concurrency)
     task.status = "running"
     task.started_at = utcnow()
     task.finished_at = None

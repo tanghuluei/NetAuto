@@ -1,7 +1,6 @@
 import io
 import json
 import re
-import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any
 
@@ -22,16 +21,15 @@ from app.models import (
     Device,
 )
 from app.models.base import utcnow
+from app.services.concurrency import clamp_task_concurrency, global_concurrency_slot
 from app.services.device_service import open_driver
 from app.services.locks import device_lock
 from app.services.task_heartbeat import TaskHeartbeat
 
-# 全局采集并发上限：所有采集任务共享，避免多个任务各自开满并发导致线程/设备连接失控
-GLOBAL_COLLECT_MAX_WORKERS = 32
+# 采集并发控制：单任务并发上限 32，进程内所有业务共享全局并发槽位（总上限 64）
 # 正则解析器单次匹配输出长度上限与正则长度上限，降低恶意/异常规则触发 ReDoS 的风险
 REGEX_PARSE_MAX_LENGTH = 2_000_000
 REGEX_PATTERN_MAX_LENGTH = 4096
-_global_collect_slots = threading.BoundedSemaphore(GLOBAL_COLLECT_MAX_WORKERS)
 
 
 def _extract_json(text: str) -> Any:
@@ -287,19 +285,24 @@ def refresh_collection_task_status(
 
 
 def _run_with_global_slot(run_id: int) -> None:
-    """在全局采集并发槽位内执行单个采集运行，获取槽位失败时吞掉异常继续其他运行。"""
-    with _global_collect_slots:
+    """在进程内全局并发槽位内执行单个采集运行，单个运行异常不影响其他运行。"""
+    with global_concurrency_slot():
         try:
             execute_run(run_id)
         except Exception:
             pass
 
 
-def execute_runs(run_ids: list[int]) -> None:
+def execute_runs(run_ids: list[int], concurrency: int | None = None) -> None:
+    """执行一批采集运行：集合任务按任务并发数，定时任务等无集合任务的运行按传入并发数。"""
     if not run_ids:
         return
     groups: dict[int | None, list[int]] = {}
     task_concurrency: dict[int, int] = {}
+    # 无 collection_task_id 的运行（如定时巡检 / 手工批量采集）使用的并发数
+    fallback_concurrency = (
+        clamp_task_concurrency(concurrency, default=1) if concurrency is not None else 1
+    )
     dbs = SessionLocal()
     try:
         rows = (
@@ -315,15 +318,18 @@ def execute_runs(run_ids: list[int]) -> None:
             task = dbs.get(CollectionTask, task_id)
             if task is None:
                 continue
-            concurrency = int(getattr(task, "max_concurrency", 20) or 20)
-            task_concurrency[task_id] = concurrency
+            task_concurrency[task_id] = clamp_task_concurrency(
+                getattr(task, "max_concurrency", None)
+            )
     finally:
         dbs.close()
 
     task_ids = {tid for tid in groups if tid}
     for task_id, ids in groups.items():
-        concurrency = task_concurrency.get(task_id, 1)
-        workers = min(max(1, concurrency), len(ids), GLOBAL_COLLECT_MAX_WORKERS)
+        raw_concurrency = (
+            task_concurrency.get(task_id, 1) if task_id else fallback_concurrency
+        )
+        workers = min(raw_concurrency, len(ids))
         # 集合任务状态为 running 时整组执行期间保持心跳，避免长批次任务被僵尸回收
         task_heartbeat = TaskHeartbeat(CollectionTask, task_id) if task_id else None
         if task_heartbeat is not None:

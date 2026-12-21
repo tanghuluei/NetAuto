@@ -33,7 +33,20 @@ const page = ref(1)
 const pageSize = ref(readPageSize('batch-deploy', 30, PAGE_SIZE_OPTIONS))
 const statusFilter = ref('')
 const loading = ref(false)
+// 批量下发默认并发数与单任务上限（与后端默认值 / 校验上限 32 保持一致）
 const DEFAULT_MAX_CONCURRENCY = 20
+const MAX_BATCH_CONCURRENCY = 32
+
+// 规范化下发并发数：非法值回退默认值，低于 1 自动取 1，高于 32 自动取 32
+function normalizeMaxConcurrency(value: unknown) {
+  const number = Number(value)
+  if (!Number.isFinite(number)) return DEFAULT_MAX_CONCURRENCY
+  return Math.min(Math.max(Math.round(number), 1), MAX_BATCH_CONCURRENCY)
+}
+
+function clampFormMaxConcurrency() {
+  form.max_concurrency = normalizeMaxConcurrency(form.max_concurrency)
+}
 
 const formRef = ref<FormInstance>()
 const submitting = ref(false)
@@ -200,6 +213,8 @@ async function submit() {
     return
   }
 
+  // 提交前再次收敛并发数，避免手动输入越界值
+  clampFormMaxConcurrency()
   const payload: Record<string, any> = {
     name: form.name.trim(),
     device_ids: form.device_ids,
@@ -259,7 +274,9 @@ async function openEdit(row: BatchDeployTask) {
         .map((target) => target.device_id)
         .filter((value): value is number => value != null),
       rawConfig: record.raw_config || '',
-      max_concurrency: record.max_concurrency,
+      max_concurrency: normalizeMaxConcurrency(
+        record.max_concurrency ?? DEFAULT_MAX_CONCURRENCY
+      ),
       stop_on_error: record.stop_on_error,
       backup_before_deploy: record.backup_before_deploy !== false
     })
@@ -402,8 +419,12 @@ onMounted(async () => {
               <el-input-number
                 v-model="form.max_concurrency"
                 :min="1"
-                :max="200"
+                :max="MAX_BATCH_CONCURRENCY"
+                :step="1"
+                step-strictly
+                controls-position="right"
                 style="width: 100%"
+                @change="clampFormMaxConcurrency"
               />
             </el-form-item>
           </el-col>

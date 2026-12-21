@@ -266,14 +266,17 @@ def dispatch_batch_deploy(task_id: int) -> str:
     return "eager"
 
 
-def dispatch_collector_runs(run_ids: list[int]) -> str:
+def dispatch_collector_runs(
+    run_ids: list[int], concurrency: int | None = None
+) -> str:
+    """派发采集运行；定时任务等无集合任务的场景可传入本次并发数（1~32）。"""
     if not run_ids:
         return "none"
-    if _dispatch_via_celery("run_collector_runs_task", run_ids):
+    if _dispatch_via_celery("run_collector_runs_task", run_ids, concurrency):
         return "celery"
     from app.services.collector_service import execute_runs
 
-    _run_in_thread(execute_runs, run_ids)
+    _run_in_thread(execute_runs, run_ids, concurrency)
     return "eager"
 
 

@@ -311,7 +311,7 @@ def scheduled_task_dict(scheduled_task) -> dict[str, Any]:
         "has_discover_password": bool(scheduled_task.discover_password_enc),
         "has_discover_enable_password": bool(scheduled_task.discover_enable_password_enc),
         "has_discover_community": bool(scheduled_task.discover_community_enc),
-        "discover_concurrency": scheduled_task.discover_concurrency or 32,
+        "max_concurrency": int(getattr(scheduled_task, "max_concurrency", 20) or 20),
         # 自动发现设备加入设备管理的区域 / 类型与登录配置（密码仅返回是否已配置）；
         # discover_login_protocol / discover_login_port 仅纯 SNMP 任务使用，snmp+cli 下不再读取（命中统一按实际通道与 discover_ssh_port / discover_telnet_port 加入）
         "discover_region": scheduled_task.discover_region or "",
@@ -456,6 +456,7 @@ def config_check_run_dict(run, with_results: bool = False) -> dict[str, Any]:
         "rule_name": run.rule_name,
         "device_ids": getattr(run, "device_ids", None) or [],
         "source": run.source,
+        "max_concurrency": int(getattr(run, "max_concurrency", 20) or 20),
         "status": run.status,
         "total": run.total,
         "passed": run.passed,

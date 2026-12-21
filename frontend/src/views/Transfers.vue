@@ -53,6 +53,21 @@ const form = reactive({
   concurrency: 5
 })
 
+// 文件传输默认并发数与单任务上限（与后端默认值 5 / 校验上限 32 保持一致）
+const DEFAULT_TRANSFER_CONCURRENCY = 5
+const MAX_TRANSFER_CONCURRENCY = 32
+
+// 规范化传输并发数：非法值回退默认值，低于 1 自动取 1，高于 32 自动取 32
+function normalizeTransferConcurrency(value: unknown) {
+  const number = Number(value)
+  if (!Number.isFinite(number)) return DEFAULT_TRANSFER_CONCURRENCY
+  return Math.min(Math.max(Math.round(number), 1), MAX_TRANSFER_CONCURRENCY)
+}
+
+function clampTransferConcurrency() {
+  form.concurrency = normalizeTransferConcurrency(form.concurrency)
+}
+
 // 编辑时账号未变化且密码留空，后端会沿用原作业加密密码
 const canReuseEditPassword = computed(
   () =>
@@ -236,7 +251,9 @@ async function openEdit(row: TransferJob) {
       port: record.port ?? defaultPort(record.protocol),
       username: record.username || '',
       password: '',
-      concurrency: record.concurrency || 5
+      concurrency: normalizeTransferConcurrency(
+        record.concurrency ?? DEFAULT_TRANSFER_CONCURRENCY
+      )
     })
     fileList.value = []
     formVisible.value = true
@@ -279,6 +296,8 @@ async function submit() {
     return
   }
 
+  // 提交前再次收敛并发数，避免手动输入越界值
+  clampTransferConcurrency()
   submitting.value = true
   try {
     const payload = {
@@ -485,9 +504,12 @@ onMounted(() => {
               <el-input-number
                 v-model="form.concurrency"
                 :min="1"
-                :max="32"
+                :max="MAX_TRANSFER_CONCURRENCY"
+                :step="1"
+                step-strictly
                 controls-position="right"
                 style="width: 100%"
+                @change="clampTransferConcurrency"
               />
             </el-form-item>
           </el-col>

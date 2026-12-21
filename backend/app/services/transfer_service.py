@@ -29,6 +29,7 @@ from app.core.db import SessionLocal
 from app.drivers.ssh_compat import enable_legacy_ssh_algorithms
 from app.models import Device, TransferJob, TransferTarget
 from app.models.base import utcnow
+from app.services.concurrency import clamp_task_concurrency, global_concurrency_slot
 from app.services.locks import device_lock
 from app.services.task_heartbeat import TaskHeartbeat
 
@@ -1181,6 +1182,12 @@ def _refresh_job(db: Session, job_id: int) -> None:
     db.commit()
 
 
+def _run_target_with_global_slot(target_id: int) -> None:
+    """在进程内全局并发槽位内执行单个传输目标。"""
+    with global_concurrency_slot():
+        _run_target(target_id)
+
+
 def run_transfer_job(job_id: int) -> None:
     db = SessionLocal()
     heartbeat: TaskHeartbeat | None = None
@@ -1222,7 +1229,7 @@ def run_transfer_job(job_id: int) -> None:
             )
             .all()
         ]
-        concurrency = max(1, min(int(job.concurrency or 5), 32))
+        concurrency = clamp_task_concurrency(job.concurrency, default=5)
         if not target_ids:
             _refresh_job(db, job_id)
             return
@@ -1230,7 +1237,9 @@ def run_transfer_job(job_id: int) -> None:
             max_workers=min(concurrency, len(target_ids)),
             thread_name_prefix=f"transfer-{job_id}",
         ) as pool:
-            futures = [pool.submit(_run_target, tid) for tid in target_ids]
+            futures = [
+                pool.submit(_run_target_with_global_slot, tid) for tid in target_ids
+            ]
             for future in as_completed(futures):
                 try:
                     future.result()
@@ -1419,7 +1428,7 @@ def create_transfer_job(
         remote_path=prepared["remote_path"],
         local_dir="",
         port=getattr(payload, "port", None),
-        concurrency=payload.concurrency,
+        concurrency=clamp_task_concurrency(payload.concurrency, default=5),
         username=prepared["login_username"],
         password_enc=prepared["password_enc"],
         status="pending",
@@ -1494,7 +1503,7 @@ def update_transfer_job(
     job.remote_path = prepared["remote_path"]
     job.local_dir = str(root)
     job.port = getattr(payload, "port", None)
-    job.concurrency = payload.concurrency
+    job.concurrency = clamp_task_concurrency(payload.concurrency, default=5)
     job.username = prepared["login_username"]
     job.password_enc = prepared["password_enc"]
     job.status = "pending"

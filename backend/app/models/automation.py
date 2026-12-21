@@ -345,8 +345,8 @@ class ScheduledTask(Base, TimestampMixin):
     discover_enable_password_enc: Mapped[str] = mapped_column(Text, default="")
     # SNMP 自动发现团体名，加密保存
     discover_community_enc: Mapped[str] = mapped_column(Text, default="")
-    # 自动发现并发数，默认 32，内置上限 64
-    discover_concurrency: Mapped[int] = mapped_column(Integer, default=32)
+    # 任务并发数（所有定时任务类型通用，transfer_cleanup 不使用），默认 20，上限 32
+    max_concurrency: Mapped[int] = mapped_column(Integer, default=20)
     # 自动发现设备加入设备管理：设备区域 / 设备类型（所有扫描协议均必填）
     discover_region: Mapped[str] = mapped_column(String(32), default="")
     discover_device_type: Mapped[str] = mapped_column(String(32), default="")
@@ -552,6 +552,8 @@ class ConfigCheckRun(Base, TimestampMixin):
     device_ids: Mapped[list] = mapped_column(JSON, default=list)
     # live=实时抓取运行配置 / backup=使用最近一次备份
     source: Mapped[str] = mapped_column(String(16), default="live")
+    # 本次检查并发数（1~32），默认 20
+    max_concurrency: Mapped[int] = mapped_column(Integer, default=20)
     status: Mapped[str] = mapped_column(String(16), default="pending", index=True)
     total: Mapped[int] = mapped_column(Integer, default=0)
     passed: Mapped[int] = mapped_column(Integer, default=0)

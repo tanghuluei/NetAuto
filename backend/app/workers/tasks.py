@@ -23,8 +23,10 @@ def run_batch_deploy_task(task_id: int) -> None:
 
 
 @celery_app.task(name="collector.run")
-def run_collector_runs_task(run_ids: list[int]) -> None:
-    execute_runs(run_ids)
+def run_collector_runs_task(
+    run_ids: list[int], concurrency: int | None = None
+) -> None:
+    execute_runs(run_ids, concurrency)
 
 
 @celery_app.task(name="config_check.run")

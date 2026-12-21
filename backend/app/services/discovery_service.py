@@ -19,13 +19,19 @@ from app.core.crypto import decrypt_value, encrypt_value
 from app.drivers.registry import get_vendor_meta, mock_enabled
 from app.drivers.ssh_compat import enable_legacy_ssh_algorithms
 from app.models import Device, ScheduledTask
+from app.services.concurrency import (
+    DEFAULT_TASK_CONCURRENCY,
+    MAX_TASK_CONCURRENCY,
+    clamp_task_concurrency,
+    global_concurrency_slot,
+)
 from app.services.settings_service import get_runtime_settings
 
 logger = logging.getLogger(__name__)
 
-# 自动发现并发数：默认 32，内置上限 64（超过上限按 64 执行）
-DEFAULT_DISCOVER_CONCURRENCY = 32
-MAX_DISCOVER_CONCURRENCY = 64
+# 自动发现并发数：默认 20，与其余并发业务一致，上限 32
+DEFAULT_DISCOVER_CONCURRENCY = DEFAULT_TASK_CONCURRENCY
+MAX_DISCOVER_CONCURRENCY = MAX_TASK_CONCURRENCY
 # 单次自动发现任务最多展开的目标数量上限，防止超大网段一次性扫描拖垮服务
 MAX_DISCOVER_TARGETS = 65536
 # 当前进程内正在执行的自动发现任务集合，用于拒绝同一任务的并发重复执行
@@ -34,12 +40,8 @@ _ACTIVE_DISCOVER_LOCK = threading.Lock()
 
 
 def clamp_discover_concurrency(value: int | None) -> int:
-    """规范化自动发现并发数：非法值回退默认值，低于 1 按 1，超过 64 自动按 64 执行。"""
-    try:
-        number = int(value if value is not None else DEFAULT_DISCOVER_CONCURRENCY)
-    except (TypeError, ValueError):
-        number = DEFAULT_DISCOVER_CONCURRENCY
-    return max(1, min(number, MAX_DISCOVER_CONCURRENCY))
+    """规范化自动发现并发数：非法值回退默认值，低于 1 自动取 1，高于 32 自动取 32。"""
+    return clamp_task_concurrency(value, default=DEFAULT_DISCOVER_CONCURRENCY)
 
 
 # 目标解析配置：IPv4 范围简写 192.168.1.1-20 与主机名格式
@@ -1542,6 +1544,11 @@ def _run_discover_task(db, scheduled_task: ScheduledTask) -> dict:
             return "telnet", telnet_port
         return "ssh", ssh_port
 
+    def scan_with_global_slot(host: str):
+        """在进程内全局并发槽位内执行单个目标扫描，限制跨任务的并发总数。"""
+        with global_concurrency_slot():
+            return scan(host)
+
     def scan(host: str):
         try:
             if protocol == "snmp":
@@ -1567,8 +1574,10 @@ def _run_discover_task(db, scheduled_task: ScheduledTask) -> dict:
             return host, None, str(exc)
 
     # 按任务配置的并发数同时探测目标；每个目标内部再按候选厂商串行尝试
-    max_workers = clamp_discover_concurrency(
-        getattr(scheduled_task, "discover_concurrency", None)
+    max_workers = clamp_task_concurrency(
+        getattr(scheduled_task, "max_concurrency", None)
+        if getattr(scheduled_task, "max_concurrency", None) is not None
+        else getattr(scheduled_task, "discover_concurrency", None)
     )
     # 单次自动发现最长执行时长：系统设置运行时读取，0 表示不限制；使用单调时钟避免系统时间跳变影响
     max_duration_hours = max(
@@ -1620,7 +1629,7 @@ def _run_discover_task(db, scheduled_task: ScheduledTask) -> dict:
             exhausted = True
             return False
         total += 1
-        pending.add(executor.submit(scan, host))
+        pending.add(executor.submit(scan_with_global_slot, host))
         return True
 
     def handle_done(done) -> None:

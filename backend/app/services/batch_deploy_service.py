@@ -10,6 +10,7 @@ from app.drivers import DriverError
 from app.models import BatchDeployTarget, BatchDeployTask, Device
 from app.models.base import utcnow
 from app.services.backup_service import store_backup
+from app.services.concurrency import clamp_task_concurrency, global_concurrency_slot
 from app.services.device_service import _safe_disconnect, open_driver, run_commands
 from app.services.locks import device_lock
 from app.services.settings_service import get_runtime_settings
@@ -48,7 +49,7 @@ def create_batch_deploy(db: Session, payload, username: str) -> BatchDeployTask:
         template_version_id=None,
         variables={},
         raw_config=raw_config,
-        max_concurrency=payload.max_concurrency,
+        max_concurrency=clamp_task_concurrency(payload.max_concurrency),
         stop_on_error=payload.stop_on_error,
         backup_before_deploy=payload.backup_before_deploy,
         status="pending",
@@ -356,6 +357,12 @@ def execute_target(target_id: int) -> None:
         db.close()
 
 
+def _execute_target_with_global_slot(target_id: int) -> None:
+    """在进程内全局并发槽位内执行单个下发目标，异常仍由 execute_target 内部记录。"""
+    with global_concurrency_slot():
+        execute_target(target_id)
+
+
 def run_batch_deploy(task_id: int) -> None:
     db = SessionLocal()
     heartbeat: TaskHeartbeat | None = None
@@ -402,11 +409,14 @@ def run_batch_deploy(task_id: int) -> None:
             refresh_task_counts(db, task_id)
             return
 
-        concurrency = max(1, int(task.max_concurrency or 1))
+        concurrency = clamp_task_concurrency(task.max_concurrency)
         with ThreadPoolExecutor(
-            max_workers=concurrency, thread_name_prefix="batch-deploy-" + str(task_id)
+            max_workers=min(concurrency, len(target_ids)),
+            thread_name_prefix="batch-deploy-" + str(task_id),
         ) as pool:
-            futures = [pool.submit(execute_target, tid) for tid in target_ids]
+            futures = [
+                pool.submit(_execute_target_with_global_slot, tid) for tid in target_ids
+            ]
             for future in as_completed(futures):
                 try:
                     future.result()

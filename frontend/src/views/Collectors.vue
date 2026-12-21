@@ -41,8 +41,20 @@ const activeTab = useTabQuery<'tasks' | 'templates' | 'mapping'>(
   ['tasks', 'templates', 'mapping'],
   'tasks'
 )
-// 采集运行默认最大并发（系统设置不再提供默认并发项，与后端默认值保持一致）
+// 采集运行默认并发数（与后端默认值保持一致）与单任务上限（与后端校验上限 32 保持一致）
 const DEFAULT_RUN_MAX_CONCURRENCY = 20
+const MAX_RUN_CONCURRENCY = 32
+
+// 规范化采集并发数：非法值回退默认值，低于 1 自动取 1，高于 32 自动取 32
+function normalizeRunMaxConcurrency(value: unknown) {
+  const number = Number(value)
+  if (!Number.isFinite(number)) return DEFAULT_RUN_MAX_CONCURRENCY
+  return Math.min(Math.max(Math.round(number), 1), MAX_RUN_CONCURRENCY)
+}
+
+function clampRunMaxConcurrency() {
+  runMaxConcurrency.value = normalizeRunMaxConcurrency(runMaxConcurrency.value)
+}
 
 // ---------- 采集模板 ----------
 const loading = ref(false)
@@ -620,7 +632,9 @@ async function openEditTask(row: CollectionTask) {
   runName.value = record.name || ''
   runCollectorIds.value = [...(record.collector_ids || [])]
   runDeviceIds.value = [...(record.device_ids || [])]
-  runMaxConcurrency.value = record.max_concurrency || DEFAULT_RUN_MAX_CONCURRENCY
+  runMaxConcurrency.value = normalizeRunMaxConcurrency(
+    record.max_concurrency ?? DEFAULT_RUN_MAX_CONCURRENCY
+  )
   runVisible.value = true
 }
 
@@ -634,6 +648,8 @@ async function submitRun() {
     ElMessage.warning('请至少选择一台目标设备')
     return
   }
+  // 提交前再次收敛并发数，避免手动输入越界值
+  clampRunMaxConcurrency()
   runSaving.value = true
   try {
     const payload = {
@@ -826,8 +842,12 @@ onMounted(async () => {
                   <el-input-number
                     v-model="runMaxConcurrency"
                     :min="1"
-                    :max="200"
+                    :max="MAX_RUN_CONCURRENCY"
+                    :step="1"
+                    step-strictly
+                    controls-position="right"
                     style="width: 100%"
+                    @change="clampRunMaxConcurrency"
                   />
                 </el-form-item>
               </el-col>

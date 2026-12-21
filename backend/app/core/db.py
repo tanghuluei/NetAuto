@@ -218,6 +218,13 @@ def _ensure_columns() -> None:
                 "device_ids",
                 "device_ids JSON NOT NULL DEFAULT '[]'",
             )
+            # 配置检查并发数（1~32），旧记录默认 20
+            _add_column(
+                connection,
+                "config_check_runs",
+                "max_concurrency",
+                "max_concurrency INTEGER NOT NULL DEFAULT 20",
+            )
         if "devices" in tables:
             # 设备管理新增设备区域 / 设备类型，旧设备默认空串，后续编辑时补选
             _add_column(
@@ -370,12 +377,26 @@ def _ensure_columns() -> None:
                 "discover_community_enc",
                 "discover_community_enc TEXT NOT NULL DEFAULT ''",
             )
+            # 定时任务统一并发数（1~32）：旧库从自动发现并发字段迁移并收敛，随后下线旧列
+            scheduled_columns = _table_columns(connection, "scheduled_tasks")
+            had_max_concurrency = "max_concurrency" in scheduled_columns
             _add_column(
                 connection,
                 "scheduled_tasks",
-                "discover_concurrency",
-                "discover_concurrency INTEGER NOT NULL DEFAULT 32",
+                "max_concurrency",
+                "max_concurrency INTEGER NOT NULL DEFAULT 20",
             )
+            if not had_max_concurrency and "discover_concurrency" in scheduled_columns:
+                connection.execute(
+                    text(
+                        "UPDATE scheduled_tasks SET max_concurrency = "
+                        "CASE WHEN discover_concurrency < 1 THEN 1 "
+                        "WHEN discover_concurrency > 32 THEN 32 "
+                        "ELSE discover_concurrency END "
+                        "WHERE kind = 'discover'"
+                    )
+                )
+                _drop_column(connection, "scheduled_tasks", "discover_concurrency")
             # 自动发现设备自动加入设备管理的区域 / 类型与登录配置
             _add_column(
                 connection,

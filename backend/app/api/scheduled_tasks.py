@@ -20,11 +20,8 @@ from app.models import (
 from app.core.timeutil import next_cron_run
 from app.models.base import utcnow
 from app.schemas import ScheduledTaskIn
-from app.services.discovery_service import (
-    DEFAULT_DISCOVER_CONCURRENCY,
-    clamp_discover_concurrency,
-    validate_discover_targets,
-)
+from app.services.concurrency import clamp_task_concurrency
+from app.services.discovery_service import validate_discover_targets
 from app.services.scheduler_service import execute_scheduled_task
 
 router = APIRouter(prefix="/scheduled-tasks", tags=["系统管理-定时任务"])
@@ -92,7 +89,6 @@ def _prepare_discover(
             "discover_password_enc": "",
             "discover_enable_password_enc": "",
             "discover_community_enc": "",
-            "discover_concurrency": DEFAULT_DISCOVER_CONCURRENCY,
             "discover_region": "",
             "discover_device_type": "",
             "discover_login_protocol": "ssh",
@@ -121,9 +117,6 @@ def _prepare_discover(
         "discover_targets": payload.discover_targets.strip(),
         "discover_protocol": payload.discover_protocol,
         "discover_port": payload.discover_port,
-        "discover_concurrency": clamp_discover_concurrency(
-            payload.discover_concurrency
-        ),
         "discover_region": region,
         "discover_device_type": device_type,
     }
@@ -297,6 +290,7 @@ def create_scheduled_task(
         cron=payload.cron,
         enabled=payload.enabled,
         retention_days=payload.retention_days,
+        max_concurrency=clamp_task_concurrency(payload.max_concurrency),
         next_run_at=_next_run(payload.cron),
         **discover_data,
     )
@@ -338,6 +332,7 @@ def update_scheduled_task(
     scheduled_task.cron = payload.cron
     scheduled_task.enabled = payload.enabled
     scheduled_task.retention_days = payload.retention_days
+    scheduled_task.max_concurrency = clamp_task_concurrency(payload.max_concurrency)
     for field, value in discover_data.items():
         setattr(scheduled_task, field, value)
     _save_targets(db, scheduled_task, devices)

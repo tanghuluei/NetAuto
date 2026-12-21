@@ -477,6 +477,8 @@ export interface ConfigCheckRun {
   rule_name: string
   device_ids?: number[]
   source: 'live' | 'backup' | string
+  /** 本次检查并发数（1~32） */
+  max_concurrency?: number
   status: string
   total: number
   passed: number
@@ -646,6 +648,8 @@ export interface ScheduledTask {
   cron: string
   enabled: boolean
   retention_days?: number
+  /** 任务并发数（1~32，transfer_cleanup 不使用） */
+  max_concurrency?: number
   discover_targets?: string
   /** ssh | telnet | snmp | snmp+cli（SNMP + CLI 混合，按 SNMP → SSH → Telnet 回退） */
   discover_protocol?: string
@@ -654,6 +658,7 @@ export interface ScheduledTask {
   discover_ssh_port?: number
   discover_telnet_port?: number
   discover_username?: string
+  /** @deprecated 旧版自动发现并发字段，仅兼容历史数据；统一使用 max_concurrency */
   discover_concurrency?: number
   has_discover_password?: boolean
   has_discover_enable_password?: boolean

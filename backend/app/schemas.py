@@ -1,6 +1,6 @@
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 RoleLiteral = Literal["admin", "approver", "viewer"]
 
@@ -166,7 +166,7 @@ class BatchDeployIn(BaseModel):
     name: str = Field(min_length=1, max_length=128)
     device_ids: list[int] = Field(default_factory=list)
     raw_config: str = ""
-    max_concurrency: int = Field(default=20, ge=1, le=200)
+    max_concurrency: int = Field(default=20, ge=1, le=32)
     stop_on_error: bool = True
     backup_before_deploy: bool = True
     allow_dangerous: bool = False
@@ -212,7 +212,7 @@ class CollectionTaskIn(BaseModel):
     name: str = Field(default="", max_length=128)
     collector_ids: list[int] = Field(default_factory=list)
     device_ids: list[int] = Field(default_factory=list)
-    max_concurrency: int = Field(default=20, ge=1, le=200)
+    max_concurrency: int = Field(default=20, ge=1, le=32)
 
 
 class TransferIn(BaseModel):
@@ -270,8 +270,20 @@ class ScheduledTaskIn(BaseModel):
     discover_enable_password: str = Field(default="", max_length=128)
     # SNMP 团体名（仅 snmp 协议使用），编辑时留空保持原值
     discover_community: str = Field(default="", max_length=128)
-    # 自动发现并发数，后端会规范化到 1~64（超过 64 自动按 64 执行）
-    discover_concurrency: int = 32
+    # 任务并发数（1~32，所有任务类型通用；transfer_cleanup 不使用），默认 20
+    max_concurrency: int = Field(default=20, ge=1, le=32)
+    # 兼容旧客户端提交的自动发现并发字段；仅当未提交 max_concurrency 时生效
+    discover_concurrency: int | None = None
+
+    @model_validator(mode="after")
+    def _fill_legacy_scheduled_concurrency(self):
+        if (
+            self.discover_concurrency is not None
+            and "max_concurrency" not in self.model_fields_set
+        ):
+            self.max_concurrency = max(1, min(int(self.discover_concurrency), 32))
+        return self
+
     # 自动发现设备自动加入设备管理：设备区域 / 设备类型（所有协议必填）
     discover_region: str = Field(default="", max_length=31)
     discover_device_type: str = Field(default="", max_length=31)
@@ -363,6 +375,8 @@ class ConfigCheckRunIn(BaseModel):
     rule_id: int
     device_ids: list[int] = Field(default_factory=list)
     source: Literal["live", "backup"] = "live"
+    # 本次检查并发数（1~32），默认 20
+    max_concurrency: int = Field(default=20, ge=1, le=32)
 
 
 # ---------- 服务器配置（内置 RADIUS 与外部 RADIUS 对接） ----------

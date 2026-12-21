@@ -14,6 +14,7 @@ from app.services.batch_deploy_service import (
     create_batch_deploy,
     resolve_devices,
 )
+from app.services.concurrency import clamp_task_concurrency
 from app.services.settings_service import get_runtime_settings
 from app.services.task_runner import dispatch_batch_deploy
 
@@ -140,7 +141,7 @@ def update_batch_deploy(
     task.variables = {}
     task.template_version_id = None
     task.name = payload.name
-    task.max_concurrency = payload.max_concurrency
+    task.max_concurrency = clamp_task_concurrency(payload.max_concurrency)
     task.stop_on_error = payload.stop_on_error
     task.backup_before_deploy = payload.backup_before_deploy
     try:

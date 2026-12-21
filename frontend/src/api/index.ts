@@ -1143,6 +1143,7 @@ export async function createConfigCheckRun(payload: {
   rule_id: number
   device_ids: number[]
   source: 'live' | 'backup'
+  max_concurrency?: number
 }): Promise<ConfigCheckRun> {
   const { data } = await client.post('/config/config-check/runs', payload)
   return data
@@ -1173,6 +1174,7 @@ export async function updateConfigCheckRun(
     rule_id: number
     device_ids: number[]
     source: 'live' | 'backup'
+    max_concurrency?: number
   }
 ): Promise<ConfigCheckRun> {
   const { data } = await client.put('/config/config-check/runs/' + id, payload)
