@@ -525,6 +525,11 @@ onMounted(() => {
 </template>
 
 <style scoped>
+/* 系统信息卡片按内容自适应高度，不参与 .page-fill 下卡片的 flex: 1 均分，避免表格下方出现大片白色留白 */
+.page.page-fill > .el-card.system-info-card {
+  flex: 0 0 auto;
+}
+
 /* 系统信息表格紧贴卡片边框并铺满左右宽度，压缩单元格上下留白提升紧凑性 */
 .system-info-card :deep(.el-card__body) {
   padding: 0;
