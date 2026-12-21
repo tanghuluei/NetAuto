@@ -257,7 +257,7 @@ def _execute_scheduled_task_body(
             f"已清理 {cleaned} 个任务的中转文件（保留 {retention_days} 天）",
         )
 
-    # 任务历史清理只处理已结束的后台任务历史记录与关联文件，不依赖设备；
+    # 历史任务记录清理只处理已结束的后台任务历史记录与关联文件，不依赖设备；
     # 仅删除超过保留天数的终态记录，运行中 / 排队中记录与 RADIUS 审计日志不清理
     if scheduled_task.kind == "history_cleanup":
         retention_days = int(
@@ -281,21 +281,18 @@ def _execute_scheduled_task_body(
             f"{label} {stats[key]} 条" for key, label in labels if stats.get(key)
         ]
         detail = "、".join(parts) if parts else "没有需要清理的历史记录"
-        message = f"已清理 {retention_days} 天前的任务历史：{detail}"
+        message = f"已清理 {retention_days} 天前的历史任务记录：{detail}"
         if stats.get("files"):
             message += f"；同步删除任务日志 / 传输中转文件 {stats['files']} 个"
         return _finish_run(db, run, "success", 1, 1, 0, message)
-
-    # 定时任务并发数（1~32）；传输文件清理 / 任务历史清理无需并发，已在上面提前返回
-    concurrency = clamp_task_concurrency(getattr(scheduled_task, "max_concurrency", None))
 
     if scheduled_task.kind == "ldap_sync":
         # AD 域同步任务不依赖本地设备，按 AD 域配置的同步范围与角色策略执行
         trigger = "cron" if run.trigger == "cron" else "manual"
         run_id = run.id
         try:
-            with global_concurrency_slot():
-                stats = sync_ldap_users(db)
+            # AD 域同步单次执行，不参与并发控制（不占用全局并发槽位）
+            stats = sync_ldap_users(db)
         except Exception as exc:
             db.rollback()
             try:
@@ -337,6 +334,10 @@ def _execute_scheduled_task_body(
             result["failed"],
             result["message"],
         )
+
+    # 定时任务并发数（1~32）：仅自动巡检派发采集、自动备份 / 自动保存按此并发数开线程池使用；
+    # 传输文件清理 / 历史任务记录清理 / AD 域同步 / 设备自动发现不使用该变量
+    concurrency = clamp_task_concurrency(getattr(scheduled_task, "max_concurrency", None))
 
     devices = resolve_scheduled_task_devices(db, scheduled_task)
     run.total = len(devices)

@@ -1,12 +1,12 @@
-"""任务历史清理：按保留天数删除已结束的后台任务历史记录及关联日志 / 中转文件。
+"""历史任务记录清理：按保留天数删除已结束的后台任务历史记录及关联日志 / 中转文件。
 
-由「定时任务」中的「任务历史清理」（kind=history_cleanup）触发，用户可自行配置
+由「定时任务」中的「历史任务记录清理」（kind=history_cleanup）触发，用户可自行配置
 cron 表达式与保留天数（retention_days）。清理遵循以下规则：
 - 只清理终态记录（成功 / 部分成功 / 失败 / 取消等），pending / queued / running 永不删除；
 - 子表随父记录一起删除（批量下发目标、采集运行记录、配置检查结果、传输目标），
   避免残留孤儿数据；
 - 同步删除批量下发任务日志、采集日志文件与文件传输作业中转目录；
-- RADIUS 审计日志属于安全审计数据，不在任务历史清理范围内。
+- RADIUS 审计日志属于安全审计数据，不在历史任务记录清理范围内。
 """
 
 from __future__ import annotations
@@ -40,7 +40,7 @@ from app.services.transfer_service import (
 
 logger = logging.getLogger(__name__)
 
-# 任务历史清理默认保留天数（定时任务未显式指定时使用）与允许的最大保留天数
+# 历史任务记录清理默认保留天数（定时任务未显式指定时使用）与允许的最大保留天数
 DEFAULT_HISTORY_RETENTION_DAYS = 90
 MAX_HISTORY_RETENTION_DAYS = 3650
 # 单批删除条数：分批提交，避免一次性删除大量历史记录长时间占用数据库写锁
@@ -431,7 +431,7 @@ def cleanup_task_history(
     )
     if stats["total"] or stats["files"]:
         logger.info(
-            "任务历史清理完成：保留 %s 天，删除记录 %s 条，删除文件 %s 个",
+            "历史任务记录清理完成：保留 %s 天，删除记录 %s 条，删除文件 %s 个",
             days,
             stats["total"],
             stats["files"],

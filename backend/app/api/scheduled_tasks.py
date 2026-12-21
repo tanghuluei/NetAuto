@@ -43,14 +43,14 @@ def _next_run(cron: str) -> datetime:
 
 
 def _validate_refs(db: Session, payload: ScheduledTaskIn) -> list[Device]:
-    # 传输文件清理 / 任务历史清理 / 设备自动发现 / AD 域同步不面向已登记设备，无需目标设备与采集模板
+    # 传输文件清理 / 历史任务记录清理 / 设备自动发现 / AD 域同步不面向已登记设备，无需目标设备与采集模板
     if payload.kind in (
         "transfer_cleanup",
         "history_cleanup",
         "discover",
         "ldap_sync",
     ):
-        # 传输文件清理保留天数上限保持 365 天，任务历史清理允许最长 3650 天
+        # 传输文件清理保留天数上限保持 365 天，历史任务记录清理允许最长 3650 天
         if payload.kind == "transfer_cleanup" and payload.retention_days > 365:
             raise HTTPException(
                 status_code=400, detail="传输文件清理保留天数不能超过 365 天"
@@ -250,7 +250,7 @@ def _prepare_discover(
 
 
 def _resolve_retention_days(payload: ScheduledTaskIn) -> int:
-    """解析保留天数：任务历史清理未显式提交 retention_days 时默认 90 天。"""
+    """解析保留天数：历史任务记录清理未显式提交 retention_days 时默认 90 天。"""
     if (
         payload.kind == "history_cleanup"
         and "retention_days" not in payload.model_fields_set

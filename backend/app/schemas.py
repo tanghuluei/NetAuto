@@ -256,8 +256,8 @@ class ScheduledTaskIn(BaseModel):
     cron: str = "0 2 * * *"
     enabled: bool = True
     # 保留天数：transfer_cleanup（传输文件清理，默认 3 天、最大 365 天）与
-    # history_cleanup（任务历史清理，默认 90 天、最大 3650 天）使用；
-    # 任务历史清理未显式提交时由接口层按默认 90 天填充
+    # history_cleanup（历史任务记录清理，默认 90 天、最大 3650 天）使用；
+    # 历史任务记录清理未显式提交时由接口层按默认 90 天填充
     retention_days: int = Field(default=3, ge=1, le=3650)
     # 设备自动发现配置（仅 discover 使用）；编辑时密码留空表示保持原值
     discover_targets: str = Field(default="", max_length=20000)
@@ -273,7 +273,8 @@ class ScheduledTaskIn(BaseModel):
     discover_enable_password: str = Field(default="", max_length=128)
     # SNMP 团体名（仅 snmp 协议使用），编辑时留空保持原值
     discover_community: str = Field(default="", max_length=128)
-    # 任务并发数（1~32，所有任务类型通用；transfer_cleanup 不使用），默认 20
+    # 任务并发数（1~32）：自动备份 / 自动巡检 / 自动保存 / 设备自动发现使用；
+    # transfer_cleanup / history_cleanup / ldap_sync 不使用（保存默认值），默认 20
     max_concurrency: int = Field(default=20, ge=1, le=32)
     # 兼容旧客户端提交的自动发现并发字段；仅当未提交 max_concurrency 时生效
     discover_concurrency: int | None = None

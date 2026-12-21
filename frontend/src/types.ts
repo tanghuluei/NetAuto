@@ -650,7 +650,7 @@ export interface ScheduledTask {
   enabled: boolean
   /** 保留天数：transfer_cleanup（默认 3 天）/ history_cleanup（默认 90 天）使用 */
   retention_days?: number
-  /** 任务并发数（1~32，transfer_cleanup / history_cleanup 不使用） */
+  /** 任务并发数（1~32，transfer_cleanup / history_cleanup / ldap_sync 不使用） */
   max_concurrency?: number
   discover_targets?: string
   /** ssh | telnet | snmp | snmp+cli（SNMP + CLI 混合，按 SNMP → SSH → Telnet 回退） */

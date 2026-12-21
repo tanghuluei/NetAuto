@@ -330,7 +330,7 @@ class ScheduledTask(Base, TimestampMixin):
     cron: Mapped[str] = mapped_column(String(64), default="0 2 * * *")
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     # 保留天数：transfer_cleanup（传输文件清理，默认 3 天）与
-    # history_cleanup（任务历史清理，默认 90 天）使用
+    # history_cleanup（历史任务记录清理，默认 90 天）使用
     retention_days: Mapped[int] = mapped_column(Integer, default=3)
     # 设备自动发现配置（仅 discover 使用），凭据加密保存
     discover_targets: Mapped[str] = mapped_column(Text, default="")
@@ -346,7 +346,8 @@ class ScheduledTask(Base, TimestampMixin):
     discover_enable_password_enc: Mapped[str] = mapped_column(Text, default="")
     # SNMP 自动发现团体名，加密保存
     discover_community_enc: Mapped[str] = mapped_column(Text, default="")
-    # 任务并发数（所有定时任务类型通用，transfer_cleanup 不使用），默认 20，上限 32
+    # 任务并发数（自动备份 / 自动巡检 / 自动保存 / 设备自动发现使用；
+    # transfer_cleanup / history_cleanup / ldap_sync 不使用），默认 20，上限 32
     max_concurrency: Mapped[int] = mapped_column(Integer, default=20)
     # 自动发现设备加入设备管理：设备区域 / 设备类型（所有扫描协议均必填）
     discover_region: Mapped[str] = mapped_column(String(32), default="")
