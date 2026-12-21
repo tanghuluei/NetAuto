@@ -162,7 +162,9 @@ def execute_target(target_id: int) -> None:
         if device is None:
             raise DriverError("目标设备不存在或已被删除")
 
-        log_path = task_log_relpath(task.id, target.id)
+        # 任务日志统一归档到 logs/task/batch_deploy/<任务时间>/task_<id>/target_<id>.log：
+        # 优先使用任务开始时间，尚未写入时（任务刚抢占或旧数据缺失）回退当前时间
+        log_path = task_log_relpath(task.id, target.id, task.started_at or utcnow())
         # 原子抢占目标：仅 pending -> running 成功的一方允许访问设备，防止重复派发并发下发
         claimed = (
             db.query(BatchDeployTarget)

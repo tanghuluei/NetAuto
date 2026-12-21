@@ -114,7 +114,9 @@ def execute_run(run_id: int) -> None:
         device = db.get(Device, run.device_id)
         if collector is None or device is None:
             raise ValueError("采集模板或目标设备已被删除")
-        log_path = collector_log_relpath(collector.id, run.id)
+        # 采集日志统一归档到 logs/task/collector/<采集开始时间>/collector_<id>/run_<id>.log
+        started_at = utcnow()
+        log_path = collector_log_relpath(collector.id, run.id, started_at)
         # 原子抢占：只有 pending 记录能被成功置为 running，Celery 重投/重复派发时只有一方执行
         claimed = (
             db.query(CollectorRun)
@@ -122,7 +124,7 @@ def execute_run(run_id: int) -> None:
             .update(
                 {
                     CollectorRun.status: "running",
-                    CollectorRun.started_at: utcnow(),
+                    CollectorRun.started_at: started_at,
                     CollectorRun.log_path: log_path,
                 },
                 synchronize_session=False,

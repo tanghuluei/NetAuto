@@ -1,17 +1,21 @@
-"""日志配置：应用日志写入文件并按时间/大小轮转。
+"""日志配置：后端统一运行日志写入文件并按时间/大小轮转。
 
-- 应用日志：logs/app.log，由 RotatingFileHandler / TimedRotatingFileHandler 轮转；
-  支持 time（时间）、size（大小）和 time+size（同时）。
-- 下发任务日志：logs/tasks/YYYY-MM-DD/task_<id>/target_<id>.log
-- 采集运行日志：logs/collectors/YYYY-MM-DD/collector_<id>/run_<id>.log
+- 后端运行日志：logs/backend/app.log，由 RotatingFileHandler / TimedRotatingFileHandler 轮转；
+  支持 time（时间）、size（大小）和 time+size（同时）；API、独立服务器、Celery、看门狗
+  等后端服务均写入该文件（前端 Vite 日志单独写入 logs/frontend/frontend.log）。
+- 任务日志统一归档：logs/task/<任务类型>/<YYYY-MM-DD_HH-mm-ss>/<任务目录>/<日志文件>
+  - 批量下发：logs/task/batch_deploy/<YYYY-MM-DD_HH-mm-ss>/task_<id>/target_<id>.log
+  - 信息采集：logs/task/collector/<YYYY-MM-DD_HH-mm-ss>/collector_<id>/run_<id>.log
 
-任务和采集日志按日期目录存放，便于按天清理；数据库只保存日志文件路径。
+任务日志先按任务类型、再按执行时间（精确到秒）分目录存放，便于按类型排查与统一清理；
+数据库只保存日志文件相对路径。
 """
 
 from __future__ import annotations
 
 import calendar
 import logging
+import os
 import shutil
 import threading
 import time
@@ -20,8 +24,21 @@ from logging.handlers import RotatingFileHandler, TimedRotatingFileHandler
 from pathlib import Path
 
 from app.core.config import get_settings
-from app.core.timeutil import local_tz, now_local
+from app.core.timeutil import format_local, local_tz, now_local
 
+# 后端统一运行日志目录与文件名：logs/backend/app.log
+BACKEND_LOG_DIR_NAME = "backend"
+APP_LOG_FILENAME = "app.log"
+# 环境变量：子进程 stdout 已被看门狗重定向写入 app.log 时置为 1，
+# 避免控制台日志处理器与重定向输出重复写入同一文件
+STDOUT_CAPTURED_ENV = "NETAUTO_LOG_STDOUT_CAPTURED"
+# 需要直接挂载应用文件处理器的 Uvicorn 日志器（uvicorn.error 会向 uvicorn 传播，无需重复挂载）
+_UVICORN_FILE_HANDLER_LOGGERS = ("uvicorn", "uvicorn.access")
+# 任务日志统一归档根目录名（logs/task/<任务类型>/<时间>/...）
+TASK_LOG_ROOT = "task"
+# 当前已接入任务日志归档的任务类型目录名
+TASK_LOG_TYPE_BATCH_DEPLOY = "batch_deploy"
+TASK_LOG_TYPE_COLLECTOR = "collector"
 _APP_HANDLER_FLAG = "_netauto_app_file_handler"
 _CONSOLE_FLAG = "_netauto_console_handler"
 _LOCK = threading.Lock()
@@ -57,6 +74,23 @@ def _log_root() -> Path:
     root = get_settings().log_path
     root.mkdir(parents=True, exist_ok=True)
     return root
+
+
+def _app_log_dir() -> Path:
+    """返回后端统一日志目录 logs/backend 并确保目录存在。"""
+    path = _log_root() / BACKEND_LOG_DIR_NAME
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def _stdout_captured() -> bool:
+    """判断当前进程 stdout 是否已被看门狗统一重定向写入 app.log。"""
+    return os.environ.get(STDOUT_CAPTURED_ENV, "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
 
 
 _LOG_ROTATION_MODES = ("time", "size", "time+size")
@@ -134,8 +168,7 @@ def _resolve_when(raw) -> tuple[str, bool]:
 
 
 def _build_file_handler(settings) -> logging.Handler:
-    log_dir = _log_root()
-    log_file = log_dir / "app.log"
+    log_file = _app_log_dir() / APP_LOG_FILENAME
     mode = str(getattr(settings, "log_rotation", "time") or "time").lower()
     if mode not in _LOG_ROTATION_MODES:
         mode = "time"
@@ -207,24 +240,52 @@ def _configure_uvicorn_logging(formatter: logging.Formatter) -> None:
             handler.setFormatter(formatter)
 
 
+def _remove_app_file_handlers(loggers: tuple[logging.Logger, ...]) -> None:
+    """移除并关闭已挂载的应用文件处理器（root 与 Uvicorn 日志器可能共享同一实例）。"""
+    closed: set[int] = set()
+    for logger_obj in loggers:
+        for handler in list(logger_obj.handlers):
+            if not getattr(handler, _APP_HANDLER_FLAG, False):
+                continue
+            logger_obj.removeHandler(handler)
+            if id(handler) not in closed:
+                closed.add(id(handler))
+                handler.close()
+
+
 def setup_logging(runtime: bool = False) -> None:
-    """配置控制台和文件日志；runtime=True 时读取数据库中的运行期设置。"""
+    """配置控制台和文件日志；runtime=True 时读取数据库中的运行期设置。
+
+    看门狗启动子进程时会把其 stdout/stderr 统一重定向到 logs/backend/app.log，
+    并通过 NETAUTO_LOG_STDOUT_CAPTURED 标记；此时不再添加控制台处理器，
+    也不重复给 Uvicorn 挂文件处理器（其控制台输出已被重定向落盘），避免日志重复。
+    非重定向场景（Docker 容器、手动启动）则保留控制台输出，并把文件处理器
+    同时挂到 Uvicorn 日志器上，使 Uvicorn 日志也进入 app.log。
+    """
     settings = _effective_settings(runtime)
     level = logging.DEBUG if settings.debug else logging.INFO
     formatter = _TimezoneFormatter(_FORMAT)
+    stdout_captured = _stdout_captured()
     # Uvicorn 日志器不向 root 传播，需要单独设置 formatter 才能带上时间戳
     _configure_uvicorn_logging(formatter)
 
     with _LOCK:
         root = logging.getLogger()
         root.setLevel(level)
+        managed_loggers = (
+            root,
+            *(logging.getLogger(name) for name in _UVICORN_FILE_HANDLER_LOGGERS),
+        )
+        _remove_app_file_handlers(managed_loggers)
 
-        for handler in list(root.handlers):
-            if getattr(handler, _APP_HANDLER_FLAG, False):
-                root.removeHandler(handler)
-                handler.close()
-
-        if not any(getattr(handler, _CONSOLE_FLAG, False) for handler in root.handlers):
+        if stdout_captured:
+            # stdout 已由看门狗重定向写入 app.log，移除控制台处理器避免同一行重复落盘
+            for handler in list(root.handlers):
+                if getattr(handler, _CONSOLE_FLAG, False):
+                    root.removeHandler(handler)
+        elif not any(
+            getattr(handler, _CONSOLE_FLAG, False) for handler in root.handlers
+        ):
             console = logging.StreamHandler()
             console.setFormatter(formatter)
             setattr(console, _CONSOLE_FLAG, True)
@@ -234,20 +295,61 @@ def setup_logging(runtime: bool = False) -> None:
         file_handler.setFormatter(formatter)
         setattr(file_handler, _APP_HANDLER_FLAG, True)
         root.addHandler(file_handler)
+        if not stdout_captured:
+            # Uvicorn 日志器 propagate=False，需直接挂载文件处理器才能写入 app.log
+            for name in _UVICORN_FILE_HANDLER_LOGGERS:
+                logging.getLogger(name).addHandler(file_handler)
+
+
+def build_app_file_handler() -> logging.Handler:
+    """构造写入 logs/backend/app.log 的轮转文件处理器。
+
+    供看门狗等独立进程复用与业务进程一致的日志文件路径、格式与轮转配置；
+    仅读取环境配置（不访问数据库），以便看门狗在未挂载数据目录时也能使用。
+    """
+    handler = _build_file_handler(_effective_settings(runtime=False))
+    handler.setFormatter(_TimezoneFormatter(_FORMAT))
+    return handler
 
 
 def app_log_path() -> Path:
-    return _log_root() / "app.log"
+    """返回后端统一运行日志文件路径：logs/backend/app.log。"""
+    return _app_log_dir() / APP_LOG_FILENAME
 
 
-def task_log_relpath(task_id: int, target_id: int) -> str:
-    day = now_local().strftime("%Y-%m-%d")
-    return f"tasks/{day}/task_{task_id}/target_{target_id}.log"
+def _task_time_dir(moment: datetime | None = None) -> str:
+    """生成任务日志时间目录名（系统时区，精确到秒：YYYY-MM-DD_HH-mm-ss）。"""
+    value = moment if moment is not None else now_local()
+    return format_local(value, "%Y-%m-%d_%H-%M-%S")
 
 
-def collector_log_relpath(collector_id: int, run_id: int) -> str:
-    day = now_local().strftime("%Y-%m-%d")
-    return f"collectors/{day}/collector_{collector_id}/run_{run_id}.log"
+def task_log_relpath(
+    task_id: int, target_id: int, started_at: datetime | None = None
+) -> str:
+    """批量下发单设备任务日志相对路径：task/batch_deploy/<时间>/task_<id>/target_<id>.log。
+
+    started_at 为任务开始时间（UTC 或带时区时间），同一批量下发任务的所有目标设备
+    共用同一个时间目录；为空时使用当前本地时间。
+    """
+    stamp = _task_time_dir(started_at)
+    return (
+        f"{TASK_LOG_ROOT}/{TASK_LOG_TYPE_BATCH_DEPLOY}/{stamp}"
+        f"/task_{task_id}/target_{target_id}.log"
+    )
+
+
+def collector_log_relpath(
+    collector_id: int, run_id: int, started_at: datetime | None = None
+) -> str:
+    """采集运行日志相对路径：task/collector/<时间>/collector_<id>/run_<id>.log。
+
+    started_at 为采集开始时间，为空时使用当前本地时间（精确到秒）。
+    """
+    stamp = _task_time_dir(started_at)
+    return (
+        f"{TASK_LOG_ROOT}/{TASK_LOG_TYPE_COLLECTOR}/{stamp}"
+        f"/collector_{collector_id}/run_{run_id}.log"
+    )
 
 
 def resolve_log_path(relpath: str) -> Path:
@@ -335,6 +437,30 @@ def _prune_files(files: list[Path], keep: int) -> int:
     return removed
 
 
+def prune_empty_task_dirs(relpath: str) -> None:
+    """删除任务日志文件所在的空目录并逐级向上清理，仅限 logs/task 目录内部。
+
+    任务日志删除后（历史任务清理等场景）调用，保持 task/<任务类型>/<时间>/<任务目录>
+    中不再被占用的空目录不残留；非 task 目录下的路径不做处理。
+    """
+    if not relpath:
+        return
+    try:
+        path = resolve_log_path(relpath)
+    except ValueError:
+        return
+    root = _log_root().resolve()
+    task_root = (root / TASK_LOG_ROOT).resolve()
+    parent = path.parent
+    # 仅处理位于 logs/task/ 之下且不是 task 根目录本身的空目录
+    while parent != task_root and task_root in parent.parents:
+        try:
+            parent.rmdir()
+        except OSError:
+            break
+        parent = parent.parent
+
+
 def _remove_empty_dirs(base: Path) -> None:
     if not base.exists():
         return
@@ -354,13 +480,22 @@ def cleanup_old_logs(runtime: bool = True) -> int:
         return 0
     root = _log_root()
     removed = 0
-    app_files = [path for path in root.glob("app.log*") if path.is_file()]
+    # 后端统一运行日志及其轮转文件位于 logs/backend/app.log*
+    backend_dir = root / BACKEND_LOG_DIR_NAME
+    app_files = [
+        path for path in backend_dir.glob(f"{APP_LOG_FILENAME}*") if path.is_file()
+    ]
     removed += _prune_files(app_files, keep)
-    for subdir in ("tasks", "collectors", "system_logs"):
+    # 清理空目录前稍微等待，避免与正在创建子目录的写入线程竞争
+    should_prune_dirs = (
+        time.time() - getattr(cleanup_old_logs, "_last_dir_prune", 0.0) > 300
+    )
+    # task：统一任务日志归档目录；tasks/collectors 为旧版本遗留目录，仅参与清理避免残留文件永久占用磁盘
+    for subdir in (TASK_LOG_ROOT, "tasks", "collectors", "system_logs"):
         base = root / subdir
         removed += _prune_files(_iter_files(base), keep)
-        # 清理空目录前稍微等待，避免与正在创建子目录的写入线程竞争
-        if time.time() - getattr(cleanup_old_logs, "_last_dir_prune", 0.0) > 300:
+        if should_prune_dirs:
             _remove_empty_dirs(base)
-            cleanup_old_logs._last_dir_prune = time.time()
+    if should_prune_dirs:
+        cleanup_old_logs._last_dir_prune = time.time()
     return removed

@@ -18,7 +18,7 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from app.core.log_setup import resolve_log_path
+from app.core.log_setup import prune_empty_task_dirs, resolve_log_path
 from app.models import (
     BatchDeployTarget,
     BatchDeployTask,
@@ -107,11 +107,9 @@ def _remove_task_logs(relpaths: set[str]) -> int:
             if path.is_file():
                 path.unlink()
                 removed += 1
-            # 仅当单任务日志目录已为空时删除；仍被其他日志占用时保持不动
-            try:
-                path.parent.rmdir()
-            except OSError:
-                pass
+            # 清理已空的单任务目录及上级时间 / 类型目录（仅 logs/task 内部）；
+            # 仍被其他日志占用时保持不动
+            prune_empty_task_dirs(relpath)
         except OSError:
             logger.warning("删除任务日志文件失败: %s", path, exc_info=True)
     return removed

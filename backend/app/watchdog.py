@@ -11,7 +11,9 @@
   连续恢复失败时停止全部业务容器并进入待人工处理状态（不再反复重启恢复），
   待人工修复并重新拉起健康 API 后看门狗再退出交由 Docker 启动新实例接管。
 
-看门狗只依赖 Python 标准库，便于在本地虚拟环境和后端镜像中直接运行。
+看门狗核心逻辑只依赖 Python 标准库，便于在本地虚拟环境和后端镜像中直接运行；
+日志配置优先复用 app.core.log_setup 的轮转设置写入 logs/backend/app.log，
+导入失败时退化为标准库 FileHandler 追加写同一文件。
 """
 
 from __future__ import annotations
@@ -70,30 +72,23 @@ def get_log_dir() -> Path:
     return BACKEND_DIR / "logs"
 
 
-# 服务运行日志统一放在 logs/server.log/<服务名>/<服务名>.log，
-# 与 logs/app.log、tasks/、collectors/、system_logs/ 等应用日志分开，便于按服务排查。
-SERVICE_LOG_ROOT_NAME = "server.log"
-SERVICE_LOG_FILENAMES: dict[str, str] = {
-    "api": "api.log",
-    "frontend": "frontend.log",
-    "file-server": "file-server.log",
-    "radius-server": "radius-server.log",
-    "celery-worker": "celery-worker.log",
-    "celery-beat": "celery-beat.log",
-    "watchdog": "watchdog.log",
-}
+# 后端服务统一运行日志：logs/backend/app.log（与 app.core.log_setup 保持一致），
+# API、独立文件服务器、RADIUS、Celery Worker / Beat 与看门狗自身均写入该文件；
+# 前端 Vite 开发服务器日志单独写入 logs/frontend/frontend.log。
+BACKEND_LOG_DIR_NAME = "backend"
+BACKEND_LOG_FILENAME = "app.log"
+FRONTEND_LOG_DIR_NAME = "frontend"
+FRONTEND_LOG_FILENAME = "frontend.log"
 
 
-def service_log_dir(service: str) -> Path:
-    """返回单个服务的日志目录：logs/server.log/<service>。"""
-    if service not in SERVICE_LOG_FILENAMES:
-        raise ValueError(f"未知服务日志类型：{service}")
-    return get_log_dir() / SERVICE_LOG_ROOT_NAME / service
+def backend_app_log_path() -> Path:
+    """返回后端统一运行日志文件：logs/backend/app.log。"""
+    return get_log_dir() / BACKEND_LOG_DIR_NAME / BACKEND_LOG_FILENAME
 
 
-def service_log_path(service: str) -> Path:
-    """返回单个服务的日志文件：logs/server.log/<service>/<service>.log。"""
-    return service_log_dir(service) / SERVICE_LOG_FILENAMES[service]
+def frontend_log_path() -> Path:
+    """返回前端 Vite 开发服务器日志文件：logs/frontend/frontend.log。"""
+    return get_log_dir() / FRONTEND_LOG_DIR_NAME / FRONTEND_LOG_FILENAME
 
 
 # ---------------------------------------------------------------------------
@@ -298,31 +293,34 @@ class ApiGuard:
 
 
 def setup_logging(mode: str) -> logging.Logger:
-    """配置同时输出到控制台与 logs/server.log/watchdog/watchdog.log 的日志器。"""
-    log_path = service_log_path("watchdog")
-    log_path.parent.mkdir(parents=True, exist_ok=True)
+    """配置同时输出到控制台与 logs/backend/app.log 的看门狗日志器。
+
+    正常情况下复用 app.core.log_setup 的日志轮转处理器与统一格式，使看门狗日志与
+    其余后端服务一样按系统日志轮转设置写入 app.log；若导入失败（极端环境下缺少
+    依赖）则退化为直接追加 app.log，保证看门狗仍可独立运行。
+    """
     logger = logging.getLogger(f"netauto.watchdog.{mode}")
     logger.setLevel(logging.INFO)
     logger.propagate = False
     if logger.handlers:
         return logger
-    formatter = logging.Formatter(
-        "%(asctime)s [%(levelname)s] [watchdog:%(mode)s] %(message)s",
-        "%Y-%m-%d %H:%M:%S",
-    )
-    # 用过滤器给日志记录补充 mode 字段，便于同时输出本地/Docker 日志时区分
-    class _ModeFilter(logging.Filter):
-        def filter(self, record: logging.LogRecord) -> bool:
-            record.mode = mode
-            return True
+    try:
+        from app.core.log_setup import build_app_file_handler
 
-    mode_filter = _ModeFilter()
+        file_handler = build_app_file_handler()
+        formatter = file_handler.formatter
+    except Exception:  # noqa: BLE001 - 无法加载应用日志配置时使用标准库兜底
+        log_path = backend_app_log_path()
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        file_handler = logging.FileHandler(log_path, encoding="utf-8")
+        formatter = logging.Formatter(
+            "%(asctime)s %(levelname)s %(name)s - %(message)s",
+            "%Y-%m-%d %H:%M:%S",
+        )
+        file_handler.setFormatter(formatter)
+    # 日志器名称已包含运行模式（netauto.watchdog.<mode>），便于在 app.log 中区分本地/Docker
     stream_handler = logging.StreamHandler(sys.stdout)
     stream_handler.setFormatter(formatter)
-    stream_handler.addFilter(mode_filter)
-    file_handler = logging.FileHandler(log_path, encoding="utf-8")
-    file_handler.setFormatter(formatter)
-    file_handler.addFilter(mode_filter)
     logger.addHandler(stream_handler)
     logger.addHandler(file_handler)
     return logger
@@ -663,11 +661,15 @@ class LocalStack:
         name: str,
         command: Sequence[str],
         cwd: Path,
-        service: str,
+        log_path: Path,
+        *,
+        stdout_captured_to_app: bool,
     ) -> ManagedProcess:
-        """启动单个子进程并把输出追加写入 logs/server.log/<service>/<service>.log。"""
-        log_path = service_log_path(service)
-        # 每个服务只在启动时创建自己的日志子目录，再打开追加写入的日志句柄
+        """启动单个子进程并把 stdout/stderr 追加写入指定日志文件。
+
+        后端服务统一写入 logs/backend/app.log（stdout 已重定向落盘，子进程据此关闭
+        控制台处理器避免重复写日志）；前端 Vite 写入 logs/frontend/frontend.log。
+        """
         log_path.parent.mkdir(parents=True, exist_ok=True)
         log_handle = open(log_path, "ab", buffering=0)
 
@@ -675,6 +677,9 @@ class LocalStack:
         # 让 Python 子进程日志立即刷新并按 UTF-8 输出，避免 Windows 管道乱码
         env.setdefault("PYTHONUNBUFFERED", "1")
         env.setdefault("PYTHONIOENCODING", "utf-8")
+        if stdout_captured_to_app:
+            # 标记 stdout 已被重定向到 app.log，子进程日志配置据此避免控制台/文件重复输出
+            env["NETAUTO_LOG_STDOUT_CAPTURED"] = "1"
 
         popen_kwargs: dict[str, Any] = {
             "cwd": str(cwd),
@@ -743,7 +748,8 @@ class LocalStack:
                 "uvicorn_log_config.json",
             ],
             BACKEND_DIR,
-            "api",
+            backend_app_log_path(),
+            stdout_captured_to_app=True,
         )
 
     def start_dependents(self) -> None:
@@ -752,10 +758,11 @@ class LocalStack:
             return
         self._dependents_started = True
 
-        # 第四列为服务标识，对应 logs/server.log/<服务>/<服务>.log 子目录与文件名
-        specs: list[tuple[str, Sequence[str], Path, str]] = [
-            ("文件服务器", [sys.executable, "-m", "app.servers.file_server"], BACKEND_DIR, "file-server"),
-            ("RADIUS 服务", [sys.executable, "-m", "app.servers.radius_server"], BACKEND_DIR, "radius-server"),
+        # 后端服务日志统一写入 logs/backend/app.log，前端 Vite 日志单独写入 logs/frontend/frontend.log
+        app_log = backend_app_log_path()
+        specs: list[tuple[str, Sequence[str], Path, Path, bool]] = [
+            ("文件服务器", [sys.executable, "-m", "app.servers.file_server"], BACKEND_DIR, app_log, True),
+            ("RADIUS 服务", [sys.executable, "-m", "app.servers.radius_server"], BACKEND_DIR, app_log, True),
         ]
         if os.environ.get("TASK_MODE", "").strip().lower() == "celery":
             specs.extend(
@@ -775,7 +782,8 @@ class LocalStack:
                             "info",
                         ],
                         BACKEND_DIR,
-                        "celery-worker",
+                        app_log,
+                        True,
                     ),
                     (
                         "Celery Beat",
@@ -792,7 +800,8 @@ class LocalStack:
                             "data/celerybeat-schedule",
                         ],
                         BACKEND_DIR,
-                        "celery-beat",
+                        app_log,
+                        True,
                     ),
                 ]
             )
@@ -800,10 +809,14 @@ class LocalStack:
         npm = shutil.which("npm.cmd" if os.name == "nt" else "npm") or shutil.which("npm")
         if not npm:
             raise RuntimeError("未找到 npm，无法启动前端开发服务器")
-        specs.append(("前端 Vite", [npm, "run", "dev"], ROOT_DIR / "frontend", "frontend"))
+        specs.append(
+            ("前端 Vite", [npm, "run", "dev"], ROOT_DIR / "frontend", frontend_log_path(), False)
+        )
 
-        for name, command, cwd, service in specs:
-            self.dependents.append(self._start(name, command, cwd, service))
+        for name, command, cwd, log_path, captured in specs:
+            self.dependents.append(
+                self._start(name, command, cwd, log_path, stdout_captured_to_app=captured)
+            )
 
     def stop_all(self, timeout: float) -> None:
         """统一清理：先停依赖服务（倒序），最后停止 API。"""
@@ -1254,8 +1267,9 @@ def _log_local_commands(logger: logging.Logger) -> None:
     vite_port = os.environ.get("VITE_PORT") or os.environ.get("FRONTEND_PORT") or "5173"
     logger.info("本地 API 地址：http://localhost:%s ，前端地址：http://localhost:%s", port, vite_port)
     logger.info(
-        "各服务日志写入 %s/<服务>/<服务>.log（如 api/api.log、frontend/frontend.log、watchdog/watchdog.log 等）",
-        get_log_dir() / SERVICE_LOG_ROOT_NAME,
+        "后端服务日志统一写入 %s，前端日志写入 %s",
+        backend_app_log_path(),
+        frontend_log_path(),
     )
     logger.info("按 Ctrl+C 正常停止全部服务；API 异常时看门狗会自动清理并退出，不保留")
 

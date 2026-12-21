@@ -29,9 +29,10 @@ from app.watchdog import (  # noqa: E402
     RecoveryOutcome,
     SingleInstanceLock,
     WatchdogConfig,
+    backend_app_log_path,
+    frontend_log_path,
     probe_health,
     recover_docker_stack,
-    service_log_path,
     wait_for_manual_recovery,
 )
 
@@ -172,24 +173,19 @@ class _HealthHandler(BaseHTTPRequestHandler):
 
 
 class TestServiceLogLayout(unittest.TestCase):
-    def test_service_logs_live_under_server_log_service_folder(self) -> None:
+    def test_backend_logs_share_app_log_and_frontend_has_own_file(self) -> None:
         import unittest.mock
 
         with tempfile.TemporaryDirectory() as tmp:
             with unittest.mock.patch.dict(os.environ, {"LOG_DIR": tmp}):
-                for service in (
-                    "api",
-                    "frontend",
-                    "file-server",
-                    "radius-server",
-                    "celery-worker",
-                    "celery-beat",
-                    "watchdog",
-                ):
-                    expected = Path(tmp) / "server.log" / service / f"{service}.log"
-                    self.assertEqual(service_log_path(service), expected)
-                with self.assertRaises(ValueError):
-                    service_log_path("db")
+                # 后端服务（API/文件服务器/RADIUS/Celery/看门狗）统一写入 logs/backend/app.log
+                self.assertEqual(
+                    backend_app_log_path(), Path(tmp) / "backend" / "app.log"
+                )
+                # 前端 Vite 日志单独写入 logs/frontend/frontend.log
+                self.assertEqual(
+                    frontend_log_path(), Path(tmp) / "frontend" / "frontend.log"
+                )
 
 
 class TestProbeHealth(unittest.TestCase):
@@ -520,6 +516,7 @@ class TestSingleInstanceLock(unittest.TestCase):
                     [sys.executable, "-X", "utf8", "-c", code],
                     capture_output=True,
                     text=True,
+                    encoding="utf-8",
                     env=env,
                     timeout=20,
                 )
@@ -543,6 +540,7 @@ class TestSingleInstanceLock(unittest.TestCase):
                 ],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
                 env=env,
                 timeout=20,
             )
