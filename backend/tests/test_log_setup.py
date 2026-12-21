@@ -115,14 +115,49 @@ class TestNewestFirstLogs(unittest.TestCase):
         active = path.read_text(encoding="utf-8")
         self.assertTrue(active.startswith("line-3-"))
         backups = sorted(
-            item for item in path.parent.glob(f"{path.name}.*") if item.is_file()
+            item for item in path.parent.glob(f"{path.stem}_*{path.suffix}") if item.is_file()
         )
         self.assertEqual(len(backups), 2)
+        for backup in backups:
+            # 轮转备份使用“源日志名_时间戳.log”，不再使用 app.log.时间戳
+            self.assertRegex(
+                backup.name,
+                r"^app_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}(?:_\d+)?\.log$",
+            )
         backup_texts = [item.read_text(encoding="utf-8") for item in backups]
         joined = "".join(backup_texts)
         self.assertIn("line-2-", joined)
         self.assertIn("line-1-", joined)
         self.assertNotIn("line-0-", joined)
+
+    def test_log_rotation_period_supports_daily(self) -> None:
+        # 设置页新增“每天”周期：daily 映射为按日期分桶（每天 00:00 轮转）
+        self.assertEqual(log_setup._resolve_when("daily"), ("midnight", False))
+        runtime = mock.Mock(
+            log_rotation="time",
+            log_when="daily",
+            log_max_bytes=1024 * 1024,
+            log_backup_count=7,
+        )
+        policy = log_setup._rotation_policy_from_settings(runtime)
+        self.assertEqual(policy.when, "midnight")
+        self.assertFalse(policy.monthly)
+        # 同一天内分桶相同，跨天分桶变化触发轮转
+        from datetime import datetime
+
+        from app.core.timeutil import local_tz
+
+        same_day_a = datetime(2026, 12, 22, 0, 0, 1, tzinfo=local_tz()).timestamp()
+        same_day_b = datetime(2026, 12, 22, 23, 59, 59, tzinfo=local_tz()).timestamp()
+        next_day = datetime(2026, 12, 23, 0, 0, 1, tzinfo=local_tz()).timestamp()
+        self.assertEqual(
+            log_setup._rotation_time_bucket(same_day_a, policy.when, policy.monthly),
+            log_setup._rotation_time_bucket(same_day_b, policy.when, policy.monthly),
+        )
+        self.assertNotEqual(
+            log_setup._rotation_time_bucket(same_day_b, policy.when, policy.monthly),
+            log_setup._rotation_time_bucket(next_day, policy.when, policy.monthly),
+        )
 
     def test_prepend_file_text_with_threads_keeps_all_lines(self) -> None:
         import threading
@@ -244,7 +279,7 @@ class TestNewestFirstLogs(unittest.TestCase):
                 )
         path = deploy_log.deploy_log_path()
         backups = sorted(
-            item for item in path.parent.glob(f"{path.name}.*") if item.is_file()
+            item for item in path.parent.glob(f"{path.stem}_*{path.suffix}") if item.is_file()
         )
         self.assertEqual(len(backups), 2)
 
@@ -277,7 +312,7 @@ class TestNewestFirstLogs(unittest.TestCase):
             writer.write(f"line-{index}-" + "x" * 600 + "\n")
             writer.flush()
         backups = sorted(
-            item for item in path.parent.glob(f"{path.name}.*") if item.is_file()
+            item for item in path.parent.glob(f"{path.stem}_*{path.suffix}") if item.is_file()
         )
         self.assertEqual(len(backups), 1)
         self.assertEqual(load_shared_rotation_policy().max_bytes, 1024)
@@ -296,7 +331,7 @@ class TestNewestFirstLogs(unittest.TestCase):
             writer.write(f"line-{index}-" + "x" * 600 + "\n")
             writer.flush()
         backups_after = sorted(
-            item for item in path.parent.glob(f"{path.name}.*") if item.is_file()
+            item for item in path.parent.glob(f"{path.stem}_*{path.suffix}") if item.is_file()
         )
         self.assertEqual(len(backups_after), k)
         self.assertTrue(path.read_text(encoding="utf-8").startswith("line-5-"))
@@ -335,7 +370,7 @@ class TestNewestFirstLogs(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         backups = sorted(
-            item for item in path.parent.glob(f"{path.name}.*") if item.is_file()
+            item for item in path.parent.glob(f"{path.stem}_*{path.suffix}") if item.is_file()
         )
         self.assertEqual(len(backups), 2)
         self.assertTrue(path.read_text(encoding="utf-8").startswith("child-3-"))
@@ -362,7 +397,7 @@ class TestNewestFirstLogs(unittest.TestCase):
             writer.write(f"vite-{index}-" + "x" * 600 + "\n")
             writer.flush()
         backups = sorted(
-            item for item in path.parent.glob(f"{path.name}.*") if item.is_file()
+            item for item in path.parent.glob(f"{path.stem}_*{path.suffix}") if item.is_file()
         )
         self.assertEqual(len(backups), 2)
         self.assertTrue(path.read_text(encoding="utf-8").startswith("vite-3-"))
@@ -389,11 +424,17 @@ class TestNewestFirstLogs(unittest.TestCase):
         active.write_text("active\n", encoding="utf-8")
         backups = []
         for index in range(4):
-            backup = active.with_name(f"{active.name}.2026-01-0{index + 1}_00-00-00")
+            backup = active.with_name(
+                f"{active.stem}_2026-01-0{index + 1}_00-00-00{active.suffix}"
+            )
             backup.write_text(f"old-{index}\n", encoding="utf-8")
             old = 1700000000 + index
             os.utime(backup, (old, old))
             backups.append(backup)
+        # 旧版命名备份同样参与清理，避免升级后残留
+        legacy_backup = active.with_name(f"{active.name}.2025-12-31_00-00-00")
+        legacy_backup.write_text("legacy\n", encoding="utf-8")
+        os.utime(legacy_backup, (1600000000, 1600000000))
         fake_settings = mock.Mock(log_backup_count=2)
         with mock.patch.object(
             log_setup, "_effective_settings", return_value=fake_settings
@@ -403,10 +444,11 @@ class TestNewestFirstLogs(unittest.TestCase):
         self.assertTrue(active.exists())
         remaining = [
             item
-            for item in active.parent.glob(f"{active.name}.*")
+            for item in active.parent.glob(f"{active.stem}_*{active.suffix}")
             if item.is_file()
         ]
         self.assertEqual(len(remaining), 2)
+        self.assertFalse(legacy_backup.exists())
 
     def test_cross_process_writes_share_log_without_corruption(self) -> None:
         path = app_log_path()

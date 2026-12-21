@@ -92,8 +92,8 @@ SETTING_DEFINITIONS: list[dict[str, Any]] = [
         "label": "时间轮转周期",
         "type": "select",
         "default": "weekly",
-        "options": ["weekly", "monthly"],
-        "description": "按时间轮转时的周期：weekly=每周一 00:00 轮转，monthly=每月 1 日 00:00 轮转。",
+        "options": ["daily", "weekly", "monthly"],
+        "description": "按时间轮转时的周期：daily=每天 00:00 轮转，weekly=每周一 00:00 轮转，monthly=每月 1 日 00:00 轮转。",
     },
     {
         "key": "log.max_bytes",

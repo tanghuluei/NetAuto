@@ -23,6 +23,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import threading
 import time
 from contextlib import contextmanager
@@ -134,9 +135,12 @@ class _RotationPolicy:
 
 
 def _resolve_when(raw) -> tuple[str, bool]:
-    """把界面上的 weekly/monthly 映射为 handler 参数 (when, 是否按月)。"""
+    """把界面上的 daily/weekly/monthly 映射为 handler 参数 (when, 是否按月)。"""
     value = str(raw or "weekly").strip()
     lowered = value.lower()
+    if lowered in ("daily", "day"):
+        # 每天 00:00 轮转（按日期分桶）
+        return "midnight", False
     if lowered in ("weekly", "week"):
         return "W0", False
     if lowered in ("monthly", "month"):
@@ -394,34 +398,61 @@ def _write_bytes_atomic(path: Path, data: bytes) -> None:
 
 
 def _backup_path_for(path: Path) -> Path:
-    """生成唯一的轮转备份文件名（沿用 app.log.<时间> 前缀，便于统一清理）。"""
+    """生成唯一的轮转备份文件名：<源日志名>_<YYYY-MM-DD_HH-MM-SS>.log。
+
+    例如 app.log 轮转后生成 app_2026-12-22_00-15-47.log；同一秒内多次轮转时
+    追加 _1、_2 等序号避免覆盖已有备份。
+    """
     stamp = now_local().strftime("%Y-%m-%d_%H-%M-%S")
-    candidate = path.with_name(f"{path.name}.{stamp}")
+    candidate = path.with_name(f"{path.stem}_{stamp}{path.suffix}")
     index = 1
     while candidate.exists():
-        candidate = path.with_name(f"{path.name}.{stamp}.{index}")
+        candidate = path.with_name(f"{path.stem}_{stamp}_{index}{path.suffix}")
         index += 1
     return candidate
 
 
-def _log_backup_meta_key(base: Path, item: Path) -> tuple[int, object, int, str]:
-    """生成轮转备份的新旧排序键：优先按文件名内时间戳与同秒序号，兼容旧版数字序号。
+def _is_backup_timestamp(value: str) -> bool:
+    """判断字符串是否为 YYYY-MM-DD_HH-MM-SS 格式的轮转时间戳。"""
+    return bool(
+        len(value) == 19
+        and value[4] == "-"
+        and value[7] == "-"
+        and value[10] == "_"
+        and value[13] == "-"
+        and value[16] == "-"
+    )
 
-    备份文件重命名不会刷新文件修改时间，同一秒内多次轮转的 mtime 可能相同；
-    按名称中的时间戳和 .序号 排序可稳定区分新旧，避免清理时误删较新的备份。
+
+def _new_backup_pattern(base: Path) -> re.Pattern[str]:
+    """匹配新命名格式的轮转备份：<源日志名>_<时间戳>[_序号]<后缀>。"""
+    return re.compile(
+        rf"^{re.escape(base.stem)}_(\d{{4}}-\d{{2}}-\d{{2}}_\d{{2}}-\d{{2}}-\d{{2}})"
+        rf"(?:_(\d+))?{re.escape(base.suffix)}$"
+    )
+
+
+def _log_backup_meta_key(base: Path, item: Path) -> tuple[int, object, int, str]:
+    """生成轮转备份的新旧排序键：优先按文件名内时间戳与同秒序号，兼容旧版命名。
+
+    新格式为 <源日志名>_<时间戳>[-序号].log；旧格式 app.log.<时间戳>[.序号]
+    与 app.log.数字 仍参与排序和清理。备份文件重命名不会刷新文件修改时间，
+    同一秒内多次轮转的 mtime 可能相同；按名称中的时间戳和序号排序可稳定区分新旧，
+    避免清理时误删较新的备份。
     """
+    new_match = _new_backup_pattern(base).match(item.name)
+    if new_match:
+        return (
+            1,
+            new_match.group(1),
+            int(new_match.group(2)) if new_match.group(2) else 0,
+            item.name,
+        )
     prefix = f"{base.name}."
     suffix = item.name[len(prefix):] if item.name.startswith(prefix) else item.name
     parts = suffix.split(".")
     head = parts[0]
-    if (
-        len(head) == 19
-        and head[4] == "-"
-        and head[7] == "-"
-        and head[10] == "_"
-        and head[13] == "-"
-        and head[16] == "-"
-    ):
+    if _is_backup_timestamp(head):
         index = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 0
         return (1, head, index, item.name)
     if head.isdigit():
@@ -1007,13 +1038,26 @@ def _prune_files(files: list[Path], keep: int) -> int:
 
 
 def _log_backup_files(path: Path) -> list[Path]:
-    """返回指定日志文件的历史备份（排除当前活跃文件与隐藏临时文件）。"""
+    """返回指定日志文件的历史备份（排除当前活跃文件与隐藏临时文件）。
+
+    同时识别新格式 <源日志名>_<时间戳>.log 与旧格式 <日志名>.log.<时间戳>，
+    保证升级前已存在的旧轮转备份仍可被保留数量清理，不会永久残留。
+    """
     try:
-        return [
-            item
-            for item in path.parent.glob(f"{path.name}.*")
-            if item.is_file() and item != path and not item.name.startswith(".")
-        ]
+        found: dict[str, Path] = {}
+        new_pattern = _new_backup_pattern(path)
+        for item in path.parent.glob(f"{path.stem}_*{path.suffix}"):
+            if (
+                item.is_file()
+                and item != path
+                and not item.name.startswith(".")
+                and new_pattern.match(item.name)
+            ):
+                found[item.name] = item
+        for item in path.parent.glob(f"{path.name}.*"):
+            if item.is_file() and item != path and not item.name.startswith("."):
+                found[item.name] = item
+        return list(found.values())
     except OSError:
         return []
 

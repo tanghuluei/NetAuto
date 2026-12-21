@@ -47,6 +47,7 @@ const SELECT_OPTION_LABELS: Record<string, string> = {
   time: '时间',
   size: '大小',
   'time+size': '时间或大小',
+  daily: '每天',
   weekly: '每周',
   monthly: '每月'
 }
