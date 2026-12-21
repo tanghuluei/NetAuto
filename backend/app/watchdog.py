@@ -162,8 +162,8 @@ class WatchdogConfig:
     """看门狗运行参数，均支持通过 WATCHDOG_* 环境变量覆盖。"""
 
     api_health_url: str
-    # 默认每 5 秒探测一次 API /health，兼顾异常发现速度与日志/请求开销
-    poll_interval: float = 5.0
+    # 默认每 3 秒探测一次 API /health，兼顾异常发现速度与日志/请求开销
+    poll_interval: float = 3.0
     http_timeout: float = 2.0
     failure_threshold: int = 3
     startup_grace: float = 120.0
@@ -182,7 +182,7 @@ class WatchdogConfig:
         env = os.environ if environ is None else environ
         return cls(
             api_health_url=api_health_url,
-            poll_interval=_env_float(env, "WATCHDOG_POLL_INTERVAL", 5.0),
+            poll_interval=_env_float(env, "WATCHDOG_POLL_INTERVAL", 3.0),
             http_timeout=_env_float(env, "WATCHDOG_HTTP_TIMEOUT", 2.0),
             failure_threshold=_env_int(env, "WATCHDOG_FAILURE_THRESHOLD", 3, minimum=1),
             startup_grace=_env_float(env, "WATCHDOG_STARTUP_GRACE", 120.0),

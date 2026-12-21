@@ -93,7 +93,7 @@ services:
       # 直接通过 Compose 网络探测 API 健康检查，不依赖容器 healthcheck 刷新周期
       WATCHDOG_API_URL: http://api:8000/health
       # 以下参数均可通过根目录 .env 覆盖，含义见 README「API 看门狗」章节
-      WATCHDOG_POLL_INTERVAL: "${WATCHDOG_POLL_INTERVAL:-5}"
+      WATCHDOG_POLL_INTERVAL: "${WATCHDOG_POLL_INTERVAL:-3}"
       WATCHDOG_HTTP_TIMEOUT: "${WATCHDOG_HTTP_TIMEOUT:-2}"
       WATCHDOG_FAILURE_THRESHOLD: "${WATCHDOG_FAILURE_THRESHOLD:-3}"
       WATCHDOG_STARTUP_GRACE: "${WATCHDOG_STARTUP_GRACE:-120}"

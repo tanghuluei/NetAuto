@@ -101,12 +101,12 @@ class TestConfigAndGuard(unittest.TestCase):
         with self.assertRaises(ValueError):
             WatchdogConfig.from_env("http://x/health", {"WATCHDOG_POLL_INTERVAL": "0"})
 
-    def test_default_poll_interval_is_five_seconds(self) -> None:
-        # 默认健康探测 / 监控间隔为 5 秒
-        self.assertEqual(WatchdogConfig("http://127.0.0.1:8000/health").poll_interval, 5.0)
+    def test_default_poll_interval_is_three_seconds(self) -> None:
+        # 默认健康探测 / 监控间隔为 3 秒
+        self.assertEqual(WatchdogConfig("http://127.0.0.1:8000/health").poll_interval, 3.0)
         self.assertEqual(
             WatchdogConfig.from_env("http://127.0.0.1:8000/health", {}).poll_interval,
-            5.0,
+            3.0,
         )
 
     def test_default_max_recoveries_is_two(self) -> None:

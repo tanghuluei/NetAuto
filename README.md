@@ -303,7 +303,7 @@ python -m app.watchdog docker
 | 变量 | 作用 | 默认值 |
 | --- | --- | --- |
 | `WATCHDOG_API_URL` | API 健康检查地址；本地默认 `http://127.0.0.1:${BACKEND_PORT}/health`，Docker 固定为 `http://api:8000/health` | 见左 |
-| `WATCHDOG_POLL_INTERVAL` | 健康探测与监控间隔（秒，> 0） | `5` |
+| `WATCHDOG_POLL_INTERVAL` | 健康探测与监控间隔（秒，> 0） | `3` |
 | `WATCHDOG_HTTP_TIMEOUT` | 单次 `/health` 请求超时（秒，> 0） | `2` |
 | `WATCHDOG_FAILURE_THRESHOLD` | 运行监控中判定异常所需连续失败次数 | `3` |
 | `WATCHDOG_STARTUP_GRACE` | API 启动 / 恢复启动宽限期（秒，> 0），超时未健康判定失败 | `120` |
@@ -464,7 +464,7 @@ ENABLE_MOCK_DRIVER=false
 | `VITE_PORT` | Vite 开发服务器端口 | `5173` | 直接跑前端 `npm run dev` 或启动脚本读取 `.env` / `FRONTEND_PORT` 派生 |
 | `VITE_API_PROXY` | Vite 开发代理的后端地址 | `http://localhost:8000` | 同上（可写在 `.env`，未配置时按 `BACKEND_PORT` 生成） |
 | `WATCHDOG_API_URL` | 看门狗探测的 API `/health` 地址 | 本地 `http://127.0.0.1:<BACKEND_PORT>/health`；Docker 固定 `http://api:8000/health` | 本地排查时可选；Docker 由 Compose 固定注入 |
-| `WATCHDOG_POLL_INTERVAL` | 看门狗健康探测 / 监控间隔（秒） | `5` | 本地与 Docker（写在根目录 `.env`） |
+| `WATCHDOG_POLL_INTERVAL` | 看门狗健康探测 / 监控间隔（秒） | `3` | 本地与 Docker（写在根目录 `.env`） |
 | `WATCHDOG_HTTP_TIMEOUT` | 单次 `/health` 探测超时（秒） | `2` | 同上 |
 | `WATCHDOG_FAILURE_THRESHOLD` | 运行监控中判定 API 异常所需连续失败次数 | `3` | 同上 |
 | `WATCHDOG_STARTUP_GRACE` | API 启动 / 恢复启动宽限期（秒） | `120` | 同上 |
