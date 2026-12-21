@@ -3,22 +3,22 @@ chcp 65001 >nul
 setlocal
 cd /d "%~dp0"
 
-rem ============================================================
-rem NetAuto 开发启动脚本（Windows）
-rem 后端：FastAPI，仅提供 API；前端：Vite 开发服务器。
-rem 可通过 BACKEND_PORT / FRONTEND_PORT 修改端口。
-rem ============================================================
+echo ============================================================ 
+echo NetAuto 开发启动脚本（Windows）
+echo 后端：FastAPI，仅提供 API；前端：Vite 开发服务器。
+echo 可通过 BACKEND_PORT / FRONTEND_PORT 修改端口。
+echo ============================================================
 
-rem ---------- 0. 读取根目录 .env 环境变量 ----------
-rem 启动时先读取根目录 .env 并导出到当前进程环境；外部已设置的变量优先，不覆盖。
+echo ---------- 0. 读取根目录 .env 环境变量 ----------
+echo 启动时先读取根目录 .env 并导出到当前进程环境；外部已设置的变量优先，不覆盖。
 if exist ".env" (
     for /f "usebackq eol=# tokens=1,* delims==" %%A in (".env") do (
         if not "%%A"=="" if not defined %%A set "%%A=%%B"
     )
 )
-rem 以下默认值仅在外部未设置且 .env 未配置时生效。
-rem SECRET_KEY / CREDENTIAL_KEY：轮换后已加密保存的设备密码将无法解密；
-rem 初始管理员固定为 admin，初始密码由 INITIAL_ADMIN_PASSWORD 决定（开发默认 admin123，生产必须显式配置），重置密码见 scripts\reset_admin_password.py。
+echo 以下默认值仅在外部未设置且 .env 未配置时生效。
+echo SECRET_KEY / CREDENTIAL_KEY：轮换后已加密保存的设备密码将无法解密；
+echo 初始管理员固定为 admin，初始密码由 INITIAL_ADMIN_PASSWORD 决定（开发默认 admin123，生产必须显式配置），重置密码见 scripts\reset_admin_password.py。
 if not defined SECRET_KEY set "SECRET_KEY=cm4R7tuB4gc61Yn-EUPz4aBRDshpwQamenZK7Sb-p7Sikuywog8Lj4YAy8omyxXA"
 if not defined CREDENTIAL_KEY set "CREDENTIAL_KEY=cJ59xlkRSyQN-TF4zzx7hhbUXuob_IkBydjkLld-Vsc="
 if not defined BACKEND_PORT set "BACKEND_PORT=8000"
@@ -31,7 +31,7 @@ echo ========================================
 echo   NetAuto 网络自动化平台
 echo ========================================
 
-rem ---------- 1. 检查 Python ----------
+echo ---------- 1. 检查 Python ----------
 set "PY_CMD=python"
 set "PY_ARGS="
 
@@ -59,7 +59,7 @@ if errorlevel 1 (
 )
 echo [检查] Python 版本正常
 
-rem ---------- 2. 创建虚拟环境并安装后端依赖 ----------
+echo ---------- 2. 创建虚拟环境并安装后端依赖 ----------
 if not exist ".venv\Scripts\python.exe" (
     echo [1/4] 正在创建虚拟环境 .venv
     %PY_CMD% %PY_ARGS% -m venv .venv
@@ -93,7 +93,7 @@ if "%NEED_INSTALL%"=="1" (
     echo [2/4] 后端依赖已安装，跳过
 )
 
-rem ---------- 3. 准备根目录 .env ----------
+echo ---------- 3. 准备根目录 .env ----------
 if not exist ".env" (
     if exist ".env.example" (
         copy /Y ".env.example" ".env" >nul
@@ -104,7 +104,7 @@ if not exist ".env" (
     )
 )
 
-rem ---------- 4. 安装前端依赖 ----------
+echo ---------- 4. 安装前端依赖 ----------
 where npm >nul 2>nul
 if errorlevel 1 (
     echo [错误] 未找到 npm，请先安装 Node.js 20 或更高版本。
@@ -127,9 +127,9 @@ if not exist "frontend\node_modules" (
     echo [3/4] 前端依赖已安装，跳过
 )
 
-rem ---------- 5. 通过看门狗启动整套本地业务 ----------
-rem 本地模式：看门狗先拉起 API，健康后拉起文件服务器、RADIUS、Celery（可选）与前端；
-rem API 卡死或异常退出时停止全部业务进程并退出，看门狗不保留，数据库与 Redis 不受管理。
+echo ---------- 5. 通过看门狗启动整套本地业务 ----------
+echo 本地模式：看门狗先拉起 API，健康后拉起文件服务器、RADIUS、Celery（可选）与前端；
+echo API 卡死或异常退出时停止全部业务进程并退出，看门狗不保留，数据库与 Redis 不受管理。
 echo [4/4] 正在启动本地 API 看门狗...
 echo.
 echo 前端地址: http://localhost:%VITE_PORT%

@@ -30,7 +30,7 @@ import {
   type Vendor
 } from '../types'
 import DevicePicker from '../components/DevicePicker.vue'
-import ResizableMappingTable, { type MappingCell } from '../components/ResizableMappingTable.vue'
+import MappingDescriptionsTable, { type MappingCell } from '../components/MappingDescriptionsTable.vue'
 import { DIALOG_PAGE_SIZE_OPTIONS, PAGE_SIZE_OPTIONS, readPageSize, savePageSize } from '../utils/pageSize'
 import { useSingleExpand } from '../utils/singleExpand'
 import { useTabQuery } from '../utils/tabQuery'
@@ -384,12 +384,12 @@ async function handleDelete(row: Collector) {
 
 // ---------- 中英映射表 ----------
 // 自动汇总所有采集模板的 TextFSM 表头字段，用户只需填写对应的中文名称，不绑定具体模板 / 厂商
-// 中英映射按表头字段分页，默认每页 30 个字段（每行 5 组，即 6 行）
+// 中英映射按表头字段分页，默认每页 30 个字段（每行 4 组，与系统信息表格样式一致）
 const mappingPage = ref(1)
 const mappingPageSize = ref(readPageSize('collectors.mapping', 30, PAGE_SIZE_OPTIONS))
 const mappingRows = ref<MappingCell[]>([])
 const mappingTotal = computed(() => mappingRows.value.length)
-// 当前页字段交给无表头可拖拽表格渲染，每行 5 组字段
+// 当前页字段交给固定列宽描述表渲染，每行 4 组「英文表头 + 中文输入」
 const mappingPageItems = computed(() => {
   const start = (mappingPage.value - 1) * mappingPageSize.value
   return mappingRows.value.slice(start, start + mappingPageSize.value)
@@ -1009,12 +1009,12 @@ onMounted(async () => {
 
       <el-tab-pane label="中英映射表" name="mapping">
         <el-card shadow="never">
-          <div class="table-wrap">
-            <ResizableMappingTable
+          <!-- 与系统信息卡片一致：表格按内容自适应高度，不参与 table-wrap 的 flex: 1 撑满 -->
+          <div class="mapping-table-wrap">
+            <MappingDescriptionsTable
               :items="mappingPageItems"
               :loading="mappingLoading"
               empty-text="暂无 TextFSM 表头字段，请先创建采集模板"
-              table-key="collectors::mapping-grid"
               @update-cn="updateMappingCn"
             />
           </div>
@@ -1251,6 +1251,12 @@ onMounted(async () => {
   color: var(--el-text-color-secondary);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* 中英映射表按内容自适应高度，不参与 table-wrap 的 flex: 1 撑满，避免卡片内表格下方出现大片空白 */
+.mapping-table-wrap {
+  flex: 0 0 auto;
+  overflow: visible;
 }
 
 .variant-card {

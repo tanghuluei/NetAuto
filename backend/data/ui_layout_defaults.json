@@ -83,18 +83,6 @@
       "default:创建人": 131,
       "default:操作": 161
     },
-    "collectors::mapping-grid": {
-      "field_1": 134,
-      "cn_1": 153,
-      "field_2": 166,
-      "cn_2": 166,
-      "field_3": 160,
-      "cn_3": 179,
-      "field_4": 160,
-      "cn_4": 171,
-      "field_5": 239,
-      "cn_5": 140
-    },
     "scheduled-tasks::default:id|default:触发方式|default:创建人|default:状态|default:结果|default:message|default:开始时间|default:结束时间": {
       "expand:column": 48,
       "default:id": 40,
