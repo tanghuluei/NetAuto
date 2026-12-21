@@ -106,6 +106,7 @@ def _system_log_item(record: dict[str, Any], seq: int) -> dict[str, Any]:
 
 # 对象类型中文名，与前端展示保持一致，搜索时同时匹配原始值与中文名
 _SYSTEM_LOG_TARGET_LABELS = {
+    "user": "用户",
     "network_device": "网络设备",
     "dhcp_server": "DHCP服务器",
     "command_template": "命令模板",

@@ -205,6 +205,7 @@ function formatSystemLogValue(value: any): string {
 }
 
 const TARGET_TYPE_LABELS: Record<string, string> = {
+  user: '用户',
   network_device: '网络设备',
   dhcp_server: 'DHCP服务器',
   command_template: '命令模板',
@@ -260,7 +261,10 @@ function formatSystemLogDetail(action: string, detail: any): string {
   }
   switch (action) {
     case 'login':
-      return '登录'
+      if (detail.success === false) {
+        return detail.message ? `登录失败：${detail.message}` : '登录失败'
+      }
+      return detail.success === true ? '登录成功' : '登录'
     case 'logout':
       return '退出登录'
     case 'device.create':

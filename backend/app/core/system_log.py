@@ -63,13 +63,19 @@ def write_system_log(
     target_type: str = "",
     detail: dict[str, Any] | None = None,
     request: Request | None = None,
+    *,
+    username: str | None = None,
 ) -> None:
-    """写入系统操作日志；日志写入失败只记录告警，不能影响主业务请求。"""
+    """写入系统操作日志；日志写入失败只记录告警，不能影响主业务请求。
+
+    user 为空时可通过 username 记录登录表单中输入的用户名（例如登录失败尚未匹配到账号），
+    避免失败登录日志丢失尝试登录的账号信息。
+    """
     try:
         ip = _client_ip(request) if request is not None else ""
         record = {
             "timestamp": datetime.now(timezone.utc).isoformat(),
-            "username": user.username if user else "",
+            "username": (user.username if user else (username or "")).strip(),
             "action": action,
             "target_type": target_type,
             "detail": detail or {},

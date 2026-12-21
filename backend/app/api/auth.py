@@ -53,14 +53,37 @@ def _audit_login(db: Session, username: str, success: bool, message: str = "") -
         db.rollback()
 
 
+def _write_web_login_log(
+    request: Request,
+    username: str,
+    success: bool,
+    message: str,
+) -> None:
+    """把 Web 平台登录成功 / 失败结果写入系统日志（含账号、结果、原因与来源 IP）。"""
+    write_system_log(
+        None,
+        "login",
+        "user",
+        {
+            "username": username.strip(),
+            "success": bool(success),
+            "message": message,
+        },
+        request,
+        username=username,
+    )
+
+
 @router.post("/login")
 def login(
+    request: Request,
     form: OAuth2PasswordRequestForm = Depends(),
     db: Session = Depends(get_db),
 ):
     user = _find_login_user(db, form.username)
     if user is None:
         _audit_login(db, form.username, False, "用户名或密码错误")
+        _write_web_login_log(request, form.username, False, "用户名或密码错误")
         raise HTTPException(status_code=401, detail="用户名或密码错误")
     if (getattr(user, "source", "local") or "local") == "ldap":
         # AD 域同步用户由域控校验密码，本地随机密码不参与登录
@@ -68,17 +91,23 @@ def login(
             ok, reason = authenticate_ldap_user(db, user.username, form.password)
         except LdapSyncError as exc:
             _audit_login(db, user.username, False, str(exc))
+            _write_web_login_log(request, user.username, False, str(exc))
             raise HTTPException(status_code=503, detail=str(exc)) from exc
         if not ok:
-            _audit_login(db, user.username, False, reason or "AD 域账号或密码错误")
-            raise HTTPException(status_code=401, detail=reason or "AD 域账号或密码错误")
+            message = reason or "AD 域账号或密码错误"
+            _audit_login(db, user.username, False, message)
+            _write_web_login_log(request, user.username, False, message)
+            raise HTTPException(status_code=401, detail=message)
     elif not verify_password(form.password, user.hashed_password):
         _audit_login(db, form.username, False, "用户名或密码错误")
+        _write_web_login_log(request, form.username, False, "用户名或密码错误")
         raise HTTPException(status_code=401, detail="用户名或密码错误")
     if not user.is_active:
         _audit_login(db, user.username, False, "账号已被禁用")
+        _write_web_login_log(request, user.username, False, "账号已被禁用")
         raise HTTPException(status_code=403, detail="账号已被禁用")
     _audit_login(db, user.username, True, "登录成功")
+    _write_web_login_log(request, user.username, True, "登录成功")
     token = create_access_token(user.username, user.role, user.token_version or 0)
     return {"access_token": token, "token_type": "bearer", "user": user_dict(user)}
 
