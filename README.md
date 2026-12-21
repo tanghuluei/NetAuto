@@ -109,7 +109,8 @@ NetAuto/
 │   ├── Dockerfile               # 前端镜像（Node 构建 + Nginx）
 │   ├── .dockerignore
 │   └── vite.config.ts
-├── logs/                        # 应用 / 业务 / 下发 / 采集日志（自动创建，不入库）
+├── logs/                        # 应用 / 业务 / 任务日志（自动创建，不入库）
+│   ├── task/                    # 任务日志统一归档：<任务类型>/<YYYY-MM-DD_HH-mm-ss>/...
 │   ├── backend/app.log          # 后端统一运行日志（API / 独立服务器 / Celery / 看门狗）
 │   └── frontend/frontend.log    # 前端 Vite 开发服务器日志
 ├── .env                         # 环境变量 .env
@@ -561,9 +562,9 @@ logs/
 - API 服务日志（含 Uvicorn 启动、运行与访问日志）统一带本地时区时间戳，与业务日志格式一致。
 - API 对 `/health` 的请求由看门狗周期性探测；为避免逐条访问日志刷屏，`uvicorn.access` 中的 `GET /health` 记录会被汇总过滤，由后台线程每小时输出一条“API 健康检查访问汇总”日志（统计总次数、HTTP 200 与异常次数，无请求的周期不输出），其他接口访问日志保持原样。
 - 业务日志写入 `network/deploy.log`，按文件大小轮转；系统日志页「业务日志」标签页支持关键词搜索、告警级别筛选和分页浏览。
-- 下发、采集和系统日志按任务类型与执行时间目录保存（`task/batch_deploy/...`、`task/collector/...`），数据库只存 `log_path`，前端详情页按需读取文件内容。
+- 任务日志统一归档到 `task/<任务类型>/<执行时间>/...`，执行时间目录精确到秒（系统配置时区 `YYYY-MM-DD_HH-mm-ss`）：批量下发为 `task/batch_deploy/<YYYY-MM-DD_HH-mm-ss>/task_<id>/target_<id>.log`（同一任务的所有目标设备共用任务开始时间目录），信息采集为 `task/collector/<YYYY-MM-DD_HH-mm-ss>/collector_<id>/run_<id>.log`；系统日志仍按日期目录保存，数据库只存 `log_path`，前端详情页按需读取文件内容。
 - 单设备下发日志、单次采集日志均可直接下载。
-- 所有类型日志（应用日志、下发、采集、系统日志）统一按「保留历史日志文件数」清理：启动时清理一次，运行期间每小时检查一次，Celery Beat 也会投递 `logs.cleanup` 任务。
+- 所有类型日志（后端运行日志、任务日志 `task/`、系统日志 `system_logs/`）统一按「保留历史日志文件数」清理：启动时清理一次，运行期间每小时检查一次，Celery Beat 也会投递 `logs.cleanup` 任务；旧版本遗留的 `tasks/`、`collectors/` 目录同样参与清理，任务日志被删除后会同步清理 `task/` 下已空的任务类型 / 时间 / 任务目录。
 - 系统日志列表按日志文件 `mtime` / 大小缓存读取与 JSON 解析结果，页面手动刷新或仪表盘自动刷新时文件未变化不重复解析；模板、采集模板、定时任务、配置检查规则等列表预加载关联数据，避免数据量增大后的 N+1 查询。
 - Docker Compose 为 `api`、`worker`、`beat` 共享宿主机 `./logs` 目录（容器内 `/app/logs`），保证日志写入与页面下载一致。
 
