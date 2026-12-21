@@ -1,7 +1,6 @@
 import ipaddress
 import json
 import logging
-import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -9,12 +8,11 @@ from typing import Any
 from fastapi import Request
 
 from app.core.config import get_settings
+from app.core.log_setup import prepend_file_text
 from app.core.timeutil import now_local
 from app.models import User
 
 logger = logging.getLogger(__name__)
-# 系统日志按天写入独立文件，进程内串行追加避免并发写入交错
-_WRITE_LOCK = threading.Lock()
 
 
 def _system_log_dir() -> Path:
@@ -79,11 +77,8 @@ def write_system_log(
         }
         log_dir = _system_log_dir() / now_local().strftime("%Y-%m-%d")
         line = json.dumps(record, ensure_ascii=False, default=str) + "\n"
-        with _WRITE_LOCK:
-            log_dir.mkdir(parents=True, exist_ok=True)
-            path = log_dir / "system_logs.log"
-            with path.open("a", encoding="utf-8") as handle:
-                # 仅在退出上下文时 flush 一次，避免每次请求强制 fsync 拖慢接口
-                handle.write(line)
+        log_dir.mkdir(parents=True, exist_ok=True)
+        # 最新系统日志放在文件最上方；写入内部带进程间锁与原子替换，避免并发交错
+        prepend_file_text(log_dir / "system_logs.log", line)
     except Exception as exc:  # noqa: BLE001
         logger.warning("写入系统日志失败：%s", exc)

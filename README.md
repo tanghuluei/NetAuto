@@ -30,7 +30,7 @@
 | RADIUS 服务器 | 二级菜单（服务器配置下），平台自身作为 RADIUS 服务端（独立 RADIUS 服务进程，监听 UDP 认证与计费端口；Docker 中与文件服务器进程同处 `servers` 容器）：内置 RADIUS（监听地址 / 端口、全局默认共享密钥 Fernet 加密保存、默认厂商、认证源开关与顺序、运行状态心跳与请求计数）；外部 RADIUS（管理多台外部服务器与优先级、共享密钥加密保存、主动 UDP 心跳探测在线状态 / 延迟 / 最近错误，按当前主用侧代理转发认证 / 计费请求，主用不可用时自动回退另一侧、主用恢复后自动切回）；NAS 客户端按单台 IP 或 CIDR 网段配置独立共享密钥与交换机厂商（Cisco / 华为 / H3C / 锐捷 / 通用，网段重叠按更具体前缀优先）；认证源支持本地用户（users 表）与 AD 域（复用 ldap.* 配置，任意 AD 账号绑定校验）；授权策略按优先级匹配全部用户 / 用户名 / AD 组 / 平台角色，放行时下发权限等级（0-15，按厂商映射 Cisco AVPair、华为 Exec-Privilege + AVPair、H3C Exec-Privilege + User-Role、锐捷 AVPair 兜底）、动态 VLAN（RFC 3580 Tunnel 属性）、Filter-Id、Session-Timeout / Idle-Timeout 与自定义厂商属性，未命中默认拒绝；计费请求维护会话记录（开始 / 更新 / 停止、流量与下线原因），后台认证测试与认证 / 计费 / 平台登录审计日志统一查看并支持展开详情；逐命令审计需 TACACS+（本期不含） |
 | 外部通知 | 独立一级菜单：管理邮件 SMTP、Webhook、企业微信机器人、钉钉机器人、飞书机器人通知渠道（密码 / 签名密钥等敏感字段加密保存且不回显，编辑留空保持原值），支持异步发送测试消息并记录发送状态、响应与错误原因 |
 | 报表中心 | 独立一级菜单：后台生成配置报表、合规报表、审计报表、巡检报告，列表展示生成状态与摘要，详情查看汇总与分表明细，支持导出 Excel；生成任务全部派发到后台线程 / Celery 执行 |
-| 日志管理 | 应用日志、业务日志、采集日志、系统日志写入 `logs/` 文件目录，默认按时间或大小（任一条件先到即轮转），所有日志类型统一按「保留历史文件数」自动清理 |
+| 日志管理 | 应用日志、业务日志、采集日志、系统日志写入 `logs/` 文件目录，所有日志文件采用最新条目在最上方的写入方式，默认按时间或大小（任一条件先到即轮转），多进程写入通过文件锁与原子替换保证 Windows 下轮转安全，所有日志类型统一按「保留历史文件数」自动清理 |
 | 用户管理 | 一级菜单，分「本地用户」与「同步用户」：本地账号列表 / 新建 / 编辑 / 重置密码 / 启用停用 / 删除；同步用户配置 AD 域（LDAP）并同步，可视目录树实时只读浏览 AD 的 OU / 容器与组，每个目录下仅统计并显示用户数量而不逐条展示用户明细（关键词搜索可定位指定用户），可多选同步范围（含指定用户）并为每个范围单独指定角色，自动同步统一在「系统管理 → 定时任务」中创建「AD 域同步」任务配置 Cron 并后台执行；同步用户支持批量修改平台角色 / 启用状态与批量删除平台记录，同步账号支持使用 AD 域账号密码登录 Web 平台 |
 | 账号中心 | 个人资料、自助修改密码（AD 域同步账号的姓名 / 邮箱 / 密码均需在 AD 域修改，平台资料仅支持查看）、管理员重置后强制改密、旧 JWT 自动失效 |
 | 业务工单 | 独立的网络设备 / DHCP 服务器台账、命令模板、MAC 白名单 / IP-MAC 绑定 / 国际网权限三类工单（工单申请页三个标签页）；支持按模块开关审批与下发确认、SSH / Telnet / PowerShell 下发、删除已生效工单自动撤销、台账 Excel 导入与工单导出、下发预览与业务日志 |
@@ -92,6 +92,7 @@ NetAuto/
 │   ├── tests/
 │   │   ├── test_celery_heartbeat_log.py # Celery Beat 心跳任务日志汇总单元测试
 │   │   ├── test_health_access_log.py # /health 访问日志汇总过滤单元测试
+│   │   ├── test_log_setup.py    # 日志最新置顶写入、轮转与多进程安全单元测试
 │   │   └── test_watchdog.py     # 看门狗单元测试（python -m unittest discover -s tests）
 │   ├── requirements.txt
 │   ├── uvicorn_log_config.json  # Uvicorn 日志格式配置（统一输出本地时间戳）
@@ -280,7 +281,7 @@ python -m app.watchdog docker
 - API 异常（启动宽限期超时、连续健康检查失败或进程退出）后，按“前端 → Celery Beat / Worker → RADIUS → 文件服务器 → API”顺序停止全部业务进程并退出，整套业务停机等待排查；看门狗不保留、不自动重启业务。
 - 数据库与 Redis 不在管理范围内，不会被停止或修改。
 - 通过 `logs/watchdog.lock` 文件锁防止本地重复启动多个看门狗实例；按 `Ctrl+C` 或关闭终端（POSIX 捕获 SIGHUP，Windows 控制台关闭由 Job Object 回收）同样会清理全部业务进程后退出。
-- 日志：后端统一写入 `logs/backend/app.log`，其中日志名区分来源（`netauto.watchdog.<mode>` 为看门狗启动参数、异常判定与退出原因，`uvicorn*` 为 API 进程，`__main__` 为文件服务器 / RADIUS 进程，`celery*` 为 Celery Worker / Beat）；前端 Vite 输出写入 `logs/frontend/frontend.log`。子进程 stdout 同样重定向到 `logs/backend/app.log`，进程已自行写入 app.log 的业务日志不会因控制台重定向重复落盘。
+- 日志：后端统一写入 `logs/backend/app.log`，其中日志名区分来源（`netauto.watchdog.<mode>` 为看门狗启动参数、异常判定与退出原因，`uvicorn*` 为 API 进程，`__main__` 为文件服务器 / RADIUS 进程，`celery*` 为 Celery Worker / Beat）；前端 Vite 输出写入 `logs/frontend/frontend.log`。子进程 stdout/stderr 通过管道由看门狗进程内的共享写入器统一按最新条目置顶写入对应日志文件，子进程不再直接打开 app.log，因此不会出现多进程持有同一日志文件句柄导致 Windows 轮转重命名失败；子进程业务日志只保留控制台流输出，不会与看门狗落盘重复。
 
 **Docker 模式（`docker`）**
 
@@ -302,7 +303,7 @@ python -m app.watchdog docker
 | 变量 | 作用 | 默认值 |
 | --- | --- | --- |
 | `WATCHDOG_API_URL` | API 健康检查地址；本地默认 `http://127.0.0.1:${BACKEND_PORT}/health`，Docker 固定为 `http://api:8000/health` | 见左 |
-| `WATCHDOG_POLL_INTERVAL` | 健康探测与监控间隔（秒，> 0） | `3` |
+| `WATCHDOG_POLL_INTERVAL` | 健康探测与监控间隔（秒，> 0） | `5` |
 | `WATCHDOG_HTTP_TIMEOUT` | 单次 `/health` 请求超时（秒，> 0） | `2` |
 | `WATCHDOG_FAILURE_THRESHOLD` | 运行监控中判定异常所需连续失败次数 | `3` |
 | `WATCHDOG_STARTUP_GRACE` | API 启动 / 恢复启动宽限期（秒，> 0），超时未健康判定失败 | `120` |
@@ -463,7 +464,7 @@ ENABLE_MOCK_DRIVER=false
 | `VITE_PORT` | Vite 开发服务器端口 | `5173` | 直接跑前端 `npm run dev` 或启动脚本读取 `.env` / `FRONTEND_PORT` 派生 |
 | `VITE_API_PROXY` | Vite 开发代理的后端地址 | `http://localhost:8000` | 同上（可写在 `.env`，未配置时按 `BACKEND_PORT` 生成） |
 | `WATCHDOG_API_URL` | 看门狗探测的 API `/health` 地址 | 本地 `http://127.0.0.1:<BACKEND_PORT>/health`；Docker 固定 `http://api:8000/health` | 本地排查时可选；Docker 由 Compose 固定注入 |
-| `WATCHDOG_POLL_INTERVAL` | 看门狗健康探测 / 监控间隔（秒） | `3` | 本地与 Docker（写在根目录 `.env`） |
+| `WATCHDOG_POLL_INTERVAL` | 看门狗健康探测 / 监控间隔（秒） | `5` | 本地与 Docker（写在根目录 `.env`） |
 | `WATCHDOG_HTTP_TIMEOUT` | 单次 `/health` 探测超时（秒） | `2` | 同上 |
 | `WATCHDOG_FAILURE_THRESHOLD` | 运行监控中判定 API 异常所需连续失败次数 | `3` | 同上 |
 | `WATCHDOG_STARTUP_GRACE` | API 启动 / 恢复启动宽限期（秒） | `120` | 同上 |
@@ -558,12 +559,13 @@ logs/
 └── watchdog.lock                            # 本地看门狗单实例锁文件
 ```
 
-- 后端统一日志 `backend/app.log` 由 `TimedRotatingFileHandler` / `RotatingFileHandler` 负责轮转，参数可在系统设置“日志轮转”中修改，保存后立即重建 Handler；看门狗与看门狗启动的后端子进程都写入同一个 `backend/app.log`，`logs/server.log/` 旧目录不再生成新文件（历史文件可手动清理）。
-- 日志写入去重：本地看门狗启动的子进程通过环境变量 `NETAUTO_LOG_STDOUT_CAPTURED=1` 告知应用日志配置“stdout 已被重定向到 app.log”，从而不再添加控制台处理器，也不给 Uvicorn 重复挂载文件处理器；Docker 容器或手动启动（未设置该变量）时仍保留控制台输出，并由后端自动把 Uvicorn 日志也写入 app.log。
+- **最新条目置顶**：`backend/app.log`、`frontend/frontend.log`、任务日志（`task/`）、系统日志（`system_logs/`）与业务日志（`network/deploy.log`）均按“最新条目在文件最上方”写入；单条多行记录（如异常堆栈）和多行任务/设备输出块内部的行顺序保持不变，整块放到旧内容上方；本地看门狗从子进程管道读取带时间戳日志时会将续行（如异常堆栈）归入同一条记录，避免块内行序被反转。日志处理器先在内存中缓冲并按 0.5 秒批量刷新（单批超过 256KB 也会立即刷新），避免每条日志都重写整个文件；查看文件时顶部即最新日志，`read_log` 读取任务日志按新→旧返回，`read_deploy_log` 对历史正序文件兼容并按时间戳倒序分页。
+- **多进程写入与轮转安全**：所有日志写入统一先获取进程间文件锁（Windows `msvcrt` / Linux `flock`，锁文件位于 `logs/.locks/`），再在同目录写临时文件后原子替换目标文件，不会长期持有日志文件句柄；因此多个进程（看门狗 / API / 服务器 / Celery / Docker 容器）同时写入时不会交错，Windows 下轮转 `os.replace` 也不会因其他进程打开着 app.log 而重命名失败；外部程序短暂占用导致替换失败时会重试，仍失败则跳过本次轮转等待下次重试，最后退回原地覆写保证日志不丢失。轮转支持 `time` / `size` / `time+size`，备份文件命名为 `app.log.<YYYY-MM-DD_HH-MM-SS>`（同秒自动追加序号），并按“保留历史日志文件数”清理旧备份；轮转参数可在系统设置“日志轮转”中修改，保存后立即重建 Handler。看门狗与看门狗启动的子进程日志最终都写入同一个 `backend/app.log`，`logs/server.log/` 旧目录不再生成新文件（历史文件可手动清理）。
+- **本地看门狗管道捕获与去重**：本地看门狗启动子进程时把 `stdout/stderr` 接到管道，由其进程内的共享写入器读取并统一头插写入 `app.log` / `frontend.log`，同时通过 `NETAUTO_LOG_STDOUT_CAPTURED=1` 告知 Python 子进程只保留控制台流日志、不再添加 app.log 文件处理器（不直接打开 app.log），Uvicorn 日志也经该管道统一落盘；Docker 容器或手动启动（未设置该变量）时保留控制台输出，并由后端自动把 Uvicorn 日志也写入 app.log。Celery 心跳小时汇总日志在捕获模式下同样经控制台流管道落盘，不受 Celery 接管 root 日志器影响。
 - API 服务日志（含 Uvicorn 启动、运行与访问日志）统一带本地时区时间戳，与业务日志格式一致。
 - API 对 `/health` 的请求由看门狗周期性探测；为避免逐条访问日志刷屏，`uvicorn.access` 中的 `GET /health` 记录会被汇总过滤，由后台线程每小时通过 `app.health_access` 输出一条汇总日志：`[最近 1 小时] 探测 N 次，正常 X 次，异常 Y 次；异常时间：YYYY-MM-DD HH:MM:SS（HTTP 状态码）...`（正常指 HTTP 200，异常记录每次发生时间与状态码；无请求的周期不输出），其他接口访问日志保持原样。
 - Celery Beat 每 10 秒投递的 `beat.heartbeat` 心跳任务：Celery Beat 投递与 Worker 接收 / 执行产生的 INFO 逐条日志会被过滤（WARNING 及以上异常仍实时输出，不影响其他 Celery 任务日志），每次心跳任务执行结果在 `record_celery_beat_heartbeat()` 中累计（成功刷新 Redis 心跳键为正常，异常记录发生时间与原因），由后台线程每小时通过 `app.celery_heartbeat` 输出一条汇总日志：`[最近 1 小时] 探测 N 次，正常 X 次，异常 Y 次；异常时间：YYYY-MM-DD HH:MM:SS（原因）...`，无心跳的周期不输出；汇总日志独立写入 `logs/backend/app.log`，不受 Celery 接管 root 日志器影响。
-- 业务日志写入 `network/deploy.log`，按文件大小轮转；系统日志页「业务日志」标签页支持关键词搜索、告警级别筛选和分页浏览。
+- 业务日志写入 `network/deploy.log`，最新条目置顶并通过统一写入器按文件大小轮转（多进程锁 + 原子替换，备份文件 `deploy.log.<YYYY-MM-DD_HH-MM-SS>`）；系统日志页「业务日志」标签页支持关键词搜索、告警级别筛选和分页浏览。
 - 任务日志统一归档到 `task/<任务类型>/<执行时间>/...`，执行时间目录精确到秒（系统配置时区 `YYYY-MM-DD_HH-mm-ss`）：批量下发为 `task/batch_deploy/<YYYY-MM-DD_HH-mm-ss>/task_<id>/target_<id>.log`（同一任务的所有目标设备共用任务开始时间目录），信息采集为 `task/collector/<YYYY-MM-DD_HH-mm-ss>/collector_<id>/run_<id>.log`；系统日志仍按日期目录保存，数据库只存 `log_path`，前端详情页按需读取文件内容。
 - 单设备下发日志、单次采集日志均可直接下载。
 - 所有类型日志（后端运行日志、任务日志 `task/`、系统日志 `system_logs/`）统一按「保留历史日志文件数」清理：启动时清理一次，运行期间每小时检查一次，Celery Beat 也会投递 `logs.cleanup` 任务；旧版本遗留的 `tasks/`、`collectors/` 目录同样参与清理，任务日志被删除后会同步清理 `task/` 下已空的任务类型 / 时间 / 任务目录。

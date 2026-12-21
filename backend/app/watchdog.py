@@ -14,6 +14,10 @@
 看门狗核心逻辑只依赖 Python 标准库，便于在本地虚拟环境和后端镜像中直接运行；
 日志配置优先复用 app.core.log_setup 的轮转设置写入 logs/backend/app.log，
 导入失败时退化为标准库 FileHandler 追加写同一文件。
+
+本地模式下看门狗通过管道捕获所有子进程 stdout/stderr，由看门狗进程内的共享写入器
+统一按“最新条目在最上方”写入 app.log / frontend.log，子进程不再直接打开日志文件，
+避免 Windows 下多进程持有同一文件句柄导致轮转重命名失败。
 """
 
 from __future__ import annotations
@@ -24,6 +28,7 @@ import http.client
 import json
 import logging
 import os
+import re
 import shutil
 import signal
 import socket
@@ -157,7 +162,8 @@ class WatchdogConfig:
     """看门狗运行参数，均支持通过 WATCHDOG_* 环境变量覆盖。"""
 
     api_health_url: str
-    poll_interval: float = 3.0
+    # 默认每 5 秒探测一次 API /health，兼顾异常发现速度与日志/请求开销
+    poll_interval: float = 5.0
     http_timeout: float = 2.0
     failure_threshold: int = 3
     startup_grace: float = 120.0
@@ -176,7 +182,7 @@ class WatchdogConfig:
         env = os.environ if environ is None else environ
         return cls(
             api_health_url=api_health_url,
-            poll_interval=_env_float(env, "WATCHDOG_POLL_INTERVAL", 3.0),
+            poll_interval=_env_float(env, "WATCHDOG_POLL_INTERVAL", 5.0),
             http_timeout=_env_float(env, "WATCHDOG_HTTP_TIMEOUT", 2.0),
             failure_threshold=_env_int(env, "WATCHDOG_FAILURE_THRESHOLD", 3, minimum=1),
             startup_grace=_env_float(env, "WATCHDOG_STARTUP_GRACE", 120.0),
@@ -311,12 +317,12 @@ def setup_logging(mode: str) -> logging.Logger:
         formatter = file_handler.formatter
     except Exception:  # noqa: BLE001 - 无法加载应用日志配置时使用标准库兜底
         log_path = backend_app_log_path()
-        log_path.parent.mkdir(parents=True, exist_ok=True)
-        file_handler = logging.FileHandler(log_path, encoding="utf-8")
         formatter = logging.Formatter(
             "%(asctime)s %(levelname)s %(name)s - %(message)s",
             "%Y-%m-%d %H:%M:%S",
         )
+        # 兜底处理器同样按“最新条目置顶”写入且不长期持有文件句柄
+        file_handler = _FallbackPrependLogHandler(log_path)
         file_handler.setFormatter(formatter)
     # 日志器名称已包含运行模式（netauto.watchdog.<mode>），便于在 app.log 中区分本地/Docker
     stream_handler = logging.StreamHandler(sys.stdout)
@@ -483,6 +489,108 @@ class _WindowsJob:
             self._handle = 0
 
 
+class _FallbackPrependWriter:
+    """log_setup 无法导入时的最小兜底写入器：加锁读取后把新文本头插到文件顶部。"""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self._lock = threading.Lock()
+
+    def write(self, text: str) -> None:
+        if not text:
+            return
+        with self._lock:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            existing = b""
+            try:
+                existing = self.path.read_bytes()
+            except OSError:
+                pass
+            self.path.write_bytes(text.encode("utf-8") + existing)
+
+    def flush(self) -> None:
+        return
+
+
+class _FallbackPrependLogHandler(logging.Handler):
+    """log_setup 不可用时的兜底日志处理器：直接读取并把新记录写回文件顶部。"""
+
+    def __init__(self, path: Path) -> None:
+        super().__init__()
+        self.writer = _FallbackPrependWriter(path)
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            self.writer.write(self.format(record) + "\n")
+        except Exception:  # noqa: BLE001 - 日志失败不影响看门狗运行
+            self.handleError(record)
+
+
+def _log_writer_for(log_path: Path, *, backend_app: bool):
+    """获取日志共享写入器；后端日志复用 app.log 轮转策略，前端日志只做置顶写入。"""
+    try:
+        from app.core.log_setup import app_log_rotation_policy, get_shared_log_writer
+
+        policy = app_log_rotation_policy() if backend_app else None
+        return get_shared_log_writer(log_path, rotation=policy)
+    except Exception:  # noqa: BLE001 - 极端环境下退回最小兜底写入器
+        return _FallbackPrependWriter(log_path)
+
+
+# 子进程带时间戳的日志记录起始行（用于把多行异常堆栈合并为同一日志块，避免块内行序被反转）
+_PIPE_RECORD_START_RE = re.compile(
+    r"^(?:\x1b\[[0-9;]*m)*\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}"
+)
+
+
+def _pump_process_output(stream: Any, writer: Any) -> None:
+    """持续读取子进程输出并交给共享日志写入器，子进程不直接打开日志文件。
+
+    带完整时间戳的日志行作为新记录起点，其后的无时间戳续行（如异常堆栈）归入同一
+    记录块整体交给写入器，保证块内顺序不变；普通无时间戳输出仍逐行作为独立条目，
+    从而保持“最新条目在最上方”。
+    """
+    pending_record: list[str] = []
+
+    def flush_record() -> None:
+        if pending_record:
+            writer.write("".join(pending_record))
+            pending_record.clear()
+
+    try:
+        while True:
+            raw = stream.readline()
+            if not raw:
+                break
+            if isinstance(raw, bytes):
+                text = raw.decode("utf-8", errors="replace")
+            else:
+                text = str(raw)
+            if not text:
+                continue
+            if not text.endswith("\n") and not text.endswith("\r"):
+                text += "\n"
+            if _PIPE_RECORD_START_RE.match(text):
+                flush_record()
+                pending_record.append(text)
+            elif pending_record:
+                pending_record.append(text)
+            else:
+                writer.write(text)
+        flush_record()
+    except Exception:  # noqa: BLE001 - 管道读取失败不能影响进程托管
+        pass
+    finally:
+        try:
+            stream.close()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            writer.flush()
+        except Exception:  # noqa: BLE001
+            pass
+
+
 class ManagedProcess:
     """受看门狗托管的单个本地子进程（包含进程树清理能力）。"""
 
@@ -490,7 +598,7 @@ class ManagedProcess:
         self,
         name: str,
         popen: subprocess.Popen[bytes],
-        log_handle: Any,
+        log_writer: Any,
         *,
         pgid: int | None = None,
         job: Any = None,
@@ -498,7 +606,8 @@ class ManagedProcess:
     ):
         self.name = name
         self.popen = popen
-        self.log_handle = log_handle
+        self.log_writer = log_writer
+        self.reader_thread: threading.Thread | None = None
         self.pgid = pgid
         self.job = job
         self.log_path = log_path
@@ -580,7 +689,7 @@ class ManagedProcess:
             pass
 
     def close(self) -> None:
-        """回收进程句柄、作业对象和日志文件句柄，可重复调用。"""
+        """回收进程句柄、作业对象并等待输出管道读取结束，可重复调用。"""
         if self._closed:
             return
         self._closed = True
@@ -594,8 +703,14 @@ class ManagedProcess:
                 self.job.close()
         except Exception:
             pass
+        reader = self.reader_thread
+        if reader is not None and reader is not threading.current_thread():
+            try:
+                reader.join(timeout=2.0)
+            except Exception:
+                pass
         try:
-            self.log_handle.close()
+            self.log_writer.flush()
         except Exception:
             pass
 
@@ -665,27 +780,29 @@ class LocalStack:
         *,
         stdout_captured_to_app: bool,
     ) -> ManagedProcess:
-        """启动单个子进程并把 stdout/stderr 追加写入指定日志文件。
+        """启动单个子进程并通过管道把 stdout/stderr 交给共享日志写入器。
 
-        后端服务统一写入 logs/backend/app.log（stdout 已重定向落盘，子进程据此关闭
-        控制台处理器避免重复写日志）；前端 Vite 写入 logs/frontend/frontend.log。
+        后端服务统一写入 logs/backend/app.log，前端 Vite 写入
+        logs/frontend/frontend.log；写文件只由看门狗进程内的共享写入器完成，
+        子进程不直接打开日志文件，避免多进程句柄导致轮转重命名失败，
+        同时把最新输出头插到日志文件最上方。
         """
         log_path.parent.mkdir(parents=True, exist_ok=True)
-        log_handle = open(log_path, "ab", buffering=0)
+        log_writer = _log_writer_for(log_path, backend_app=stdout_captured_to_app)
 
         env = os.environ.copy()
         # 让 Python 子进程日志立即刷新并按 UTF-8 输出，避免 Windows 管道乱码
         env.setdefault("PYTHONUNBUFFERED", "1")
         env.setdefault("PYTHONIOENCODING", "utf-8")
         if stdout_captured_to_app:
-            # 标记 stdout 已被重定向到 app.log，子进程日志配置据此避免控制台/文件重复输出
+            # 标记子进程输出由看门狗管道统一写入 app.log，子进程只保留控制台流日志
             env["NETAUTO_LOG_STDOUT_CAPTURED"] = "1"
 
         popen_kwargs: dict[str, Any] = {
             "cwd": str(cwd),
             "env": env,
             "stdin": subprocess.DEVNULL,
-            "stdout": log_handle,
+            "stdout": subprocess.PIPE,
             "stderr": subprocess.STDOUT,
         }
         if os.name == "nt":
@@ -695,11 +812,7 @@ class LocalStack:
             # 新会话同时形成独立进程组，便于按组优雅停止和强杀
             popen_kwargs["start_new_session"] = True
 
-        try:
-            popen = subprocess.Popen(list(command), **popen_kwargs)
-        except Exception:
-            log_handle.close()
-            raise
+        popen = subprocess.Popen(list(command), **popen_kwargs)
 
         job = None
         if os.name == "nt":
@@ -714,11 +827,19 @@ class LocalStack:
         proc = ManagedProcess(
             name,
             popen,
-            log_handle,
+            log_writer,
             pgid=pgid,
             job=job,
             log_path=log_path,
         )
+        reader = threading.Thread(
+            target=_pump_process_output,
+            args=(popen.stdout, log_writer),
+            name=f"netauto-log-pump-{name}",
+            daemon=True,
+        )
+        proc.reader_thread = reader
+        reader.start()
         self._all_processes.append(proc)
         self.logger.info("已启动%s（PID=%s，日志=%s）", name, proc.pid, log_path)
         return proc
@@ -828,6 +949,13 @@ class LocalStack:
         leftovers = [p for p in self._all_processes if not p._closed and p not in self.dependents and p is not self.api]
         if leftovers:
             stop_managed_processes(leftovers, timeout, self.logger, label="残余进程")
+        # 立即把缓冲中的日志刷新到头插文件，确保停止后仍能马上看到最新日志
+        try:
+            from app.core.log_setup import flush_shared_log_writers
+
+            flush_shared_log_writers()
+        except Exception:  # noqa: BLE001
+            pass
 
 
 class SingleInstanceLock:

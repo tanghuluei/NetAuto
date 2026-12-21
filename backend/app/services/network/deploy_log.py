@@ -1,4 +1,4 @@
-"""业务日志：写入 logs/network/deploy.log，支持按大小轮转、筛选与分页读取。"""
+"""业务日志：写入 logs/network/deploy.log，最新条目置顶，支持按大小轮转、筛选与分页读取。"""
 
 from __future__ import annotations
 
@@ -101,8 +101,10 @@ def deploy_log_path() -> Path:
     return path / "deploy.log"
 
 
-def _rotate_if_needed(path: Path) -> None:
-    """按当前日志配置做简单大小轮转，避免单个文件无限增长。"""
+def _deploy_log_rotation_policy():
+    """读取当前日志配置生成 deploy.log 的大小轮转策略，失败时使用默认值。"""
+    from app.core.log_setup import size_rotation_policy
+
     try:
         from app.services.settings_service import get_runtime_settings
 
@@ -111,22 +113,7 @@ def _rotate_if_needed(path: Path) -> None:
         backup_count = max(int(runtime.log_backup_count or 0), 0)
     except Exception:
         max_bytes, backup_count = 10 * 1024 * 1024, 14
-    try:
-        if not path.exists() or path.stat().st_size < max_bytes:
-            return
-        if backup_count <= 0:
-            path.unlink(missing_ok=True)
-            return
-        oldest = path.with_name(f"{path.name}.{backup_count}")
-        oldest.unlink(missing_ok=True)
-        for index in range(backup_count - 1, 0, -1):
-            source = path.with_name(f"{path.name}.{index}")
-            if source.exists():
-                source.replace(path.with_name(f"{path.name}.{index + 1}"))
-        path.replace(path.with_name(f"{path.name}.1"))
-    except OSError:
-        # 日志轮转失败不应阻断业务下发
-        pass
+    return size_rotation_policy(max_bytes, backup_count)
 
 
 def write_deploy_log(
@@ -137,8 +124,10 @@ def write_deploy_log(
     command: str,
     message: str = "",
 ) -> None:
+    """写入一条业务日志并放到文件最上方；写入与轮转由统一写入器保证多进程安全。"""
+    from app.core.log_setup import prepend_file_text
+
     path = deploy_log_path()
-    _rotate_if_needed(path)
     level = "ERROR" if status == "failed" else "INFO"
     line = (
         f"[{now_local().strftime('%Y-%m-%d %H:%M:%S')}] [{level}] "
@@ -146,9 +135,9 @@ def write_deploy_log(
         f"status={status} command={command!r} message={message!r}\n"
     )
     try:
-        with path.open("a", encoding="utf-8") as handle:
-            handle.write(line)
+        prepend_file_text(path, line, rotation=_deploy_log_rotation_policy())
     except OSError:
+        # 日志写入/轮转失败不应阻断业务下发
         pass
 
 
@@ -185,10 +174,15 @@ def read_deploy_log(
     with path.open("r", encoding="utf-8", errors="replace") as handle:
         raw_lines = [line for line in handle if line.strip()]
     entries: list[tuple[str, dict[str, str]]] = []
-    # 文件按追加顺序写入，倒序后最新记录在最前
-    for raw in reversed(raw_lines):
+    # 新日志最新条目已置顶；兼容历史按时间正序写入的旧文件，统一按时间戳倒序展示，
+    # 同一时间戳保持文件中的先后顺序（新写入的在前）
+    for raw in raw_lines:
         line = raw.rstrip("\r\n")
         entries.append((line, _parse_deploy_log_line(line)))
+    entries.sort(
+        key=lambda pair: pair[1].get("timestamp") or "",
+        reverse=True,
+    )
 
     target_level = (level or "").strip().upper()
     filtered = entries

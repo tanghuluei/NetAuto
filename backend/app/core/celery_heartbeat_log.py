@@ -179,7 +179,12 @@ class HeartbeatTaskLogFilter(logging.Filter):
 
 
 def _configure_report_logger() -> None:
-    """为心跳汇总日志器挂载独立 app.log 处理器，避免 Celery 接管 root 后丢失文件日志。"""
+    """为心跳汇总日志器挂载独立处理器，避免 Celery 接管 root 后丢失汇总日志。
+
+    - 看门狗捕获模式（本地启动）：输出到 stderr 控制台流，由看门狗管道统一写入
+      app.log（子进程不直接打开 app.log，避免 Windows 多进程轮转重命名失败）；
+    - 非捕获模式（Docker 容器、手动启动）：直接挂载最新日志置顶的 app.log 处理器。
+    """
     logger = logging.getLogger(REPORT_LOGGER_NAME)
     logger.setLevel(logging.INFO)
     if any(
@@ -189,9 +194,17 @@ def _configure_report_logger() -> None:
         logger.propagate = False
         return
     try:
-        from app.core.log_setup import build_app_file_handler
+        from app.core.log_setup import (
+            build_app_file_handler,
+            build_app_formatter,
+            stdout_captured_to_log,
+        )
 
-        handler = build_app_file_handler()
+        if stdout_captured_to_log():
+            handler: logging.Handler = logging.StreamHandler()
+        else:
+            handler = build_app_file_handler()
+        handler.setFormatter(build_app_formatter())
     except Exception:  # noqa: BLE001 - 极端环境下退回 root 日志配置
         logger.propagate = True
         return

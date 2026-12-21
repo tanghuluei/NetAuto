@@ -1,8 +1,10 @@
-"""日志配置：后端统一运行日志写入文件并按时间/大小轮转。
+"""日志配置：所有日志文件采用“最新条目在最上方”的写入方式，并支持轮转。
 
-- 后端运行日志：logs/backend/app.log，由 RotatingFileHandler / TimedRotatingFileHandler 轮转；
-  支持 time（时间）、size（大小）和 time+size（同时）；API、独立服务器、Celery、看门狗
-  等后端服务均写入该文件（前端 Vite 日志单独写入 logs/frontend/frontend.log）。
+- 后端运行日志：logs/backend/app.log，按 time / size / time+size 轮转；API、独立服务器、
+  Celery、看门狗等后端服务均写入该文件（前端 Vite 日志写入 logs/frontend/frontend.log）。
+- 多进程写入安全：所有日志写入均先获取进程间文件锁，再以“临时文件 + 原子替换”方式
+  头插写入，不长期持有目标日志文件句柄，因此 Windows 下多进程轮转不会再因文件被
+  其他进程打开而重命名失败；日志按批次刷新（默认 0.5 秒），避免每条日志重写整个文件。
 - 任务日志统一归档：logs/task/<任务类型>/<YYYY-MM-DD_HH-mm-ss>/<任务目录>/<日志文件>
   - 批量下发：logs/task/batch_deploy/<YYYY-MM-DD_HH-mm-ss>/task_<id>/target_<id>.log
   - 信息采集：logs/task/collector/<YYYY-MM-DD_HH-mm-ss>/collector_<id>/run_<id>.log
@@ -13,14 +15,15 @@
 
 from __future__ import annotations
 
-import calendar
+import atexit
+import hashlib
 import logging
 import os
-import shutil
 import threading
 import time
-from datetime import date, datetime, timedelta
-from logging.handlers import RotatingFileHandler, TimedRotatingFileHandler
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from app.core.config import get_settings
@@ -29,8 +32,8 @@ from app.core.timeutil import format_local, local_tz, now_local
 # 后端统一运行日志目录与文件名：logs/backend/app.log
 BACKEND_LOG_DIR_NAME = "backend"
 APP_LOG_FILENAME = "app.log"
-# 环境变量：子进程 stdout 已被看门狗重定向写入 app.log 时置为 1，
-# 避免控制台日志处理器与重定向输出重复写入同一文件
+# 环境变量：子进程输出已由看门狗通过管道统一写入 app.log 时置为 1；
+# 此时子进程只把日志写到控制台流（stdout/stderr），不再自行打开 app.log，避免多进程持有同一文件句柄
 STDOUT_CAPTURED_ENV = "NETAUTO_LOG_STDOUT_CAPTURED"
 # 需要直接挂载应用文件处理器的 Uvicorn 日志器（uvicorn.error 会向 uvicorn 传播，无需重复挂载）
 _UVICORN_FILE_HANDLER_LOGGERS = ("uvicorn", "uvicorn.access")
@@ -42,19 +45,24 @@ TASK_LOG_TYPE_COLLECTOR = "collector"
 _APP_HANDLER_FLAG = "_netauto_app_file_handler"
 _CONSOLE_FLAG = "_netauto_console_handler"
 _LOCK = threading.Lock()
-# 任务/采集日志文件写入锁：同一进程内多线程追加避免内容交错；
+# 日志文件写入锁：同一进程内多线程串行访问，避免内容交错；
 # 截断写（append=False）也在此锁内执行，避免并发写入时互相截断丢失内容
-_LOG_FILE_LOCKS: dict[str, threading.Lock] = {}
+_LOG_FILE_LOCKS: dict[str, threading.RLock] = {}
 _LOG_FILE_LOCKS_GUARD = threading.Lock()
 _FORMAT = "%(asctime)s %(levelname)s %(name)s - %(message)s"
+# 最新日志置顶的批量刷新间隔与单批上限：避免每条日志都读写整个文件
+_LOG_FLUSH_INTERVAL_SECONDS = 0.5
+_LOG_FLUSH_MAX_PENDING_CHARS = 256 * 1024
+# 进程间文件锁等待上限（秒）
+_INTERPROCESS_LOCK_TIMEOUT_SECONDS = 5.0
 
 
-def _log_file_lock(path: Path) -> threading.Lock:
+def _log_file_lock(path: Path) -> threading.RLock:
     key = str(path)
     with _LOG_FILE_LOCKS_GUARD:
         lock = _LOG_FILE_LOCKS.get(key)
         if lock is None:
-            lock = threading.Lock()
+            lock = threading.RLock()
             _LOG_FILE_LOCKS[key] = lock
         return lock
 
@@ -83,8 +91,8 @@ def _app_log_dir() -> Path:
     return path
 
 
-def _stdout_captured() -> bool:
-    """判断当前进程 stdout 是否已被看门狗统一重定向写入 app.log。"""
+def stdout_captured_to_log() -> bool:
+    """判断当前进程输出是否已由看门狗捕获并统一写入 app.log。"""
     return os.environ.get(STDOUT_CAPTURED_ENV, "").strip().lower() in (
         "1",
         "true",
@@ -93,61 +101,22 @@ def _stdout_captured() -> bool:
     )
 
 
+# 兼容旧内部调用名
+_stdout_captured = stdout_captured_to_log
+
+
 _LOG_ROTATION_MODES = ("time", "size", "time+size")
 
 
-class _TimeSizeRotatingFileHandler(TimedRotatingFileHandler):
-    """TimedRotatingFileHandler 叠加 size 上限：超 max_bytes 时立即滚动。"""
+@dataclass(frozen=True)
+class _RotationPolicy:
+    """日志轮转策略快照。"""
 
-    def __init__(
-        self,
-        filename,
-        max_bytes,
-        when="midnight",
-        backupCount=0,
-        encoding="utf-8",
-        utc=False,
-        delay=False,
-    ):
-        super().__init__(
-            filename,
-            when=when,
-            backupCount=backupCount,
-            encoding=encoding,
-            utc=utc,
-            delay=delay,
-        )
-        self.max_bytes = max_bytes
-
-    def shouldRollover(self, record):
-        if self.stream is not None and self.stream.tell() > self.max_bytes:
-            return True
-        return super().shouldRollover(record)
-
-
-class _MonthlyRolloverMixin:
-    """把下一次轮转时间点固定到下个月 1 日 00:00。"""
-
-    def computeRollover(self, currentTime):  # noqa: N802
-        utc = bool(getattr(self, "utc", False))
-        now = time.gmtime(currentTime) if utc else time.localtime(currentTime)
-        year, month = now.tm_year, now.tm_mon + 1
-        if month > 12:
-            year, month = year + 1, 1
-        fields = (year, month, 1, 0, 0, 0, 0, 0, -1)
-        if utc:
-            return calendar.timegm(fields)
-        return int(time.mktime(fields))
-
-
-class _MonthlyRotatingFileHandler(_MonthlyRolloverMixin, TimedRotatingFileHandler):
-    """按月轮转的文件处理器。"""
-
-
-class _MonthlyTimeSizeRotatingFileHandler(
-    _MonthlyRolloverMixin, _TimeSizeRotatingFileHandler
-):
-    """按月 + 单文件大小上限轮转的文件处理器。"""
+    mode: str
+    when: str
+    monthly: bool
+    max_bytes: int
+    backup_count: int
 
 
 def _resolve_when(raw) -> tuple[str, bool]:
@@ -167,51 +136,464 @@ def _resolve_when(raw) -> tuple[str, bool]:
     return "W0", False
 
 
-def _build_file_handler(settings) -> logging.Handler:
-    log_file = _app_log_dir() / APP_LOG_FILENAME
+def _rotation_policy_from_settings(settings) -> _RotationPolicy:
+    """从系统/环境配置生成轮转策略。"""
     mode = str(getattr(settings, "log_rotation", "time") or "time").lower()
     if mode not in _LOG_ROTATION_MODES:
         mode = "time"
     backup_count = int(getattr(settings, "log_backup_count", 14) or 0)
-
-    if mode == "size":
+    max_bytes = 0
+    if mode in ("size", "time+size"):
         max_bytes = int(getattr(settings, "log_max_bytes", 10 * 1024 * 1024) or 0)
-        return RotatingFileHandler(
-            log_file,
-            maxBytes=max(1024, max_bytes),
-            backupCount=backup_count,
-            encoding="utf-8",
-            delay=True,
-        )
-
-    max_bytes = None
-    if mode == "time+size":
-        max_bytes = int(getattr(settings, "log_max_bytes", 10 * 1024 * 1024) or 0)
+        max_bytes = max(1024, max_bytes)
     when, monthly = _resolve_when(getattr(settings, "log_when", "weekly"))
-    if mode == "time+size":
-        handler_cls = (
-            _MonthlyTimeSizeRotatingFileHandler
-            if monthly
-            else _TimeSizeRotatingFileHandler
-        )
-        return handler_cls(
-            log_file,
-            max_bytes=max(1024, max_bytes),
-            when=when,
-            backupCount=backup_count,
-            encoding="utf-8",
-            utc=False,
-            delay=True,
-        )
-    handler_cls = _MonthlyRotatingFileHandler if monthly else TimedRotatingFileHandler
-    return handler_cls(
-        log_file,
+    return _RotationPolicy(
+        mode=mode,
         when=when,
-        backupCount=backup_count,
-        encoding="utf-8",
-        utc=False,
-        delay=True,
+        monthly=monthly,
+        max_bytes=max_bytes,
+        backup_count=backup_count,
     )
+
+
+def app_log_rotation_policy(settings=None) -> _RotationPolicy:
+    """返回 app.log 当前轮转策略（供看门狗统一日志写入器复用）。"""
+    return _rotation_policy_from_settings(
+        settings if settings is not None else _effective_settings(runtime=False)
+    )
+
+
+def size_rotation_policy(max_bytes: int, backup_count: int) -> _RotationPolicy:
+    """构造仅按大小轮转的策略（供业务日志 deploy.log 等复用统一写入器）。"""
+    return _RotationPolicy(
+        mode="size",
+        when="midnight",
+        monthly=False,
+        max_bytes=max(1024, int(max_bytes or 0)),
+        backup_count=max(0, int(backup_count or 0)),
+    )
+
+
+def _rotation_time_bucket(timestamp: float, when: str, monthly: bool):
+    """把时间戳映射到轮转周期桶，分桶变化即触发按时间轮转。"""
+    moment = datetime.fromtimestamp(timestamp, local_tz())
+    if monthly:
+        return (moment.year, moment.month)
+    value = when.upper()
+    if value == "S":
+        return moment.replace(microsecond=0)
+    if value == "M":
+        return moment.replace(second=0, microsecond=0)
+    if value == "H":
+        return moment.replace(minute=0, second=0, microsecond=0)
+    if value in ("D", "MIDNIGHT"):
+        return moment.date()
+    if len(value) == 2 and value[0] == "W" and value[1].isdigit():
+        # W0~W6 分别对应周一~周日，按目标星期几的零点划分周期
+        target = int(value[1])
+        days_since = (moment.weekday() - target) % 7
+        return (moment - timedelta(days=days_since)).date()
+    return moment.date()
+
+
+@contextmanager
+def _interprocess_file_lock(target: Path):
+    """跨进程日志文件锁：Windows 使用 msvcrt，POSIX 使用 flock。"""
+    lock_dir = _log_root() / ".locks"
+    lock_dir.mkdir(parents=True, exist_ok=True)
+    digest = hashlib.sha1(
+        str(target.resolve(strict=False)).encode("utf-8")
+    ).hexdigest()[:20]
+    lock_path = lock_dir / f"{digest}.lock"
+    handle = open(lock_path, "a+b")
+    try:
+        handle.seek(0, os.SEEK_END)
+        if handle.tell() == 0:
+            handle.write(b"\0")
+            handle.flush()
+        if os.name == "nt":
+            import msvcrt
+
+            deadline = time.monotonic() + _INTERPROCESS_LOCK_TIMEOUT_SECONDS
+            while True:
+                try:
+                    handle.seek(0)
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError:
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError(f"等待日志文件锁超时：{target}")
+                    time.sleep(0.01)
+        else:
+            import fcntl
+
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            try:
+                if os.name == "nt":
+                    import msvcrt
+
+                    handle.seek(0)
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+                else:
+                    import fcntl
+
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+            except OSError:
+                pass
+    finally:
+        try:
+            handle.close()
+        except OSError:
+            pass
+
+
+def _replace_with_retry(
+    source: Path, destination: Path, *, retries: int = 25, delay: float = 0.04
+) -> None:
+    """原子替换文件；Windows 下目标被短暂读取占用时重试，避免轮转直接失败。"""
+    last_error: OSError | None = None
+    for attempt in range(retries):
+        try:
+            os.replace(source, destination)
+            return
+        except OSError as exc:
+            last_error = exc
+            if attempt + 1 >= retries:
+                raise
+            time.sleep(delay)
+    if last_error is not None:
+        raise last_error
+
+
+def _write_bytes_atomic(path: Path, data: bytes) -> None:
+    """把完整内容写入同目录临时文件后原子替换目标日志，避免读到半截内容。"""
+    temp_path = path.with_name(
+        f".{path.name}.{os.getpid()}.{threading.get_ident()}.{time.time_ns()}.tmp"
+    )
+    try:
+        with temp_path.open("wb") as handle:
+            handle.write(data)
+        _replace_with_retry(temp_path, path)
+    finally:
+        if temp_path.exists():
+            try:
+                temp_path.unlink()
+            except OSError:
+                pass
+
+
+def _backup_path_for(path: Path) -> Path:
+    """生成唯一的轮转备份文件名（沿用 app.log.<时间> 前缀，便于统一清理）。"""
+    stamp = now_local().strftime("%Y-%m-%d_%H-%M-%S")
+    candidate = path.with_name(f"{path.name}.{stamp}")
+    index = 1
+    while candidate.exists():
+        candidate = path.with_name(f"{path.name}.{stamp}.{index}")
+        index += 1
+    return candidate
+
+
+def _prune_rotation_backups(path: Path, backup_count: int) -> None:
+    """轮转后仅保留最近 backup_count 个历史备份文件。"""
+    if backup_count <= 0:
+        return
+    try:
+        backups = [
+            item
+            for item in path.parent.glob(f"{path.name}.*")
+            if item.is_file() and item != path and not item.name.startswith(".")
+        ]
+    except OSError:
+        return
+    if len(backups) <= backup_count:
+        return
+
+    def _mtime(item: Path) -> float:
+        try:
+            return item.stat().st_mtime
+        except OSError:
+            return 0.0
+
+    backups.sort(key=_mtime, reverse=True)
+    for old in backups[backup_count:]:
+        try:
+            old.unlink()
+        except OSError:
+            pass
+
+
+def _needs_rotation(
+    path: Path, policy: _RotationPolicy, incoming_bytes: int, now_ts: float | None = None
+) -> bool:
+    """判断写入前是否需要轮转：满足时间周期变化或超过大小上限任一条件。"""
+    try:
+        stat = path.stat()
+    except OSError:
+        return False
+    if not path.is_file() or stat.st_size <= 0:
+        return False
+    if policy.mode in ("size", "time+size") and policy.max_bytes > 0:
+        if stat.st_size + incoming_bytes > policy.max_bytes:
+            return True
+    if policy.mode in ("time", "time+size"):
+        current = time.time() if now_ts is None else now_ts
+        return _rotation_time_bucket(
+            stat.st_mtime, policy.when, policy.monthly
+        ) != _rotation_time_bucket(current, policy.when, policy.monthly)
+    return False
+
+
+def _rotate_if_needed_locked(
+    path: Path, policy: _RotationPolicy, incoming_bytes: int
+) -> bool:
+    """在已持有进程间锁的前提下按策略轮转；失败时跳过并等待下次重试。"""
+    if not _needs_rotation(path, policy, incoming_bytes):
+        return False
+    backup = _backup_path_for(path)
+    try:
+        _replace_with_retry(path, backup)
+    except OSError:
+        # 文件被外部程序持续占用时跳过本次轮转，不丢失新日志，下一次刷新再尝试
+        return False
+    _prune_rotation_backups(path, policy.backup_count)
+    return True
+
+
+def _prepend_text_locked(
+    path: Path, text: str, rotation: _RotationPolicy | None
+) -> None:
+    """在已持有进程间锁的前提下把文本块插到文件最上方。"""
+    data = text.encode("utf-8")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    existing = b""
+    if path.exists():
+        # 读取失败时直接抛出，避免把旧内容误判为空而覆盖丢失历史日志
+        existing = path.read_bytes()
+    if rotation is not None and _rotate_if_needed_locked(path, rotation, len(data)):
+        existing = b""
+    payload = data + existing
+    try:
+        _write_bytes_atomic(path, payload)
+    except OSError:
+        # 外部程序长时间占用导致无法原子替换时退回原地覆写，保证日志不丢失
+        with path.open("wb") as handle:
+            handle.write(payload)
+
+
+def prepend_file_text(
+    path: Path, text: str, *, rotation: _RotationPolicy | None = None
+) -> None:
+    """把文本块头插到日志文件最上方（块内顺序不变），多进程串行且可按需轮转。"""
+    if not text:
+        return
+    target = Path(path)
+    with _log_file_lock(target):
+        with _interprocess_file_lock(target):
+            _prepend_text_locked(target, text, rotation)
+
+
+class NewestFirstLogWriter:
+    """最新日志在上的批量文件写入器。
+
+    日志先进入内存缓冲，后台线程按固定间隔把一批日志合并为“新→旧”顺序的文本块
+    头插到文件顶部；批内每条记录内部的多行内容（如异常堆栈）顺序保持不变。
+    """
+
+    def __init__(
+        self,
+        path: Path,
+        *,
+        rotation: _RotationPolicy | None = None,
+        flush_interval: float = _LOG_FLUSH_INTERVAL_SECONDS,
+        max_pending_chars: int = _LOG_FLUSH_MAX_PENDING_CHARS,
+    ) -> None:
+        self.path = Path(path)
+        self._rotation = rotation
+        self._flush_interval = max(0.05, float(flush_interval))
+        self._max_pending_chars = max(1024, int(max_pending_chars))
+        self._pending: list[str] = []
+        self._pending_chars = 0
+        self._lock = threading.Lock()
+        self._flush_lock = threading.Lock()
+        self._state_lock = threading.Lock()
+        self._stop_event = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._closed = False
+
+    @property
+    def rotation(self) -> _RotationPolicy | None:
+        return self._rotation
+
+    def set_rotation(self, rotation: _RotationPolicy | None) -> None:
+        """更新轮转策略（系统设置变更后由新的 handler 同步过来）。"""
+        self._rotation = rotation
+
+    def _ensure_thread_locked(self) -> None:
+        if self._closed:
+            return
+        if self._thread is not None and self._thread.is_alive():
+            return
+        thread = threading.Thread(
+            target=self._run,
+            name=f"netauto-log-writer-{self.path.name}",
+            daemon=True,
+        )
+        self._thread = thread
+        thread.start()
+
+    def write(self, text: str) -> None:
+        """缓冲一段日志文本；单批超过阈值时立即刷新。"""
+        if not text:
+            return
+        closed = False
+        with self._lock:
+            if self._closed:
+                closed = True
+            else:
+                self._pending.append(text)
+                self._pending_chars += len(text)
+            need_flush = self._pending_chars >= self._max_pending_chars
+        if closed:
+            try:
+                prepend_file_text(self.path, text, rotation=self._rotation)
+            except Exception:
+                pass
+            return
+        with self._state_lock:
+            self._ensure_thread_locked()
+        if need_flush:
+            try:
+                self.flush()
+            except Exception:
+                pass
+
+    def _run(self) -> None:
+        while not self._stop_event.wait(self._flush_interval):
+            try:
+                self.flush()
+            except Exception:
+                pass
+
+    def flush(self) -> None:
+        """把当前缓冲合并为一个“新→旧”文本块，头插写入文件。"""
+        with self._flush_lock:
+            with self._lock:
+                if not self._pending:
+                    return
+                pending = self._pending
+                self._pending = []
+                self._pending_chars = 0
+            # 缓冲按时间顺序收集（旧→新），头插时需要翻转为新→旧；每条文本内部行序不变
+            text = "".join(reversed(pending))
+            try:
+                prepend_file_text(self.path, text, rotation=self._rotation)
+            except Exception:
+                # 写入失败（如外部程序长时间独占文件）时把本批放回缓冲头部，等待下次刷新重试
+                with self._lock:
+                    if not self._closed:
+                        self._pending = pending + self._pending
+                        self._pending_chars = sum(len(item) for item in self._pending)
+                raise
+
+    def close(self) -> None:
+        """停止后台线程并刷新剩余日志（幂等）。"""
+        with self._state_lock:
+            if self._closed:
+                return
+            self._closed = True
+            thread = self._thread
+            self._thread = None
+            self._stop_event.set()
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=2.0)
+        try:
+            self.flush()
+        except Exception:
+            pass
+
+
+class _NewestFirstFileHandler(logging.Handler):
+    """logging.Handler 适配器：格式化后的日志交给 NewestFirstLogWriter 头插写入。"""
+
+    def __init__(self, writer: NewestFirstLogWriter) -> None:
+        super().__init__()
+        self.writer = writer
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            self.writer.write(self.format(record) + "\n")
+        except Exception:  # noqa: BLE001 - 日志写入失败不能影响业务
+            self.handleError(record)
+
+    def flush(self) -> None:
+        try:
+            self.writer.flush()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def close(self) -> None:
+        try:
+            self.writer.flush()
+        except Exception:  # noqa: BLE001
+            pass
+        super().close()
+
+
+_SHARED_WRITERS: dict[str, NewestFirstLogWriter] = {}
+_SHARED_WRITERS_LOCK = threading.Lock()
+
+
+def get_shared_log_writer(
+    path: Path, *, rotation: _RotationPolicy | None = None
+) -> NewestFirstLogWriter:
+    """获取按路径共享的日志写入器，使同进程内日志与子进程输出共用同一缓冲区。"""
+    target = Path(path)
+    key = str(target.resolve(strict=False))
+    with _SHARED_WRITERS_LOCK:
+        writer = _SHARED_WRITERS.get(key)
+        if writer is None:
+            writer = NewestFirstLogWriter(target, rotation=rotation)
+            _SHARED_WRITERS[key] = writer
+        elif rotation is not None:
+            writer.set_rotation(rotation)
+        return writer
+
+
+def flush_shared_log_writers() -> None:
+    """立即刷新当前进程内所有共享日志写入器的缓冲。"""
+    with _SHARED_WRITERS_LOCK:
+        writers = list(_SHARED_WRITERS.values())
+    for writer in writers:
+        try:
+            writer.flush()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def close_shared_log_writers() -> None:
+    """停止并关闭所有共享写入器（供测试或进程退出时调用）。"""
+    with _SHARED_WRITERS_LOCK:
+        writers = list(_SHARED_WRITERS.values())
+        _SHARED_WRITERS.clear()
+    for writer in writers:
+        try:
+            writer.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+atexit.register(flush_shared_log_writers)
+
+
+def _build_file_handler(settings) -> logging.Handler:
+    """构造写入 logs/backend/app.log 的最新日志置顶文件处理器。"""
+    log_file = app_log_path()
+    policy = _rotation_policy_from_settings(settings)
+    writer = get_shared_log_writer(log_file, rotation=policy)
+    return _NewestFirstFileHandler(writer)
 
 
 class _TimezoneFormatter(logging.Formatter):
@@ -256,16 +638,17 @@ def _remove_app_file_handlers(loggers: tuple[logging.Logger, ...]) -> None:
 def setup_logging(runtime: bool = False) -> None:
     """配置控制台和文件日志；runtime=True 时读取数据库中的运行期设置。
 
-    看门狗启动子进程时会把其 stdout/stderr 统一重定向到 logs/backend/app.log，
-    并通过 NETAUTO_LOG_STDOUT_CAPTURED 标记；此时不再添加控制台处理器，
-    也不重复给 Uvicorn 挂文件处理器（其控制台输出已被重定向落盘），避免日志重复。
+    看门狗启动子进程时会把子进程 stdout/stderr 通过管道统一写入
+    logs/backend/app.log，并通过 NETAUTO_LOG_STDOUT_CAPTURED 标记；此时子进程只保留
+    控制台日志处理器（输出经管道由看门狗唯一的写入器落盘），不再自行打开 app.log，
+    避免多进程同时持有同一日志文件句柄导致 Windows 轮转重命名失败。
     非重定向场景（Docker 容器、手动启动）则保留控制台输出，并把文件处理器
     同时挂到 Uvicorn 日志器上，使 Uvicorn 日志也进入 app.log。
     """
     settings = _effective_settings(runtime)
     level = logging.DEBUG if settings.debug else logging.INFO
     formatter = _TimezoneFormatter(_FORMAT)
-    stdout_captured = _stdout_captured()
+    stdout_captured = stdout_captured_to_log()
     # Uvicorn 日志器不向 root 传播，需要单独设置 formatter 才能带上时间戳
     _configure_uvicorn_logging(formatter)
 
@@ -278,12 +661,8 @@ def setup_logging(runtime: bool = False) -> None:
         )
         _remove_app_file_handlers(managed_loggers)
 
-        if stdout_captured:
-            # stdout 已由看门狗重定向写入 app.log，移除控制台处理器避免同一行重复落盘
-            for handler in list(root.handlers):
-                if getattr(handler, _CONSOLE_FLAG, False):
-                    root.removeHandler(handler)
-        elif not any(
+        # 控制台处理器始终保留：看门狗捕获场景下它就是日志进入 app.log 的通道
+        if not any(
             getattr(handler, _CONSOLE_FLAG, False) for handler in root.handlers
         ):
             console = logging.StreamHandler()
@@ -291,24 +670,30 @@ def setup_logging(runtime: bool = False) -> None:
             setattr(console, _CONSOLE_FLAG, True)
             root.addHandler(console)
 
-        file_handler = _build_file_handler(settings)
-        file_handler.setFormatter(formatter)
-        setattr(file_handler, _APP_HANDLER_FLAG, True)
-        root.addHandler(file_handler)
         if not stdout_captured:
+            file_handler = _build_file_handler(settings)
+            file_handler.setFormatter(formatter)
+            setattr(file_handler, _APP_HANDLER_FLAG, True)
+            root.addHandler(file_handler)
             # Uvicorn 日志器 propagate=False，需直接挂载文件处理器才能写入 app.log
             for name in _UVICORN_FILE_HANDLER_LOGGERS:
                 logging.getLogger(name).addHandler(file_handler)
 
 
-def build_app_file_handler() -> logging.Handler:
-    """构造写入 logs/backend/app.log 的轮转文件处理器。
+def build_app_formatter() -> logging.Formatter:
+    """返回与后端统一日志一致的本地时间格式化器，供独立日志器复用。"""
+    return _TimezoneFormatter(_FORMAT)
 
-    供看门狗等独立进程复用与业务进程一致的日志文件路径、格式与轮转配置；
-    仅读取环境配置（不访问数据库），以便看门狗在未挂载数据目录时也能使用。
+
+def build_app_file_handler() -> logging.Handler:
+    """构造写入 logs/backend/app.log 的最新日志置顶文件处理器。
+
+    供看门狗、Celery 汇总日志等独立日志器复用与业务进程一致的日志文件路径、
+    格式与轮转配置；仅读取环境配置（不访问数据库），以便看门狗在未挂载数据目录时
+    也能使用。处理器通过共享写入器批量头插写入，不长期持有文件句柄。
     """
     handler = _build_file_handler(_effective_settings(runtime=False))
-    handler.setFormatter(_TimezoneFormatter(_FORMAT))
+    handler.setFormatter(build_app_formatter())
     return handler
 
 
@@ -372,17 +757,26 @@ def resolve_log_path(relpath: str) -> Path:
 
 
 def write_log(relpath: str, text: str, append: bool = True) -> str:
+    """写入任务日志文件。
+
+    append=True 时把新文本块放到文件最上方（最新日志在最前，块内多行顺序不变）；
+    append=False 时清空并覆盖文件（任务开始时初始化日志）。
+    """
     path = resolve_log_path(relpath)
     path.parent.mkdir(parents=True, exist_ok=True)
-    # 同一文件写入串行化，避免并发追加交错与截断覆盖
-    with _log_file_lock(path):
-        with path.open("a" if append else "w", encoding="utf-8") as handle:
-            handle.write(text)
+    if append:
+        # 进程内锁 + 进程间锁 + 原子替换，多进程/多线程写入也不会交错或破坏文件
+        prepend_file_text(path, text)
+    else:
+        with _log_file_lock(path):
+            with _interprocess_file_lock(path):
+                with path.open("w", encoding="utf-8") as handle:
+                    handle.write(text)
     return relpath
 
 
 def append_log(relpath: str, text: str) -> str:
-    """按行追加带时间戳的执行日志。"""
+    """写入一条或多行带时间戳的执行日志（新条目置顶，块内行序保持不变）。"""
     stamp = now_local().strftime("%Y-%m-%d %H:%M:%S")
     lines = (text or "").splitlines() or [""]
     payload = "".join(f"[{stamp}] {line}\n" for line in lines)
@@ -390,7 +784,7 @@ def append_log(relpath: str, text: str) -> str:
 
 
 def append_raw_log(relpath: str, text: str) -> str:
-    """追加设备原始输出（命令与回显），不添加时间戳。"""
+    """写入设备原始输出块（命令与回显，新块置顶，块内输出顺序保持不变）。"""
     return write_log(relpath, text, append=True)
 
 
