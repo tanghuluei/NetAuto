@@ -775,30 +775,11 @@ def execute_commands(
     commands = [c for c in payload.commands if c.strip()]
     if not commands:
         raise HTTPException(status_code=400, detail="请至少输入一条命令")
-    # 高危命令由后端按系统设置强制检查：开启时未显式确认放行则拒绝执行，并记录审计
+    # 高危命令确认由前端负责，后端不再拦截执行；仅记录审计信息便于追溯
     runtime = get_runtime_settings(db)
     danger_findings = []
     if runtime.danger_check_enabled:
         danger_findings = scan_dangerous("\n".join(commands))
-        if danger_findings and not payload.allow_dangerous:
-            write_system_log(
-                user,
-                "device.exec.blocked",
-                "device",
-                {
-                    "device_id": device.id,
-                    "commands": commands,
-                    "findings": [f.get("content") for f in danger_findings],
-                },
-                request,
-            )
-            raise HTTPException(
-                status_code=400,
-                detail={
-                    "message": "检测到高危命令，需显式确认后才能执行",
-                    "findings": danger_findings,
-                },
-            )
     try:
         result = exec_commands(db, device, commands)
     except DriverError as exc:
@@ -810,7 +791,7 @@ def execute_commands(
         {
             "device_id": device.id,
             "commands": commands,
-            "danger_confirmed": bool(danger_findings),
+            "danger_confirmed": bool(danger_findings) and bool(payload.allow_dangerous),
         },
         request,
     )
