@@ -154,8 +154,8 @@ cd backend
 
 - 前端（Vue 3 + TypeScript + Element Plus + Pinia）通过 `/api` 调用 FastAPI；认证采用短效 JWT Access Token（默认 15 分钟）+ HttpOnly 可轮换 Refresh Token Cookie（登录保持时长默认 12 小时，可在「系统设置 → 安全」调整），密码 PBKDF2-SHA256 哈希存储。
 - API 路由层只负责参数校验、权限校验与写入审计/业务记录；设备连接、模板渲染、采集、检查、下发等核心逻辑集中在 `app/services`。
-- 耗时任务先落库生成业务记录（批量下发任务、采集运行、配置检查运行、定时任务运行、文件传输作业、通知发送记录、报表记录、AD 域手动同步记录等），再由 `app/services/task_runner.py` 派发到 Celery 或本地回退 runner 后台执行；执行线程每 60 秒刷新记录 `heartbeat_at`，调度检查会回收僵尸记录。
-- 设备访问统一经 `app/drivers` 的 Netmiko 驱动或业务工单 / 文件传输 / 自动发现中的 Paramiko / 原生 socket 实现；每台设备操作前获取设备级互斥锁。
+- 耗时任务先落库生成业务记录（批量下发任务、业务工单下发 / 撤销任务及目标、采集运行、配置检查运行、定时任务运行、文件传输作业、通知发送记录、报表记录、AD 域手动同步记录等），再由 `app/services/task_runner.py` 派发到 Celery 或本地回退 runner 后台执行；执行线程每 60 秒刷新记录 `heartbeat_at`，调度检查会回收僵尸记录。
+- 设备访问统一经 `app/drivers` 的 Netmiko 驱动或业务工单 / 文件传输 / 自动发现中的 Paramiko / 原生 socket 实现；每台设备操作前按物理端点（管理 IP + 端口 / DHCP IP）获取统一互斥锁，与自动化设备同端点串行执行。
 
 ### 2.2 模块速览
 
@@ -169,7 +169,7 @@ cd backend
 | 配置检查 | 统一型规则（配置块分支 + 整份配置步骤）；配置块按起止条件提取并逐块判断分支，整份配置步骤仅检查未被配置块覆盖的文本；检查项使用序号组合表达式；来源支持实时抓取 / 最近备份并自动回退；并发 1~32、默认 20；无导出功能 |
 | 配置备份与对比 | 手动 / 下发前 / 定时备份，SHA256 变更标记；支持任意两份备份（可跨设备）并排差异对比与单份下载；备份保留天数 / 每设备份数由系统设置控制（默认 90 天 / 20 份） |
 | 定时任务 | 类型：`backup`、`inspect`、`save`、`transfer_cleanup`、`history_cleanup`、`discover`、`ldap_sync`；统一 cron 表达式；调度检查仅创建运行记录并派发后台任务，不阻塞其他到期任务；并发字段 `max_concurrency` 1~32、默认 20（不适用于清理与 AD 同步）；`ldap_sync` 与页面手动同步共用全局互斥锁，两者不会并发执行 |
-| 业务工单 | 独立于自动化设备的网络设备 / DHCP 台账与命令模板；MAC 白名单 / IP-MAC 绑定 / 国际网权限三类工单，支持按模块审批开关、下发前确认、SSH/Telnet/PowerShell 下发、删除已生效工单自动下发撤销命令、台账 Excel 导入与工单导出、下发日志 |
+| 业务工单 | 独立于自动化设备的网络设备 / DHCP 台账与命令模板；MAC 白名单 / IP-MAC 绑定 / 国际网权限三类工单，支持按模块审批开关、下发前确认、SSH/Telnet/PowerShell 后台下发（`deploying` 下发中状态 + 任务/目标表 + 幂等键 + 物理端点锁 + 全局并发槽位）、失败后仅重试失败目标、删除已生效工单后台提交撤销任务、僵尸任务回收与历史清理、台账 Excel 导入与工单导出、下发日志与具体失败原因展示 |
 | 用户管理 | 本地用户：新增 / 编辑（可修改密码，填写密码后会标记待改密并递增 `token_version`）/ 启用停用 / 删除，无独立“重置密码”按钮；同步用户：AD 域（LDAP）只读绑定查询与同步，支持同步范围与范围角色策略、目录树浏览（目录树展示 OU / 容器 / 组 / 用户明细，已选范围区域指定用户仅显示数量统计）、批量修改平台角色 / 启用状态 / 删除平台记录，AD 登录由 AD 校验密码 |
 | 服务器配置 | 文件服务器：独立进程提供 FTP / TFTP 共享目录，FTP 强制账号密码（默认 `ftp/ftp`）且密码加密保存，TFTP 无认证但限制在根目录内；RADIUS 服务器：独立进程作为内置 RADIUS 服务端，支持外部 RADIUS 主备回退、NAS 客户端独立密钥、本地 / AD 认证源、授权策略、计费会话与审计日志（不含 TACACS+ 逐命令审计） |
 | 外部通知 | 邮件 SMTP / Webhook / 企业微信 / 钉钉 / 飞书渠道，敏感字段加密且编辑留空保持原值；测试/发送异步执行并记录状态、响应与错误 |
@@ -223,7 +223,10 @@ cd backend
 ### 2.8 RADIUS、工单与通知报表
 
 - **RADIUS**：独立进程监听 UDP 认证（默认 1812）/ 计费（默认 1813），配置保存在 `radius_builtin_configs`（旧表 `radius_server_configs` 启动迁移）；支持 PAP、Message-Authenticator、计费 Request Authenticator 校验；NAS 客户端按单 IP 或 CIDR 配置共享密钥与厂商，更具体前缀优先，未匹配回退全局密钥；认证源可复用本地 `users` 或 `ldap.*` 任意 AD 账号绑定校验；授权策略按优先级匹配全部 / 用户名 / AD 组 / 平台角色，放行下发权限等级、VLAN（RFC 3580）、Filter-Id、超时与厂商属性，未命中默认拒绝。并发信号量上限 64、单 IP 限流 200 次/秒；外部服务器探测线程池上限 8，配置读取 2 秒缓存。主备回退：交换机指向平台端口，平台按当前主用侧转发；主用内置异常 / 停用 / 缺少认证源或密钥时回退外部；主用外部按优先级尝试心跳在线服务器，全部不可用或超时回退内置；认证失败与策略拒绝不触发回退，主用恢复自动切回。转发时用入站 / 外部密钥重新加解密与签名，审计记录 `backend`、`primary_source`、`fallback_from`、`fallback_reason` 等。
-- **业务工单**：独立台账 `network_devices` / `dhcp_servers` 与模板 `command_templates`；三类工单共用审批 / 下发 / 撤销流程。开启审批时提交进入待审批；关闭审批直接待下发；开启下发前确认时管理员需预览确认后下发，关闭时审批通过自动下发。MAC 白名单 / 国际网按“楼栋位置 + 业务类型”匹配网络设备，IP-MAC 绑定按“园区 + 业务类型”匹配 DHCP 服务器并解析 Scope ID；模板按 `business_type + device_type + model` 匹配，MAC 按 `mac_format` 转换。网络设备按 `protocol` 选择 SSH / Telnet 并通过 Netmiko 执行（按品牌型号解析厂商），配置特权密码时先进入 enable；删除已生效工单尽力下发 `undo` 命令，空下发结果强制标记失败。台账与工单均支持 Excel 导入导出，审计写入系统日志与业务日志。
+- **业务工单**：独立台账 `network_devices` / `dhcp_servers` 与模板 `command_templates`；三类工单共用审批 / 下发 / 撤销流程。开启审批时提交进入待审批；关闭审批直接待下发；开启下发前确认时管理员需预览确认后下发，关闭时审批通过自动提交下发任务。MAC 白名单 / 国际网按“楼栋位置 + 业务类型”匹配网络设备，IP-MAC 绑定按“园区 + 业务类型”匹配 DHCP 服务器并解析 Scope ID；模板按 `business_type + device_type + model` 匹配，MAC 按 `mac_format` 转换。网络设备按 `protocol` 选择 SSH / Telnet 并通过 Netmiko 执行（按品牌型号解析厂商），配置特权密码时先进入 enable。
+  - **后台下发任务（方案 C）**：新增 `network_deploy_tasks`（任务，含 `action=deploy/undo`、`idempotency_key` 唯一约束、`attempt`、`parent_task_id`、`request_snapshot`、心跳与时间字段）与 `network_deploy_targets`（目标快照与逐模板命令明细）；工单新增 `deploy_message` 字段与 `deploying` 状态。HTTP 请求只做校验、条件 `UPDATE` 原子占用工单状态（`approved/failed -> deploying`）、生成任务与目标快照并派发到 Celery / 本地线程，不再同步等待设备返回；前端弹窗提交后轮询任务状态与目标结果，列表页在存在下发中工单时自动刷新。
+  - **并发与失败重试**：任务执行期间每 60 秒刷新心跳，每个目标在进程内 `global_concurrency_slot`（全局 64 槽位）内执行，并统一持有物理端点锁 `endpoint_lock(host, port)`（网络设备按管理 IP + 实际端口，DHCP 按服务器 IP），与自动化设备同端点互斥；不同资产配置同一 IP:端口时同样串行。任务完成后按目标结果汇总 `success / partial / failed`，回写工单 `deployed / failed`、`deploy_message`（具体失败目标与原因）与 `deploy_log`。失败工单重试只克隆最近一次任务中的失败目标（已成功目标不重复执行），每次尝试使用独立幂等键 `{action}:{module}:{request_id}:attempt:{n}`。
+  - **撤销、回收与清理**：删除已生效工单时在删除前生成 `undo` 任务（工单字段快照保留），删除与任务创建同一事务提交后后台执行撤销；`deploying` 状态工单禁止删除 / 批量删除。僵尸任务回收（`recover_stale_network_deploy_tasks`）会把超时的任务 / 目标标记失败并把 `deploying` 工单置为 `failed`，原因区分排队超时与执行无心跳超时；历史任务清理（`history_cleanup`）按保留天数删除终态任务 / 目标并清理 `task/network_deploy/...` 日志文件。台账与工单均支持 Excel 导入导出，审计写入系统日志与业务日志。
 - **AD 域**：所有 LDAP 连接 `read_only=True`，仅绑定认证、分页查询、目录浏览与组查询。同步按 LDAP 分页；同步范围支持多选 OU / 容器、组、指定用户，按“指定用户 > 组 > OU/容器（更具体 DN 优先）”确定范围角色；目录浏览树按层级返回全部 OU / 容器 / 组 / 用户明细（不读取密码等敏感属性），已选范围区域仅展示指定用户数量统计；缩小同步范围会删除平台中不再在范围内的同步账号记录（不修改 AD）；同名本地账号跳过并计入冲突。AD 同步由定时任务 `ldap_sync` 调度或“立即同步”手工触发：手动同步写入 `ldap_sync_runs` 记录并派发后台任务（Celery 优先，不可用时回退本地线程），页面轮询运行状态展示结果；同步入口统一持有全局命名互斥锁（Redis 或进程内锁），手动与定时任务不会并发写 `users`；运行期间刷新心跳，超时记录由僵尸任务回收标记失败，终态记录纳入历史任务清理。AD 用户登录用 AD 绑定校验，平台资料只读、不允许改密、不触发强制改密弹窗。
 - **外部通知与报表**：通知渠道敏感字段用 `CREDENTIAL_KEY` 加密保存，编辑留空保持原值，发送由后台任务执行并记录状态 / 响应 / 错误；通知渠道操作含发送消息 / 编辑 / 删除，启用停用在编辑弹窗中设置。报表创建后立即派发后台生成任务，生成完成可查看汇总与明细分表并导出 Excel。
 
@@ -241,7 +244,7 @@ NetAuto/
 │   │   ├── models/              # SQLAlchemy 数据模型（自动化设备、业务工单、系统设置等）
 │   │   ├── schemas.py
 │   │   ├── servers/             # 独立服务器进程入口：radius_server.py、file_server.py
-│   │   ├── services/            # 批量下发、文件传输、采集、配置检查、备份、调度、任务分发、设置、初始化、network/、report 等
+│   │   ├── services/            # 批量下发、文件传输、采集、配置检查、备份、调度、任务分发、设置、初始化、network/（工单流程 / deploy_task_service 下发任务 / executor 执行器）、report 等
 │   │   ├── workers/             # Celery 应用与任务（celery_app.py、tasks.py）
 │   │   ├── main.py              # FastAPI 入口（仅 API，含 colorama 初始化与启动校验）
 │   │   └── watchdog.py          # 本地服务看门狗（仅本地部署，python -m app.watchdog local|start|stop）
@@ -254,6 +257,7 @@ NetAuto/
 │   │   ├── test_health_access_log.py
 │   │   ├── test_log_setup.py
 │   │   ├── test_loop_heartbeat.py
+│   │   ├── test_network_deploy_tasks.py
 │   │   ├── test_watchdog.py
 │   │   └── test_web_login_system_log.py
 │   ├── requirements.txt
@@ -320,7 +324,7 @@ NetAuto/
 ### 4.2 并发上限
 
 - 单任务并发数统一限制 **1~32**（前后端均收敛越界值），默认：批量下发 20、信息采集 20、配置检查 20、设备自动发现 20、定时任务 20、文件传输 5。系统设置不再提供“最大设备并发”项。
-- 同一进程内所有并发业务（批量下发、文件传输、自动发现、配置检查、信息采集、定时备份 / 保存 / 巡检 / 采集）共享进程内 `BoundedSemaphore(64)` 全局并发槽位；Celery 多进程模式下每个进程各自持有一份 64 槽位（不使用 Redis 跨进程计数）。等待全局槽位的工作线程不会丢弃任务，也不会阻塞 API 请求线程。
+- 同一进程内所有并发业务（批量下发、业务工单下发目标、文件传输、自动发现、配置检查、信息采集、定时备份 / 保存 / 巡检 / 采集）共享进程内 `BoundedSemaphore(64)` 全局并发槽位；Celery 多进程模式下每个进程各自持有一份 64 槽位（不使用 Redis 跨进程计数）。等待全局槽位的工作线程不会丢弃任务，也不会阻塞 API 请求线程。业务工单单个下发任务最多同时执行 4 个目标线程，再受全局槽位与端点锁约束。
 - 队列 / 线程池按任务自身并发数创建工作线程，超出全局 64 时等待槽位；本地回退 runner 的 8 worker 限制同时执行的后台任务数，与单任务内部设备级线程池相互独立。
 
 ### 4.3 设备锁
@@ -328,12 +332,13 @@ NetAuto/
 - 按统一运行模式选择锁后端：`celery` 模式使用 Redis 锁（Redis 连接 / 读写超时 3 秒，异常直接报错不静默降级）；`eager` 模式使用进程内锁。
 - `degraded_local` / `recovering` 模式：若本次降级周期尚未启用进程内锁且 Redis 端口可达（或处于恢复排空阶段），继续使用 Redis 锁；仅当 Redis 端口不可达且经过宽限期（`CELERY_DEGRADE_GRACE_SECONDS`，默认 60 秒，0~3600）后才降级为进程内锁，宽限期内保持失败等待在途任务收尾。一旦启用进程内锁，本次降级周期保持进程内锁，直到恢复 `celery` 且本地回退队列排空后才切回 Redis，避免同一批任务跨锁域并发操作设备。
 - 锁默认 5 分钟过期，持锁期间后台心跳续期；未抢到锁时单次等待 15 秒、最多重试 2 次，仍失败报“设备正在被其他任务操作”；释放 / 续期校验 token，避免误删其他任务锁。
+- **统一物理端点锁**：锁键统一为 `endpoint:<host>:<port>`（`endpoint_lock(host, port)`，DHCP 等无端口场景端口记 0），覆盖自动化设备、业务网络设备（管理 IP + SSH/Telnet 实际端口）、DHCP 服务器以及 `devices` 表中同端点设备；批量下发、文件传输、采集、备份、配置检查、定时任务与业务工单下发共用同一命名空间，不同资产配置同一 IP:端口时也视为同一物理设备串行执行。
 - **进程内锁只在单 API 实例内互斥**，横向扩展多个 API 实例前必须恢复 Redis；降级期间以及恢复排空窗口内应避免多实例部署（恢复瞬间 Beat 独立触发的 Worker 任务不经过 API 分发门控，可能与本地收尾任务短时重叠）。
 
 ### 4.4 任务回收与一致性
 
-- 所有后台任务记录（定时任务、批量下发任务 / 目标、信息采集任务 / 运行记录、配置检查运行 / 结果、文件传输作业 / 目标、外部通知发送记录、报表记录、AD 域手动同步记录、RADIUS 后台认证测试记录）执行期间每 60 秒刷新 `heartbeat_at`。
-- 调度检查回收僵尸记录：`pending` / `queued` 超过 6 小时未开始或 `running` 超过 12 小时无心跳且未回写结果的记录标记为失败并写原因；已回收记录不会被迟到结果改回成功；正常长任务因持续心跳不会被误判。
+- 所有后台任务记录（定时任务、批量下发任务 / 目标、业务工单下发任务 / 目标、信息采集任务 / 运行记录、配置检查运行 / 结果、文件传输作业 / 目标、外部通知发送记录、报表记录、AD 域手动同步记录、RADIUS 后台认证测试记录）执行期间每 60 秒刷新 `heartbeat_at`。
+- 调度检查回收僵尸记录：`pending` / `queued` 超过 6 小时未开始或 `running` 超过 12 小时无心跳且未回写结果的记录标记为失败并写原因；已回收记录不会被迟到结果改回成功；正常长任务因持续心跳不会被误判。业务工单任务被回收时同步把 `deploying` 工单标记为 `failed`，`deploy_message` 写入具体原因（排队超过 6 小时派发丢失 / 执行超过 12 小时无心跳），管理员核对设备后可仅重试失败目标。
 - 定时任务到期检查会原子推进 `next_run_at` / `last_run_at` 后再派发，避免并发重复触发；运行状态含 `queued / running / success / partial / failed`；“立即执行”同样后台派发并返回排队记录。
 
 ---
@@ -519,7 +524,7 @@ logs/
 - **Celery Beat 心跳日志与状态**：`beat.heartbeat` 每 10 秒投递 / 接收的 INFO 逐条日志被过滤（WARNING 及以上仍实时输出，不影响其他任务日志）；执行结果在 Worker 进程的 `record_celery_beat_heartbeat()` 累计，每小时由后台线程通过 `app.celery_heartbeat` 输出汇总：`[最近 1 小时] 探测 N 次，正常 X 次，异常 Y 次；异常时间：...`，独立写入 `logs/backend.log/celery-worker/celery-worker.log`，不受 Celery 接管 root 日志器影响；Celery Beat 自身日志写入 `logs/backend.log/celery-beat/celery-beat.log`。该 Redis 链路心跳（Beat 投递 → Broker → Worker 消费执行 → 写 Redis 键 `netauto:celery:beat:heartbeat`，TTL 30 秒 → API 查询键存在）与本地主循环心跳 `logs/.state/heartbeat/celery-beat.json` 是两套独立机制：任一链路环节异常最终都会使系统信息页 Celery Beat 显示“未检测到心跳”，但悬停标签可通过 `beat_detail` 区分是键缺失 / 过期还是 Redis 读取失败，并了解整条链路可能故障点；主循环心跳则供本地看门狗独立于 Redis / Broker 判断 Beat 调度循环是否卡死。
 - **业务日志**：`network/deploy.log`，最新置顶，通过统一写入器按页面策略轮转（多进程锁 + 原子替换，备份文件 `deploy_<YYYY-MM-DD_HH-MM-SS>.log`）；系统日志页“业务日志”标签支持关键词搜索、告警级别筛选（全部 / 仅错误 / 仅信息）与分页，共 8 列：时间、级别、模块、操作人、设备、状态、命令、信息。
 - **系统日志**：记录平台操作审计（含 Web 登录成功 / 失败结果、账号、原因与来源 IP），统一写入 `system.log/system_logs.log`，最新记录置顶。
-- **任务日志**：统一归档到 `task/<任务类型>/<执行时间>/...`（精确到秒，使用系统配置时区）：批量下发 `task/batch_deploy/<时间>/task_<id>/target_<id>.log`（同一任务所有目标共用开始时间目录），信息采集 `task/collector/<时间>/collector_<id>/run_<id>.log`；数据库只存 `log_path`，前端详情按需读取。单设备下发日志、单次采集日志均可直接下载。
+- **任务日志**：统一归档到 `task/<任务类型>/<执行时间>/...`（精确到秒，使用系统配置时区）：批量下发 `task/batch_deploy/<时间>/task_<id>/target_<id>.log`（同一任务所有目标共用开始时间目录），业务工单下发 `task/network_deploy/<时间>/task_<id>/target_<id>.log`，信息采集 `task/collector/<时间>/collector_<id>/run_<id>.log`；数据库只存 `log_path`，前端详情按需读取。单设备下发日志、单次采集日志均可直接下载。
 - **清理**：所有类型日志统一按“保留历史日志文件数”清理：启动时一次、运行期间每小时一次，Celery Beat 投递 `logs.cleanup` 任务；运行日志清理轮转备份（`backend.log/<服务名>/<服务名>_*.log`、`frontend.log/frontend_*.log`、`network/deploy_*.log`，并兼容清理旧目录 `backend/app_*.log`、`frontend/frontend_*.log`）始终保留当前活跃文件；`task/`、`system.log/` 及旧版 `tasks/`、`collectors/` 目录同样参与，任务日志删除后同步清理 `task/` 下已空的任务类型 / 时间 / 任务目录。系统日志统一写入单个文件，任务日志按执行目录分文件，不做单文件轮转。清理时会删除 `logs/.state/locks/` 中没有对应目标日志的孤儿锁（宽限 5 分钟内、仍被进程占用或对应日志仍存在的锁不会删除）。
 - **性能**：系统日志列表按文件 `mtime` / 大小缓存读取与 JSON 解析，文件未变化不重复解析；模板、采集模板、定时任务、配置检查规则等列表预加载关联数据避免 N+1 查询。
 - Docker Compose 为 `api`、`servers`、`worker`、`beat` 共享宿主机 `./logs`（容器内 `/app/logs`），保证写入与页面下载一致；各容器通过 `NETAUTO_LOG_SERVICE` 或启动参数写入自己的服务日志文件。
@@ -558,7 +563,7 @@ API 以 `/api` 为前缀，按菜单分组：设备管理 `/api/automation/*`，
 | 系统管理 | `GET/POST /api/system/scheduled-tasks`、`PUT/DELETE .../{id}`、`POST .../{id}/run`、`GET .../{id}/runs`；`GET/PUT /api/system/settings`、`GET .../public`、`GET .../system-info`、`GET/PUT .../layout-defaults`、`GET /api/system/log-files/info`、`GET /api/system/logs` |
 | 文件服务器 | `GET/PUT /api/server-config/file-server/config`、`GET .../status` |
 | RADIUS | `GET/PUT .../radius/builtin-config`、`GET/PUT .../radius/failover-config`、`GET/POST .../radius/external-servers`、`PUT/DELETE .../external-servers/{id}`、`POST .../external-servers/{id}/probe`、`GET/POST .../radius/nas-clients`、`PUT/DELETE .../nas-clients/{id}`、`POST .../radius/auth-test`、`GET/POST .../radius/policies`、`PUT/DELETE .../policies/{id}`、`GET .../radius/sessions`、`GET .../radius/audit-logs` |
-| 业务工单 | `GET/POST /api/network/devices`（及 `{id}` 更新删除、`locations`、`business-types`）、`GET/POST .../dhcp-servers`（及 `campuses`、`business-types`）、`GET/POST .../command-templates`、`GET/POST .../mac-whitelist|ip-binding|international`、`GET .../{module}/pending-approval`、`POST .../{module}/{id}/approve`、`GET .../{module}/deploy-preview/{id}`、`POST .../deploy|retry/{id}`、`PUT/DELETE .../{module}/{id}`、`POST .../batch-delete`、`POST .../ip-binding/resolve-scope`、`GET .../stats|my-requests|pending-tasks|business-logs`、`POST .../import/{kind}`、`GET .../export/{kind}` |
+| 业务工单 | `GET/POST /api/network/devices`（及 `{id}` 更新删除、`locations`、`business-types`）、`GET/POST .../dhcp-servers`（及 `campuses`、`business-types`）、`GET/POST .../command-templates`、`GET/POST .../mac-whitelist|ip-binding|international`、`GET .../{module}/pending-approval`、`POST .../{module}/{id}/approve`、`GET .../{module}/deploy-preview/{id}`、`POST .../deploy|retry/{id}`（提交后台任务并返回 `task_id` / 任务快照）、`PUT/DELETE .../{module}/{id}`、`POST .../batch-delete`、`POST .../ip-binding/resolve-scope`、`GET .../stats|my-requests|pending-tasks|business-logs`、`GET /api/network/deploy-tasks/{task_id}`（轮询下发任务 / 目标结果）、`POST .../import/{kind}`、`GET .../export/{kind}` |
 | 通知与报表 | `GET/POST /api/notifications/channels`、`PUT/DELETE .../{id}`、`POST .../{id}/send`、`GET .../logs`；`GET/POST /api/reports`、`GET/DELETE /api/reports/{id}`、`GET /api/reports/{id}/export` |
 | 仪表盘 | `GET /api/dashboard/summary` |
 

@@ -139,6 +139,69 @@ def batch_deploy_target_dict(target) -> dict[str, Any]:
     }
 
 
+def network_deploy_target_dict(target, with_log: bool = False) -> dict[str, Any]:
+    """业务工单下发目标快照与执行结果字典。"""
+    data = {
+        "id": target.id,
+        "task_id": target.task_id,
+        "target_type": target.target_type,
+        "target_id": target.target_id,
+        "target_name": target.target_name,
+        "target_ip": target.target_ip,
+        "target_port": target.target_port,
+        "protocol": target.protocol,
+        "brand_model": target.brand_model,
+        "endpoint_key": target.endpoint_key,
+        "status": target.status,
+        "command": target.command or "",
+        "message": target.message or "",
+        "result_details": target.result_details or [],
+        "log_path": target.log_path or "",
+        "attempt_count": int(target.attempt_count or 0),
+        "started_at": iso(target.started_at),
+        "finished_at": iso(target.finished_at),
+        "heartbeat_at": iso(target.heartbeat_at),
+    }
+    if with_log and target.log_path:
+        from app.core.log_setup import read_log
+
+        data["log"] = read_log(target.log_path, 200_000)
+    return data
+
+
+def network_deploy_task_dict(task, with_targets: bool = False) -> dict[str, Any]:
+    """业务工单下发/撤销任务字典；with_targets=True 时附带目标明细与展开结果。"""
+    data = {
+        "id": task.id,
+        "module": task.module,
+        "request_id": task.request_id,
+        "action": task.action,
+        "status": task.status,
+        "idempotency_key": task.idempotency_key,
+        "parent_task_id": task.parent_task_id,
+        "attempt": task.attempt,
+        "total": task.total,
+        "succeeded": task.succeeded,
+        "failed": task.failed,
+        "skipped": task.skipped,
+        "created_by": task.created_by,
+        "message": task.message or "",
+        "started_at": iso(task.started_at),
+        "finished_at": iso(task.finished_at),
+        "heartbeat_at": iso(task.heartbeat_at),
+        "created_at": iso(task.created_at),
+    }
+    if with_targets:
+        targets = sorted(task.targets or [], key=lambda item: item.id)
+        data["targets"] = [
+            network_deploy_target_dict(target, with_log=True) for target in targets
+        ]
+        from app.services.network.deploy_task_service import flatten_target_results
+
+        data["results"] = flatten_target_results(targets)
+    return data
+
+
 def backup_dict(backup, with_content: bool = False) -> dict[str, Any]:
     data = {
         "id": backup.id,

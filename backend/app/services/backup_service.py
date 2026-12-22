@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 from app.models import Backup, Device
 from app.models.base import utcnow
 from app.services.device_service import _fetch_config_unlocked
-from app.services.locks import device_lock
+from app.services.locks import endpoint_lock
 from app.services.settings_service import get_runtime_settings
 
 BACKUP_SOURCE_LABELS = {
@@ -79,6 +79,6 @@ def create_backup(
 ) -> Backup:
     """抓取配置并保存备份；整个抓取+入库+保留策略在设备锁内串行执行，
     避免并发备份导致 is_changed 判断错误或保留策略误删刚生成的记录。"""
-    with device_lock(device.id):
+    with endpoint_lock(device.host, device.port):
         content = _fetch_config_unlocked(device)
         return store_backup(db, device, content, source, username)

@@ -876,6 +876,62 @@ export interface NetworkDeployResult {
   timestamp?: string
 }
 
+export interface NetworkDeployTarget {
+  id: number
+  task_id: number
+  target_type: string
+  target_id: number
+  target_name: string
+  target_ip: string
+  target_port?: number | null
+  protocol: string
+  brand_model?: string
+  endpoint_key?: string
+  status: string
+  command?: string
+  message?: string
+  result_details?: NetworkDeployResult[]
+  log_path?: string
+  log?: string
+  attempt_count?: number
+  started_at?: string | null
+  finished_at?: string | null
+  heartbeat_at?: string | null
+}
+
+export interface NetworkDeployTask {
+  id: number
+  module: NetworkModule
+  request_id?: number | null
+  action: 'deploy' | 'undo' | string
+  status: string
+  idempotency_key?: string
+  parent_task_id?: number | null
+  attempt: number
+  total: number
+  succeeded: number
+  failed: number
+  skipped: number
+  created_by?: string
+  message?: string
+  started_at?: string | null
+  finished_at?: string | null
+  heartbeat_at?: string | null
+  created_at?: string | null
+  targets?: NetworkDeployTarget[]
+  results?: NetworkDeployResult[]
+}
+
+export interface NetworkDeploySubmitResponse {
+  message: string
+  status: string
+  task_id?: number | null
+  task?: NetworkDeployTask | null
+  results?: NetworkDeployResult[]
+  auto_deployed?: boolean
+  deploy_status?: string
+}
+
 export interface NetworkRequest {
   id: number
   module: NetworkModule
@@ -887,6 +943,7 @@ export interface NetworkRequest {
   approver_name?: string
   approval_comment?: string
   approved_at?: string | null
+  deploy_message?: string
   deploy_log?: NetworkDeployResult[]
   created_at?: string
   updated_at?: string
@@ -939,6 +996,7 @@ export interface NetworkDeployPreview {
 export interface NetworkModuleStats {
   pending: number
   approved: number
+  deploying: number
   deployed: number
   failed: number
   rejected: number

@@ -236,6 +236,84 @@ def named_lock(
     return _LockHandle(lambda k=name, l=lock: _release_local_lock(k, l))
 
 
+def endpoint_key(host: str, port: int | None = None) -> str:
+    """生成物理端点锁键：统一按 主机/IP + 端口 标识同一台被操作设备。
+
+    业务网络设备按 管理IP+SSH/Telnet端口、DHCP 服务器按 IP（无端口记 0）、
+    自动化设备按 host+port 生成同一命名空间键，不同资产配置同一端点时串行执行。
+    """
+    normalized_host = (host or "").strip().lower() or "-"
+    try:
+        normalized_port = int(port) if port else 0
+    except (TypeError, ValueError):
+        normalized_port = 0
+    return f"endpoint:{normalized_host}:{normalized_port}"
+
+
+def endpoint_lock(
+    host: str,
+    port: int | None = None,
+    timeout: int = _DEFAULT_LOCK_WAIT_TIMEOUT,
+    retries: int = _DEFAULT_LOCK_RETRIES,
+    ttl: int = _DEFAULT_LOCK_TTL,
+) -> _LockHandle:
+    """获取物理端点互斥锁，覆盖业务设备、DHCP 服务器与自动化设备同端点访问。
+
+    与 device_lock 使用同一套锁策略（Redis / 进程内降级）与等待重试语义；
+    抢锁失败或锁服务不可用时抛出 DriverError，由目标执行逻辑记录具体失败原因。
+    """
+    name = endpoint_key(host, port)
+    key = f"netauto:lock:{name}"
+    policy, policy_reason = device_lock_policy()
+
+    if policy == "blocked":
+        raise DriverError(f"设备锁暂不可用：{policy_reason}")
+
+    if policy == "redis":
+        try:
+            client = _get_redis_client()
+        except Exception as exc:
+            logger.error("Redis 客户端初始化失败，拒绝降级为进程内设备锁", exc_info=True)
+            raise DriverError("设备锁服务（Redis）不可用，请稍后重试") from exc
+
+        redis_error: Exception | None = None
+        for attempt in range(retries + 1):
+            try:
+                token = _acquire_redis_lock(client, key, ttl, timeout)
+            except Exception as exc:
+                redis_error = exc
+                logger.error("Redis 设备锁操作失败: %s", key, exc_info=True)
+                break
+            if token:
+                return _RedisLockHandle(client, key, token, ttl)
+            if attempt < retries:
+                logger.info(
+                    "设备端点锁被占用，已等待 %ss，开始第 %s/%s 次重试: %s",
+                    timeout,
+                    attempt + 1,
+                    retries,
+                    key,
+                )
+        if redis_error is not None:
+            raise DriverError("设备锁服务（Redis）不可用，请稍后重试") from redis_error
+        raise DriverError("设备正在被其他任务操作，请稍后重试")
+
+    if get_settings().task_mode == "celery":
+        _log_local_lock_fallback(policy_reason)
+    for attempt in range(retries + 1):
+        lock = _acquire_local_lock(name, timeout)
+        if lock is not None:
+            return _LockHandle(lambda k=name, l=lock: _release_local_lock(k, l))
+        if attempt < retries:
+            logger.info(
+                "等待设备端点锁超时，重新等待重试（第 %s/%s 次）: %s",
+                attempt + 1,
+                retries,
+                key,
+            )
+    raise DriverError("等待设备锁超时，请稍后重试")
+
+
 def device_lock(
     device_id: int,
     timeout: int = _DEFAULT_LOCK_WAIT_TIMEOUT,

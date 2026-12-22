@@ -5,7 +5,7 @@ cron 表达式与保留天数（retention_days）。清理遵循以下规则：
 - 只清理终态记录（成功 / 部分成功 / 失败 / 取消等），pending / queued / running 永不删除；
 - 子表随父记录一起删除（批量下发目标、采集运行记录、配置检查结果、传输目标），
   避免残留孤儿数据；
-- 同步删除批量下发任务日志、采集日志文件与文件传输作业中转目录；
+- 同步删除批量下发/业务工单下发任务日志、采集日志文件与文件传输作业中转目录；
 - RADIUS 审计日志属于安全审计数据，不在历史任务记录清理范围内。
 """
 
@@ -27,6 +27,8 @@ from app.models import (
     ConfigCheckResult,
     ConfigCheckRun,
     LdapSyncRun,
+    NetworkDeployTarget,
+    NetworkDeployTask,
     NotificationLog,
     ReportRecord,
     ScheduledTaskRun,
@@ -51,6 +53,8 @@ HISTORY_CLEANUP_BATCH_SIZE = 500
 SCHEDULED_RUN_FINISHED_STATUSES = ("success", "partial", "failed")
 BATCH_DEPLOY_TASK_FINISHED_STATUSES = ("success", "partial", "failed", "cancelled")
 BATCH_DEPLOY_TARGET_FINISHED_STATUSES = ("success", "failed", "skipped")
+NETWORK_DEPLOY_TASK_FINISHED_STATUSES = ("success", "partial", "failed", "cancelled")
+NETWORK_DEPLOY_TARGET_FINISHED_STATUSES = ("success", "failed", "skipped")
 COLLECTION_TASK_FINISHED_STATUSES = ("success", "partial", "failed", "cancelled")
 COLLECTOR_RUN_FINISHED_STATUSES = ("success", "failed")
 CONFIG_CHECK_RUN_FINISHED_STATUSES = ("success", "failed")
@@ -202,6 +206,52 @@ def _cleanup_batch_deploy(
         db.commit()
         stats["batch_deploy_tasks"] += tasks_deleted
         stats["batch_deploy_targets"] += targets_deleted
+        stats["files"] += _remove_task_logs(log_paths)
+        if tasks_deleted == 0:
+            return
+
+
+def _cleanup_network_deploy(
+    db: Session, cutoff: datetime, batch_size: int, stats: dict[str, int]
+) -> None:
+    """清理终态的业务工单下发/撤销任务及其目标、任务日志文件。"""
+    while True:
+        task_ids = _old_ids(
+            db,
+            NetworkDeployTask,
+            NETWORK_DEPLOY_TASK_FINISHED_STATUSES,
+            cutoff,
+            batch_size,
+        )
+        if not task_ids:
+            return
+        log_paths = {
+            row[0]
+            for row in db.query(NetworkDeployTarget.log_path)
+            .filter(
+                NetworkDeployTarget.task_id.in_(task_ids),
+                NetworkDeployTarget.log_path != "",
+            )
+            .all()
+        }
+        targets_deleted = (
+            db.query(NetworkDeployTarget)
+            .filter(NetworkDeployTarget.task_id.in_(task_ids))
+            .delete(synchronize_session=False)
+            or 0
+        )
+        tasks_deleted = (
+            db.query(NetworkDeployTask)
+            .filter(
+                NetworkDeployTask.id.in_(task_ids),
+                NetworkDeployTask.status.in_(NETWORK_DEPLOY_TASK_FINISHED_STATUSES),
+            )
+            .delete(synchronize_session=False)
+            or 0
+        )
+        db.commit()
+        stats["network_deploy_tasks"] += tasks_deleted
+        stats["network_deploy_targets"] += targets_deleted
         stats["files"] += _remove_task_logs(log_paths)
         if tasks_deleted == 0:
             return
@@ -384,6 +434,8 @@ def cleanup_task_history(
         "scheduled_task_runs": 0,
         "batch_deploy_tasks": 0,
         "batch_deploy_targets": 0,
+        "network_deploy_tasks": 0,
+        "network_deploy_targets": 0,
         "collection_tasks": 0,
         "collector_runs": 0,
         "config_check_runs": 0,
@@ -406,6 +458,7 @@ def cleanup_task_history(
         stats,
     )
     _cleanup_batch_deploy(db, cutoff, batch, stats)
+    _cleanup_network_deploy(db, cutoff, batch, stats)
     _cleanup_collection(db, cutoff, batch, stats)
     _cleanup_config_check(db, cutoff, batch, stats)
     _cleanup_transfer(db, cutoff, batch, stats)

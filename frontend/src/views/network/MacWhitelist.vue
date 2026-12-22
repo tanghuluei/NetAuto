@@ -20,6 +20,7 @@ import { useAuthStore } from '../../stores/auth'
 import { formatTime, type NetworkRequest } from '../../types'
 import { networkStatusLabel, networkStatusType } from '../../utils/network'
 import { PAGE_SIZE_OPTIONS, readPageSize, savePageSize } from '../../utils/pageSize'
+import { useAutoRefresh } from '../../utils/useAutoRefresh'
 
 interface MacForm {
   mac_address: string
@@ -264,6 +265,12 @@ onMounted(() => {
   loadMeta()
   appSettings.load()
 })
+
+// 仅当列表存在下发中工单且当前标签页激活时静默刷新，及时展示后台下发结果
+useAutoRefresh(() => loadList(false), {
+  interval: 3000,
+  enabled: () => props.active && list.value.some((row) => row.status === 'deploying')
+})
 </script>
 
 <template>
@@ -276,6 +283,7 @@ onMounted(() => {
           <el-select v-model="filters.status" placeholder="状态" clearable @change="search">
             <el-option label="待审批" value="pending" />
             <el-option label="待下发" value="approved" />
+            <el-option label="下发中" value="deploying" />
             <el-option label="已生效" value="deployed" />
             <el-option label="下发失败" value="failed" />
             <el-option label="已驳回" value="rejected" />
@@ -295,7 +303,7 @@ onMounted(() => {
           <el-button
             v-if="auth.isAdmin"
             type="danger"
-            :disabled="!selection.length"
+            :disabled="!selection.length || selection.some((row) => row.status === 'deploying')"
             @click="batchDelete"
           >
             批量删除({{ selection.length }})
@@ -358,6 +366,9 @@ onMounted(() => {
               </el-tag>
             </template>
           </el-table-column>
+          <el-table-column label="下发结果" min-width="150" show-overflow-tooltip>
+            <template #default="{ row }">{{ row.deploy_message || '-' }}</template>
+          </el-table-column>
           <el-table-column label="审批意见" width="120" show-overflow-tooltip>
             <template #default="{ row }">
               {{ row.approval_comment || row.approver_name || '-' }}
@@ -400,6 +411,7 @@ onMounted(() => {
                 type="danger"
                 link
                 size="small"
+                :disabled="row.status === 'deploying'"
                 @click="removeRow(row)"
               >
                 删除

@@ -19,6 +19,7 @@ from app.models import (
     CollectionTask,
     ConfigCheckRun,
     Device,
+    NetworkDeployTask,
     ScheduledTask,
     ScheduledTaskRun,
     TransferJob,
@@ -64,6 +65,7 @@ def _active_task_count(db: Session) -> int:
     total = 0
     for model in (
         BatchDeployTask,
+        NetworkDeployTask,
         CollectionTask,
         ConfigCheckRun,
         TransferJob,

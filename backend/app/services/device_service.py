@@ -3,7 +3,7 @@ from sqlalchemy.orm import Session
 from app.drivers import DriverError, create_driver
 from app.drivers.base import detect_command_error
 from app.models import Device
-from app.services.locks import device_lock
+from app.services.locks import endpoint_lock
 from app.services.settings_service import get_runtime_settings
 
 
@@ -71,7 +71,7 @@ def run_commands(
 
 def exec_commands(db: Session, device: Device, commands: list[str]) -> dict:
     """在设备锁保护下执行命令，与批量下发/采集/备份互斥访问同一设备。"""
-    with device_lock(device.id):
+    with endpoint_lock(device.host, device.port):
         driver = None
         try:
             driver = open_driver(device)
@@ -108,5 +108,5 @@ def _fetch_config_unlocked(device: Device) -> str:
 
 def fetch_config(db: Session, device: Device) -> str:
     """在设备锁保护下读取运行配置，避免与下发/保存/备份并发访问同一设备。"""
-    with device_lock(device.id):
+    with endpoint_lock(device.host, device.port):
         return _fetch_config_unlocked(device)

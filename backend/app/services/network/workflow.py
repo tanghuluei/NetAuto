@@ -1,8 +1,13 @@
-"""业务工单核心流程：校验、序列化、目标解析、审批、下发、撤销、删除。
+"""业务工单核心流程：校验、审批、预览、后台下发/重试、删除撤销。
 
-三类工单共用同一套流程，仅字段与目标资源不同：
-- MAC 白名单 / 国际网权限：按 楼栋/位置 + 业务类型 匹配 network_devices，走 SSH 下发
-- IP-MAC 绑定：按 园区 + 业务类型 匹配 dhcp_servers，走 PowerShell DHCP 保留下发
+三类工单共用同一套流程，按模块区分目标资源：
+- MAC 白名单 / 国际网权限：按 楼栋/位置 + 业务类型 匹配 network_devices，走 SSH/Telnet 下发
+- IP-MAC 绑定：按 园区 + 业务类型 匹配 dhcp_servers，走 PowerShell DHCP 保留命令下发
+
+下发与撤销均在后台任务（Celery / 本地线程）中执行：
+- HTTP 请求只做校验、条件 UPDATE 原子占用工单状态、生成任务与目标快照并投递；
+- 工单状态新增 deploying（下发中），任务/目标状态 pending / queued / running / 终态；
+- 失败后重试只克隆原任务失败目标，幂等键区分 attempt，已成功目标不重复执行。
 """
 
 from __future__ import annotations
@@ -15,7 +20,7 @@ from typing import Any
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
-from app.api.serializers import iso
+from app.api.serializers import iso, network_deploy_task_dict
 from app.models import (
     DhcpServer,
     InternationalRequest,
@@ -27,26 +32,27 @@ from app.models import (
 from app.services.network import executor
 from app.services.network.audit import audit
 from app.services.network.config import can_view_all, deploy_confirm_enabled, initial_status
+from app.services.network.deploy_task_service import (
+    ACTIVE_REQUEST_STATUSES,
+    DEPLOY_ALLOWED_STATUSES,
+    MODULE_LABELS,
+    MODULE_MODELS,
+    TASK_TERMINAL_STATUSES,
+    create_deploy_task,
+    dispatch_task,
+    latest_deploy_task,
+    resolve_target_devices,
+    resolve_target_servers,
+    target_hint,
+)
 from app.services.network.mac_utils import MAC_FORMAT_HINT, is_valid_mac, normalize_mac
 
 IP_PATTERN = re.compile(
     r"^((25[0-5]|2[0-4]\d|[01]?\d\d?)\.){3}(25[0-5]|2[0-4]\d|[01]?\d\d?)$"
 )
 
-MODULE_MODELS = {
-    "mac_whitelist": MacWhitelist,
-    "ip_binding": IpBinding,
-    "international": InternationalRequest,
-}
-
-MODULE_LABELS = {
-    "mac_whitelist": "MAC白名单",
-    "ip_binding": "IP-MAC绑定",
-    "international": "国际网权限",
-}
-
-ACTIVE_STATUSES = ("pending", "approved", "deployed")
-ALLOWED_DEPLOY_STATUSES = ("approved", "failed")
+# 活动状态包含 deploying，避免下发中重复提交同一 MAC/IP 申请
+ACTIVE_STATUSES = ACTIVE_REQUEST_STATUSES
 
 
 def display_name(user: User | None) -> str:
@@ -122,6 +128,7 @@ def request_dict(item, module: str) -> dict[str, Any]:
         "approver_name": item.approver_name or "",
         "approval_comment": item.approval_comment or "",
         "approved_at": iso(item.approved_at),
+        "deploy_message": item.deploy_message or "",
         "deploy_log": item.deploy_log or [],
         "created_at": iso(item.created_at),
         "updated_at": iso(item.updated_at),
@@ -161,14 +168,14 @@ def request_dict(item, module: str) -> dict[str, Any]:
     return data
 
 
-# -------------------------------------------------------------- 校验与解析 ----
+# -------------------------------------------------------------- 校验与目标 ----
 
 
 def validate_mac(raw: str) -> str:
     value = (raw or "").strip()
     if not is_valid_mac(value):
         raise HTTPException(
-            status_code=400, detail=f"MAC地址格式不正确: {value}。{MAC_FORMAT_HINT}"
+            status_code=400, detail=f"MAC地址格式不正确: {value}（{MAC_FORMAT_HINT}）"
         )
     return normalize_mac(value)
 
@@ -200,7 +207,7 @@ def validate_locations(db: Session, locations: list[str] | None) -> list[str]:
 def resolve_scope(
     db: Session, ip: str, campus: str, biz_type: str | None = None
 ) -> tuple[DhcpServer | None, str | None]:
-    """根据 IP、园区与业务类型匹配 DHCP 服务器与网段（Scope ID）。"""
+    """根据 IP、园区与业务类型匹配 DHCP 服务器并解析网段（Scope ID）。"""
     try:
         ip_obj = ipaddress.ip_address(ip)
     except ValueError as exc:
@@ -220,46 +227,6 @@ def resolve_scope(
             if ip_obj in net:
                 return server, str(net.network_address)
     return None, None
-
-
-def resolve_target_devices(item, db: Session) -> list[NetworkDevice]:
-    """按 楼栋/位置 + 业务类型 匹配网络设备（并集去重）。"""
-    locations = item.locations or []
-    matched = [
-        device
-        for device in db.query(NetworkDevice).order_by(NetworkDevice.id).all()
-        if device.location_tags and any(loc in device.location_tags for loc in locations)
-    ]
-    biz_type = (getattr(item, "biz_type", "") or "").strip()
-    if biz_type:
-        matched = [device for device in matched if (device.device_type or "") == biz_type]
-    return matched
-
-
-def resolve_target_servers(item, db: Session) -> list[DhcpServer]:
-    """按 园区 + 业务类型 匹配 DHCP 服务器。"""
-    servers = (
-        db.query(DhcpServer)
-        .filter(DhcpServer.campus == item.campus)
-        .order_by(DhcpServer.id)
-        .all()
-    )
-    biz_type = (getattr(item, "biz_type", "") or "").strip()
-    if biz_type:
-        servers = [server for server in servers if (server.biz_type or "") == biz_type]
-    return servers
-
-
-def target_hint(item, module: str) -> str:
-    if module == "ip_binding":
-        hint = f"园区「{item.campus}」"
-        if item.biz_type:
-            hint += f" + 业务类型「{item.biz_type}」"
-        return hint
-    hint = f"位置 {'/'.join(item.locations or [])}"
-    if item.biz_type:
-        hint += f" + 业务类型 {item.biz_type}"
-    return hint
 
 
 def get_request_or_404(db: Session, module: str, item_id: int):
@@ -295,7 +262,7 @@ def create_request(db: Session, module: str, payload, user: User):
         if existing:
             raise HTTPException(
                 status_code=400,
-                detail=f"MAC地址 {mac} 已存在且状态为 {existing.status}",
+                detail=f"MAC地址 {mac} 已存在状态为 {existing.status} 的工单",
             )
         item = MacWhitelist(
             mac_address=mac,
@@ -324,7 +291,7 @@ def create_request(db: Session, module: str, payload, user: User):
                 status_code=400,
                 detail=(
                     f"IP {ip} 在园区「{campus}」+ 业务类型「{biz_type}」的DHCP服务器网段中"
-                    f"未匹配到对应Scope, 请检查IP、园区或业务类型是否正确"
+                    f"未匹配到对应Scope, 请检查IP、园区与业务类型是否正确"
                 ),
             )
         ip_exists = (
@@ -392,12 +359,12 @@ def create_request(db: Session, module: str, payload, user: User):
 
 
 def update_request(db: Session, module: str, item, payload, user: User):
-    """仅 rejected 工单可编辑；保存后重新进入审批/待下发流程。"""
+    """被 rejected 的工单可编辑，保存后按当前审批开关重新进入审批/待下发流程。"""
     label = MODULE_LABELS[module]
     if item.status != "rejected":
-        raise HTTPException(status_code=400, detail="仅被驳回的申请单可以编辑")
+        raise HTTPException(status_code=400, detail="只有被驳回的申请单可以编辑")
     if user.role != "admin" and item.applicant_id != user.id:
-        raise HTTPException(status_code=403, detail="仅申请人本人可以编辑被驳回的申请单")
+        raise HTTPException(status_code=403, detail="只有申请人本人可以编辑被驳回的申请单")
 
     data = payload.model_dump(exclude_unset=True)
 
@@ -426,7 +393,7 @@ def update_request(db: Session, module: str, item, payload, user: User):
         if conflict:
             raise HTTPException(
                 status_code=400,
-                detail=f"MAC地址 {item.mac_address} 已存在且状态为 {conflict.status}",
+                detail=f"MAC地址 {item.mac_address} 已存在状态为 {conflict.status} 的工单",
             )
         summary = f"{item.mac_address} ({item.user_name})"
 
@@ -449,7 +416,7 @@ def update_request(db: Session, module: str, item, payload, user: User):
                 status_code=400,
                 detail=(
                     f"IP {ip} 在园区「{campus}」+ 业务类型「{biz_type}」的DHCP服务器网段中"
-                    f"未匹配到对应Scope, 请检查IP、园区或业务类型是否正确"
+                    f"未匹配到对应Scope, 请检查IP、园区与业务类型是否正确"
                 ),
             )
         ip_conflict = (
@@ -510,6 +477,8 @@ def update_request(db: Session, module: str, item, payload, user: User):
     item.approver_id = None
     item.approver_name = ""
     item.approved_at = None
+    item.deploy_message = ""
+    item.deploy_log = []
     db.commit()
     db.refresh(item)
     audit(user, "update", module, f"编辑被驳回的{label}申请: {summary}, 重新提交审批")
@@ -524,19 +493,28 @@ def approve_request(db: Session, module: str, item, approved: bool, comment: str
     if item.status != "pending":
         raise HTTPException(status_code=400, detail="该记录不在待审批状态")
 
-    if approved:
-        item.status = "approved"
-        action = "approve"
-        action_text = "审批通过"
-    else:
-        item.status = "rejected"
-        action = "reject"
-        action_text = "审批驳回"
-
-    item.approver_id = user.id
-    item.approver_name = display_name(user)
-    item.approval_comment = comment or ""
-    item.approved_at = datetime.datetime.now(datetime.timezone.utc)
+    new_status = "approved" if approved else "rejected"
+    action = "approve" if approved else "reject"
+    action_text = "审批通过" if approved else "审批驳回"
+    model = MODULE_MODELS[module]
+    # 条件 UPDATE 原子抢占待审批记录：并发审批/重复提交只有一个请求成功
+    claimed = (
+        db.query(model)
+        .filter(model.id == item.id, model.status == "pending")
+        .update(
+            {
+                model.status: new_status,
+                model.approver_id: user.id,
+                model.approver_name: display_name(user),
+                model.approval_comment: comment or "",
+                model.approved_at: datetime.datetime.now(datetime.timezone.utc),
+            },
+            synchronize_session=False,
+        )
+    )
+    if claimed != 1:
+        db.rollback()
+        raise HTTPException(status_code=400, detail="该记录已不在待审批状态，请刷新后重试")
     db.commit()
     db.refresh(item)
     audit(
@@ -571,7 +549,7 @@ def preview_request(db: Session, module: str, item_id: int) -> dict[str, Any]:
         if not templates:
             raise HTTPException(
                 status_code=400,
-                detail="未匹配到可下发的命令模板(申请类型=IP-MAC绑定 + 命令类型=下发), 请检查命令模板配置",
+                detail="未匹配到可下发的命令模板(申请类型=IP-MAC绑定 + 命令类型=下发), 请在命令模板中配置",
             )
         grouped_commands = []
         for server in servers:
@@ -584,7 +562,7 @@ def preview_request(db: Session, module: str, item_id: int) -> dict[str, Any]:
                 continue
             commands = []
             for tpl in matched:
-                # 预览只返回脱敏后的 command，绝不能暴露含明文密码的 exec_command
+                # 预览只返回脱敏后的 command，绝不暴露含密码的 exec_command
                 for rendered in executor.render_dhcp_commands(item, server, tpl):
                     commands.append(
                         {
@@ -603,7 +581,7 @@ def preview_request(db: Session, module: str, item_id: int) -> dict[str, Any]:
         if not grouped_commands:
             raise HTTPException(
                 status_code=400,
-                detail="已匹配到DHCP服务器, 但服务器设备型号与命令模板的设备型号不匹配, 未匹配到可执行命令",
+                detail="已匹配到DHCP服务器, 但命令模板设备型号与服务器型号不匹配, 未匹配到可执行命令",
             )
         primary = servers[0]
         return {
@@ -638,7 +616,7 @@ def preview_request(db: Session, module: str, item_id: int) -> dict[str, Any]:
         if not templates:
             raise HTTPException(
                 status_code=400,
-                detail=f"未匹配到可下发的命令模板(申请类型={model_label} + 命令类型=下发), 请检查命令模板配置",
+                detail=f"未匹配到可下发的命令模板(申请类型={model_label} + 命令类型=下发), 请在命令模板中配置",
             )
         model_set = {tpl.model for tpl in templates if (tpl.model or "").strip()}
         brand_set = {device.brand_model for device in target_devices if device.brand_model}
@@ -667,97 +645,148 @@ def preview_request(db: Session, module: str, item_id: int) -> dict[str, Any]:
     }
 
 
-def do_deploy(db: Session, module: str, item_id: int, user: User) -> dict[str, Any]:
+def do_deploy(
+    db: Session, module: str, item_id: int, user: User, *, retry_only: bool = False
+) -> dict[str, Any]:
+    """提交下发任务：条件 UPDATE 原子占用工单状态，生成任务快照并投递后台执行。
+
+    - approved：按当前工单解析全部目标；
+    - failed：若最近一次下发任务存在失败目标，仅克隆失败目标重试（已成功目标不重复执行）；
+    - 工单状态在事务内先变为 deploying，并发点击/审批自动下发只有一个能成功。
+    """
     label = MODULE_LABELS[module]
     item = get_request_or_404(db, module, item_id)
-    if item.status not in ALLOWED_DEPLOY_STATUSES:
+    if retry_only and item.status != "failed":
+        raise HTTPException(status_code=400, detail="记录不存在或状态非下发失败")
+    if item.status not in DEPLOY_ALLOWED_STATUSES:
         raise HTTPException(
             status_code=400,
-            detail=f"当前状态 {item.status} 不可下发（需为待下发或下发失败状态）",
+            detail=f"当前状态 {item.status} 不允许下发（仅待下发或下发失败状态）",
         )
 
-    if module == "ip_binding":
-        targets = resolve_target_servers(item, db)
-        if not targets:
-            raise HTTPException(
-                status_code=400,
-                detail=f"{target_hint(item, module)} 未匹配到DHCP服务器, 请检查设备清单(DHCP服务器)配置",
-            )
-        results = executor.execute_dhcp_deployment(
-            item, targets, db, operator=user.username
+    retry_from = None
+    if item.status == "failed":
+        candidate = latest_deploy_task(db, module, item.id)
+        if candidate is not None and any(t.status == "failed" for t in candidate.targets):
+            retry_from = candidate
+
+    model = MODULE_MODELS[module]
+    # 原子占用工单状态：approved/failed -> deploying，防止重复下发
+    claimed = (
+        db.query(model)
+        .filter(model.id == item_id, model.status.in_(DEPLOY_ALLOWED_STATUSES))
+        .update(
+            {model.status: "deploying", model.deploy_message: ""},
+            synchronize_session=False,
         )
-        detail = f"IP绑定下发(DHCP保留@{','.join(server.name for server in targets)}): {item.ip_address} <-> {item.mac_address}"
-    else:
-        targets = resolve_target_devices(item, db)
-        if not targets:
-            raise HTTPException(status_code=400, detail="未找到目标设备")
-        results = executor.execute_deployment(
-            item, targets, module, db, operator=user.username
-        )
-        detail = f"{label}下发: {_summary(item, module)}"
-
-    # 空结果防御：无任何执行结果时视为下发失败，杜绝假"已生效"
-    all_success = bool(results) and all(result["status"] == "success" for result in results)
-    item.status = "deployed" if all_success else "failed"
-    item.deploy_log = results
-    db.commit()
-    db.refresh(item)
-    audit(user, "deploy", module, f"{detail}, 结果: {item.status}")
-    return {"message": "下发完成", "status": item.status, "results": results}
-
-
-def _execute_undo(db: Session, module: str, item, user: User) -> str:
-    """删除已生效工单时下发撤销类命令（尽力而为，结果记系统日志 / 下发日志）。"""
+    )
+    if claimed != 1:
+        db.rollback()
+        raise HTTPException(status_code=400, detail="工单状态已变化，请刷新后重试")
     try:
-        if module == "ip_binding":
-            targets = resolve_target_servers(item, db)
-            if not targets:
-                return "撤销下发结果: 未匹配到DHCP服务器, 跳过撤销"
-            results = executor.execute_dhcp_deployment(
-                item, targets, db, operator=user.username, command_type="undo"
-            )
-        else:
-            targets = resolve_target_devices(item, db)
-            if not targets:
-                return "撤销下发结果: 未匹配到设备, 跳过撤销"
-            results = executor.execute_deployment(
-                item, targets, module, db, operator=user.username, command_type="undo"
-            )
-        ok = bool(results) and all(result["status"] == "success" for result in results)
-        note = f"撤销下发结果: {'成功' if ok else '失败'}({len(results)}条)"
-        audit(user, "undo", module, f"{_summary(item, module)} {note}")
-        return note
-    except Exception as exc:
-        return f"撤销下发结果: 异常({type(exc).__name__}: {exc})"
+        task = create_deploy_task(
+            db, module, item, user, action="deploy", retry_from=retry_from
+        )
+        db.commit()
+    except Exception:
+        # 目标解析失败或任务创建失败时回滚工单状态，保持原状态可再次操作
+        db.rollback()
+        raise
+
+    db.refresh(item)
+    retry_note = f"（仅重试失败目标，第 {task.attempt} 次尝试）" if retry_from else ""
+    audit(
+        user,
+        "deploy",
+        module,
+        f"{label}下发任务 #{task.id} 已提交{retry_note}: {_summary(item, module)}",
+    )
+    task = dispatch_task(db, task)
+    db.refresh(item)
+    if task is not None and task.status in ("failed", "partial") and item.status != "deploying":
+        message = task.message or "下发任务派发失败"
+        return {
+            "message": message,
+            "status": "failed",
+            "task_id": task.id,
+            "task": network_deploy_task_dict(task, with_targets=True),
+            "results": [],
+        }
+    message = "已提交下发任务" + retry_note
+    if task is not None and task.status == "success":
+        message = task.message or "下发成功"
+    return {
+        "message": message,
+        "status": item.status,
+        "task_id": task.id if task is not None else None,
+        "task": network_deploy_task_dict(task, with_targets=True) if task is not None else None,
+        "results": [],
+    }
+
+
+def retry_deploy(db: Session, module: str, item_id: int, user: User) -> dict[str, Any]:
+    """重试下发失败工单：只重试最近一次任务的失败目标。"""
+    return do_deploy(db, module, item_id, user, retry_only=True)
+
+
+# ------------------------------------------------------------------ 删除 ----
 
 
 def delete_request(db: Session, module: str, item_id: int, user: User) -> dict[str, Any]:
     label = MODULE_LABELS[module]
     item = get_request_or_404(db, module, item_id)
+    if item.status == "deploying":
+        raise HTTPException(
+            status_code=400, detail="该工单正在下发中, 请等待下发完成后再删除"
+        )
     summary = _summary(item, module)
+    undo_task = None
     undo_note = ""
     if item.status == "deployed":
-        undo_note = _execute_undo(db, module, item, user)
+        try:
+            # 已生效工单删除时生成撤销任务（快照保留工单字段），删除与任务创建同一事务提交
+            undo_task = create_deploy_task(db, module, item, user, action="undo")
+        except HTTPException as exc:
+            undo_note = f"未提交撤销下发: {exc.detail}"
     db.delete(item)
     db.commit()
+    if undo_task is not None:
+        undo_task = dispatch_task(db, undo_task)
+        undo_note = f"已提交撤销下发任务 #{undo_task.id}"
     suffix = f" {undo_note}" if undo_note else ""
     audit(user, "delete", module, f"删除{label}工单: {summary}{suffix}")
     message = "删除成功" + (f" ({undo_note})" if undo_note else "")
-    return {"message": message}
+    return {
+        "message": message,
+        "undo_task_id": undo_task.id if undo_task is not None else None,
+    }
 
 
 def batch_delete_requests(db: Session, module: str, ids: list[int], user: User) -> dict[str, Any]:
     label = MODULE_LABELS[module]
     model = MODULE_MODELS[module]
     items = db.query(model).filter(model.id.in_(ids)).all() if ids else []
+    if any(item.status == "deploying" for item in items):
+        raise HTTPException(
+            status_code=400, detail="选中工单中包含正在下发中的工单, 请等待下发完成后再删除"
+        )
     summaries: list[str] = []
     undo_notes: list[str] = []
+    undo_tasks = []
     for item in items:
-        summaries.append(_summary(item, module))
+        summary = _summary(item, module)
+        summaries.append(summary)
         if item.status == "deployed":
-            undo_notes.append(f"{_summary(item, module)}: {_execute_undo(db, module, item, user)}")
+            try:
+                undo_task = create_deploy_task(db, module, item, user, action="undo")
+                undo_tasks.append(undo_task)
+                undo_notes.append(f"{summary}: 已提交撤销下发任务 #{undo_task.id}")
+            except HTTPException as exc:
+                undo_notes.append(f"{summary}: 未提交撤销下发({exc.detail})")
         db.delete(item)
     db.commit()
+    for task in undo_tasks:
+        dispatch_task(db, task)
     detail = (
         f"批量删除{label}工单 {len(summaries)} 条: "
         f"{', '.join(summaries[:10])}{'...' if len(summaries) > 10 else ''}"
@@ -766,9 +795,13 @@ def batch_delete_requests(db: Session, module: str, ids: list[int], user: User) 
         detail += "; 撤销下发: " + "; ".join(undo_notes[:5])
     audit(user, "delete", module, detail)
     message = f"已删除 {len(summaries)} 条"
-    if undo_notes:
-        message += f"({len(undo_notes)} 条已生效工单触发撤销下发)"
-    return {"message": message, "deleted": len(summaries)}
+    if undo_tasks:
+        message += f"（{len(undo_tasks)} 条已生效工单已提交撤销下发任务）"
+    return {
+        "message": message,
+        "deleted": len(summaries),
+        "undo_task_ids": [task.id for task in undo_tasks],
+    }
 
 
 def can_view_request(user: User, item) -> bool:
@@ -776,15 +809,27 @@ def can_view_request(user: User, item) -> bool:
 
 
 def auto_deploy_response(db: Session, module: str, item, user: User) -> dict[str, Any]:
-    """审批/下发确认关闭时，提交或审批后立即下发。"""
+    """审批/下发确认关闭时，提交或审批通过后自动提交后台下发任务。"""
     if item.status == "approved" and not deploy_confirm_enabled(db, module):
         try:
             result = do_deploy(db, module, item.id, user)
+            status = result.get("status", item.status)
+            task_id = result.get("task_id")
+            if status == "failed":
+                return {
+                    "auto_deployed": False,
+                    "deploy_status": "failed",
+                    "status": status,
+                    "task_id": task_id,
+                    "message": f"已提交, 但自动下发失败: {result.get('message') or ''}",
+                }
+            suffix = f"(任务 #{task_id})" if task_id else ""
             return {
                 "auto_deployed": True,
-                "deploy_status": result["status"],
-                "status": result["status"],
-                "message": f"审批已关闭, 已自动下发({result['status']})",
+                "deploy_status": status,
+                "status": status,
+                "task_id": task_id,
+                "message": f"审批流程已关闭, 已自动提交下发任务{suffix}",
             }
         except HTTPException as exc:
             return {
@@ -792,5 +837,12 @@ def auto_deploy_response(db: Session, module: str, item, user: User) -> dict[str
                 "deploy_status": "failed",
                 "status": item.status,
                 "message": f"已提交, 但自动下发失败: {exc.detail}",
+            }
+        except Exception as exc:  # noqa: BLE001 - 自动下发失败不能影响工单提交结果
+            return {
+                "auto_deployed": False,
+                "deploy_status": "failed",
+                "status": item.status,
+                "message": f"已提交, 但自动下发失败({type(exc).__name__}): {exc}",
             }
     return {}

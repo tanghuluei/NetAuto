@@ -6,6 +6,7 @@ export type TagType = 'primary' | 'success' | 'info' | 'warning' | 'danger'
 const STATUS_LABELS: Record<string, string> = {
   pending: '待审批',
   approved: '待下发',
+  deploying: '下发中',
   deployed: '已生效',
   failed: '下发失败',
   rejected: '已驳回'
@@ -14,6 +15,7 @@ const STATUS_LABELS: Record<string, string> = {
 const STATUS_TYPES: Record<string, TagType> = {
   pending: 'warning',
   approved: 'primary',
+  deploying: 'warning',
   deployed: 'success',
   failed: 'danger',
   rejected: 'info'

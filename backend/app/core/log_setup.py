@@ -16,6 +16,7 @@
   占用或刚创建的锁），避免清理任务日志后 logs/.state/locks/ 中残留无效锁文件。
 - 任务日志统一归档：logs/task/<任务类型>/<YYYY-MM-DD_HH-mm-ss>/<任务目录>/<日志文件>
   - 批量下发：logs/task/batch_deploy/<YYYY-MM-DD_HH-mm-ss>/task_<id>/target_<id>.log
+  - 业务工单下发：logs/task/network_deploy/<YYYY-MM-DD_HH-mm-ss>/task_<id>/target_<id>.log
   - 信息采集：logs/task/collector/<YYYY-MM-DD_HH-mm-ss>/collector_<id>/run_<id>.log
 
 任务日志先按任务类型、再按执行时间（精确到秒）分目录存放，便于按类型排查与统一清理；
@@ -79,6 +80,7 @@ _UVICORN_FILE_HANDLER_LOGGERS = ("uvicorn", "uvicorn.access")
 TASK_LOG_ROOT = "task"
 # 当前已接入任务日志归档的任务类型目录名
 TASK_LOG_TYPE_BATCH_DEPLOY = "batch_deploy"
+TASK_LOG_TYPE_NETWORK_DEPLOY = "network_deploy"
 TASK_LOG_TYPE_COLLECTOR = "collector"
 _SERVICE_HANDLER_FLAG = "_netauto_service_file_handler"
 _CONSOLE_FLAG = "_netauto_console_handler"
@@ -1186,6 +1188,22 @@ def task_log_relpath(
     stamp = _task_time_dir(started_at)
     return (
         f"{TASK_LOG_ROOT}/{TASK_LOG_TYPE_BATCH_DEPLOY}/{stamp}"
+        f"/task_{task_id}/target_{target_id}.log"
+    )
+
+
+def network_deploy_log_relpath(
+    task_id: int, target_id: int, started_at: datetime | None = None
+) -> str:
+    """业务工单下发单目标日志相对路径：
+    task/network_deploy/<时间>/task_<id>/target_<id>.log。
+
+    started_at 为任务开始时间（UTC 或带时区时间），同一任务的所有目标共用
+    同一个时间目录；为空时使用当前本地时间。
+    """
+    stamp = _task_time_dir(started_at)
+    return (
+        f"{TASK_LOG_ROOT}/{TASK_LOG_TYPE_NETWORK_DEPLOY}/{stamp}"
         f"/task_{task_id}/target_{target_id}.log"
     )
 

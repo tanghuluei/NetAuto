@@ -22,6 +22,14 @@ def run_batch_deploy_task(task_id: int) -> None:
     run_batch_deploy(task_id)
 
 
+@celery_app.task(name="network_deploy.run")
+def run_network_deploy_task(task_id: int) -> None:
+    """后台执行业务工单下发/撤销任务并回写工单状态。"""
+    from app.services.network.deploy_task_service import run_network_deploy
+
+    run_network_deploy(task_id)
+
+
 @celery_app.task(name="collector.run")
 def run_collector_runs_task(
     run_ids: list[int], concurrency: int | None = None

@@ -12,7 +12,7 @@ from app.models.base import utcnow
 from app.services.backup_service import store_backup
 from app.services.concurrency import clamp_task_concurrency, global_concurrency_slot
 from app.services.device_service import _safe_disconnect, open_driver, run_commands
-from app.services.locks import device_lock
+from app.services.locks import endpoint_lock
 from app.services.settings_service import get_runtime_settings
 from app.services.task_heartbeat import TaskHeartbeat
 
@@ -203,7 +203,7 @@ def execute_target(target_id: int) -> None:
 
         try:
             # 仅在设备网络操作期间持有设备锁，数据库更新与日志收尾放在锁外
-            with device_lock(device.id):
+            with endpoint_lock(device.host, device.port):
                 driver = open_driver(device)
                 driver.connect()
                 append_log(log_path, f"已连接设备 {device.host}:{device.port}")

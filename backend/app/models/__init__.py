@@ -41,6 +41,8 @@ from app.models.network_mgmt import (
     InternationalRequest,
     IpBinding,
     MacWhitelist,
+    NetworkDeployTarget,
+    NetworkDeployTask,
     NetworkDevice,
 )
 from app.models.system import SystemSetting
@@ -71,6 +73,8 @@ __all__ = [
     "IpBinding",
     "LdapSyncRun",
     "MacWhitelist",
+    "NetworkDeployTarget",
+    "NetworkDeployTask",
     "NetworkDevice",
     "RadiusAuditLog",
     "RadiusBuiltinConfig",

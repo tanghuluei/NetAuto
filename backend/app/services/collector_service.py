@@ -23,7 +23,7 @@ from app.models import (
 from app.models.base import utcnow
 from app.services.concurrency import clamp_task_concurrency, global_concurrency_slot
 from app.services.device_service import open_driver
-from app.services.locks import device_lock
+from app.services.locks import endpoint_lock
 from app.services.task_heartbeat import TaskHeartbeat
 
 # 采集并发控制：单任务并发上限 32，进程内所有业务共享全局并发槽位（总上限 64）
@@ -151,7 +151,7 @@ def execute_run(run_id: int) -> None:
         db.commit()
 
         # 设备级网络操作统一持有设备锁，避免与下发/备份/配置检查并发访问同一设备
-        with device_lock(device.id):
+        with endpoint_lock(device.host, device.port):
             driver = open_driver(device)
             driver.connect()
             append_log(run.log_path, f"已连接设备 {device.host}:{device.port}")

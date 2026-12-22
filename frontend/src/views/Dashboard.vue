@@ -39,6 +39,7 @@ const networkTotals = computed(
     network.value?.totals ?? {
       pending: 0,
       approved: 0,
+      deploying: 0,
       deployed: 0,
       failed: 0,
       rejected: 0,
@@ -200,7 +201,7 @@ useAutoRefresh(() => load(false))
           </div>
           <div class="stat-value primary">{{ networkTotals.approved }}</div>
           <div class="stat-extra">
-            <span>审批通过后等待管理员下发</span>
+            <span>审批通过后等待管理员下发 · 下发中 {{ networkTotals.deploying }} 条</span>
           </div>
         </el-card>
       </el-col>

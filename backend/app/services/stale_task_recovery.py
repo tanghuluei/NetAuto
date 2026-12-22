@@ -20,6 +20,8 @@ from app.models import (
     ConfigCheckResult,
     ConfigCheckRun,
     LdapSyncRun,
+    NetworkDeployTarget,
+    NetworkDeployTask,
     NotificationLog,
     RadiusAuditLog,
     ReportRecord,
@@ -459,6 +461,134 @@ def recover_stale_radius_auth_tests(
     ) or 0
 
 
+def recover_stale_network_deploy_tasks(
+    db, pending_cutoff: datetime, running_cutoff: datetime, now: datetime
+) -> int:
+    """回收超时的业务工单下发任务/目标并同步工单失败状态与具体原因。
+
+    - 目标 running 无心跳按执行超时、pending 超时按派发丢失标记 failed；
+    - 父任务超时后其仍未结束的目标补写对应超时原因，再由 refresh_task_counts
+      统一汇总任务终态、写入工单 deploy_message 与 deploy_log；
+    - 目标均已结束但父任务仍为活动状态的记录同样刷新，避免工单卡在 deploying。
+    """
+    recovered = db.query(NetworkDeployTarget).filter(
+        NetworkDeployTarget.status == "running",
+        _last_activity(NetworkDeployTarget) < running_cutoff,
+    ).update(
+        {
+            NetworkDeployTarget.status: "failed",
+            NetworkDeployTarget.message: RUNNING_TIMEOUT_MESSAGE,
+            NetworkDeployTarget.finished_at: now,
+        },
+        synchronize_session=False,
+    ) or 0
+    recovered += db.query(NetworkDeployTarget).filter(
+        NetworkDeployTarget.status == "pending",
+        _last_activity(NetworkDeployTarget, include_started=False) < pending_cutoff,
+    ).update(
+        {
+            NetworkDeployTarget.status: "failed",
+            NetworkDeployTarget.message: PENDING_TIMEOUT_MESSAGE,
+            NetworkDeployTarget.finished_at: now,
+        },
+        synchronize_session=False,
+    ) or 0
+    stale_running_task_ids = {
+        row[0]
+        for row in db.query(NetworkDeployTask.id)
+        .filter(
+            NetworkDeployTask.status == "running",
+            _last_activity(NetworkDeployTask) < running_cutoff,
+        )
+        .all()
+    }
+    stale_pending_task_ids = {
+        row[0]
+        for row in db.query(NetworkDeployTask.id)
+        .filter(
+            NetworkDeployTask.status.in_(("pending", "queued")),
+            _last_activity(NetworkDeployTask, include_started=False) < pending_cutoff,
+        )
+        .all()
+    }
+    stale_task_ids = stale_running_task_ids | stale_pending_task_ids
+    for task_ids, message in (
+        (stale_running_task_ids, RUNNING_TIMEOUT_MESSAGE),
+        (stale_pending_task_ids, PENDING_TIMEOUT_MESSAGE),
+    ):
+        if not task_ids:
+            continue
+        recovered += db.query(NetworkDeployTarget).filter(
+            NetworkDeployTarget.task_id.in_(task_ids),
+            NetworkDeployTarget.status.in_(("pending", "running")),
+        ).update(
+            {
+                NetworkDeployTarget.status: "failed",
+                NetworkDeployTarget.message: message,
+                NetworkDeployTarget.finished_at: now,
+            },
+            synchronize_session=False,
+        ) or 0
+
+    active_task_ids = {
+        row[0]
+        for row in db.query(NetworkDeployTask.id)
+        .filter(NetworkDeployTask.status.in_(("pending", "queued", "running")))
+        .all()
+    }
+    from app.services.network.deploy_task_service import (
+        refresh_task_counts,
+        sync_request_from_task,
+    )
+
+    for task_id in sorted(active_task_ids | stale_task_ids):
+        has_active_target = (
+            db.query(NetworkDeployTarget.id)
+            .filter(
+                NetworkDeployTarget.task_id == task_id,
+                NetworkDeployTarget.status.in_(("pending", "running")),
+            )
+            .first()
+            is not None
+        )
+        if has_active_target:
+            continue
+        task = db.get(NetworkDeployTask, task_id)
+        if task is None:
+            continue
+        has_any_target = (
+            db.query(NetworkDeployTarget.id)
+            .filter(NetworkDeployTarget.task_id == task_id)
+            .first()
+            is not None
+        )
+        previous_status = task.status
+        if not has_any_target:
+            message = (
+                RUNNING_TIMEOUT_MESSAGE
+                if task_id in stale_running_task_ids
+                else PENDING_TIMEOUT_MESSAGE
+            )
+            db.query(NetworkDeployTask).filter(NetworkDeployTask.id == task_id).update(
+                {
+                    NetworkDeployTask.status: "failed",
+                    NetworkDeployTask.message: message,
+                    NetworkDeployTask.finished_at: now,
+                },
+                synchronize_session=False,
+            )
+            db.flush()
+            sync_request_from_task(db, task_id, commit=False)
+            recovered += 1
+            continue
+        refresh_task_counts(db, task_id, commit=False)
+        db.expire(task)
+        refreshed = db.get(NetworkDeployTask, task_id)
+        if refreshed is not None and refreshed.status != previous_status:
+            recovered += 1
+    return recovered
+
+
 def recover_stale_background_tasks(
     db, now: datetime | None = None
 ) -> int:
@@ -476,6 +606,7 @@ def recover_stale_background_tasks(
         recover_stale_report_records,
         recover_stale_ldap_sync_runs,
         recover_stale_radius_auth_tests,
+        recover_stale_network_deploy_tasks,
     ):
         # 逐类型独立提交：某一类型异常只回滚自身，不影响其他类型的回收结果
         try:

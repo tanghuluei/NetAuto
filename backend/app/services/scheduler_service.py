@@ -18,7 +18,7 @@ from app.services.concurrency import clamp_task_concurrency, global_concurrency_
 from app.services.device_service import open_driver
 from app.services.discovery_service import run_discover_task
 from app.services.ldap_service import sync_ldap_users
-from app.services.locks import device_lock
+from app.services.locks import endpoint_lock
 from app.services.stale_task_recovery import recover_stale_background_tasks
 from app.services.task_heartbeat import (
     STALE_PENDING_TASK_HOURS,
@@ -172,7 +172,7 @@ def _save_device_config(device_id: int) -> str | None:
             device = db.get(Device, device_id)
             if device is None:
                 return "设备已被删除"
-            with device_lock(device.id):
+            with endpoint_lock(device.host, device.port):
                 driver = open_driver(device)
                 driver.connect()
                 # 定时保存使用 Netmiko 官方 save_config()，由 Netmiko 处理厂商确认交互
@@ -277,6 +277,8 @@ def _execute_scheduled_task_body(
             ("scheduled_task_runs", "定时任务运行记录"),
             ("batch_deploy_tasks", "批量下发任务"),
             ("batch_deploy_targets", "批量下发目标"),
+            ("network_deploy_tasks", "业务工单下发任务"),
+            ("network_deploy_targets", "业务工单下发目标"),
             ("collection_tasks", "信息采集任务"),
             ("collector_runs", "采集运行记录"),
             ("config_check_runs", "配置检查运行"),

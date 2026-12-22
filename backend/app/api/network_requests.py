@@ -7,9 +7,10 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
+from app.api.serializers import network_deploy_task_dict
 from app.core.db import get_db
 from app.core.deps import require_admin, require_applicant, require_approver
-from app.models import User
+from app.models import NetworkDeployTask, User
 from app.schemas_network import (
     ApprovalAction,
     BatchDeletePayload,
@@ -217,10 +218,8 @@ def _build_router(module: str, prefix: str, label: str, create_model, update_mod
         db: Session = Depends(get_db),
         user: User = Depends(require_admin),
     ):
-        item = workflow.get_request_or_404(db, module, item_id)
-        if item.status != "failed":
-            raise HTTPException(status_code=400, detail="记录不存在或状态非下发失败")
-        return workflow.do_deploy(db, module, item_id, user)
+        # 重试只克隆最近一次下发任务的失败目标，已成功目标不重复执行
+        return workflow.retry_deploy(db, module, item_id, user)
 
     retry_item.__name__ = f"network_{module}_retry"
     router.add_api_route("/retry/{item_id}", retry_item, methods=["POST"], summary=f"重试{label}下发")
@@ -292,3 +291,28 @@ scope_router.add_api_route(
 )
 
 router.include_router(scope_router)
+
+# 业务工单下发任务查询：下发/重试提交后前端轮询任务进度与结果
+deploy_task_router = APIRouter(prefix="/network/deploy-tasks", tags=["业务工单-下发任务"])
+
+
+def _get_deploy_task(
+    task_id: int,
+    db: Session = Depends(get_db),
+    _: User = Depends(require_admin),
+):
+    task = db.get(NetworkDeployTask, task_id)
+    if task is None:
+        raise HTTPException(status_code=404, detail="下发任务不存在")
+    return network_deploy_task_dict(task, with_targets=True)
+
+
+_get_deploy_task.__name__ = "network_deploy_task_detail"
+deploy_task_router.add_api_route(
+    "/{task_id}",
+    _get_deploy_task,
+    methods=["GET"],
+    summary="查询业务工单下发任务",
+)
+
+router.include_router(deploy_task_router)

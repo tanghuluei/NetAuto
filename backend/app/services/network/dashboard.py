@@ -14,7 +14,7 @@ MODULES = {
     "international": (InternationalRequest, "国际网权限"),
 }
 
-STATUSES = ("pending", "approved", "deployed", "failed", "rejected")
+STATUSES = ("pending", "approved", "deploying", "deployed", "failed", "rejected")
 
 
 def _title(item, module: str) -> str:

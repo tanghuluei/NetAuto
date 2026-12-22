@@ -1,24 +1,49 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Monitor } from '@element-plus/icons-vue'
 import {
   deployNetworkRequest,
   getErrorMessage,
+  getNetworkDeployTask,
   previewNetworkDeploy
 } from '../../api'
-import type { NetworkDeployPreview, NetworkModule } from '../../types'
+import type {
+  NetworkDeployPreview,
+  NetworkDeployResult,
+  NetworkDeployTask,
+  NetworkModule
+} from '../../types'
 
 const props = defineProps<{ module: NetworkModule }>()
 const visible = defineModel<boolean>({ default: false })
 const emit = defineEmits<{ (e: 'success'): void }>()
 
+// 任务终态：轮询到终态后停止并提示最终结果
+const TERMINAL_STATUSES = ['success', 'partial', 'failed', 'cancelled']
+// 任务状态中文映射（与后端任务表状态保持一致）
+const TASK_STATUS_LABELS: Record<string, string> = {
+  pending: '等待执行',
+  queued: '排队中',
+  running: '执行中',
+  success: '成功',
+  partial: '部分成功',
+  failed: '失败',
+  cancelled: '已取消'
+}
+
 const recordId = ref<number | null>(null)
 const loading = ref(false)
 const deploying = ref(false)
 const preview = ref<NetworkDeployPreview | null>(null)
-const results = ref<Array<Record<string, any>>>([])
+const results = ref<NetworkDeployResult[]>([])
 const error = ref('')
+const taskStatus = ref('')
+const taskMessage = ref('')
+const taskId = ref<number | null>(null)
+
+let pollTimer: number | undefined
+let pollToken = 0
 
 const moduleLabel = computed(() => {
   if (props.module === 'mac_whitelist') return 'MAC白名单'
@@ -26,12 +51,33 @@ const moduleLabel = computed(() => {
   return '国际网权限'
 })
 
+function taskStatusLabel(status: string): string {
+  return TASK_STATUS_LABELS[status] || status || '-'
+}
+
+function isTerminal(status: string): boolean {
+  return TERMINAL_STATUSES.includes(status)
+}
+
+function stopPolling() {
+  pollToken += 1
+  if (pollTimer !== undefined) {
+    window.clearTimeout(pollTimer)
+    pollTimer = undefined
+  }
+}
+
 /** 打开弹窗并加载预览；父页面通过 ref.open(id) 调用 */
 function open(id: number) {
+  stopPolling()
   recordId.value = id
   preview.value = null
   results.value = []
   error.value = ''
+  taskStatus.value = ''
+  taskMessage.value = ''
+  taskId.value = null
+  deploying.value = false
   visible.value = true
 }
 
@@ -48,23 +94,83 @@ async function loadPreview() {
   }
 }
 
+function applyTask(task: NetworkDeployTask) {
+  taskStatus.value = task.status || ''
+  taskMessage.value = task.message || ''
+  results.value = task.results || []
+}
+
+function finishTask(task: NetworkDeployTask) {
+  stopPolling()
+  deploying.value = false
+  applyTask(task)
+  if (task.status === 'success') {
+    ElMessage.success(task.message || '下发成功')
+  } else {
+    ElMessage.error(task.message || '下发失败')
+  }
+  emit('success')
+}
+
+async function pollTask(token: number, currentTaskId: number) {
+  try {
+    const task = await getNetworkDeployTask(currentTaskId)
+    if (token !== pollToken) return
+    applyTask(task)
+    if (isTerminal(task.status)) {
+      finishTask(task)
+      return
+    }
+  } catch (e) {
+    if (token !== pollToken) return
+    error.value = getErrorMessage(e)
+  }
+  if (token !== pollToken) return
+  pollTimer = window.setTimeout(() => pollTask(token, currentTaskId), 1500)
+}
+
 async function doDeploy() {
-  if (!recordId.value) return
+  if (!recordId.value || deploying.value) return
   deploying.value = true
+  error.value = ''
+  results.value = []
+  taskStatus.value = ''
+  taskMessage.value = ''
+  stopPolling()
   try {
     const data = await deployNetworkRequest(props.module, recordId.value)
-    results.value = data.results || []
-    ElMessage.success(
-      `下发完成, 状态: ${data.status === 'deployed' ? '已生效' : '下发失败'}`
-    )
-    emit('success')
+    taskMessage.value = data.message || ''
+    taskStatus.value = data.task?.status || data.status || ''
+    if (data.task) applyTask(data.task)
+    if (!data.task_id) {
+      // 未返回任务信息时按兼容逻辑直接展示结果
+      results.value = data.results || []
+      deploying.value = false
+      ElMessage.success(data.message || '下发完成')
+      emit('success')
+      return
+    }
+    taskId.value = data.task_id
+    const current = data.task
+    if (current && isTerminal(current.status)) {
+      finishTask(current)
+      return
+    }
+    // 后台任务已提交：轮询任务状态与目标结果，不阻塞弹窗
+    const token = pollToken
+    pollTimer = window.setTimeout(() => pollTask(token, data.task_id as number), 800)
   } catch (e) {
     error.value = getErrorMessage(e)
     ElMessage.error(error.value)
-  } finally {
     deploying.value = false
   }
 }
+
+watch(visible, (value) => {
+  if (!value) stopPolling()
+})
+
+onBeforeUnmount(stopPolling)
 
 defineExpose({ open })
 </script>
@@ -111,6 +217,23 @@ defineExpose({ open })
         </div>
       </template>
 
+      <el-alert
+        v-if="deploying"
+        type="info"
+        show-icon
+        :closable="false"
+        class="mb12"
+        :title="`下发任务 #${taskId ?? '-'} 已提交后台执行，当前状态：${taskStatusLabel(taskStatus || 'pending')}`"
+      />
+      <el-alert
+        v-else-if="taskMessage"
+        :type="taskStatus === 'success' ? 'success' : taskStatus === 'partial' ? 'warning' : 'error'"
+        show-icon
+        :closable="false"
+        class="mb12"
+        :title="taskMessage"
+      />
+
       <div v-if="results.length" class="result-block">
         <el-divider content-position="left">下发结果</el-divider>
         <el-table :data="results" size="small" border>
@@ -129,8 +252,8 @@ defineExpose({ open })
     </div>
     <template #footer>
       <el-button @click="visible = false">关闭</el-button>
-      <el-button type="primary" :loading="deploying" :disabled="!preview" @click="doDeploy">
-        确认下发
+      <el-button type="primary" :loading="deploying" :disabled="!preview || deploying" @click="doDeploy">
+        {{ deploying ? '下发中...' : '确认下发' }}
       </el-button>
     </template>
   </el-dialog>

@@ -34,6 +34,8 @@ import type {
   LogInfo,
   NetworkBusinessLogResult,
   NetworkDeployPreview,
+  NetworkDeploySubmitResponse,
+  NetworkDeployTask,
   NetworkDevice,
   NetworkImportResult,
   NetworkModule,
@@ -1060,7 +1062,7 @@ export async function previewNetworkDeploy(
 export async function deployNetworkRequest(
   module: NetworkModule,
   id: number
-): Promise<{ status: string; results: Array<Record<string, any>> }> {
+): Promise<NetworkDeploySubmitResponse> {
   const { data } = await client.post(`${NETWORK_MODULE_PATHS[module]}/deploy/${id}`)
   return data
 }
@@ -1068,8 +1070,13 @@ export async function deployNetworkRequest(
 export async function retryNetworkDeploy(
   module: NetworkModule,
   id: number
-): Promise<{ status: string; results: Array<Record<string, any>> }> {
+): Promise<NetworkDeploySubmitResponse> {
   const { data } = await client.post(`${NETWORK_MODULE_PATHS[module]}/retry/${id}`)
+  return data
+}
+
+export async function getNetworkDeployTask(taskId: number): Promise<NetworkDeployTask> {
+  const { data } = await client.get(`/network/deploy-tasks/${taskId}`)
   return data
 }
 

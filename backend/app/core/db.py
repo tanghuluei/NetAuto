@@ -266,6 +266,15 @@ def _ensure_columns() -> None:
                 "enable_password_enc",
                 "enable_password_enc TEXT NOT NULL DEFAULT ''",
             )
+        for request_table in ("mac_whitelist", "ip_binding", "international_requests"):
+            if request_table in tables:
+                # 工单最近一次下发/撤销任务的结果或失败原因
+                _add_column(
+                    connection,
+                    request_table,
+                    "deploy_message",
+                    "deploy_message TEXT NOT NULL DEFAULT ''",
+                )
         if "config_check_rules" in tables:
             # 配置检查规则统一为 unified 类型；旧库缺列时先默认 unified，旧值由下方迁移改写
             _add_column(
@@ -465,6 +474,8 @@ def _ensure_columns() -> None:
             "config_check_results",
             "config_check_runs",
             "ldap_sync_runs",
+            "network_deploy_targets",
+            "network_deploy_tasks",
             "notification_logs",
             "radius_audit_logs",
             "report_records",

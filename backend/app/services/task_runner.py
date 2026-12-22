@@ -642,6 +642,16 @@ def dispatch_batch_deploy(task_id: int) -> str:
     return "eager"
 
 
+def dispatch_network_deploy(task_id: int) -> str:
+    """派发业务工单下发/撤销任务：Celery 或本地线程回退。"""
+    if _dispatch_via_celery("run_network_deploy_task", task_id):
+        return "celery"
+    from app.services.network.deploy_task_service import run_network_deploy
+
+    _run_in_thread(run_network_deploy, task_id)
+    return "eager"
+
+
 def dispatch_collector_runs(
     run_ids: list[int], concurrency: int | None = None
 ) -> str:

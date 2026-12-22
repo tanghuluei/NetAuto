@@ -7,6 +7,8 @@
 - 超时复用 NetAuto 系统配置：device.ssh_connect_timeout / device.telnet_connect_timeout / device.command_timeout
 - DHCP PowerShell 超时使用新增配置 network.dhcp_ps_timeout
 - 下发日志写入 NetAuto 日志目录下的 network/deploy.log
+- 单目标执行统一获取物理端点锁（endpoint_lock），与批量下发/采集/备份等自动化任务按 IP+端口互斥
+- 每次目标执行同时把过程追加到任务日志（task/network_deploy/...），便于历史清理与详情查看
 """
 
 from __future__ import annotations
@@ -20,8 +22,10 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from app.core.crypto import decrypt_value
+from app.core.log_setup import append_log
 from app.drivers.registry import get_brand_netmiko_type
 from app.drivers.ssh_compat import enable_legacy_ssh_algorithms
+from app.services.locks import endpoint_lock
 from app.services.network import config as network_config
 from app.services.network.deploy_log import write_deploy_log
 from app.services.network.mac_utils import format_mac
@@ -377,39 +381,6 @@ def get_deploy_timeouts(db: Session) -> dict[str, int]:
     }
 
 
-def _no_command_result(module: str, item, target_devices, db: Session, command_type: str, operator: str) -> list[dict]:
-    action = "下发" if command_type == "deploy" else "撤销"
-    module_name = MODULE_NAMES.get(module, module)
-    templates = match_templates(db, module, command_type)
-    if not templates:
-        msg = (
-            f"未匹配到{action}类命令模板: 请在命令模板中配置 申请类型={module_name} "
-            f"且 命令类型={action} 的模板"
-        )
-    elif not target_devices:
-        msg = f"未匹配到可下发的设备, 请检查设备的楼栋/位置与业务类型配置"
-    else:
-        model_set = {t.model for t in templates if (t.model or "").strip()}
-        brand_set = {getattr(d, "brand_model", "") for d in target_devices}
-        msg = (
-            f"命令模板设备型号({', '.join(sorted(model_set)) or '-'})与匹配设备型号"
-            f"({', '.join(sorted(b for b in brand_set if b)) or '-'})不一致, 未匹配到可执行命令。"
-            f"请核对命令模板的'设备型号'与设备清单的'品牌型号'"
-        )
-    write_deploy_log(module, operator, "-", "failed", "", msg)
-    return [
-        {
-            "device_id": None,
-            "device_name": "-",
-            "status": "failed",
-            "message": msg,
-            "template_name": "-",
-            "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-        }
-    ]
-
-
-
 # ------------------------------------------------------------------ Telnet ----
 
 
@@ -462,6 +433,327 @@ def execute_device_commands(
     )
 
 
+def _target_log(log_path: str, text: str) -> None:
+    """目标执行过程追加到任务日志（未配置日志路径时跳过）。"""
+    if not log_path or not text:
+        return
+    try:
+        append_log(log_path, text if text.endswith("\n") else text + "\n")
+    except Exception:
+        # 任务日志写入失败不影响设备执行与结果回写
+        pass
+
+
+def _summarize_details(details: list[dict], action: str) -> tuple[str, str]:
+    """根据逐模板命令明细汇总单目标状态与具体失败原因。"""
+    if not details:
+        return "failed", f"未执行任何{action}命令"
+    failed = [item for item in details if item.get("status") != "success"]
+    if not failed:
+        return "success", f"{action}成功（共 {len(details)} 条命令）"
+    parts = []
+    for item in failed[:3]:
+        name = item.get("template_name") or "-"
+        message = (item.get("message") or "执行失败").strip()
+        parts.append(f"模板[{name}]: {message[:300]}")
+    if len(failed) > 3:
+        parts.append(f"等共 {len(failed)} 条命令失败")
+    return "failed", f"{action}失败：" + "；".join(parts)
+
+
+def execute_network_target(
+    item,
+    module: str,
+    device,
+    db: Session,
+    operator: str = "",
+    command_type: str = "deploy",
+    log_path: str = "",
+) -> dict[str, Any]:
+    """执行单个业务网络设备目标的下发/撤销，返回目标汇总结果。
+
+    - 整个设备网络操作期间持有物理端点锁（管理 IP + 实际端口），与自动化设备互斥；
+    - 逐模板命令执行结果保存在 details，供工单 deploy_log 与任务目标明细展示；
+    - 失败原因尽量具体（模板不匹配、锁占用、连接失败、设备回显异常等）。
+    """
+    action = "下发" if command_type == "deploy" else "撤销"
+    protocol = (getattr(device, "protocol", "") or "ssh").lower()
+    port = _device_port(device, protocol)
+    device_label = f"{getattr(device, 'management_ip', '-') or '-'}:{port}"
+    timestamp = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    base_result = {
+        "device_id": getattr(device, "id", None),
+        "device_name": getattr(device, "name", "") or device_label,
+        "status": "failed",
+        "message": "",
+        "command": "",
+        "details": [],
+        "timestamp": timestamp,
+    }
+
+    templates = match_templates(db, module, command_type)
+    if not templates:
+        msg = (
+            f"未匹配到{action}类命令模板: 请在命令模板中配置 申请类型="
+            f"{MODULE_NAMES.get(module, module)} 且 命令类型={action} 的模板"
+        )
+        write_deploy_log(module, operator, device_label, "failed", "", msg)
+        _target_log(log_path, f"执行失败：{msg}")
+        base_result["message"] = msg
+        return base_result
+
+    extra_vars = {"WIFI": getattr(item, "wifi_name", "") or ""}
+    device_commands = _device_commands_for(item, device, templates, extra_vars)
+    if not device_commands:
+        model_set = sorted({t.model for t in templates if (t.model or "").strip()})
+        brand = (getattr(device, "brand_model", "") or "").strip() or "-"
+        msg = (
+            f"命令模板设备型号({', '.join(model_set) or '-'})与设备型号({brand})不一致，"
+            f"未匹配到可执行的{action}命令。请核对命令模板的'设备型号'与设备清单的'品牌型号'"
+        )
+        write_deploy_log(module, operator, device_label, "failed", "", msg)
+        _target_log(log_path, f"执行失败：{msg}")
+        base_result["message"] = msg
+        return base_result
+
+    timeouts = get_deploy_timeouts(db)
+    connect_timeout = (
+        timeouts["telnet_connect_timeout"]
+        if protocol == "telnet"
+        else timeouts["ssh_connect_timeout"]
+    )
+    command_timeout = timeouts["command_timeout"]
+    details: list[dict[str, Any]] = []
+    lock_error = ""
+    try:
+        # 统一物理端点锁：同一 管理IP+端口 的业务设备与自动化设备串行操作
+        with endpoint_lock(getattr(device, "management_ip", ""), port):
+            _target_log(
+                log_path,
+                f"开始{action} {getattr(device, 'name', '')} "
+                f"({device_label})，共 {len(device_commands)} 个模板",
+            )
+            for cmd_info in device_commands:
+                result = execute_device_commands(
+                    device,
+                    cmd_info["command"],
+                    operator=operator,
+                    module=module,
+                    connect_timeout=connect_timeout,
+                    command_timeout=command_timeout,
+                )
+                detail = {
+                    "template_name": cmd_info["template_name"],
+                    "command": cmd_info["command"],
+                    "status": result.get("status", "failed"),
+                    "message": result.get("message", ""),
+                    "timestamp": result.get("timestamp", timestamp),
+                }
+                details.append(detail)
+                _target_log(
+                    log_path,
+                    f"[{detail['template_name']}] {detail['status']}\n"
+                    f"> {detail['command']}\n{detail['message']}",
+                )
+    except Exception as exc:
+        lock_error = f"{action}失败（{type(exc).__name__}）：{exc}"
+        write_deploy_log(module, operator, device_label, "failed", "", lock_error)
+        _target_log(log_path, lock_error)
+
+    base_result["details"] = details
+    base_result["command"] = "\n\n".join(
+        f"[{d['template_name']}]\n{d['command']}" for d in details
+    )
+    if lock_error:
+        base_result["status"] = "failed"
+        base_result["message"] = lock_error[:4000]
+    else:
+        status, message = _summarize_details(details, action)
+        base_result["status"] = status
+        base_result["message"] = message[:4000]
+    _target_log(log_path, f"执行结束，状态: {base_result['status']}，结果: {base_result['message']}")
+    return base_result
+
+
+def execute_dhcp_target(
+    item,
+    server,
+    db: Session,
+    operator: str = "",
+    command_type: str = "deploy",
+    log_path: str = "",
+) -> dict[str, Any]:
+    """执行单个 DHCP 服务器目标的下发/撤销，返回目标汇总结果。
+
+    通过 PowerShell 执行保留/撤销命令，整个服务器操作期间持有
+    endpoint_lock(服务器IP) 物理端点锁，避免与其他任务并发操作同一服务器。
+    """
+    action = "下发" if command_type == "deploy" else "撤销"
+    ps_path = shutil.which("powershell") or shutil.which("pwsh")
+    timestamp = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    server_label = f"{server.name}({server.ip_address}) 园区:{server.campus}"
+    server_log_label = server.ip_address or "-"
+    base_result = {
+        "device_id": getattr(server, "id", None),
+        "device_name": server_label,
+        "status": "failed",
+        "message": "",
+        "command": "",
+        "details": [],
+        "timestamp": timestamp,
+    }
+
+    templates = match_templates(db, "ip_binding", command_type)
+    if not templates:
+        msg = (
+            f"未匹配到{action}类命令模板(申请类型=IP-MAC绑定, 命令类型={action}), "
+            f"请在命令模板中配置对应模板"
+        )
+        write_deploy_log("ip_binding", operator, server_log_label, "failed", "", msg)
+        _target_log(log_path, f"执行失败：{msg}")
+        base_result["message"] = msg
+        return base_result
+
+    if not ps_path:
+        msg = (
+            "当前环境未找到 PowerShell, 无法执行 DHCP 保留命令。"
+            "请在 Windows 服务器或已安装 PowerShell 的主机上运行本功能。"
+        )
+        write_deploy_log("ip_binding", operator, server_log_label, "failed", "", msg)
+        _target_log(log_path, f"执行失败：{msg}")
+        base_result["message"] = msg
+        return base_result
+
+    matched = [
+        tpl
+        for tpl in templates
+        if not (tpl.model or "").strip() or tpl.model == (server.model or "")
+    ]
+    if not matched:
+        model_set = sorted({t.model for t in templates if t.model})
+        msg = (
+            f"命令模板设备型号({', '.join(model_set) or '-'})与"
+            f"DHCP服务器设备型号({server.model or '-'})不一致, 未匹配到可执行命令。"
+            f"请核对命令模板的'设备型号'与DHCP服务器的'设备型号'"
+        )
+        write_deploy_log("ip_binding", operator, server_log_label, "failed", "", msg)
+        _target_log(log_path, f"执行失败：{msg}")
+        base_result["message"] = msg
+        return base_result
+
+    timeouts = get_deploy_timeouts(db)
+    ps_timeout = timeouts["ps_timeout"]
+    cmds: list[dict] = []
+    for tpl in matched:
+        cmds.extend(render_dhcp_commands(item, server, tpl))
+
+    details: list[dict[str, Any]] = []
+    lock_error = ""
+    try:
+        with endpoint_lock(getattr(server, "ip_address", ""), None):
+            _target_log(
+                log_path,
+                f"开始{action} {server_label}，共 {len(cmds)} 条命令",
+            )
+            for cmd_info in cmds:
+                try:
+                    exec_command = cmd_info.get("exec_command") or cmd_info["command"]
+                    proc = subprocess.run(
+                        [ps_path, "-NoProfile", "-NonInteractive", "-Command", exec_command],
+                        capture_output=True,
+                        timeout=ps_timeout,
+                        text=True,
+                    )
+                    if proc.returncode == 0:
+                        status = "success"
+                        message = (proc.stdout or "").strip()[:1000] or "执行成功"
+                    else:
+                        status = "failed"
+                        err_text = (proc.stderr or proc.stdout or "").strip()[:1000]
+                        message = (
+                            f"失败详情: PowerShell 退出码 {proc.returncode}。"
+                            f"命令: {cmd_info['command'][:200]}。错误输出: {err_text or '(无)'}"
+                        )
+                except subprocess.TimeoutExpired:
+                    status = "failed"
+                    message = (
+                        f"失败详情: PowerShell 执行超时(>{ps_timeout}s)。"
+                        f"排查建议: 检查DHCP服务器({server_label})网络连通性与登录凭据, "
+                        f"或调大'DHCP执行超时'配置。"
+                    )
+                except Exception as exc:
+                    status = "failed"
+                    message = f"失败详情: PowerShell执行异常({type(exc).__name__}): {exc}"
+
+                write_deploy_log(
+                    "ip_binding",
+                    operator,
+                    server_log_label,
+                    status,
+                    cmd_info["command"],
+                    message,
+                )
+                detail = {
+                    "template_name": cmd_info["template_name"],
+                    "command": cmd_info["command"],
+                    "status": status,
+                    "message": message,
+                    "timestamp": timestamp,
+                }
+                details.append(detail)
+                _target_log(
+                    log_path,
+                    f"[{detail['template_name']}] {detail['status']}\n"
+                    f"> {detail['command']}\n{detail['message']}",
+                )
+    except Exception as exc:
+        lock_error = f"{action}失败（{type(exc).__name__}）：{exc}"
+        write_deploy_log("ip_binding", operator, server_log_label, "failed", "", lock_error)
+        _target_log(log_path, lock_error)
+
+    base_result["details"] = details
+    base_result["command"] = "\n\n".join(
+        f"[{d['template_name']}]\n{d['command']}" for d in details
+    )
+    if lock_error:
+        base_result["status"] = "failed"
+        base_result["message"] = lock_error[:4000]
+    else:
+        status, message = _summarize_details(details, action)
+        base_result["status"] = status
+        base_result["message"] = message[:4000]
+    _target_log(log_path, f"执行结束，状态: {base_result['status']}，结果: {base_result['message']}")
+    return base_result
+
+
+def _flatten_target_result(target_result: dict[str, Any]) -> list[dict]:
+    """把单目标汇总结果展开为历史逐命令结果结构（兼容旧调用方）。"""
+    details = target_result.get("details") or []
+    if not details:
+        return [
+            {
+                "device_id": target_result.get("device_id"),
+                "device_name": target_result.get("device_name") or "-",
+                "status": target_result.get("status") or "failed",
+                "message": target_result.get("message") or "",
+                "template_name": "-",
+                "timestamp": target_result.get("timestamp"),
+            }
+        ]
+    return [
+        {
+            "device_id": target_result.get("device_id"),
+            "device_name": target_result.get("device_name") or "-",
+            "status": detail.get("status") or "failed",
+            "message": detail.get("message") or "",
+            "template_name": detail.get("template_name") or "-",
+            "command": detail.get("command") or "",
+            "timestamp": detail.get("timestamp") or target_result.get("timestamp"),
+        }
+        for detail in details
+    ]
+
+
 def execute_deployment(
     item,
     target_devices,
@@ -470,40 +762,29 @@ def execute_deployment(
     operator: str = "",
     command_type: str = "deploy",
 ) -> list[dict]:
-    """执行网络设备下发/撤销（module: mac_whitelist / international）。"""
-    timeouts = get_deploy_timeouts(db)
+    """兼容入口：逐设备执行网络设备下发/撤销并展开为逐命令结果列表。"""
     results: list[dict] = []
-    if module == "mac_whitelist":
-        commands_list = render_commands_for_mac(item, target_devices, db, command_type)
-    elif module == "international":
-        commands_list = render_commands_for_intl(item, target_devices, db, command_type)
-    else:
+    if module not in ("mac_whitelist", "international"):
         return results
-
-    if not commands_list or all(not dc["commands"] for dc in commands_list):
-        return _no_command_result(module, item, target_devices, db, command_type, operator)
-
-    for device_cmds in commands_list:
-        device = next((d for d in target_devices if d.id == device_cmds["device_id"]), None)
-        if not device:
-            continue
-        protocol = (getattr(device, "protocol", "") or "ssh").lower()
-        connect_timeout = (
-            timeouts["telnet_connect_timeout"]
-            if protocol == "telnet"
-            else timeouts["ssh_connect_timeout"]
+    if not target_devices:
+        action = "下发" if command_type == "deploy" else "撤销"
+        msg = f"未匹配到可{action}的设备, 请检查设备的楼栋/位置与业务类型配置"
+        write_deploy_log(module, operator, "-", "failed", "", msg)
+        return [
+            {
+                "device_id": None,
+                "device_name": "-",
+                "status": "failed",
+                "message": msg,
+                "template_name": "-",
+                "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            }
+        ]
+    for device in target_devices:
+        target_result = execute_network_target(
+            item, module, device, db, operator=operator, command_type=command_type
         )
-        for cmd_info in device_cmds["commands"]:
-            result = execute_device_commands(
-                device,
-                cmd_info["command"],
-                operator=operator,
-                module=module,
-                connect_timeout=connect_timeout,
-                command_timeout=timeouts["command_timeout"],
-            )
-            result["template_name"] = cmd_info["template_name"]
-            results.append(result)
+        results.extend(_flatten_target_result(target_result))
     return results
 
 
@@ -514,14 +795,10 @@ def execute_dhcp_deployment(
     operator: str = "",
     command_type: str = "deploy",
 ) -> list[dict]:
-    """通过 PowerShell 在匹配的 DHCP 服务器上执行保留/撤销命令。"""
-    ps_path = shutil.which("powershell") or shutil.which("pwsh")
-    timeouts = get_deploy_timeouts(db)
-    ps_timeout = timeouts["ps_timeout"]
+    """兼容入口：逐 DHCP 服务器执行下发/撤销并展开为逐命令结果列表。"""
     results: list[dict] = []
-    timestamp = datetime.datetime.now(datetime.timezone.utc).isoformat()
-
     if not dhcp_servers:
+        action = "下发" if command_type == "deploy" else "撤销"
         msg = "未匹配到DHCP服务器(按 所属园区+业务类型 匹配), 请检查设备清单中DHCP服务器的园区与业务类型配置。"
         write_deploy_log("ip_binding", operator, "-", "failed", "", msg)
         return [
@@ -531,125 +808,12 @@ def execute_dhcp_deployment(
                 "status": "failed",
                 "message": msg,
                 "template_name": "-",
-                "timestamp": timestamp,
+                "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
             }
         ]
-
-    templates = match_templates(db, "ip_binding", command_type)
-    action = "下发" if command_type == "deploy" else "撤销"
-    if not templates:
-        msg = (
-            f"未匹配到{action}类命令模板(申请类型=IP-MAC绑定, 命令类型={action}), "
-            f"请在命令模板中配置对应模板"
-        )
-        write_deploy_log("ip_binding", operator, "-", "failed", "", msg)
-        return [
-            {
-                "device_id": None,
-                "device_name": "-",
-                "status": "failed",
-                "message": msg,
-                "template_name": "-",
-                "timestamp": timestamp,
-            }
-        ]
-
-    if not ps_path:
-        msg = (
-            "当前环境未找到 PowerShell, 无法执行 DHCP 保留命令。"
-            "请在 Windows 服务器或已安装 PowerShell 的主机上运行本功能。"
-        )
-        write_deploy_log("ip_binding", operator, "-", "failed", "", msg)
-        return [
-            {
-                "device_id": None,
-                "device_name": "-",
-                "status": "failed",
-                "message": msg,
-                "template_name": "-",
-                "timestamp": timestamp,
-            }
-        ]
-
     for server in dhcp_servers:
-        server_label = f"{server.name}({server.ip_address}) 园区:{server.campus}"
-        # DHCP 服务器没有端口配置，日志设备列直接显示 IP
-        server_log_label = server.ip_address or "-"
-        matched = [
-            tpl
-            for tpl in templates
-            if not (tpl.model or "").strip() or tpl.model == (server.model or "")
-        ]
-        if not matched:
-            model_set = sorted({t.model for t in templates if t.model})
-            msg = (
-                f"命令模板设备型号({', '.join(model_set) or '-'})与"
-                f"DHCP服务器设备型号({server.model or '-'})不一致, 未匹配到可执行命令。"
-                f"请核对命令模板的'设备型号'与DHCP服务器的'设备型号'"
-            )
-            write_deploy_log("ip_binding", operator, server_log_label, "failed", "", msg)
-            results.append(
-                {
-                    "device_id": server.id,
-                    "device_name": server_label,
-                    "status": "failed",
-                    "message": msg,
-                    "template_name": "-",
-                    "timestamp": timestamp,
-                }
-            )
-            continue
-
-        cmds: list[dict] = []
-        for tpl in matched:
-            cmds.extend(render_dhcp_commands(item, server, tpl))
-
-        for cmd_info in cmds:
-            try:
-                exec_command = cmd_info.get("exec_command") or cmd_info["command"]
-                proc = subprocess.run(
-                    [ps_path, "-NoProfile", "-NonInteractive", "-Command", exec_command],
-                    capture_output=True,
-                    timeout=ps_timeout,
-                    text=True,
-                )
-                if proc.returncode == 0:
-                    status = "success"
-                    message = (proc.stdout or "").strip()[:1000] or "执行成功"
-                else:
-                    status = "failed"
-                    err_text = (proc.stderr or proc.stdout or "").strip()[:1000]
-                    message = (
-                        f"失败详情: PowerShell 退出码 {proc.returncode}。"
-                        f"命令: {cmd_info['command'][:200]}。错误输出: {err_text or '(无)'}"
-                    )
-            except subprocess.TimeoutExpired:
-                status = "failed"
-                message = (
-                    f"失败详情: PowerShell 执行超时(>{ps_timeout}s)。"
-                    f"排查建议: 检查DHCP服务器({server_label})网络连通性与登录凭据, 或调大'DHCP执行超时'配置。"
-                )
-            except Exception as exc:
-                status = "failed"
-                message = f"失败详情: PowerShell执行异常({type(exc).__name__}): {exc}"
-
-            write_deploy_log(
-                "ip_binding",
-                operator,
-                server_log_label,
-                status,
-                cmd_info["command"],
-                message,
-            )
-            results.append(
-                {
-                    "device_id": server.id,
-                    "device_name": server_label,
-                    "status": status,
-                    "message": message,
-                    "template_name": cmd_info["template_name"],
-                    "timestamp": timestamp,
-                }
-            )
-
+        target_result = execute_dhcp_target(
+            item, server, db, operator=operator, command_type=command_type
+        )
+        results.extend(_flatten_target_result(target_result))
     return results

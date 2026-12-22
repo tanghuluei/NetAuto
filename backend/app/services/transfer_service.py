@@ -30,7 +30,7 @@ from app.drivers.ssh_compat import enable_legacy_ssh_algorithms
 from app.models import Device, TransferJob, TransferTarget
 from app.models.base import utcnow
 from app.services.concurrency import clamp_task_concurrency, global_concurrency_slot
-from app.services.locks import device_lock
+from app.services.locks import endpoint_lock
 from app.services.task_heartbeat import TaskHeartbeat
 
 CHUNK = 64 * 1024
@@ -945,7 +945,7 @@ def _run_target(target_id: int) -> None:
         # TFTP 不使用账号密码，其余协议可使用作业凭据或各设备自身凭据
         credential = None if protocol == "tftp" else _job_credential(job)
         # 设备级传输统一持有设备锁，避免与配置下发/备份/采集并发访问同一设备
-        with device_lock(device.id):
+        with endpoint_lock(device.host, override_port or device.port):
             if job.direction == "download":
                 size = _stat_remote(
                     device, protocol, target.remote_path, override_port, credential

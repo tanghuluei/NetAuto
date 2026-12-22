@@ -122,6 +122,8 @@ class MacWhitelist(Base, TimestampMixin):
     approved_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    # 最近一次下发/撤销任务的结果或失败原因，列表状态列与日志弹窗展示
+    deploy_message: Mapped[str] = mapped_column(Text, default="")
     deploy_log: Mapped[list] = mapped_column(JSON, default=list)
 
     applicant = relationship("User", foreign_keys=[applicant_id])
@@ -162,6 +164,7 @@ class IpBinding(Base, TimestampMixin):
     approved_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    deploy_message: Mapped[str] = mapped_column(Text, default="")
     deploy_log: Mapped[list] = mapped_column(JSON, default=list)
 
     applicant = relationship("User", foreign_keys=[applicant_id])
@@ -197,7 +200,104 @@ class InternationalRequest(Base, TimestampMixin):
     approved_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    deploy_message: Mapped[str] = mapped_column(Text, default="")
     deploy_log: Mapped[list] = mapped_column(JSON, default=list)
 
     applicant = relationship("User", foreign_keys=[applicant_id])
     approver = relationship("User", foreign_keys=[approver_id])
+
+
+class NetworkDeployTask(Base, TimestampMixin):
+    """业务工单后台下发/撤销任务。
+
+    每次下发（或仅重试失败目标）生成独立任务与目标子记录，HTTP 请求只负责
+    校验、原子占用工单状态并投递后台任务，实际设备操作在 Celery / 本地线程中执行。
+    request_id 不设外键：撤销任务需要长期保留抓取，且工单删除后仍要能追溯历史。
+    """
+
+    __tablename__ = "network_deploy_tasks"
+    __table_args__ = (
+        Index("ix_network_deploy_tasks_request", "module", "request_id"),
+        Index("ix_network_deploy_tasks_status_created", "status", "created_at"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    module: Mapped[str] = mapped_column(String(32), nullable=False)
+    request_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    # deploy=下发/重试 / undo=删除已生效工单时的撤销
+    action: Mapped[str] = mapped_column(String(16), default="deploy", index=True)
+    status: Mapped[str] = mapped_column(String(16), default="pending", index=True)
+    # 幂等键唯一约束：同一抢占动作/重试尝试不会生成重复任务
+    idempotency_key: Mapped[str] = mapped_column(
+        String(160), unique=True, index=True, nullable=False
+    )
+    # 重试任务指向原任务，attempt 记录同一工单第几次下发尝试
+    parent_task_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    attempt: Mapped[int] = mapped_column(Integer, default=1)
+    total: Mapped[int] = mapped_column(Integer, default=0)
+    succeeded: Mapped[int] = mapped_column(Integer, default=0)
+    failed: Mapped[int] = mapped_column(Integer, default=0)
+    skipped: Mapped[int] = mapped_column(Integer, default=0)
+    created_by: Mapped[str] = mapped_column(String(128), default="")
+    operator_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # 工单字段快照：设备模板渲染和删除后撤销均依赖该快照，不随时间变化
+    request_snapshot: Mapped[dict] = mapped_column(JSON, default=dict)
+    message: Mapped[str] = mapped_column(Text, default="")
+    started_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    finished_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    heartbeat_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+    targets: Mapped[list["NetworkDeployTarget"]] = relationship(
+        back_populates="task", cascade="all, delete-orphan"
+    )
+
+
+class NetworkDeployTarget(Base, TimestampMixin):
+    """业务工单下发任务的目标快照与执行结果。"""
+
+    __tablename__ = "network_deploy_targets"
+    __table_args__ = (
+        UniqueConstraint(
+            "task_id", "target_type", "target_id", name="uq_network_deploy_target"
+        ),
+        Index("ix_network_deploy_targets_task_status", "task_id", "status"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    task_id: Mapped[int] = mapped_column(
+        ForeignKey("network_deploy_tasks.id", ondelete="CASCADE"), index=True
+    )
+    # network_device=业务网络设备 / dhcp_server=DHCP服务器
+    target_type: Mapped[str] = mapped_column(String(16), default="network_device")
+    target_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    target_name: Mapped[str] = mapped_column(String(256), default="")
+    target_ip: Mapped[str] = mapped_column(String(128), default="")
+    target_port: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    protocol: Mapped[str] = mapped_column(String(16), default="")
+    brand_model: Mapped[str] = mapped_column(String(128), default="")
+    # 物理端点锁键，统一与自动化设备按 IP+端口互斥
+    endpoint_key: Mapped[str] = mapped_column(String(160), default="")
+    status: Mapped[str] = mapped_column(String(16), default="pending", index=True)
+    command: Mapped[str] = mapped_column(Text, default="")
+    message: Mapped[str] = mapped_column(Text, default="")
+    # 逐模板命令执行明细，供下发日志弹窗逐条展示
+    result_details: Mapped[list] = mapped_column(JSON, default=list)
+    log_path: Mapped[str] = mapped_column(String(512), default="")
+    attempt_count: Mapped[int] = mapped_column(Integer, default=0)
+    started_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    finished_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    heartbeat_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+    task: Mapped[NetworkDeployTask] = relationship(back_populates="targets")
