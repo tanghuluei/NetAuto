@@ -1,7 +1,7 @@
 """Celery Worker / Beat 本地主循环心跳。
 
 本地看门狗不能只检查 Celery 进程是否存活：主事件循环 / 调度循环死锁时进程仍然存在。
-本模块把心跳写入 logs/.heartbeat/<服务名>.json，且只在主循环线程内刷新：
+本模块把心跳写入 logs/.state/heartbeat/<服务名>.json，且只在主循环线程内刷新：
 
 - Worker：事件循环（asynloop）通过 hub.call_repeatedly 定时回调；同步事件循环
   （synloop）通过每个循环周期的 perform_pending_operations 回调刷新；

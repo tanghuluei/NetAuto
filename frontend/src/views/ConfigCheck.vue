@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Delete, Plus, Refresh, Search, VideoPlay } from '@element-plus/icons-vue'
+import { Delete, Plus, QuestionFilled, Refresh, Search, VideoPlay } from '@element-plus/icons-vue'
 import {
   createConfigCheckRule,
   createConfigCheckRun,
@@ -30,6 +30,10 @@ import { useTabQuery } from '../utils/tabQuery'
 
 type TagType = 'primary' | 'success' | 'info' | 'warning' | 'danger'
 type ItemMode = 'contains' | 'regex'
+
+// 分支说明输入框空值时的提示文案：替代分支卡片内单独占一行的分支提示
+const BRANCH_REMARK_PLACEHOLDER =
+  '分支可不配置检查项，判断条件命中即视为该分支通过；空接口可用「块内为空」分支直接通过，或用「不包含 / 不正则」匹配不存在某配置的块。'
 
 interface ItemDraft {
   content: string
@@ -907,24 +911,39 @@ onMounted(() => {
           <el-input v-model="ruleForm.name" placeholder="例如：核心交换机基线检查" maxlength="128" />
         </el-form-item>
         <el-form-item label="检查内容">
-          <div class="scope-switches">
-            <el-checkbox v-model="ruleForm.use_steps">整份配置检查（未命中配置块的配置文本）</el-checkbox>
-            <el-checkbox v-model="ruleForm.use_blocks">配置块检查（按起止条件提取并逐块分支判断）</el-checkbox>
+          <div class="check-content-row">
+            <div class="scope-switches">
+              <el-checkbox v-model="ruleForm.use_steps">整份配置检查（未命中配置块的配置文本）</el-checkbox>
+              <el-checkbox v-model="ruleForm.use_blocks">配置块检查（按起止条件提取并逐块分支判断）</el-checkbox>
+            </div>
+            <el-popover
+              placement="bottom-end"
+              :width="560"
+              trigger="hover"
+              :show-after="100"
+              :hide-after="150"
+            >
+              <template #reference>
+                <el-button link type="primary" :icon="QuestionFilled" class="rule-tip-trigger">
+                  查看规则说明
+                </el-button>
+              </template>
+              <!-- 规则详细说明收纳到悬停浮层，避免长段文字占用弹窗上下空间 -->
+              <div class="rule-tip-popover">
+                <p v-if="ruleForm.use_blocks">
+                  起始 / 结尾条件按行匹配（包含=该行包含文本，正则=该行正则搜索，默认为正则）；匹配到的每个配置块（内容包含起始行与结尾行）都按下方分支判断逐块执行。每个分支先判断块内是否存在判断条件，命中后再按组合表达式检查该分支的检查项；一个配置块命中任意一个分支即视为正常，未命中任何分支判断条件则视为未通过。块名优先取起始正则的第一个捕获组，否则取起始行原文。配置了整份配置步骤时，未命中任何配置块会忽略配置块部分；仅配置块规则时未匹配到任何配置块视为未通过。
+                </p>
+                <p v-if="ruleForm.use_steps">
+                  整份配置步骤只检查未被任何配置块覆盖的配置文本（未启用配置块时检查完整配置）；步骤按顺序执行：前一步全部满足后才会继续检查下一步；每个步骤内的检查项用序号（1、2、3…）配合表达式自定义「且 / 或」组合，可为每项单独选择「包含」或「正则」，默认为正则。整份配置步骤与所有命中的配置块都通过时规则才通过。
+                </p>
+                <p class="step-expression-tip">
+                  步骤表达式支持 <code>and</code> / <code>or</code> / <code>not</code> 与括号（也可写 且 / 或 / 非、&& / ||），例如 <code>1 and (2 or 3)</code> 表示第 1 项必须存在且第 2、3 项至少存在一项；留空默认全部检查项按「且」组合。
+                </p>
+              </div>
+            </el-popover>
           </div>
         </el-form-item>
       </el-form>
-
-      <div class="rule-tip">
-        <template v-if="ruleForm.use_blocks">
-          起始 / 结尾条件按行匹配（包含=该行包含文本，正则=该行正则搜索，默认为正则）；匹配到的每个配置块（内容包含起始行与结尾行）都按下方分支判断逐块执行。每个分支先判断块内是否存在判断条件，命中后再按组合表达式检查该分支的检查项；一个配置块命中任意一个分支即视为正常，未命中任何分支判断条件则视为未通过。块名优先取起始正则的第一个捕获组，否则取起始行原文。配置了整份配置步骤时，未命中任何配置块会忽略配置块部分；仅配置块规则时未匹配到任何配置块视为未通过。
-        </template>
-        <template v-if="ruleForm.use_steps">
-          整份配置步骤只检查未被任何配置块覆盖的配置文本（未启用配置块时检查完整配置）；步骤按顺序执行：前一步全部满足后才会继续检查下一步；每个步骤内的检查项用序号（1、2、3…）配合表达式自定义「且 / 或」组合，可为每项单独选择「包含」或「正则」，默认为正则。整份配置步骤与所有命中的配置块都通过时规则才通过。
-        </template>
-        <div class="step-expression-tip">
-          步骤表达式支持 <code>and</code> / <code>or</code> / <code>not</code> 与括号（也可写 且 / 或 / 非、&& / ||），例如 <code>1 and (2 or 3)</code> 表示第 1 项必须存在且第 2、3 项至少存在一项；留空默认全部检查项按「且」组合。
-        </div>
-      </div>
 
       <el-card v-if="ruleForm.use_blocks" shadow="never" class="block-card">
         <template #header>
@@ -973,7 +992,8 @@ onMounted(() => {
                 <el-input
                   v-model="branch.remark"
                   size="small"
-                  placeholder="分支说明（可选）"
+                  :placeholder="BRANCH_REMARK_PLACEHOLDER"
+                  :title="BRANCH_REMARK_PLACEHOLDER"
                   maxlength="255"
                   class="step-remark"
                 />
@@ -1012,9 +1032,6 @@ onMounted(() => {
                 maxlength="2000"
                 placeholder="如 1 and (2 or 3)，留空默认全部检查项「且」组合"
               />
-            </div>
-            <div class="branch-tip muted">
-              分支可不配置检查项，判断条件命中即视为该分支通过；空接口可用「块内为空」分支直接通过，或用「不包含 / 不正则」匹配不存在某配置的块。
             </div>
             <div class="branch-items">
               <div v-for="(item, itemIndex) in branch.items" :key="itemIndex" class="item-row">
@@ -1435,7 +1452,6 @@ onMounted(() => {
   font-size: 12px;
 }
 
-.rule-tip,
 .form-tip {
   margin-bottom: 12px;
   color: var(--el-text-color-secondary);
@@ -1455,12 +1471,39 @@ onMounted(() => {
   gap: 2px;
 }
 
-.rule-tip .step-expression-tip {
-  margin-top: 4px;
+.check-content-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+}
+
+.rule-tip-trigger {
+  flex-shrink: 0;
+}
+
+.rule-tip-popover {
+  color: var(--el-text-color-regular);
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+.rule-tip-popover p {
+  margin: 0 0 8px;
+  word-break: break-word;
+}
+
+.rule-tip-popover p:last-child {
+  margin-bottom: 0;
+}
+
+.rule-tip-popover .step-expression-tip {
+  color: var(--el-text-color-secondary);
   font-size: 12px;
 }
 
-.rule-tip code {
+.rule-tip-popover code {
   padding: 0 4px;
   background: var(--el-fill-color-light);
   border-radius: 3px;
@@ -1550,13 +1593,6 @@ onMounted(() => {
 .branch-condition-mode {
   flex: 0 0 140px;
   width: 140px;
-}
-
-.branch-tip {
-  margin-bottom: 10px;
-  color: var(--el-text-color-secondary);
-  font-size: 12px;
-  line-height: 1.6;
 }
 
 .branch-empty-tip {

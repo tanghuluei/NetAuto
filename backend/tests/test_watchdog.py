@@ -267,8 +267,10 @@ class TestPortHealthProbes(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             with mock.patch.dict(os.environ, {"LOG_DIR": tmp}):
                 path = service_status_path("file-server")
-                # 运行时状态 / 心跳目录统一为 logs/.heartbeat
-                self.assertEqual(path, Path(tmp) / ".heartbeat" / "file-server.json")
+                # 运行时状态 / 心跳统一收进 logs/.state/heartbeat/
+                self.assertEqual(
+                    path, Path(tmp) / ".state" / "heartbeat" / "file-server.json"
+                )
                 write_service_status("file-server", {"value": 1})
                 self.assertTrue(path.exists())
                 data = read_service_status("file-server")
@@ -280,6 +282,61 @@ class TestPortHealthProbes(unittest.TestCase):
                 self.assertTrue(path.exists())
                 remove_service_status("file-server", pid=os.getpid())
                 self.assertFalse(path.exists())
+
+    def test_legacy_runtime_status_read_compat_and_cleanup(self) -> None:
+        # 兼容旧版本 logs/.heartbeat/ 与 logs/.runtime/：按 mtime 取最新状态，
+        # 写入新位置后顺手清理旧文件
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.dict(os.environ, {"LOG_DIR": tmp}):
+                legacy_heartbeat = Path(tmp) / ".heartbeat" / "file-server.json"
+                legacy_runtime = Path(tmp) / ".runtime" / "radius-server.json"
+                legacy_heartbeat.parent.mkdir(parents=True, exist_ok=True)
+                legacy_runtime.parent.mkdir(parents=True, exist_ok=True)
+                legacy_heartbeat.write_text(
+                    json.dumps({"pid": 11, "value": "old-heartbeat"}), encoding="utf-8"
+                )
+                legacy_runtime.write_text(
+                    json.dumps({"pid": 22, "value": "old-runtime"}), encoding="utf-8"
+                )
+                os.utime(legacy_heartbeat, (1000, 1000))
+                assert read_service_status("file-server")["value"] == "old-heartbeat"
+                assert read_service_status("radius-server")["value"] == "old-runtime"
+
+                # 新位置写入后旧路径同名文件被清理
+                write_service_status("file-server", {"value": "new"})
+                self.assertFalse(legacy_heartbeat.exists())
+                self.assertEqual(
+                    read_service_status("file-server")["value"], "new"
+                )
+                # 旧路径仍可作为只读兜底
+                write_service_status("radius-server", {"value": "new-radius"})
+                self.assertFalse(legacy_runtime.exists())
+                self.assertEqual(
+                    read_service_status("radius-server")["value"], "new-radius"
+                )
+
+                # 新位置与旧路径同时存在时取修改时间最新的一份
+                legacy_heartbeat.write_text(
+                    json.dumps({"pid": 33, "value": "newer-legacy"}), encoding="utf-8"
+                )
+                os.utime(legacy_heartbeat, (time.time() + 100, time.time() + 100))
+                self.assertEqual(
+                    read_service_status("file-server")["value"], "newer-legacy"
+                )
+                remove_service_status("file-server", pid=33)
+                self.assertFalse(legacy_heartbeat.exists())
+                self.assertFalse(
+                    (Path(tmp) / ".state" / "heartbeat" / "file-server.json").exists()
+                )
+
+    def test_watchdog_lock_path_under_state_dir(self) -> None:
+        from app.core.runtime_status import watchdog_lock_path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(
+                watchdog_lock_path(Path(tmp)),
+                Path(tmp) / ".state" / "watchdog.lock",
+            )
 
     def test_instance_token_matches_across_venv_launcher_pid_mismatch(self) -> None:
         # Windows venv 启动器 / Celery spawn 下实际写入 PID 可与看门狗托管 PID 不同，

@@ -5,9 +5,11 @@ API 健康后启动文件服务器、RADIUS、Celery Worker / Beat（TASK_MODE=c
 运行期间逐服务监控业务进程：进程退出或端口 / 健康检查失败时只自动拉起该服务，
 不影响其他服务；每个服务在 1 小时滑动窗口内最多自动拉起 2 次，超过后不再拉起并写入
 watchdog.log，自动拉起后连续稳定运行满 24 小时则清空该服务的拉起计数。
-Celery Worker / Beat 额外检查各自主循环写入的本地心跳文件（logs/.heartbeat/celery-*.json，
+Celery Worker / Beat 额外检查各自主循环写入的本地心跳文件（logs/.state/heartbeat/celery-*.json，
 每 5 秒刷新；看门狗每 3 秒检查一次，默认超过 15 秒未刷新判定主循环挂死），
 进程仍存活但事件循环 / 调度循环卡死时同样会触发单服务自动拉起。
+看门狗单实例锁与全部隐藏运行期状态统一位于 logs/.state/（单实例锁 logs/.state/watchdog.lock），
+并兼容处理旧版本 logs/watchdog.lock 与 logs/.heartbeat/ 路径。
 数据库和 Redis 不在看门狗监控与拉起范围内。
 
 看门狗核心逻辑只依赖 Python 标准库，便于在本地虚拟环境中直接运行；
@@ -51,6 +53,7 @@ from app.core.runtime_status import (
     service_heartbeat_age,
     service_status_path,
     status_matches_process,
+    watchdog_lock_path,
 )
 
 # app/watchdog.py -> backend -> 项目根目录
@@ -341,7 +344,7 @@ def celery_loop_heartbeat_status(
 ) -> tuple[bool, str]:
     """检查 Celery Worker / Beat 本地主循环心跳，返回 (是否健康, 失败原因)。
 
-    状态文件位于 logs/.heartbeat/<服务>.json，由服务主循环每 5 秒刷新；
+    状态文件位于 logs/.state/heartbeat/<服务>.json，由服务主循环每 5 秒刷新；
     文件缺失、实例令牌不匹配或心跳超过阈值未刷新都判定主循环异常。
     """
     if key not in CELERY_SERVICE_KEYS:
@@ -1396,12 +1399,41 @@ def run_local(
     probe: Callable[[str, float], bool] = probe_health,
 ) -> int:
     """本地部署主循环：逐服务监控，异常时按配额独立拉起，直到收到停止信号或自身异常。"""
-    lock = SingleInstanceLock(get_log_dir() / "watchdog.lock")
+    log_dir = get_log_dir()
+    # 单实例锁统一位于 logs/.state/watchdog.lock
+    lock = SingleInstanceLock(watchdog_lock_path(log_dir))
     try:
         lock.acquire()
     except RuntimeError as exc:
         logger.error("%s", exc)
         return EXIT_WATCHDOG_ERROR
+
+    # 兼容旧版本看门狗：旧路径 logs/watchdog.lock 若仍被旧实例占用则拒绝并行启动；
+    # 若可立即加锁说明只是无人占用的残留文件，释放后清理，避免升级后隐藏文件长期残留
+    legacy_lock_path = log_dir / "watchdog.lock"
+    if legacy_lock_path.exists():
+        legacy_lock = SingleInstanceLock(legacy_lock_path)
+        try:
+            legacy_lock.acquire()
+        except RuntimeError as exc:
+            lock.release()
+            logger.error("检测到旧版本看门狗实例仍在运行，请先停止后重新启动：%s", exc)
+            return EXIT_WATCHDOG_ERROR
+        else:
+            # 持锁状态下先尝试删除（POSIX 可直接删除，避免释放与删除之间被旧实例抢占）；
+            # Windows 打开中的文件无法删除，需释放并关闭句柄后再删
+            deleted = False
+            try:
+                legacy_lock_path.unlink(missing_ok=True)
+                deleted = True
+            except OSError:
+                deleted = False
+            legacy_lock.release()
+            if not deleted:
+                try:
+                    legacy_lock_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
 
     stop_event = threading.Event()
     install_stop_handlers(stop_event)
