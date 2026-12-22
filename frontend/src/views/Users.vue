@@ -215,36 +215,36 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="page page-fill">
-    <div class="page-header">
-      <div class="header-filters">
-        <el-input
-          v-model="keyword"
-          placeholder="搜索用户名 / 姓名"
-          clearable
-          :prefix-icon="Search"
-          @keyup.enter="search"
-          @clear="search"
-        />
-        <el-button type="primary" :icon="Search" @click="search">查询</el-button>
-        <el-button :icon="Refresh" @click="resetFilters">重置</el-button>
-        <span class="muted">共 {{ total }} 个用户</span>
+  <div class="page page-fill workbench-page">
+    <!-- 单卡一体化面板：工具栏 / 表格 / 底栏 -->
+    <div class="wb-panel">
+      <!-- 工具栏：左侧筛选条件、右侧操作按钮 -->
+      <div class="wb-toolbar">
+        <div class="wb-filters">
+          <el-input
+            v-model="keyword"
+            class="wb-filter-search"
+            placeholder="搜索用户名 / 姓名"
+            clearable
+            :prefix-icon="Search"
+            @keyup.enter="search"
+            @clear="search"
+          />
+          <el-button type="primary" :icon="Search" @click="search">查询</el-button>
+          <el-button :icon="Refresh" @click="resetFilters">重置</el-button>
+        </div>
+        <div class="wb-actions">
+          <el-button :icon="Refresh" @click="loadUsers">刷新</el-button>
+          <el-button type="primary" :icon="Plus" @click="openCreate">新增用户</el-button>
+        </div>
       </div>
-      <div class="header-actions">
-        <el-button :icon="Refresh" @click="loadUsers">刷新</el-button>
-        <el-button type="primary" :icon="Plus" @click="openCreate">新增用户</el-button>
-      </div>
-    </div>
 
-    <el-card shadow="never">
-      <div class="table-wrap">
+      <!-- 数据区：单卡内直线型表格，去掉外框与斑马纹 -->
+      <div class="wb-table-wrap">
         <el-table
           v-loading="loading"
           :data="users"
           height="100%"
-          border
-          stripe
-          empty-text="暂无用户"
         >
           <el-table-column prop="username" label="用户名" min-width="140">
             <template #default="{ row }">
@@ -282,14 +282,22 @@ onMounted(() => {
           </el-table-column>
           <el-table-column label="操作" width="150">
             <template #default="{ row }">
-              <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
-              <el-button link type="danger" @click="handleDelete(row)">删除</el-button>
+              <!-- 行操作按钮紧凑排列，避免相邻按钮间距叠加 -->
+              <div class="row-actions">
+                <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
+                <el-button link type="danger" @click="handleDelete(row)">删除</el-button>
+              </div>
             </template>
           </el-table-column>
+          <template #empty>
+            <el-empty description="暂无用户" :image-size="72" />
+          </template>
         </el-table>
       </div>
 
-      <div class="pagination">
+      <!-- 底部：左侧统计信息、右侧分页保持原配置与绑定 -->
+      <div class="wb-footer">
+        <span class="wb-footer-info">共 {{ total }} 个用户</span>
         <el-pagination
           v-model:current-page="page"
           v-model:page-size="pageSize"
@@ -300,7 +308,7 @@ onMounted(() => {
           @size-change="handleSizeChange"
         />
       </div>
-    </el-card>
+    </div>
 
     <el-dialog
       v-model="dialogVisible"
@@ -374,6 +382,21 @@ onMounted(() => {
 </template>
 
 <style scoped>
+/* 行操作按钮紧凑排列，统一使用 gap 控制间距，避免相邻按钮 margin 叠加撑宽操作列 */
+.row-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+
+.row-actions .el-button {
+  height: auto;
+  margin-left: 0 !important;
+  padding: 0;
+  font-size: 13px;
+}
+
 .self-tag,
 .ml-6 {
   margin-left: 6px;

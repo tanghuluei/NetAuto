@@ -360,29 +360,100 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="page page-fill">
-    <div class="page-header">
-      <div class="header-filters">
-        <el-select
-          v-model="statusFilter"
-          placeholder="下发状态"
-          clearable
-          @change="search"
-          @clear="search"
-        >
-          <el-option label="等待中" value="pending" />
-          <el-option label="执行中" value="running" />
-          <el-option label="成功" value="success" />
-          <el-option label="失败" value="failed" />
-          <el-option label="部分成功" value="partial" />
-          <el-option label="已取消" value="cancelled" />
-        </el-select>
-        <el-button type="primary" :icon="Search" @click="search">查询</el-button>
-        <el-button :icon="Refresh" @click="resetFilters">重置</el-button>
+  <div class="page page-fill workbench-page">
+    <div class="wb-panel">
+      <!-- 工具栏：左侧筛选条件、右侧操作按钮 -->
+      <div class="wb-toolbar">
+        <div class="wb-filters">
+          <el-select
+            v-model="statusFilter"
+            placeholder="下发状态"
+            clearable
+            @change="search"
+            @clear="search"
+          >
+            <el-option label="等待中" value="pending" />
+            <el-option label="执行中" value="running" />
+            <el-option label="成功" value="success" />
+            <el-option label="失败" value="failed" />
+            <el-option label="部分成功" value="partial" />
+            <el-option label="已取消" value="cancelled" />
+          </el-select>
+          <el-button type="primary" :icon="Search" @click="search">查询</el-button>
+          <el-button :icon="Refresh" @click="resetFilters">重置</el-button>
+        </div>
+        <div class="wb-actions">
+          <el-button :icon="Refresh" @click="loadTasks()">刷新</el-button>
+          <el-button type="primary" :icon="Plus" @click="openCreate">新建下发</el-button>
+        </div>
       </div>
-      <div class="header-actions">
-        <el-button :icon="Refresh" @click="loadTasks()">刷新</el-button>
-        <el-button type="primary" :icon="Plus" @click="openCreate">新建下发</el-button>
+
+      <!-- 数据区：单卡内直线型表格，去掉外框与斑马纹，窄屏横向滚动保持列宽 -->
+      <div class="wb-table-wrap">
+        <div class="batch-table-inner">
+          <el-table
+            v-loading="loading"
+            :data="tasks"
+            height="100%"
+          >
+            <el-table-column prop="name" label="名称" min-width="180" show-overflow-tooltip />
+            <el-table-column label="状态" width="100">
+              <template #default="{ row }">
+                <el-tag :type="statusInfo(row.status).type" size="small">
+                  {{ statusInfo(row.status).label }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="进度" min-width="210">
+              <template #default="{ row }">
+                <el-progress
+                  :percentage="taskPercent(row)"
+                  :stroke-width="8"
+                  :status="row.failed ? 'exception' : undefined"
+                >
+                  <template #default>{{ taskPercent(row) }}%</template>
+                </el-progress>
+                <div class="muted progress-text">
+                  成功 {{ row.succeeded }} · 失败 {{ row.failed }} · 跳过 {{ row.skipped }} / 共 {{ row.total }}
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column prop="created_by" label="创建人" width="110">
+              <template #default="{ row }">{{ row.created_by || '-' }}</template>
+            </el-table-column>
+            <el-table-column label="创建时间" min-width="165">
+              <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
+            </el-table-column>
+            <el-table-column label="操作" width="160">
+              <template #default="{ row }">
+                <!-- 行操作按钮紧凑排列，保持原按钮与事件不变 -->
+                <div class="row-actions">
+                  <el-button link type="primary" @click="openDetail(row)">详情</el-button>
+                  <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
+                  <el-button link type="danger" @click="handleDelete(row)">删除</el-button>
+                </div>
+              </template>
+            </el-table-column>
+            <!-- 空状态统一使用 el-empty -->
+            <template #empty>
+              <el-empty description="暂无下发记录" :image-size="72" />
+            </template>
+          </el-table>
+        </div>
+      </div>
+
+      <!-- 底部：左侧记录统计、右侧分页 -->
+      <div class="wb-footer">
+        <span class="wb-footer-info">共 {{ total }} 条记录</span>
+        <el-pagination
+          v-model:current-page="page"
+          v-model:page-size="pageSize"
+          :page-sizes="PAGE_SIZE_OPTIONS"
+          :total="total"
+          layout="total, sizes, prev, pager, next, jumper"
+          @current-change="handlePageChange"
+          @size-change="handleSizeChange"
+        />
       </div>
     </div>
 
@@ -466,67 +537,6 @@ onMounted(() => {
       </template>
     </el-dialog>
 
-    <el-card shadow="never">
-      <div class="table-wrap">
-        <el-table
-          v-loading="loading"
-          :data="tasks"
-          height="100%"
-          border
-          stripe
-          empty-text="暂无下发记录"
-        >
-          <el-table-column prop="name" label="名称" min-width="180" show-overflow-tooltip />
-          <el-table-column label="状态" width="100">
-            <template #default="{ row }">
-              <el-tag :type="statusInfo(row.status).type" size="small">
-                {{ statusInfo(row.status).label }}
-              </el-tag>
-            </template>
-          </el-table-column>
-          <el-table-column label="进度" min-width="210">
-            <template #default="{ row }">
-              <el-progress
-                :percentage="taskPercent(row)"
-                :stroke-width="8"
-                :status="row.failed ? 'exception' : undefined"
-              >
-                <template #default>{{ taskPercent(row) }}%</template>
-              </el-progress>
-              <div class="muted progress-text">
-                成功 {{ row.succeeded }} · 失败 {{ row.failed }} · 跳过 {{ row.skipped }} / 共 {{ row.total }}
-              </div>
-            </template>
-          </el-table-column>
-          <el-table-column prop="created_by" label="创建人" width="110">
-            <template #default="{ row }">{{ row.created_by || '-' }}</template>
-          </el-table-column>
-          <el-table-column label="创建时间" min-width="165">
-            <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
-          </el-table-column>
-          <el-table-column label="操作" width="160">
-            <template #default="{ row }">
-              <el-button link type="primary" @click="openDetail(row)">详情</el-button>
-              <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
-              <el-button link type="danger" @click="handleDelete(row)">删除</el-button>
-            </template>
-          </el-table-column>
-        </el-table>
-      </div>
-
-      <div class="pagination">
-        <el-pagination
-          v-model:current-page="page"
-          v-model:page-size="pageSize"
-          :page-sizes="PAGE_SIZE_OPTIONS"
-          :total="total"
-          layout="total, sizes, prev, pager, next, jumper"
-          @current-change="handlePageChange"
-          @size-change="handleSizeChange"
-        />
-      </div>
-    </el-card>
-
     <el-drawer
       v-model="detailVisible"
       title="下发详情"
@@ -562,7 +572,6 @@ onMounted(() => {
               :data="pagedTargets"
               row-key="id"
               height="100%"
-              border
               size="small"
               empty-text="暂无目标设备"
               @expand-change="handleTargetExpandChange"
@@ -643,6 +652,39 @@ onMounted(() => {
 </template>
 
 <style scoped>
+/* 表格外层横向滚动：窄屏下保持列宽不被压缩 */
+.wb-table-wrap {
+  overflow: auto;
+}
+
+.batch-table-inner {
+  height: 100%;
+  min-width: 940px;
+}
+
+.batch-table-inner :deep(.el-table) {
+  height: 100%;
+}
+
+.batch-table-inner :deep(.el-table .cell) {
+  padding: 0 12px;
+}
+
+/* 行操作按钮紧凑排列，统一使用 gap 控制间距 */
+.row-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+
+.row-actions .el-button {
+  height: auto;
+  margin-left: 0 !important;
+  padding: 0;
+  font-size: 13px;
+}
+
 .card-header-row {
   display: flex;
   align-items: center;

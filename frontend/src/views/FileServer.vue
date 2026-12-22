@@ -158,118 +158,120 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="page page-fill" v-loading="loading">
-    <div class="page-header">
-      <div class="header-filters">
-        <span class="muted">FTP / TFTP 独立进程运行参数，保存后自动应用</span>
+  <!-- 根节点：非列表配置页采用单卡一体化工作台布局 -->
+  <div class="page page-fill workbench-page" v-loading="loading">
+    <div class="wb-panel">
+      <!-- 工具栏：左侧说明、右侧刷新 / 保存配置按钮 -->
+      <div class="wb-toolbar">
+        <div class="wb-filters">
+          <span class="muted">FTP / TFTP 独立进程运行参数，保存后自动应用</span>
+        </div>
+        <div class="wb-actions">
+          <el-button :icon="Refresh" @click="load()">刷新</el-button>
+          <el-button type="primary" :loading="saving" @click="save">保存配置</el-button>
+        </div>
       </div>
-      <div class="header-actions">
-        <el-button :icon="Refresh" @click="load()">刷新</el-button>
-        <el-button type="primary" :loading="saving" @click="save">保存配置</el-button>
+
+      <!-- 内容区：保留服务运行状态卡片与配置表单卡片，统一在面板内滚动 -->
+      <div class="wb-body">
+        <el-card shadow="never" class="mb-16 file-server-status-card">
+          <template #header>
+            <span class="card-header">服务运行状态</span>
+          </template>
+          <el-descriptions v-if="fileServerStatus" :column="2" border size="small">
+            <el-descriptions-item label="共享根目录" :span="2">
+              {{ fileServerStatus.root_dir || '-' }}
+            </el-descriptions-item>
+            <el-descriptions-item label="服务器进程" :span="2">
+              <div class="server-status-row">
+                <el-tag :type="fileServerStatus.online ? 'success' : 'danger'" size="small">
+                  {{ fileServerStatus.online ? '在线' : '离线' }}
+                </el-tag>
+                <span class="muted">{{ fileServerStatus.message || '-' }}</span>
+                <span v-if="fileServerStatus.online" class="muted">
+                  主机 {{ fileServerStatus.hostname || '-' }} · PID {{ fileServerStatus.pid || '-' }}
+                </span>
+              </div>
+            </el-descriptions-item>
+            <el-descriptions-item label="FTP 服务">
+              <div class="server-status-row">
+                <el-tag :type="serverStatusTagType(fileServerStatus.ftp)" size="small">
+                  {{ serverStatusLabel(fileServerStatus.ftp) }}
+                </el-tag>
+                <span class="muted">
+                  账号 {{ fileServerStatus.ftp.username || '-' }} · TCP
+                  {{ fileServerStatus.ftp.port }} · 被动端口
+                  {{ fileServerStatus.ftp.passive_ports || '-' }}
+                </span>
+              </div>
+              <div v-if="fileServerStatus.ftp.error" class="server-error">
+                {{ fileServerStatus.ftp.error }}
+              </div>
+            </el-descriptions-item>
+            <el-descriptions-item label="TFTP 服务">
+              <div class="server-status-row">
+                <el-tag :type="serverStatusTagType(fileServerStatus.tftp)" size="small">
+                  {{ serverStatusLabel(fileServerStatus.tftp) }}
+                </el-tag>
+                <span class="muted">UDP {{ fileServerStatus.tftp.port }}</span>
+              </div>
+              <div v-if="fileServerStatus.tftp.error" class="server-error">
+                {{ fileServerStatus.tftp.error }}
+              </div>
+            </el-descriptions-item>
+          </el-descriptions>
+          <el-alert
+            v-else
+            type="info"
+            :closable="false"
+            title="暂未获取到服务状态，请刷新页面重试。"
+          />
+        </el-card>
+
+        <el-card shadow="never">
+          <template #header>
+            <span class="card-header">FTP / TFTP 配置</span>
+          </template>
+          <el-form label-width="180px" class="setting-form">
+            <el-form-item v-for="item in items" :key="item.key" :label="item.label">
+              <div class="setting-row">
+                <el-switch v-if="item.type === 'bool'" v-model="form[item.key]" />
+                <el-input-number
+                  v-else-if="item.type === 'int'"
+                  v-model="form[item.key]"
+                  :min="item.min"
+                  :max="item.max"
+                  controls-position="right"
+                  style="width: 120px"
+                />
+                <MaskedPasswordInput
+                  v-else-if="item.type === 'password'"
+                  :model-value="form[item.key]"
+                  hold-reveal
+                  autocomplete="new-password"
+                  :placeholder="item.has_value ? '留空保持原密码' : '请输入密码'"
+                  style="width: 260px"
+                  @update:model-value="onPasswordModelUpdate(item, $event)"
+                />
+                <el-input v-else v-model="form[item.key]" style="width: 260px" />
+                <el-button link type="primary" @click="resetItem(item)">恢复默认</el-button>
+                <span class="setting-tip" :title="item.description">
+                  {{ item.description }}
+                  <span v-if="item.type !== 'password' || item.default" class="muted">
+                    （默认 {{ item.default }}）
+                  </span>
+                  <span v-else class="muted">（默认未设置）</span>
+                </span>
+              </div>
+            </el-form-item>
+          </el-form>
+        </el-card>
       </div>
     </div>
-
-    <el-card shadow="never" class="mb-16 file-server-status-card">
-      <template #header>
-        <span class="card-header">服务运行状态</span>
-      </template>
-      <el-descriptions v-if="fileServerStatus" :column="2" border size="small">
-        <el-descriptions-item label="共享根目录" :span="2">
-          {{ fileServerStatus.root_dir || '-' }}
-        </el-descriptions-item>
-        <el-descriptions-item label="服务器进程" :span="2">
-          <div class="server-status-row">
-            <el-tag :type="fileServerStatus.online ? 'success' : 'danger'" size="small">
-              {{ fileServerStatus.online ? '在线' : '离线' }}
-            </el-tag>
-            <span class="muted">{{ fileServerStatus.message || '-' }}</span>
-            <span v-if="fileServerStatus.online" class="muted">
-              主机 {{ fileServerStatus.hostname || '-' }} · PID {{ fileServerStatus.pid || '-' }}
-            </span>
-          </div>
-        </el-descriptions-item>
-        <el-descriptions-item label="FTP 服务">
-          <div class="server-status-row">
-            <el-tag :type="serverStatusTagType(fileServerStatus.ftp)" size="small">
-              {{ serverStatusLabel(fileServerStatus.ftp) }}
-            </el-tag>
-            <span class="muted">
-              账号 {{ fileServerStatus.ftp.username || '-' }} · TCP
-              {{ fileServerStatus.ftp.port }} · 被动端口
-              {{ fileServerStatus.ftp.passive_ports || '-' }}
-            </span>
-          </div>
-          <div v-if="fileServerStatus.ftp.error" class="server-error">
-            {{ fileServerStatus.ftp.error }}
-          </div>
-        </el-descriptions-item>
-        <el-descriptions-item label="TFTP 服务">
-          <div class="server-status-row">
-            <el-tag :type="serverStatusTagType(fileServerStatus.tftp)" size="small">
-              {{ serverStatusLabel(fileServerStatus.tftp) }}
-            </el-tag>
-            <span class="muted">UDP {{ fileServerStatus.tftp.port }}</span>
-          </div>
-          <div v-if="fileServerStatus.tftp.error" class="server-error">
-            {{ fileServerStatus.tftp.error }}
-          </div>
-        </el-descriptions-item>
-      </el-descriptions>
-      <el-alert
-        v-else
-        type="info"
-        :closable="false"
-        title="暂未获取到服务状态，请刷新页面重试。"
-      />
-    </el-card>
-
-    <el-card shadow="never">
-      <template #header>
-        <span class="card-header">FTP / TFTP 配置</span>
-      </template>
-      <el-form label-width="180px" class="setting-form">
-        <el-form-item v-for="item in items" :key="item.key" :label="item.label">
-          <div class="setting-row">
-            <el-switch v-if="item.type === 'bool'" v-model="form[item.key]" />
-            <el-input-number
-              v-else-if="item.type === 'int'"
-              v-model="form[item.key]"
-              :min="item.min"
-              :max="item.max"
-              controls-position="right"
-              style="width: 120px"
-            />
-            <MaskedPasswordInput
-              v-else-if="item.type === 'password'"
-              :model-value="form[item.key]"
-              hold-reveal
-              autocomplete="new-password"
-              :placeholder="item.has_value ? '留空保持原密码' : '请输入密码'"
-              style="width: 260px"
-              @update:model-value="onPasswordModelUpdate(item, $event)"
-            />
-            <el-input v-else v-model="form[item.key]" style="width: 260px" />
-            <el-button link type="primary" @click="resetItem(item)">恢复默认</el-button>
-            <span class="setting-tip" :title="item.description">
-              {{ item.description }}
-              <span v-if="item.type !== 'password' || item.default" class="muted">
-                （默认 {{ item.default }}）
-              </span>
-              <span v-else class="muted">（默认未设置）</span>
-            </span>
-          </div>
-        </el-form-item>
-      </el-form>
-    </el-card>
   </div>
 </template>
 
 <style scoped>
-/* 服务运行状态卡片按内容自适应高度，不参与 .page-fill 下卡片的 flex: 1 均分，避免状态表格下方出现大片空白 */
-.page.page-fill > .el-card.file-server-status-card {
-  flex: 0 0 auto;
-}
-
 .server-status-row {
   display: flex;
   align-items: center;

@@ -452,87 +452,94 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="page page-fill">
-    <div class="page-header">
-      <div v-if="activeTab === 'device'" class="header-filters">
-        <el-input
-          v-model="devQuery.keyword"
-          placeholder="设备名称 / 管理IP"
-          clearable
-          :prefix-icon="Search"
-          @keyup.enter="loadDevices"
-          @clear="loadDevices"
-        />
-        <el-select
-          v-model="devQuery.device_type"
-          placeholder="业务类型"
-          clearable
-          filterable
-          @change="loadDevices"
-        >
-          <el-option v-for="item in deviceBizTypes" :key="item" :label="item" :value="item" />
-        </el-select>
-        <el-select
-          v-model="devQuery.location"
-          placeholder="楼栋/位置"
-          clearable
-          filterable
-          @change="loadDevices"
-        >
-          <el-option v-for="item in locationTags" :key="item" :label="item" :value="item" />
-        </el-select>
-        <el-select
-          v-model="devQuery.wifi_name"
-          placeholder="WiFi名称"
-          clearable
-          filterable
-          @change="loadDevices"
-        >
-          <el-option v-for="item in wifiNames" :key="item" :label="item" :value="item" />
-        </el-select>
-        <el-button type="primary" :icon="Search" @click="loadDevices">查询</el-button>
-        <el-button :icon="Refresh" @click="resetDeviceFilters">重置</el-button>
+  <div class="page page-fill workbench-page">
+    <!-- 单卡一体化面板：顶部全局工具栏 + 标签页清单 -->
+    <div class="wb-panel">
+      <!-- 工具栏：筛选条件随当前标签页切换，右侧为当前页签操作按钮 -->
+      <div class="wb-toolbar">
+        <div v-if="activeTab === 'device'" class="wb-filters">
+          <el-input
+            v-model="devQuery.keyword"
+            class="wb-filter-search"
+            placeholder="设备名称 / 管理IP"
+            clearable
+            :prefix-icon="Search"
+            @keyup.enter="loadDevices"
+            @clear="loadDevices"
+          />
+          <el-select
+            v-model="devQuery.device_type"
+            placeholder="业务类型"
+            clearable
+            filterable
+            @change="loadDevices"
+          >
+            <el-option v-for="item in deviceBizTypes" :key="item" :label="item" :value="item" />
+          </el-select>
+          <el-select
+            v-model="devQuery.location"
+            placeholder="楼栋/位置"
+            clearable
+            filterable
+            @change="loadDevices"
+          >
+            <el-option v-for="item in locationTags" :key="item" :label="item" :value="item" />
+          </el-select>
+          <el-select
+            v-model="devQuery.wifi_name"
+            placeholder="WiFi名称"
+            clearable
+            filterable
+            @change="loadDevices"
+          >
+            <el-option v-for="item in wifiNames" :key="item" :label="item" :value="item" />
+          </el-select>
+          <el-button type="primary" :icon="Search" @click="loadDevices">查询</el-button>
+          <el-button :icon="Refresh" @click="resetDeviceFilters">重置</el-button>
+        </div>
+        <div v-else class="wb-filters">
+          <el-input
+            v-model="dhcpQuery.keyword"
+            class="wb-filter-search"
+            placeholder="服务器名称 / IP"
+            clearable
+            :prefix-icon="Search"
+            @keyup.enter="loadDhcpServers"
+            @clear="loadDhcpServers"
+          />
+          <el-select
+            v-model="dhcpQuery.campus"
+            placeholder="所属园区"
+            clearable
+            @change="loadDhcpServers"
+          >
+            <el-option v-for="item in campuses" :key="item" :label="item" :value="item" />
+          </el-select>
+          <el-button type="primary" :icon="Search" @click="loadDhcpServers">查询</el-button>
+          <el-button :icon="Refresh" @click="resetDhcpFilters">重置</el-button>
+        </div>
+        <div class="wb-actions">
+          <el-button :icon="Refresh" @click="refreshActive">刷新</el-button>
+          <template v-if="activeTab === 'device'">
+            <!-- 导入 / 导出为辅助操作，统一使用默认按钮样式，仅主要操作使用 primary -->
+            <el-button :icon="Upload" @click="openImport('devices')">导入</el-button>
+            <el-button @click="exportList('devices')">导出</el-button>
+            <el-button type="primary" :icon="Plus" @click="openDeviceForm()">添加设备</el-button>
+          </template>
+          <template v-else>
+            <!-- 导入 / 导出为辅助操作，统一使用默认按钮样式，仅主要操作使用 primary -->
+            <el-button :icon="Upload" @click="openImport('dhcp-servers')">导入</el-button>
+            <el-button @click="exportList('dhcp-servers')">导出</el-button>
+            <el-button type="primary" :icon="Plus" @click="openDhcpForm()">添加DHCP服务器</el-button>
+          </template>
+        </div>
       </div>
-      <div v-else class="header-filters">
-        <el-input
-          v-model="dhcpQuery.keyword"
-          placeholder="服务器名称 / IP"
-          clearable
-          :prefix-icon="Search"
-          @keyup.enter="loadDhcpServers"
-          @clear="loadDhcpServers"
-        />
-        <el-select
-          v-model="dhcpQuery.campus"
-          placeholder="所属园区"
-          clearable
-          @change="loadDhcpServers"
-        >
-          <el-option v-for="item in campuses" :key="item" :label="item" :value="item" />
-        </el-select>
-        <el-button type="primary" :icon="Search" @click="loadDhcpServers">查询</el-button>
-        <el-button :icon="Refresh" @click="resetDhcpFilters">重置</el-button>
-      </div>
-      <div class="header-actions">
-        <el-button :icon="Refresh" @click="refreshActive">刷新</el-button>
-        <template v-if="activeTab === 'device'">
-          <el-button type="warning" plain :icon="Upload" @click="openImport('devices')">导入</el-button>
-          <el-button type="success" plain @click="exportList('devices')">导出</el-button>
-          <el-button type="primary" :icon="Plus" @click="openDeviceForm()">添加设备</el-button>
-        </template>
-        <template v-else>
-          <el-button type="warning" plain :icon="Upload" @click="openImport('dhcp-servers')">导入</el-button>
-          <el-button type="success" plain @click="exportList('dhcp-servers')">导出</el-button>
-          <el-button type="primary" :icon="Plus" @click="openDhcpForm()">添加DHCP服务器</el-button>
-        </template>
-      </div>
-    </div>
 
-    <el-tabs v-model="activeTab" class="page-tabs">
-      <el-tab-pane :label="`网络设备清单 (${deviceTotal})`" name="device">
-        <el-card shadow="never">
-          <div class="table-wrap">
-            <el-table :data="devices" v-loading="devLoading" height="100%" border stripe>
+      <el-tabs v-model="activeTab" class="page-tabs">
+        <el-tab-pane :label="`网络设备清单 (${deviceTotal})`" name="device">
+          <!-- 数据区：单卡内直线型表格，去掉外框与斑马纹 -->
+          <div class="wb-table-wrap">
+            <el-table :data="devices" v-loading="devLoading" height="100%">
               <el-table-column prop="id" label="ID" width="60" />
               <el-table-column prop="name" label="设备名称" min-width="130" show-overflow-tooltip />
               <el-table-column prop="management_ip" label="管理IP" min-width="120" show-overflow-tooltip />
@@ -586,21 +593,27 @@ onMounted(() => {
                 </template>
               </el-table-column>
               <el-table-column prop="description" label="备注" min-width="120" show-overflow-tooltip />
-              <el-table-column label="操作" width="110" align="center">
+              <!-- 操作列固定在右侧，宽表横向滚动时仍可直接操作 -->
+            <el-table-column label="操作" width="110" align="center" fixed="right">
                 <template #default="{ row }">
-                  <el-button link type="primary" size="small" @click="openDeviceForm(row)">编辑</el-button>
-                  <el-button link type="danger" size="small" @click="removeDevice(row)">删除</el-button>
+                  <!-- 行操作按钮紧凑排列，避免相邻按钮间距叠加 -->
+                  <div class="row-actions">
+                    <el-button link type="primary" size="small" @click="openDeviceForm(row)">编辑</el-button>
+                    <el-button link type="danger" size="small" @click="removeDevice(row)">删除</el-button>
+                  </div>
                 </template>
               </el-table-column>
+              <template #empty>
+                <el-empty description="暂无数据" :image-size="72" />
+              </template>
             </el-table>
           </div>
-        </el-card>
-      </el-tab-pane>
+        </el-tab-pane>
 
-      <el-tab-pane :label="`DHCP服务器清单 (${dhcpTotal})`" name="dhcp">
-        <el-card shadow="never">
-          <div class="table-wrap">
-            <el-table :data="dhcpServers" v-loading="dhcpLoading" height="100%" border stripe>
+        <el-tab-pane :label="`DHCP服务器清单 (${dhcpTotal})`" name="dhcp">
+          <!-- 数据区：单卡内直线型表格，去掉外框与斑马纹 -->
+          <div class="wb-table-wrap">
+            <el-table :data="dhcpServers" v-loading="dhcpLoading" height="100%">
               <el-table-column prop="id" label="ID" width="60" />
               <el-table-column prop="name" label="名称" min-width="130" show-overflow-tooltip />
               <el-table-column prop="ip" label="IP地址" min-width="120" show-overflow-tooltip />
@@ -623,17 +636,24 @@ onMounted(() => {
                 </template>
               </el-table-column>
               <el-table-column prop="description" label="备注" min-width="120" show-overflow-tooltip />
-              <el-table-column label="操作" width="110" align="center">
+              <!-- 操作列固定在右侧，宽表横向滚动时仍可直接操作 -->
+            <el-table-column label="操作" width="110" align="center" fixed="right">
                 <template #default="{ row }">
-                  <el-button link type="primary" size="small" @click="openDhcpForm(row)">编辑</el-button>
-                  <el-button link type="danger" size="small" @click="removeDhcpServer(row)">删除</el-button>
+                  <!-- 行操作按钮紧凑排列，避免相邻按钮间距叠加 -->
+                  <div class="row-actions">
+                    <el-button link type="primary" size="small" @click="openDhcpForm(row)">编辑</el-button>
+                    <el-button link type="danger" size="small" @click="removeDhcpServer(row)">删除</el-button>
+                  </div>
                 </template>
               </el-table-column>
+              <template #empty>
+                <el-empty description="暂无数据" :image-size="72" />
+              </template>
             </el-table>
           </div>
-        </el-card>
-      </el-tab-pane>
-    </el-tabs>
+        </el-tab-pane>
+      </el-tabs>
+    </div>
 
     <el-dialog
       v-model="devFormVisible"
@@ -905,6 +925,22 @@ onMounted(() => {
 </template>
 
 <style scoped>
+/* 行操作按钮紧凑排列，统一使用 gap 控制间距，避免相邻按钮 margin 叠加撑宽操作列 */
+.row-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+
+.row-actions .el-button {
+  height: auto;
+  margin-left: 0 !important;
+  padding: 0;
+  font-size: 13px;
+}
+
 .tag-gap {
   margin-right: 4px;
   margin-bottom: 2px;

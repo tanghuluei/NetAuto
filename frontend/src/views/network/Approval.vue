@@ -150,42 +150,47 @@ onMounted(async () => {
 </script>
 
 <template>
-  <div class="page page-fill">
-    <div class="page-header">
-      <div class="header-filters">
-        <el-input
-          v-model="filters.keyword"
-          placeholder="搜索 MAC / IP / 使用人 / 申请人"
-          clearable
-          :prefix-icon="Search"
-          @keyup.enter="search"
-          @clear="search"
-        />
-        <el-button type="primary" :icon="Search" @click="search">查询</el-button>
-        <el-button :icon="Refresh" @click="resetFilters">重置</el-button>
+  <div class="page page-fill workbench-page">
+    <div class="wb-panel">
+      <!-- 顶部工具栏：左侧筛选条件、右侧刷新按钮 -->
+      <div class="wb-toolbar">
+        <div class="wb-filters">
+          <el-input
+            v-model="filters.keyword"
+            class="wb-filter-search"
+            placeholder="搜索 MAC / IP / 使用人 / 申请人"
+            clearable
+            :prefix-icon="Search"
+            @keyup.enter="search"
+            @clear="search"
+          />
+          <el-button type="primary" :icon="Search" @click="search">查询</el-button>
+          <el-button :icon="Refresh" @click="resetFilters">重置</el-button>
+        </div>
+        <div class="wb-actions">
+          <el-button :icon="Refresh" @click="loadAll">刷新</el-button>
+        </div>
       </div>
-      <div class="header-actions">
-        <el-button :icon="Refresh" @click="loadAll">刷新</el-button>
-      </div>
-    </div>
 
-    <el-alert
-      v-if="!tabs.length"
-      title="当前账号没有业务工单的审批权限，请联系管理员在系统设置中配置审批人。"
-      type="warning"
-      :closable="false"
-      show-icon
-    />
-    <el-tabs v-else v-model="activeTab" class="page-tabs">
+      <!-- 无审批权限提示放在面板内，保持可见 -->
+      <el-alert
+        v-if="!tabs.length"
+        class="approval-alert"
+        title="当前账号没有业务工单的审批权限，请联系管理员在系统设置中配置审批人。"
+        type="warning"
+        :closable="false"
+        show-icon
+      />
+      <el-tabs v-else v-model="activeTab" class="page-tabs">
       <el-tab-pane
         v-for="tab in tabs"
         :key="tab.module"
         :label="`${tab.label} (${pending[tab.module].length})`"
         :name="tab.module"
       >
-        <el-card shadow="never">
-          <div class="table-wrap">
-            <el-table :data="currentRows" v-loading="loading" height="100%" border stripe>
+        <!-- 每个页签：表格区 → 底部统计 -->
+        <div class="wb-table-wrap">
+            <el-table :data="currentRows" v-loading="loading" height="100%">
               <el-table-column prop="id" label="ID" width="60" />
               <template v-if="tab.module === 'ip_binding'">
                 <el-table-column prop="ip_address" label="IP地址" width="140" />
@@ -235,26 +240,33 @@ onMounted(async () => {
               <el-table-column label="提交时间" width="160">
                 <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
               </el-table-column>
-              <el-table-column label="操作" width="150">
+              <!-- 操作列固定在右侧，宽表横向滚动时仍可直接操作 -->
+              <el-table-column label="操作" width="150" fixed="right">
                 <template #default="{ row }">
-                  <el-button size="small" type="success" @click="openApprove(tab.module, row, true)">
-                    通过
-                  </el-button>
-                  <el-button size="small" type="danger" plain @click="openApprove(tab.module, row, false)">
-                    驳回
-                  </el-button>
+                  <!-- 行操作按钮紧凑排列，避免相邻按钮间距叠加撑宽操作列 -->
+                  <div class="row-actions">
+                    <el-button size="small" type="success" @click="openApprove(tab.module, row, true)">
+                      通过
+                    </el-button>
+                    <el-button size="small" type="danger" plain @click="openApprove(tab.module, row, false)">
+                      驳回
+                    </el-button>
+                  </div>
                 </template>
               </el-table-column>
+              <!-- 空状态统一使用 el-empty -->
+              <template #empty>
+                <el-empty description="暂无待审批申请" :image-size="72" />
+              </template>
             </el-table>
-          </div>
-          <el-empty
-            v-if="!loading && !currentRows.length"
-            description="暂无待审批申请"
-            :image-size="70"
-          />
-        </el-card>
+        </div>
+        <!-- 底部：统计当前页签待审批数量 -->
+        <div class="wb-footer">
+          <span class="wb-footer-info">共 {{ currentRows.length }} 条待审批申请</span>
+        </div>
       </el-tab-pane>
       </el-tabs>
+    </div>
 
     <el-dialog
       v-model="dialogVisible"
@@ -283,5 +295,32 @@ onMounted(async () => {
 .tag-gap {
   margin-right: 4px;
   margin-bottom: 2px;
+}
+
+/* 表格外层横向滚动：窄屏保持列宽不被压缩，单元格左右间距收紧到 12px 避免文字挤压 */
+.wb-table-wrap {
+  overflow: auto;
+}
+
+.wb-table-wrap :deep(.el-table .cell) {
+  padding: 0 12px;
+}
+
+/* 行操作按钮紧凑排列，保留原有按钮内边距与尺寸 */
+.row-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+
+.row-actions .el-button {
+  margin-left: 0 !important;
+}
+
+/* 无权限提示保留面板左右留白并避免被压缩 */
+.approval-alert {
+  flex-shrink: 0;
+  margin: 12px 20px;
 }
 </style>

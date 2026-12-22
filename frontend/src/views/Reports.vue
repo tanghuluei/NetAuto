@@ -231,39 +231,42 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="page page-fill">
-    <div class="page-header">
-      <div class="header-filters">
-        <el-input
-          v-model="filters.q"
-          placeholder="搜索报表名称"
-          clearable
-          :prefix-icon="Search"
-          @keyup.enter="search"
-          @clear="search"
-        />
-        <el-select v-model="filters.report_type" placeholder="报表类型" clearable @change="search">
-          <el-option v-for="item in reportTypes" :key="item.value" :label="item.label" :value="item.value" />
-        </el-select>
-        <el-select v-model="filters.status" placeholder="生成状态" clearable @change="search">
-          <el-option label="排队中" value="pending" />
-          <el-option label="生成中" value="running" />
-          <el-option label="已完成" value="success" />
-          <el-option label="生成失败" value="failed" />
-        </el-select>
-        <el-button type="primary" :icon="Search" @click="search">查询</el-button>
-        <el-button :icon="Refresh" @click="resetFilters">重置</el-button>
-        <span class="muted">共 {{ total }} 份报表</span>
+  <div class="page page-fill workbench-page">
+    <!-- 单卡一体化面板：工具栏 / 表格 / 底栏 -->
+    <div class="wb-panel">
+      <!-- 工具栏：左侧筛选条件、右侧操作按钮 -->
+      <div class="wb-toolbar">
+        <div class="wb-filters">
+          <el-input
+            v-model="filters.q"
+            class="wb-filter-search"
+            placeholder="搜索报表名称"
+            clearable
+            :prefix-icon="Search"
+            @keyup.enter="search"
+            @clear="search"
+          />
+          <el-select v-model="filters.report_type" placeholder="报表类型" clearable @change="search">
+            <el-option v-for="item in reportTypes" :key="item.value" :label="item.label" :value="item.value" />
+          </el-select>
+          <el-select v-model="filters.status" placeholder="生成状态" clearable @change="search">
+            <el-option label="排队中" value="pending" />
+            <el-option label="生成中" value="running" />
+            <el-option label="已完成" value="success" />
+            <el-option label="生成失败" value="failed" />
+          </el-select>
+          <el-button type="primary" :icon="Search" @click="search">查询</el-button>
+          <el-button :icon="Refresh" @click="resetFilters">重置</el-button>
+        </div>
+        <div class="wb-actions">
+          <el-button :icon="Refresh" @click="loadReports()">刷新</el-button>
+          <el-button type="primary" :icon="Plus" @click="openCreate">新建报表</el-button>
+        </div>
       </div>
-      <div class="header-actions">
-        <el-button :icon="Refresh" @click="loadReports()">刷新</el-button>
-        <el-button type="primary" :icon="Plus" @click="openCreate">新建报表</el-button>
-      </div>
-    </div>
 
-    <el-card shadow="never">
-      <div class="table-wrap">
-        <el-table v-loading="loading" :data="reports" height="100%" border stripe empty-text="暂无报表">
+      <!-- 数据区：单卡内直线型表格，去掉外框与斑马纹 -->
+      <div class="wb-table-wrap">
+        <el-table v-loading="loading" :data="reports" height="100%">
           <el-table-column prop="name" label="报表名称" min-width="190" show-overflow-tooltip />
           <el-table-column label="报表类型" width="120">
             <template #default="{ row }">
@@ -298,14 +301,23 @@ onMounted(() => {
           </el-table-column>
           <el-table-column label="操作" width="200" fixed="right">
             <template #default="{ row }">
-              <el-button link type="primary" :disabled="row.status !== 'success' && row.status !== 'failed'" @click="openDetail(row)">查看</el-button>
-              <el-button link type="primary" :disabled="row.status !== 'success'" @click="handleExport(row)">导出Excel</el-button>
-              <el-button link type="danger" @click="handleDelete(row)">删除</el-button>
+              <!-- 行操作按钮紧凑排列，避免相邻按钮间距叠加 -->
+              <div class="row-actions">
+                <el-button link type="primary" :disabled="row.status !== 'success' && row.status !== 'failed'" @click="openDetail(row)">查看</el-button>
+                <el-button link type="primary" :disabled="row.status !== 'success'" @click="handleExport(row)">导出Excel</el-button>
+                <el-button link type="danger" @click="handleDelete(row)">删除</el-button>
+              </div>
             </template>
           </el-table-column>
+          <template #empty>
+            <el-empty description="暂无报表" :image-size="72" />
+          </template>
         </el-table>
       </div>
-      <div class="pagination">
+
+      <!-- 底部：左侧统计信息、右侧分页保持原配置与绑定 -->
+      <div class="wb-footer">
+        <span class="wb-footer-info">共 {{ total }} 份报表</span>
         <el-pagination
           v-model:current-page="page"
           v-model:page-size="pageSize"
@@ -316,7 +328,7 @@ onMounted(() => {
           @size-change="handleSizeChange"
         />
       </div>
-    </el-card>
+    </div>
 
     <el-dialog
       v-model="createVisible"
@@ -377,7 +389,8 @@ onMounted(() => {
                 {{ section.title }}
                 <span class="muted">共 {{ section.rows?.length || 0 }} 行</span>
               </div>
-              <el-table :data="section.rows || []" border stripe size="small" max-height="360" empty-text="暂无数据">
+              <!-- 详情明细表统一去掉外框与斑马纹，与全站直线型表格风格一致 -->
+              <el-table :data="section.rows || []" size="small" max-height="360" empty-text="暂无数据">
                 <el-table-column type="index" label="#" width="60" />
                 <el-table-column
                   v-for="(header, columnIndex) in section.headers || []"
@@ -409,6 +422,21 @@ onMounted(() => {
 </template>
 
 <style scoped>
+/* 行操作按钮紧凑排列，统一使用 gap 控制间距，避免相邻按钮 margin 叠加撑宽操作列 */
+.row-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+
+.row-actions .el-button {
+  height: auto;
+  margin-left: 0 !important;
+  padding: 0;
+  font-size: 13px;
+}
+
 .report-detail {
   min-height: 220px;
   max-height: 72vh;

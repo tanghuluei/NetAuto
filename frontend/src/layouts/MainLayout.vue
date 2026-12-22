@@ -241,12 +241,17 @@ watch(
 
 <template>
   <el-container class="layout">
-    <el-aside width="164px" class="aside" :class="{ 'mobile-open': mobileMenuOpen }">
-      <div class="logo">
-        <el-icon :size="26"><Connection /></el-icon>
-        <span>NetAuto</span>
+    <el-aside width="200px" class="aside" :class="{ 'mobile-open': mobileMenuOpen }">
+      <!-- 品牌区：浅色侧栏 + 渐变图标，统一现代浅色工作台风格 -->
+      <div class="brand">
+        <div class="brand-mark">
+          <el-icon :size="20"><Connection /></el-icon>
+        </div>
+        <div class="brand-text">
+          <span class="brand-name">NetAuto</span>
+          <span class="brand-sub">网络自动化平台</span>
+        </div>
       </div>
-      <div class="logo-sub">网络自动化平台</div>
       <el-menu
         ref="menuRef"
         :default-active="route.path"
@@ -295,7 +300,7 @@ watch(
     ></div>
 
     <el-container class="right-container">
-      <el-header height="60px" class="header">
+      <el-header height="52px" class="header">
         <div class="header-left">
           <el-button
             class="mobile-menu-btn"
@@ -312,7 +317,9 @@ watch(
         <div class="header-right">
           <el-dropdown trigger="click" @command="handleCommand">
             <span class="user-trigger">
-              <el-icon :size="18"><UserFilled /></el-icon>
+              <span class="user-avatar">
+                <el-icon :size="15"><UserFilled /></el-icon>
+              </span>
               <span class="username">{{ displayName }}</span>
               <el-tag v-if="roleLabel" size="small" type="info" effect="plain">{{ roleLabel }}</el-tag>
               <el-icon><ArrowDown /></el-icon>
@@ -348,7 +355,7 @@ watch(
 <style scoped>
 .layout {
   height: 100vh;
-  /* 侧边栏深色主题变量：集中管理颜色，避免样式多处散落硬编码 */
+  /* 浅色侧栏主题变量：与内容区单卡工作台统一色板 */
   --sidebar-bg: #1f2d3d;
   --sidebar-sub-bg: #182330;
   --sidebar-hover-bg: #263445;
@@ -357,30 +364,60 @@ watch(
   --sidebar-text: #bfcbd9;
   --sidebar-text-strong: #e6edf5;
   --sidebar-sub-text: #7c8a9a;
+  --sidebar-border: #2a3b4f;
 }
 
 .aside {
+  display: flex;
+  flex-direction: column;
   background: var(--sidebar-bg);
   overflow-x: hidden;
 }
 
-.logo {
-  height: 56px;
-  padding: 0 14px;
+/* 品牌区：渐变图标 + 两行品牌文字，高度与顶栏协调 */
+.brand {
+  flex-shrink: 0;
+  height: 60px;
+  padding: 0 16px;
   display: flex;
   align-items: center;
-  gap: 8px;
-  color: #fff;
-  font-size: 19px;
-  font-weight: 700;
-  letter-spacing: 1px;
+  gap: 10px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
 }
 
-.logo-sub {
-  padding: 0 14px 10px;
+.brand-mark {
+  width: 32px;
+  height: 32px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 9px;
+  color: #fff;
+  background: linear-gradient(135deg, #2563eb, #60a5fa);
+  box-shadow: 0 4px 10px rgba(37, 99, 235, 0.22);
+}
+
+.brand-text {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.2;
+  min-width: 0;
+}
+
+.brand-name {
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: 0.3px;
+  color: #ffffff;
+}
+
+.brand-sub {
+  margin-top: 2px;
+  font-size: 10.5px;
+  letter-spacing: 0.5px;
   color: var(--sidebar-sub-text);
-  font-size: 12px;
-  letter-spacing: 2px;
+  white-space: nowrap;
 }
 
 .mobile-menu-btn {
@@ -392,23 +429,28 @@ watch(
   display: none;
 }
 
-/* 菜单整体更紧凑，同时通过背景、激活竖条和展开态突出层级 */
+/* 菜单：圆角浅色项、紧凑行高，激活项使用浅蓝底 + 左侧高亮条 */
 .side-menu {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
   border-right: none;
-  padding: 6px 0;
-  --el-menu-item-height: 46px;
-  --el-menu-sub-item-height: 44px;
-  --el-menu-base-level-padding: 14px;
-  --el-menu-level-padding: 14px;
-  --el-menu-icon-width: 22px;
-  --el-menu-item-font-size: 14px;
+  padding: 8px 10px;
+  --el-menu-item-height: 40px;
+  --el-menu-sub-item-height: 38px;
+  --el-menu-base-level-padding: 12px;
+  --el-menu-level-padding: 10px;
+  --el-menu-icon-width: 20px;
+  --el-menu-item-font-size: 13.5px;
   --el-menu-bg-color: var(--sidebar-bg);
   --el-menu-hover-bg-color: var(--sidebar-hover-bg);
 }
 
 .side-menu :deep(.el-menu-item),
 .side-menu :deep(.el-sub-menu__title) {
-  transition: background-color 0.2s ease, color 0.2s ease;
+  margin: 2px 0;
+  border-radius: 8px;
+  transition: background-color 0.18s ease, color 0.18s ease;
 }
 
 .side-menu :deep(.el-sub-menu .el-menu) {
@@ -417,6 +459,7 @@ watch(
 
 .side-menu :deep(.el-sub-menu .el-menu-item) {
   background: var(--sidebar-sub-bg);
+  font-size: 13px;
 }
 
 .side-menu :deep(.el-menu-item:hover),
@@ -431,10 +474,10 @@ watch(
   font-weight: 600;
 }
 
-/* 收窄后给右侧展开箭头留出更小间距，避免长标题被挤压 */
 .side-menu :deep(.el-sub-menu__icon-arrow) {
   right: 10px;
   font-size: 12px;
+  color: var(--sidebar-sub-text);
 }
 
 .side-menu :deep(.el-menu-item.is-active) {
@@ -449,43 +492,46 @@ watch(
   content: '';
   position: absolute;
   left: 0;
-  top: 8px;
-  bottom: 8px;
+  top: 9px;
+  bottom: 9px;
   width: 3px;
-  border-radius: 0 2px 2px 0;
-  background: var(--el-color-primary);
+  border-radius: 0 3px 3px 0;
+  background: #409eff;
 }
 
 .right-container {
   min-width: 0;
 }
 
+/* 顶栏：52px 紧凑高度，白色底 + 细分隔线 */
 .header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  background: var(--el-bg-color);
-  border-bottom: 1px solid var(--el-border-color-light);
+  background: var(--na-surface, #ffffff);
+  border-bottom: 1px solid var(--na-border, #e4e9f2);
   padding: 0 20px;
 }
 
 .header-left {
   display: flex;
-  align-items: baseline;
-  gap: 12px;
+  align-items: center;
+  gap: 10px;
   min-width: 0;
 }
 
 .page-name {
-  font-size: 16px;
+  font-size: 15px;
   font-weight: 600;
-  color: var(--el-text-color-primary);
+  color: var(--na-text-primary, #1f2937);
   white-space: nowrap;
 }
 
 .page-desc {
-  font-size: 13px;
-  color: var(--el-text-color-secondary);
+  padding-left: 10px;
+  border-left: 1px solid var(--na-border, #e4e9f2);
+  font-size: 12.5px;
+  color: var(--na-text-secondary, #7a869a);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -495,21 +541,41 @@ watch(
   display: flex;
   align-items: center;
   gap: 8px;
+  padding: 4px 10px 4px 6px;
+  border-radius: 20px;
   cursor: pointer;
   outline: none;
-  color: var(--el-text-color-primary);
+  color: var(--na-text-primary, #1f2937);
+  transition: background-color 0.18s ease;
+}
+
+.user-trigger:hover {
+  background: #f4f7fd;
+}
+
+.user-avatar {
+  width: 28px;
+  height: 28px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background: var(--el-color-primary-light-9);
+  color: var(--el-color-primary);
 }
 
 .username {
-  font-size: 14px;
+  font-size: 13.5px;
+  font-weight: 500;
 }
 
+/* 内容区：左右留白略大、上下留白收紧 */
 .main {
   display: flex;
   flex-direction: column;
-  padding: 8px 10px 10px;
+  padding: 8px var(--na-page-padding-x, 16px) 12px;
   overflow: hidden;
-  background: var(--el-bg-color-page);
+  background: var(--na-bg-page, #f4f6fb);
 }
 
 /* 浏览器窗口很小时自动隐藏侧边菜单，释放右侧内容宽度 */
@@ -542,15 +608,19 @@ watch(
   }
 
   .header {
-    padding: 0 10px;
+    padding: 0 12px;
   }
 
   .header-left {
     gap: 8px;
   }
 
+  .page-desc {
+    display: none;
+  }
+
   .main {
-    padding: 8px 6px;
+    padding: 8px 8px 10px;
   }
 }
 </style>

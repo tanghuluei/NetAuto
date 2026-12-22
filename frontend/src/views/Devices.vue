@@ -834,113 +834,121 @@ onMounted(async () => {
 </script>
 
 <template>
-  <div class="page page-fill">
-    <div class="page-header">
-      <div class="header-filters">
-        <el-input
-          v-model="filters.q"
-          placeholder="搜索名称 / 地址 / 型号"
-          clearable
-          :prefix-icon="Search"
-          @keyup.enter="search"
-          @clear="search"
-        />
-        <el-select v-model="filters.vendor" placeholder="厂商" clearable @change="search">
-          <el-option
-            v-for="item in vendors"
-            :key="item.code"
-            :label="item.label"
-            :value="item.code"
+  <div class="page page-fill workbench-page">
+    <div class="wb-panel">
+      <!-- 工具栏：左侧筛选条件、右侧操作按钮；纵向紧凑、横向舒展 -->
+      <div class="wb-toolbar">
+        <div class="wb-filters">
+          <el-input
+            v-model="filters.q"
+            class="wb-filter-search"
+            placeholder="搜索名称 / 地址 / 型号"
+            clearable
+            :prefix-icon="Search"
+            @keyup.enter="search"
+            @clear="search"
           />
-        </el-select>
-        <el-select v-model="filters.region" placeholder="设备区域" clearable @change="search">
-          <el-option v-for="item in deviceRegions" :key="item" :label="item" :value="item" />
-        </el-select>
-        <el-select v-model="filters.device_type" placeholder="设备类型" clearable @change="search">
-          <el-option v-for="item in deviceTypes" :key="item" :label="item" :value="item" />
-        </el-select>
-        <el-button type="primary" :icon="Search" @click="search">查询</el-button>
-        <el-button :icon="Refresh" @click="resetFilters">重置</el-button>
-      </div>
-      <div class="header-actions">
-        <el-button :icon="Refresh" @click="loadDevices()">刷新</el-button>
-        <el-button :icon="Upload" @click="openImport">导入</el-button>
-        <el-dropdown @command="handleExport">
-          <el-button :icon="Download" :loading="exporting">导出</el-button>
-          <template #dropdown>
-            <el-dropdown-menu>
-              <el-dropdown-item command="merge">合并导出</el-dropdown-item>
-              <el-dropdown-item command="region">分区域导出</el-dropdown-item>
-            </el-dropdown-menu>
-          </template>
-        </el-dropdown>
-        <el-button type="primary" :icon="DocumentCopy" @click="openCompareDialog">配置比对</el-button>
-        <el-button
-          :disabled="!selectedDevices.length"
-          @click="openBatchEditDialog"
-        >
-          批量编辑（{{ selectedDevices.length }}）
-        </el-button>
-        <el-button
-          type="danger"
-          plain
-          :disabled="!selectedDevices.length"
-          @click="handleBatchDelete"
-        >
-          批量删除（{{ selectedDevices.length }}）
-        </el-button>
-        <el-button type="primary" :icon="Plus" @click="openCreate">新增设备</el-button>
-      </div>
-    </div>
-
-    <el-card shadow="never">
-      <div class="table-wrap">
-        <el-table
-          ref="deviceTableRef"
-          v-loading="loading"
-          :data="devices"
-          height="100%"
-          border
-          stripe
-          empty-text="暂无设备，点击右上角新增"
-          @selection-change="handleDeviceSelectionChange"
-        >
-          <el-table-column type="selection" width="46" />
-          <el-table-column prop="name" label="名称" min-width="150" show-overflow-tooltip />
-          <el-table-column label="地址" min-width="150">
-            <template #default="{ row }">
-              <span class="mono">{{ row.host }}:{{ row.port }}</span>
+          <el-select v-model="filters.vendor" placeholder="厂商" clearable @change="search">
+            <el-option
+              v-for="item in vendors"
+              :key="item.code"
+              :label="item.label"
+              :value="item.code"
+            />
+          </el-select>
+          <el-select v-model="filters.region" placeholder="设备区域" clearable @change="search">
+            <el-option v-for="item in deviceRegions" :key="item" :label="item" :value="item" />
+          </el-select>
+          <el-select v-model="filters.device_type" placeholder="设备类型" clearable @change="search">
+            <el-option v-for="item in deviceTypes" :key="item" :label="item" :value="item" />
+          </el-select>
+          <el-button type="primary" :icon="Search" @click="search">查询</el-button>
+          <el-button :icon="Refresh" @click="resetFilters">重置</el-button>
+        </div>
+        <div class="wb-actions">
+          <el-button :icon="Refresh" @click="loadDevices()">刷新</el-button>
+          <el-button :icon="Upload" @click="openImport">导入</el-button>
+          <el-dropdown @command="handleExport">
+            <el-button :icon="Download" :loading="exporting">导出</el-button>
+            <template #dropdown>
+              <el-dropdown-menu>
+                <el-dropdown-item command="merge">合并导出</el-dropdown-item>
+                <el-dropdown-item command="region">分区域导出</el-dropdown-item>
+              </el-dropdown-menu>
             </template>
-          </el-table-column>
-          <el-table-column prop="vendor" label="厂商" width="110" />
-          <el-table-column label="设备区域" width="110" show-overflow-tooltip>
-            <template #default="{ row }">{{ row.region || '-' }}</template>
-          </el-table-column>
-          <el-table-column label="设备类型" width="120" show-overflow-tooltip>
-            <template #default="{ row }">{{ row.device_type || '-' }}</template>
-          </el-table-column>
-          <el-table-column prop="protocol" label="协议" width="90" />
-          <el-table-column label="型号" min-width="130" show-overflow-tooltip>
-            <template #default="{ row }">{{ row.model || '-' }}</template>
-          </el-table-column>
-          <el-table-column label="账号" width="130">
-            <template #default="{ row }">{{ row.username || '-' }}</template>
-          </el-table-column>
-          <el-table-column label="操作" width="380">
-            <template #default="{ row }">
-              <el-button link type="primary" @click="openExec(row)">执行命令</el-button>
-              <el-button link type="primary" @click="openConfig(row)">查看配置</el-button>
-              <el-button link type="primary" @click="openBackupDialog(row)">
-                备份
-              </el-button>
-              <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
-              <el-button link type="danger" @click="handleDelete(row)">删除</el-button>
-            </template>
-          </el-table-column>
-        </el-table>
+          </el-dropdown>
+          <el-button :icon="DocumentCopy" @click="openCompareDialog">配置比对</el-button>
+          <el-button
+            :disabled="!selectedDevices.length"
+            @click="openBatchEditDialog"
+          >
+            批量编辑（{{ selectedDevices.length }}）
+          </el-button>
+          <el-button
+            type="danger"
+            plain
+            :disabled="!selectedDevices.length"
+            @click="handleBatchDelete"
+          >
+            批量删除（{{ selectedDevices.length }}）
+          </el-button>
+          <el-button type="primary" :icon="Plus" @click="openCreate">新增设备</el-button>
+        </div>
       </div>
 
-      <div class="pagination">
+      <!-- 数据区：单卡内直线型表格，去掉外框与斑马纹，保留轻量悬停高亮；
+           列宽按内容计算并收紧，窄屏时外层横向滚动，避免列被压缩导致文字竖排折行 -->
+      <div class="wb-table-wrap">
+        <div class="device-table-inner">
+          <el-table
+            ref="deviceTableRef"
+            v-loading="loading"
+            :data="devices"
+            height="100%"
+            @selection-change="handleDeviceSelectionChange"
+          >
+            <el-table-column type="selection" width="44" />
+            <el-table-column prop="name" label="名称" min-width="108" show-overflow-tooltip />
+            <el-table-column label="地址" width="118" show-overflow-tooltip>
+              <template #default="{ row }">
+                <span class="mono cell-nowrap">{{ row.host }}:{{ row.port }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column prop="vendor" label="厂商" min-width="110" show-overflow-tooltip />
+            <el-table-column label="设备区域" width="78" show-overflow-tooltip>
+              <template #default="{ row }">{{ row.region || '-' }}</template>
+            </el-table-column>
+            <el-table-column label="设备类型" width="94" show-overflow-tooltip>
+              <template #default="{ row }">{{ row.device_type || '-' }}</template>
+            </el-table-column>
+            <el-table-column prop="protocol" label="协议" width="66" />
+            <el-table-column label="型号" min-width="96" show-overflow-tooltip>
+              <template #default="{ row }">{{ row.model || '-' }}</template>
+            </el-table-column>
+            <el-table-column label="账号" width="82" show-overflow-tooltip>
+              <template #default="{ row }">{{ row.username || '-' }}</template>
+            </el-table-column>
+            <el-table-column label="操作" width="250">
+              <template #default="{ row }">
+                <div class="device-actions">
+                  <el-button link type="primary" @click="openExec(row)">执行命令</el-button>
+                  <el-button link type="primary" @click="openConfig(row)">查看配置</el-button>
+                  <el-button link type="primary" @click="openBackupDialog(row)">备份</el-button>
+                  <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
+                  <el-button link type="danger" @click="handleDelete(row)">删除</el-button>
+                </div>
+              </template>
+            </el-table-column>
+            <template #empty>
+              <el-empty description="暂无设备，点击右上角新增设备" :image-size="72" />
+            </template>
+          </el-table>
+        </div>
+      </div>
+
+      <!-- 底部：左侧勾选统计、右侧分页 -->
+      <div class="wb-footer">
+        <span class="wb-footer-info">已选 {{ selectedDevices.length }} 台设备</span>
         <el-pagination
           v-model:current-page="page"
           v-model:page-size="pageSize"
@@ -951,7 +959,7 @@ onMounted(async () => {
           @size-change="handleSizeChange"
         />
       </div>
-    </el-card>
+    </div>
 
     <el-dialog
       v-model="dialogVisible"
@@ -1469,15 +1477,49 @@ show running-config"
 </template>
 
 <style scoped>
+/* 表格外层横向滚动：极窄窗口下保持列宽不被压缩，常规宽度仍由 PersistentTable 铺满 */
+.wb-table-wrap {
+  overflow: auto;
+}
+
+.device-table-inner {
+  height: 100%;
+  min-width: 1040px;
+}
+
+.device-table-inner :deep(.el-table) {
+  height: 100%;
+}
+
+/* 设备表列数较多：单元格左右间距收敛到 12px，与默认表头文字宽度匹配，避免内容被挤断 */
+.device-table-inner :deep(.el-table .cell) {
+  padding: 0 12px;
+}
+
+/* 地址列不允许断行折行，超长时由 show-overflow-tooltip 省略号 + 悬停完整展示 */
+.cell-nowrap {
+  white-space: nowrap;
+  word-break: normal;
+}
+
+/* 行操作按钮紧凑排列，统一使用 gap 控制间距，避免相邻按钮 margin 叠加撑宽操作列 */
+.device-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+
+.device-actions .el-button {
+  height: auto;
+  margin-left: 0 !important;
+  padding: 0;
+  font-size: 13px;
+}
+
 .dialog-pagination {
   margin-top: 10px;
 }
-.header-actions {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
-
 .import-tip {
   padding: 10px 12px;
   margin-bottom: 12px;

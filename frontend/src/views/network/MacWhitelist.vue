@@ -307,12 +307,13 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="page page-fill">
+  <div class="page page-fill workbench-page">
     <!-- defer：目标节点由工单申请页在同一次渲染中创建，需等本轮渲染完成（节点已插入文档）后再挂载，
          否则首次打开页面时 querySelector 找不到 #apply-page-header，页头会整块丢失 -->
     <Teleport to="#apply-page-header" :disabled="!props.embedded" defer>
-      <div class="page-header">
-        <div class="header-filters">
+      <!-- 页头工具栏：左侧筛选条件、右侧操作按钮 -->
+      <div class="wb-toolbar">
+        <div class="wb-filters">
           <el-select v-model="filters.status" placeholder="状态" clearable @change="search">
             <el-option label="待审批" value="pending" />
             <el-option label="待下发" value="approved" />
@@ -325,6 +326,7 @@ onMounted(() => {
           </el-select>
           <el-input
             v-model="filters.keyword"
+            class="wb-filter-search"
             placeholder="搜索MAC/使用人"
             clearable
             :prefix-icon="Search"
@@ -334,7 +336,7 @@ onMounted(() => {
           <el-button type="primary" :icon="Search" @click="search">查询</el-button>
           <el-button :icon="Refresh" @click="resetFilters">重置</el-button>
         </div>
-        <div class="header-actions">
+        <div class="wb-actions">
           <el-button
             v-if="auth.isAdmin"
             type="danger"
@@ -344,9 +346,9 @@ onMounted(() => {
             批量删除({{ selection.length }})
           </el-button>
           <el-button :icon="Refresh" @click="loadList">刷新</el-button>
+          <!-- 导出为辅助操作，统一使用默认按钮样式 -->
           <el-button
             v-if="auth.isAdmin"
-            type="success"
             :loading="exporting"
             @click="exportList"
           >
@@ -357,14 +359,13 @@ onMounted(() => {
       </div>
     </Teleport>
 
-    <el-card shadow="never">
-      <div class="table-wrap">
+    <!-- 单卡一体化主体：表格区与底部分页 -->
+    <div class="wb-panel">
+      <div class="wb-table-wrap">
         <el-table
           :data="list"
           v-loading="loading"
           height="100%"
-          border
-          stripe
           @selection-change="(rows: NetworkRequest[]) => (selection = rows)"
         >
           <el-table-column v-if="auth.isAdmin" type="selection" width="40" />
@@ -412,8 +413,11 @@ onMounted(() => {
           <el-table-column label="提交时间" width="160">
             <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
           </el-table-column>
-          <el-table-column label="操作" width="245">
+          <!-- 操作列固定在右侧，宽表横向滚动时仍可直接操作 -->
+          <el-table-column label="操作" width="245" fixed="right">
             <template #default="{ row }">
+              <!-- 行操作按钮紧凑排列，避免相邻按钮间距叠加撑宽操作列 -->
+              <div class="row-actions">
               <el-button
                 v-if="row.status === 'rejected' && (auth.isAdmin || row.applicant_id === auth.user?.id)"
                 type="warning"
@@ -470,11 +474,18 @@ onMounted(() => {
               >
                 删除
               </el-button>
+              </div>
             </template>
           </el-table-column>
+          <!-- 空状态统一使用 el-empty -->
+          <template #empty>
+            <el-empty description="暂无数据" :image-size="72" />
+          </template>
         </el-table>
       </div>
-      <div class="pagination">
+      <!-- 底部：左侧统计、右侧分页 -->
+      <div class="wb-footer">
+        <span class="wb-footer-info">共 {{ total }} 条</span>
         <el-pagination
           v-model:current-page="page"
           v-model:page-size="pageSize"
@@ -485,7 +496,7 @@ onMounted(() => {
           @size-change="handleSizeChange"
         />
       </div>
-    </el-card>
+    </div>
 
     <DeployDialog
       ref="deployRef"
@@ -613,5 +624,29 @@ onMounted(() => {
 .tag-gap {
   margin-right: 4px;
   margin-bottom: 2px;
+}
+
+/* 表格外层横向滚动：窄屏保持列宽不被压缩，单元格左右间距收紧到 12px 避免文字挤压 */
+.wb-table-wrap {
+  overflow: auto;
+}
+
+.wb-table-wrap :deep(.el-table .cell) {
+  padding: 0 12px;
+}
+
+/* 行操作按钮紧凑排列，统一使用 gap 控制间距 */
+.row-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+
+.row-actions .el-button {
+  height: auto;
+  margin-left: 0 !important;
+  padding: 0;
+  font-size: 13px;
 }
 </style>

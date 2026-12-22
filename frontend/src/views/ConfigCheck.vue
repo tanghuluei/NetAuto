@@ -724,66 +724,68 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="page page-fill">
-    <div class="page-header">
-      <div v-if="activeTab === 'runs'" class="header-filters">
-        <el-input
-          v-model="runKeyword"
-          placeholder="搜索规则名称 / 创建人"
-          clearable
-          :prefix-icon="Search"
-          @keyup.enter="searchRuns"
-          @clear="searchRuns"
-        />
-        <el-select
-          v-model="runStatus"
-          placeholder="检查状态"
-          clearable
-          class="status-select"
-          @change="searchRuns"
-          @clear="searchRuns"
-        >
-          <el-option label="等待中" value="pending" />
-          <el-option label="检查中" value="running" />
-          <el-option label="全部通过" value="success" />
-          <el-option label="存在未通过" value="failed" />
-        </el-select>
-        <el-button type="primary" :icon="Search" @click="searchRuns">查询</el-button>
-        <el-button :icon="Refresh" @click="resetRunFilters">重置</el-button>
+  <!-- 方案 D：单卡一体化工作台，工具栏 + 标签页统一收进唯一面板 -->
+  <div class="page page-fill workbench-page">
+    <div class="wb-panel">
+      <!-- 顶部工具栏：左侧按当前标签页展示筛选条件，右侧展示全局操作按钮 -->
+      <div class="wb-toolbar">
+        <div v-if="activeTab === 'runs'" class="wb-filters">
+          <el-input
+            v-model="runKeyword"
+            class="wb-filter-search"
+            placeholder="搜索规则名称 / 创建人"
+            clearable
+            :prefix-icon="Search"
+            @keyup.enter="searchRuns"
+            @clear="searchRuns"
+          />
+          <el-select
+            v-model="runStatus"
+            placeholder="检查状态"
+            clearable
+            class="status-select"
+            @change="searchRuns"
+            @clear="searchRuns"
+          >
+            <el-option label="等待中" value="pending" />
+            <el-option label="检查中" value="running" />
+            <el-option label="全部通过" value="success" />
+            <el-option label="存在未通过" value="failed" />
+          </el-select>
+          <el-button type="primary" :icon="Search" @click="searchRuns">查询</el-button>
+          <el-button :icon="Refresh" @click="resetRunFilters">重置</el-button>
+        </div>
+        <div v-else class="wb-filters">
+          <el-input
+            v-model="ruleKeyword"
+            class="wb-filter-search"
+            placeholder="搜索规则名称"
+            clearable
+            :prefix-icon="Search"
+            @keyup.enter="searchRules"
+            @clear="searchRules"
+          />
+          <el-button type="primary" :icon="Search" @click="searchRules">查询</el-button>
+          <el-button :icon="Refresh" @click="resetRuleFilters">重置</el-button>
+        </div>
+        <div class="wb-actions">
+          <el-button :icon="Refresh" @click="refreshCurrent">刷新</el-button>
+          <el-button v-if="activeTab === 'runs'" type="primary" :icon="Plus" @click="openRunDialog()">
+            新建检查
+          </el-button>
+          <el-button v-else type="primary" :icon="Plus" @click="openCreateRule">新建规则</el-button>
+        </div>
       </div>
-      <div v-else class="header-filters">
-        <el-input
-          v-model="ruleKeyword"
-          placeholder="搜索规则名称"
-          clearable
-          :prefix-icon="Search"
-          @keyup.enter="searchRules"
-          @clear="searchRules"
-        />
-        <el-button type="primary" :icon="Search" @click="searchRules">查询</el-button>
-        <el-button :icon="Refresh" @click="resetRuleFilters">重置</el-button>
-      </div>
-      <div class="header-actions">
-        <el-button :icon="Refresh" @click="refreshCurrent">刷新</el-button>
-        <el-button v-if="activeTab === 'runs'" type="primary" :icon="Plus" @click="openRunDialog()">
-          新建检查
-        </el-button>
-        <el-button v-else type="primary" :icon="Plus" @click="openCreateRule">新建规则</el-button>
-      </div>
-    </div>
 
-    <el-tabs v-model="activeTab" class="page-tabs">
+      <el-tabs v-model="activeTab" class="page-tabs">
       <el-tab-pane label="检查记录" name="runs">
-        <el-card shadow="never">
-          <div class="table-wrap">
-            <el-table
-              v-loading="runLoading"
-              :data="runs"
-              height="100%"
-              border
-              stripe
-              empty-text="暂无检查记录"
-            >
+        <!-- 数据区：单卡内直线型表格，去掉外框与斑马纹 -->
+        <div class="wb-table-wrap">
+          <el-table
+            v-loading="runLoading"
+            :data="runs"
+            height="100%"
+          >
               <el-table-column prop="rule_name" label="检查规则" min-width="160" show-overflow-tooltip />
               <el-table-column label="配置来源" width="110">
                 <template #default="{ row }">{{ sourceLabel(row.source) }}</template>
@@ -819,39 +821,44 @@ onMounted(() => {
               </el-table-column>
               <el-table-column label="操作" width="170">
                 <template #default="{ row }">
-                  <el-button link type="primary" @click="openDetail(row)">详情</el-button>
-                  <el-button link type="primary" @click="openEditRun(row)">编辑</el-button>
-                  <el-button link type="danger" @click="handleDeleteRun(row)">删除</el-button>
+                  <!-- 行操作按钮统一紧凑排列 -->
+                  <div class="row-actions">
+                    <el-button link type="primary" @click="openDetail(row)">详情</el-button>
+                    <el-button link type="primary" @click="openEditRun(row)">编辑</el-button>
+                    <el-button link type="danger" @click="handleDeleteRun(row)">删除</el-button>
+                  </div>
                 </template>
               </el-table-column>
-            </el-table>
-          </div>
+              <!-- 空状态统一为 el-empty -->
+              <template #empty>
+                <el-empty description="暂无检查记录" :image-size="72" />
+              </template>
+          </el-table>
+        </div>
 
-          <div class="pagination">
-            <el-pagination
-              v-model:current-page="runPage"
-              v-model:page-size="runPageSize"
-              :page-sizes="PAGE_SIZE_OPTIONS"
-              :total="runTotal"
-              layout="total, sizes, prev, pager, next, jumper"
-              @current-change="handleRunPageChange"
-              @size-change="handleRunSizeChange"
-            />
-          </div>
-        </el-card>
+        <!-- 底部：统计信息与分页 -->
+        <div class="wb-footer">
+          <span class="wb-footer-info">共 {{ runTotal }} 条检查记录</span>
+          <el-pagination
+            v-model:current-page="runPage"
+            v-model:page-size="runPageSize"
+            :page-sizes="PAGE_SIZE_OPTIONS"
+            :total="runTotal"
+            layout="total, sizes, prev, pager, next, jumper"
+            @current-change="handleRunPageChange"
+            @size-change="handleRunSizeChange"
+          />
+        </div>
       </el-tab-pane>
 
       <el-tab-pane label="检查规则" name="rules">
-        <el-card shadow="never">
-          <div class="table-wrap">
-            <el-table
-              v-loading="rulesLoading"
-              :data="filteredRules"
-              height="100%"
-              border
-              stripe
-              empty-text="暂无检查规则"
-            >
+        <!-- 数据区：单卡内直线型表格，去掉外框与斑马纹 -->
+        <div class="wb-table-wrap">
+          <el-table
+            v-loading="rulesLoading"
+            :data="filteredRules"
+            height="100%"
+          >
               <el-table-column prop="name" label="规则名称" min-width="170" show-overflow-tooltip />
               <el-table-column label="检查内容" width="170">
                 <template #default="{ row }">
@@ -882,16 +889,27 @@ onMounted(() => {
               </el-table-column>
               <el-table-column label="操作" width="190">
                 <template #default="{ row }">
-                  <el-button link type="primary" @click="openRunDialog(row)">执行</el-button>
-                  <el-button link type="primary" @click="openEditRule(row)">编辑</el-button>
-                  <el-button link type="danger" @click="handleDeleteRule(row)">删除</el-button>
+                  <!-- 行操作按钮统一紧凑排列 -->
+                  <div class="row-actions">
+                    <el-button link type="primary" @click="openRunDialog(row)">执行</el-button>
+                    <el-button link type="primary" @click="openEditRule(row)">编辑</el-button>
+                    <el-button link type="danger" @click="handleDeleteRule(row)">删除</el-button>
+                  </div>
                 </template>
               </el-table-column>
-            </el-table>
-          </div>
-        </el-card>
+              <!-- 空状态统一为 el-empty -->
+              <template #empty>
+                <el-empty description="暂无检查规则" :image-size="72" />
+              </template>
+          </el-table>
+        </div>
+        <!-- 底部：统计信息（规则列表原本无分页） -->
+        <div class="wb-footer">
+          <span class="wb-footer-info">共 {{ filteredRules.length }} 条检查规则</span>
+        </div>
       </el-tab-pane>
-    </el-tabs>
+      </el-tabs>
+    </div>
 
     <el-dialog
       v-model="runVisible"
@@ -1239,8 +1257,6 @@ onMounted(() => {
             ref="resultTableRef"
             :data="pagedResults"
             row-key="id"
-            border
-            stripe
             class="detail-table"
             @expand-change="handleResultExpandChange"
           >
@@ -1514,6 +1530,21 @@ onMounted(() => {
 .progress-text {
   margin-top: 4px;
   font-size: 12px;
+}
+
+/* 行操作按钮紧凑排列，统一使用 gap 控制间距，避免相邻按钮 margin 叠加撑宽操作列 */
+.row-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+
+.row-actions .el-button {
+  height: auto;
+  margin-left: 0 !important;
+  padding: 0;
+  font-size: 13px;
 }
 
 .form-tip {

@@ -106,19 +106,6 @@ function sumWidths(entries: ColumnMeta[]): number {
   return entries.reduce((total, item) => total + item.width, 0)
 }
 
-/** 在保持所有列不小于最小宽度的前提下压缩列宽，优先压缩指定顺序中的列 */
-function shrinkEntries(entries: ColumnMeta[], excess: number, order: ColumnMeta[]): void {
-  let need = Math.max(0, Math.round(excess))
-  for (const entry of order) {
-    if (need <= 0) break
-    const reducible = entry.width - MIN_COLUMN_WIDTH
-    if (reducible <= 0) continue
-    const take = Math.min(reducible, need)
-    entry.width -= take
-    need -= take
-  }
-}
-
 /** 将列宽归一化到容器宽度，确保左右外边框对齐且表格始终铺满 */
 function normalizeEntries(entries: ColumnMeta[], available: number, hasSaved: boolean): void {
   if (!entries.length || available <= 0) return
@@ -149,28 +136,35 @@ function normalizeEntries(entries: ColumnMeta[], available: number, hasSaved: bo
     }
     total = sumWidths(entries)
   } else if (total > available) {
+    // 宽度超出容器时不再把列一味压缩到 40px（会导致日期 / 操作列竖排折行）：
+    // 先按比例回收“已保存列宽相对模板声明基准宽度”的额外部分，使总宽度回到可用宽度；
+    // 若模板声明的基准宽度之和本身仍超出容器，则保留各列基准宽度，由 el-table 自身横向滚动展示。
     const excess = total - available
-    const fillIndex = hasSaved
-      ? Math.max(
-          0,
-          entries.findIndex(
-            (item) => item === ([...entries].reverse().find((col) => col.wasFlex) || entries[entries.length - 1])
-          )
-        )
-      : -1
-    const order: ColumnMeta[] = []
-    if (hasSaved && fillIndex >= 0) order.push(entries[fillIndex])
-    if (!hasSaved) {
-      order.push(...entries.filter((item) => item.wasFlex))
+    const extraEntries = entries
+      .map((entry) => ({ entry, extra: entry.width - entry.baseWidth }))
+      .filter((item) => item.extra > 0)
+    const totalExtra = extraEntries.reduce((sum, item) => sum + item.extra, 0)
+    if (totalExtra > 0) {
+      const take = Math.min(excess, totalExtra)
+      if (take >= totalExtra) {
+        extraEntries.forEach((item) => {
+          item.entry.width = item.entry.baseWidth
+        })
+      } else {
+        let assigned = 0
+        extraEntries.forEach((item, index) => {
+          const isLast = index === extraEntries.length - 1
+          const cut = isLast ? take - assigned : Math.floor((take * item.extra) / totalExtra)
+          item.entry.width -= Math.min(item.extra, cut)
+          assigned += cut
+        })
+      }
+      total = sumWidths(entries)
     }
-    for (let index = entries.length - 1; index >= 0; index -= 1) {
-      if (!order.includes(entries[index])) order.push(entries[index])
-    }
-    shrinkEntries(entries, excess, order)
-    total = sumWidths(entries)
+    // 仍超出可用宽度：保持模板基准宽度不压缩，由 Element Plus 表格横向滚动承载
   }
-  // 兜底：整数取整后仍可能因压缩顺序差 1~2px，补给最后一个可拉伸列
-  if (total !== available && available >= entries.length * MIN_COLUMN_WIDTH) {
+  // 兜底：整数取整后仍可能差 1~2px，仅在总宽度小于容器时补给最后一个可拉伸列
+  if (total < available) {
     const fillEntry =
       [...entries].reverse().find((item) => item.wasFlex) || entries[entries.length - 1]
     fillEntry.width = Math.max(MIN_COLUMN_WIDTH, fillEntry.width + (available - total))

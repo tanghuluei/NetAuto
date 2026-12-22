@@ -127,275 +127,298 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="page" v-loading="loading">
-    <div class="page-header">
-      <div class="header-filters">
-        <span v-if="lastUpdated" class="muted">更新于 {{ lastUpdated }}</span>
+  <!-- 根节点：看板页采用单卡一体化工作台布局 -->
+  <div class="page workbench-page" v-loading="loading">
+    <div class="wb-panel">
+      <!-- 工具栏：左侧更新时间、右侧刷新按钮 -->
+      <div class="wb-toolbar">
+        <div class="wb-filters">
+          <span v-if="lastUpdated" class="muted">更新于 {{ lastUpdated }}</span>
+        </div>
+        <div class="wb-actions">
+          <el-button :icon="Refresh" @click="load()">刷新</el-button>
+        </div>
       </div>
-      <div class="header-actions">
-        <el-button :icon="Refresh" @click="load()">刷新</el-button>
-      </div>
-    </div>
 
-    <el-row :gutter="16">
-      <el-col :xs="24" :sm="12" :lg="6">
-        <el-card shadow="never" class="stat-card">
-          <div class="stat-head">
-            <span class="stat-label">设备总数</span>
-            <el-icon class="stat-icon blue"><Monitor /></el-icon>
-          </div>
-          <div class="stat-value">{{ devices.total }}</div>
-        </el-card>
-      </el-col>
-      <el-col :xs="24" :sm="12" :lg="6">
-        <el-card shadow="never" class="stat-card">
-          <div class="stat-head">
-            <span class="stat-label">今日下发</span>
-            <el-icon class="stat-icon purple"><Tickets /></el-icon>
-          </div>
-          <div class="stat-value">{{ today.tasks }}</div>
-          <div class="stat-extra">
-            <span>累计 {{ tasks.total }}</span>
-            <span>运行中 {{ tasks.running }}</span>
-          </div>
-        </el-card>
-      </el-col>
-      <el-col :xs="24" :sm="12" :lg="6">
-        <el-card shadow="never" class="stat-card">
-          <div class="stat-head">
-            <span class="stat-label">下发成功率</span>
-            <el-icon class="stat-icon green"><CircleCheck /></el-icon>
-          </div>
-          <div class="stat-value">{{ successRate }}<small>%</small></div>
-          <div class="stat-extra">
-            <span>成功 {{ tasks.success }}</span>
-            <span>失败 {{ tasks.failed }}</span>
-          </div>
-        </el-card>
-      </el-col>
-      <el-col :xs="24" :sm="12" :lg="6">
-        <el-card shadow="never" class="stat-card">
-          <div class="stat-head">
-            <span class="stat-label">今日备份</span>
-            <el-icon class="stat-icon orange"><FolderOpened /></el-icon>
-          </div>
-          <div class="stat-value">{{ today.backups }}</div>
-          <div class="stat-extra">
-            <span>配置变更自动留档</span>
-          </div>
-        </el-card>
-      </el-col>
-    </el-row>
+      <!-- 内容区：沿用原有统计卡片、业务面板与表格数据，在面板内统一滚动 -->
+      <div class="wb-body">
+        <el-row :gutter="16">
+          <el-col :xs="24" :sm="12" :lg="6">
+            <el-card shadow="never" class="stat-card">
+              <div class="stat-head">
+                <span class="stat-label">设备总数</span>
+                <el-icon class="stat-icon blue"><Monitor /></el-icon>
+              </div>
+              <div class="stat-value">{{ devices.total }}</div>
+            </el-card>
+          </el-col>
+          <el-col :xs="24" :sm="12" :lg="6">
+            <el-card shadow="never" class="stat-card">
+              <div class="stat-head">
+                <span class="stat-label">今日下发</span>
+                <el-icon class="stat-icon purple"><Tickets /></el-icon>
+              </div>
+              <div class="stat-value">{{ today.tasks }}</div>
+              <div class="stat-extra">
+                <span>累计 {{ tasks.total }}</span>
+                <span>运行中 {{ tasks.running }}</span>
+              </div>
+            </el-card>
+          </el-col>
+          <el-col :xs="24" :sm="12" :lg="6">
+            <el-card shadow="never" class="stat-card">
+              <div class="stat-head">
+                <span class="stat-label">下发成功率</span>
+                <el-icon class="stat-icon green"><CircleCheck /></el-icon>
+              </div>
+              <div class="stat-value">{{ successRate }}<small>%</small></div>
+              <div class="stat-extra">
+                <span>成功 {{ tasks.success }}</span>
+                <span>失败 {{ tasks.failed }}</span>
+              </div>
+            </el-card>
+          </el-col>
+          <el-col :xs="24" :sm="12" :lg="6">
+            <el-card shadow="never" class="stat-card">
+              <div class="stat-head">
+                <span class="stat-label">今日备份</span>
+                <el-icon class="stat-icon orange"><FolderOpened /></el-icon>
+              </div>
+              <div class="stat-value">{{ today.backups }}</div>
+              <div class="stat-extra">
+                <span>配置变更自动留档</span>
+              </div>
+            </el-card>
+          </el-col>
+        </el-row>
 
-    <el-row v-if="network" :gutter="16" class="mt-16">
-      <el-col :xs="12" :sm="6">
-        <el-card shadow="never" class="stat-card network-card">
-          <div class="stat-head">
-            <span class="stat-label">工单待审批</span>
-          </div>
-          <div class="stat-value warning">{{ networkTotals.pending }}</div>
-          <div class="stat-extra">
-            <span>工单总数 {{ networkTotals.total }}</span>
-          </div>
-        </el-card>
-      </el-col>
-      <el-col :xs="12" :sm="6">
-        <el-card shadow="never" class="stat-card network-card">
-          <div class="stat-head">
-            <span class="stat-label">工单待下发</span>
-          </div>
-          <div class="stat-value primary">{{ networkTotals.approved }}</div>
-          <div class="stat-extra">
-            <span>审批通过后等待管理员下发 · 下发中 {{ networkTotals.deploying }} 条</span>
-          </div>
-        </el-card>
-      </el-col>
-      <el-col :xs="12" :sm="6">
-        <el-card shadow="never" class="stat-card network-card">
-          <div class="stat-head">
-            <span class="stat-label">工单已生效</span>
-          </div>
-          <div class="stat-value success">{{ networkTotals.deployed }}</div>
-          <div class="stat-extra">
-            <span>下发成功并生效</span>
-          </div>
-        </el-card>
-      </el-col>
-      <el-col :xs="12" :sm="6">
-        <el-card shadow="never" class="stat-card network-card">
-          <div class="stat-head">
-            <span class="stat-label">工单下发失败</span>
-          </div>
-          <div class="stat-value danger">{{ networkTotals.failed }}</div>
-          <div class="stat-extra">
-            <span>可在对应页面重试</span>
-          </div>
-        </el-card>
-      </el-col>
-    </el-row>
+        <el-row v-if="network" :gutter="16" class="mt-16">
+          <el-col :xs="12" :sm="6">
+            <el-card shadow="never" class="stat-card network-card">
+              <div class="stat-head">
+                <span class="stat-label">工单待审批</span>
+              </div>
+              <div class="stat-value warning">{{ networkTotals.pending }}</div>
+              <div class="stat-extra">
+                <span>工单总数 {{ networkTotals.total }}</span>
+              </div>
+            </el-card>
+          </el-col>
+          <el-col :xs="12" :sm="6">
+            <el-card shadow="never" class="stat-card network-card">
+              <div class="stat-head">
+                <span class="stat-label">工单待下发</span>
+              </div>
+              <div class="stat-value primary">{{ networkTotals.approved }}</div>
+              <div class="stat-extra">
+                <span>审批通过后等待管理员下发 · 下发中 {{ networkTotals.deploying }} 条</span>
+              </div>
+            </el-card>
+          </el-col>
+          <el-col :xs="12" :sm="6">
+            <el-card shadow="never" class="stat-card network-card">
+              <div class="stat-head">
+                <span class="stat-label">工单已生效</span>
+              </div>
+              <div class="stat-value success">{{ networkTotals.deployed }}</div>
+              <div class="stat-extra">
+                <span>下发成功并生效</span>
+              </div>
+            </el-card>
+          </el-col>
+          <el-col :xs="12" :sm="6">
+            <el-card shadow="never" class="stat-card network-card">
+              <div class="stat-head">
+                <span class="stat-label">工单下发失败</span>
+              </div>
+              <div class="stat-value danger">{{ networkTotals.failed }}</div>
+              <div class="stat-extra">
+                <span>可在对应页面重试</span>
+              </div>
+            </el-card>
+          </el-col>
+        </el-row>
 
-    <el-row v-if="network" :gutter="16" class="mt-16">
-      <el-col :xs="24" :lg="12">
-        <el-card shadow="never" class="panel-card">
+        <el-row v-if="network" :gutter="16" class="mt-16">
+          <el-col :xs="24" :lg="12">
+            <el-card shadow="never" class="panel-card">
+              <template #header>
+                <div class="card-header">
+                  <span>业务工单待办</span>
+                  <span class="muted">{{ network.scope === 'all' ? '全部工单' : '本人工单' }}</span>
+                </div>
+              </template>
+              <el-table :data="networkPendingTasks" size="small">
+                <el-table-column prop="type_label" label="任务类型" width="140" />
+                <el-table-column prop="title" label="内容" min-width="150" show-overflow-tooltip />
+                <el-table-column prop="biz_type" label="业务类型" width="95">
+                  <template #default="{ row }">
+                    <el-tag v-if="row.biz_type" size="small" type="info">{{ row.biz_type }}</el-tag>
+                    <span v-else>-</span>
+                  </template>
+                </el-table-column>
+                <el-table-column label="时间" width="160">
+                  <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
+                </el-table-column>
+                <el-table-column label="操作" width="95">
+                  <template #default="{ row }">
+                    <el-button type="primary" link size="small" @click="goNetworkTask(row)">
+                      {{ row.action === 'approve' ? '去审批' : '去下发' }}
+                    </el-button>
+                  </template>
+                </el-table-column>
+                <template #empty>
+                  <el-empty description="暂无待办事项" :image-size="72" />
+                </template>
+              </el-table>
+            </el-card>
+          </el-col>
+
+          <el-col :xs="24" :lg="12" class="col-gap">
+            <el-card shadow="never" class="panel-card">
+              <template #header>
+                <div class="card-header">
+                  <span>我的工单申请</span>
+                </div>
+              </template>
+              <el-table :data="networkMyRequests" size="small">
+                <el-table-column prop="type_label" label="类型" width="120" />
+                <el-table-column prop="title" label="内容" min-width="150" show-overflow-tooltip />
+                <el-table-column prop="location" label="位置 / 园区" width="120" show-overflow-tooltip>
+                  <template #default="{ row }">{{ row.location || '-' }}</template>
+                </el-table-column>
+                <el-table-column label="状态" width="95">
+                  <template #default="{ row }">
+                    <el-tag :type="networkRowStatusType(row)" size="small">
+                      {{ networkRowStatusLabel(row) }}
+                    </el-tag>
+                  </template>
+                </el-table-column>
+                <el-table-column label="提交时间" width="160">
+                  <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
+                </el-table-column>
+                <el-table-column label="操作" width="85">
+                  <template #default="{ row }">
+                    <el-button type="primary" link size="small" @click="goNetworkTask(row)">查看</el-button>
+                  </template>
+                </el-table-column>
+                <template #empty>
+                  <el-empty description="暂无申请记录" :image-size="72" />
+                </template>
+              </el-table>
+            </el-card>
+          </el-col>
+        </el-row>
+
+        <el-row :gutter="16" class="mt-16">
+          <el-col :xs="24" :lg="10">
+            <el-card shadow="never" class="panel-card">
+              <template #header>
+                <div class="card-header">
+                  <span>厂商分布</span>
+                  <span class="muted">共 {{ vendors.length }} 家</span>
+                </div>
+              </template>
+              <el-empty v-if="!vendors.length" description="暂无设备数据" :image-size="70" />
+              <div v-else class="vendor-list">
+                <div v-for="item in vendors" :key="item.vendor" class="vendor-item">
+                  <div class="vendor-meta">
+                    <span>{{ item.vendor }}</span>
+                    <span class="muted">{{ item.count }} 台</span>
+                  </div>
+                  <el-progress
+                    :percentage="Math.round(item.count / maxVendorCount * 100)"
+                    :show-text="false"
+                    :stroke-width="10"
+                  />
+                </div>
+              </div>
+            </el-card>
+          </el-col>
+
+          <el-col :xs="24" :lg="14" class="col-gap">
+            <el-card shadow="never" class="panel-card">
+              <template #header>
+                <div class="card-header">
+                  <span>最近备份</span>
+                </div>
+              </template>
+              <el-table :data="recentBackups" size="small">
+                <el-table-column prop="device_name" label="设备" min-width="130">
+                  <template #default="{ row }">{{ row.device_name || row.device_id }}</template>
+                </el-table-column>
+                <el-table-column prop="source" label="来源" width="100">
+                  <template #default="{ row }">{{ sourceLabel(row.source) }}</template>
+                </el-table-column>
+                <el-table-column label="变更" width="90">
+                  <template #default="{ row }">
+                    <el-tag v-if="row.is_changed" type="warning" size="small">有变更</el-tag>
+                    <el-tag v-else type="info" size="small" effect="plain">无变更</el-tag>
+                  </template>
+                </el-table-column>
+                <el-table-column label="备份时间" min-width="160">
+                  <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
+                </el-table-column>
+                <el-table-column label="创建人" width="100">
+                  <template #default="{ row }">{{ row.created_by || '-' }}</template>
+                </el-table-column>
+                <template #empty>
+                  <el-empty description="暂无备份记录" :image-size="72" />
+                </template>
+              </el-table>
+            </el-card>
+          </el-col>
+        </el-row>
+
+        <el-card shadow="never" class="mt-16 panel-card">
           <template #header>
             <div class="card-header">
-              <span>业务工单待办</span>
-              <span class="muted">{{ network.scope === 'all' ? '全部工单' : '本人工单' }}</span>
+              <span>最近下发</span>
+              <router-link to="/config/batch-deploy" class="more-link">查看全部</router-link>
             </div>
           </template>
-          <el-table :data="networkPendingTasks" size="small" border stripe empty-text="暂无待办事项">
-            <el-table-column prop="type_label" label="任务类型" width="140" />
-            <el-table-column prop="title" label="内容" min-width="150" show-overflow-tooltip />
-            <el-table-column prop="biz_type" label="业务类型" width="95">
+          <el-table :data="recentTasks" size="small">
+            <el-table-column prop="name" label="下发名称" min-width="180" show-overflow-tooltip />
+            <el-table-column label="状态" width="100">
               <template #default="{ row }">
-                <el-tag v-if="row.biz_type" size="small" type="info">{{ row.biz_type }}</el-tag>
-                <span v-else>-</span>
-              </template>
-            </el-table-column>
-            <el-table-column label="时间" width="160">
-              <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
-            </el-table-column>
-            <el-table-column label="操作" width="95">
-              <template #default="{ row }">
-                <el-button type="primary" link size="small" @click="goNetworkTask(row)">
-                  {{ row.action === 'approve' ? '去审批' : '去下发' }}
-                </el-button>
-              </template>
-            </el-table-column>
-          </el-table>
-        </el-card>
-      </el-col>
-
-      <el-col :xs="24" :lg="12" class="col-gap">
-        <el-card shadow="never" class="panel-card">
-          <template #header>
-            <div class="card-header">
-              <span>我的工单申请</span>
-            </div>
-          </template>
-          <el-table :data="networkMyRequests" size="small" border stripe empty-text="暂无申请记录">
-            <el-table-column prop="type_label" label="类型" width="120" />
-            <el-table-column prop="title" label="内容" min-width="150" show-overflow-tooltip />
-            <el-table-column prop="location" label="位置 / 园区" width="120" show-overflow-tooltip>
-              <template #default="{ row }">{{ row.location || '-' }}</template>
-            </el-table-column>
-            <el-table-column label="状态" width="95">
-              <template #default="{ row }">
-                <el-tag :type="networkRowStatusType(row)" size="small">
-                  {{ networkRowStatusLabel(row) }}
+                <el-tag :type="taskStatus(row.status).type" size="small">
+                  {{ taskStatus(row.status).label }}
                 </el-tag>
               </template>
             </el-table-column>
-            <el-table-column label="提交时间" width="160">
-              <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
-            </el-table-column>
-            <el-table-column label="操作" width="85">
+            <el-table-column label="进度" width="200">
               <template #default="{ row }">
-                <el-button type="primary" link size="small" @click="goNetworkTask(row)">查看</el-button>
+                <el-progress :percentage="taskPercent(row)" :stroke-width="8">
+                  <template #default>{{ taskPercent(row) }}%</template>
+                </el-progress>
               </template>
             </el-table-column>
-          </el-table>
-        </el-card>
-      </el-col>
-    </el-row>
-
-    <el-row :gutter="16" class="mt-16">
-      <el-col :xs="24" :lg="10">
-        <el-card shadow="never" class="panel-card">
-          <template #header>
-            <div class="card-header">
-              <span>厂商分布</span>
-              <span class="muted">共 {{ vendors.length }} 家</span>
-            </div>
-          </template>
-          <el-empty v-if="!vendors.length" description="暂无设备数据" :image-size="70" />
-          <div v-else class="vendor-list">
-            <div v-for="item in vendors" :key="item.vendor" class="vendor-item">
-              <div class="vendor-meta">
-                <span>{{ item.vendor }}</span>
-                <span class="muted">{{ item.count }} 台</span>
-              </div>
-              <el-progress
-                :percentage="Math.round(item.count / maxVendorCount * 100)"
-                :show-text="false"
-                :stroke-width="10"
-              />
-            </div>
-          </div>
-        </el-card>
-      </el-col>
-
-      <el-col :xs="24" :lg="14" class="col-gap">
-        <el-card shadow="never" class="panel-card">
-          <template #header>
-            <div class="card-header">
-              <span>最近备份</span>
-            </div>
-          </template>
-          <el-table :data="recentBackups" size="small" border stripe empty-text="暂无备份记录">
-            <el-table-column prop="device_name" label="设备" min-width="130">
-              <template #default="{ row }">{{ row.device_name || row.device_id }}</template>
+            <el-table-column label="目标数" width="80">
+              <template #default="{ row }">{{ row.total }}</template>
             </el-table-column>
-            <el-table-column prop="source" label="来源" width="100">
-              <template #default="{ row }">{{ sourceLabel(row.source) }}</template>
-            </el-table-column>
-            <el-table-column label="变更" width="90">
-              <template #default="{ row }">
-                <el-tag v-if="row.is_changed" type="warning" size="small">有变更</el-tag>
-                <el-tag v-else type="info" size="small" effect="plain">无变更</el-tag>
-              </template>
-            </el-table-column>
-            <el-table-column label="备份时间" min-width="160">
+            <el-table-column label="创建时间" min-width="160">
               <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
             </el-table-column>
             <el-table-column label="创建人" width="100">
               <template #default="{ row }">{{ row.created_by || '-' }}</template>
             </el-table-column>
+            <template #empty>
+              <el-empty description="暂无下发记录" :image-size="72" />
+            </template>
           </el-table>
         </el-card>
-      </el-col>
-    </el-row>
-
-    <el-card shadow="never" class="mt-16 panel-card">
-      <template #header>
-        <div class="card-header">
-          <span>最近下发</span>
-          <router-link to="/config/batch-deploy" class="more-link">查看全部</router-link>
-        </div>
-      </template>
-      <el-table :data="recentTasks" size="small" border stripe empty-text="暂无下发记录">
-        <el-table-column prop="name" label="下发名称" min-width="180" show-overflow-tooltip />
-        <el-table-column label="状态" width="100">
-          <template #default="{ row }">
-            <el-tag :type="taskStatus(row.status).type" size="small">
-              {{ taskStatus(row.status).label }}
-            </el-tag>
-          </template>
-        </el-table-column>
-        <el-table-column label="进度" width="200">
-          <template #default="{ row }">
-            <el-progress :percentage="taskPercent(row)" :stroke-width="8">
-              <template #default>{{ taskPercent(row) }}%</template>
-            </el-progress>
-          </template>
-        </el-table-column>
-        <el-table-column label="目标数" width="80">
-          <template #default="{ row }">{{ row.total }}</template>
-        </el-table-column>
-        <el-table-column label="创建时间" min-width="160">
-          <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
-        </el-table-column>
-        <el-table-column label="创建人" width="100">
-          <template #default="{ row }">{{ row.created_by || '-' }}</template>
-        </el-table-column>
-      </el-table>
-    </el-card>
+      </div>
+    </div>
   </div>
 </template>
 
 <style scoped>
+/* 统计卡片沿用全局设计变量，统一圆角、边框与阴影 */
 .stat-card {
   margin-bottom: 10px;
+  border-color: var(--na-border);
+  border-radius: var(--na-radius-card);
+  box-shadow: var(--na-shadow-card);
 }
 
 .stat-head {

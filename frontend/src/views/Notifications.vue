@@ -331,24 +331,31 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="page page-fill">
-    <div class="page-header">
-      <div class="header-filters">
-        <span class="muted">支持邮件、Webhook、企业微信、钉钉、飞书等外部通知渠道，发送任务全部后台执行</span>
+  <!-- 根节点：标签页列表页采用单卡一体化工作台布局 -->
+  <div class="page page-fill workbench-page">
+    <div class="wb-panel">
+      <!-- 全局工具栏：左侧说明、右侧刷新按钮（各页签内保留独立筛选/操作） -->
+      <div class="wb-toolbar">
+        <div class="wb-filters">
+          <span class="muted">支持邮件、Webhook、企业微信、钉钉、飞书等外部通知渠道，发送任务全部后台执行</span>
+        </div>
+        <div class="wb-actions">
+          <el-button :icon="Refresh" @click="() => { loadChannels(); loadLogs() }">刷新</el-button>
+        </div>
       </div>
-      <div class="header-actions">
-        <el-button :icon="Refresh" @click="() => { loadChannels(); loadLogs() }">刷新</el-button>
-      </div>
-    </div>
 
-    <el-card shadow="never">
+      <!-- 标签页：通知渠道 / 发送记录，内容区按工具栏 → 表格 → 底栏组织 -->
       <el-tabs v-model="activeTab" class="page-tabs">
         <el-tab-pane label="通知渠道" name="channels">
-          <div class="tab-toolbar">
-            <el-button type="primary" :icon="Plus" @click="openCreateChannel">新增渠道</el-button>
+          <!-- 页签工具栏：新增渠道操作 -->
+          <div class="wb-toolbar">
+            <div class="wb-actions">
+              <el-button type="primary" :icon="Plus" @click="openCreateChannel">新增渠道</el-button>
+            </div>
           </div>
-          <div class="table-wrap">
-            <el-table v-loading="channelsLoading" :data="channels" height="100%" border stripe empty-text="暂无通知渠道">
+          <!-- 页签数据区：单卡内直线型表格，去掉外框与斑马纹 -->
+          <div class="wb-table-wrap">
+            <el-table v-loading="channelsLoading" :data="channels" height="100%">
               <el-table-column prop="name" label="渠道名称" min-width="150" />
               <el-table-column label="渠道类型" width="130">
                 <template #default="{ row }">
@@ -368,32 +375,41 @@ onMounted(() => {
               </el-table-column>
               <el-table-column label="操作" width="210">
                 <template #default="{ row }">
-                  <el-button link type="primary" :disabled="!row.enabled" @click="openSendDialog(row)">发送消息</el-button>
-                  <el-button link type="primary" @click="openEditChannel(row)">编辑</el-button>
-                  <el-button link type="danger" @click="handleDeleteChannel(row)">删除</el-button>
+                  <!-- 行操作按钮紧凑排列，避免相邻按钮间距叠加 -->
+                  <div class="row-actions">
+                    <el-button link type="primary" :disabled="!row.enabled" @click="openSendDialog(row)">发送消息</el-button>
+                    <el-button link type="primary" @click="openEditChannel(row)">编辑</el-button>
+                    <el-button link type="danger" @click="handleDeleteChannel(row)">删除</el-button>
+                  </div>
                 </template>
               </el-table-column>
+              <template #empty>
+                <el-empty description="暂无通知渠道" :image-size="72" />
+              </template>
             </el-table>
           </div>
         </el-tab-pane>
 
         <el-tab-pane label="发送记录" name="logs">
-          <div class="toolbar log-filters">
-            <el-input v-model="logFilters.q" placeholder="搜索标题 / 渠道 / 内容" clearable :prefix-icon="Search" @keyup.enter="searchLogs" @clear="searchLogs" />
-            <el-select v-model="logFilters.channel_id" placeholder="通知渠道" clearable @change="searchLogs">
-              <el-option v-for="item in channels" :key="item.id" :label="item.name" :value="item.id" />
-            </el-select>
-            <el-select v-model="logFilters.status" placeholder="发送状态" clearable @change="searchLogs">
-              <el-option label="发送成功" value="success" />
-              <el-option label="发送失败" value="failed" />
-              <el-option label="发送中" value="pending" />
-            </el-select>
-            <el-button type="primary" :icon="Search" @click="searchLogs">查询</el-button>
-            <el-button :icon="Refresh" @click="resetLogFilters">重置</el-button>
-            <span class="muted">共 {{ logsTotal }} 条</span>
+          <!-- 页签工具栏：筛选条件与查询 / 重置（统计文字移至底栏） -->
+          <div class="wb-toolbar">
+            <div class="wb-filters">
+              <el-input v-model="logFilters.q" class="wb-filter-search" placeholder="搜索标题 / 渠道 / 内容" clearable :prefix-icon="Search" @keyup.enter="searchLogs" @clear="searchLogs" />
+              <el-select v-model="logFilters.channel_id" placeholder="通知渠道" clearable @change="searchLogs">
+                <el-option v-for="item in channels" :key="item.id" :label="item.name" :value="item.id" />
+              </el-select>
+              <el-select v-model="logFilters.status" placeholder="发送状态" clearable @change="searchLogs">
+                <el-option label="发送成功" value="success" />
+                <el-option label="发送失败" value="failed" />
+                <el-option label="发送中" value="pending" />
+              </el-select>
+              <el-button type="primary" :icon="Search" @click="searchLogs">查询</el-button>
+              <el-button :icon="Refresh" @click="resetLogFilters">重置</el-button>
+            </div>
           </div>
-          <div class="table-wrap">
-            <el-table v-loading="logsLoading" :data="logs" height="100%" border stripe empty-text="暂无发送记录">
+          <!-- 页签数据区：发送记录表格 -->
+          <div class="wb-table-wrap">
+            <el-table v-loading="logsLoading" :data="logs" height="100%">
               <el-table-column type="expand">
                 <template #default="{ row }">
                   <div class="log-detail">
@@ -422,9 +438,14 @@ onMounted(() => {
               <el-table-column label="完成时间" min-width="165">
                 <template #default="{ row }">{{ formatTime(row.finished_at) }}</template>
               </el-table-column>
+              <template #empty>
+                <el-empty description="暂无发送记录" :image-size="72" />
+              </template>
             </el-table>
           </div>
-          <div class="pagination">
+          <!-- 底栏：左侧总数统计（原统计文字）、右侧分页保持原绑定 -->
+          <div class="wb-footer">
+            <span class="wb-footer-info">共 {{ logsTotal }} 条</span>
             <el-pagination
               v-model:current-page="logsPage"
               v-model:page-size="logsPageSize"
@@ -437,7 +458,7 @@ onMounted(() => {
           </div>
         </el-tab-pane>
       </el-tabs>
-    </el-card>
+    </div>
 
     <el-dialog
       v-model="channelDialogVisible"
@@ -573,14 +594,20 @@ onMounted(() => {
 </template>
 
 <style scoped>
-.log-filters {
-  margin-bottom: 10px;
+/* 行操作按钮紧凑排列，统一由 gap 控制间距，避免相邻按钮 margin 叠加撑宽操作列 */
+.row-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
 }
 
-.log-filters .el-select {
-  width: 150px;
+.row-actions .el-button {
+  height: auto;
+  margin-left: 0 !important;
+  padding: 0;
+  font-size: 13px;
 }
-
 
 .log-detail {
   padding: 8px 16px;

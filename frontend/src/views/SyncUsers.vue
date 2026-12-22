@@ -684,59 +684,60 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="page page-fill">
-    <div class="page-header">
-      <div v-if="activeTab === 'users'" class="header-filters">
-        <el-input
-          v-model="keyword"
-          placeholder="搜索用户名 / 姓名"
-          clearable
-          :prefix-icon="Search"
-          @keyup.enter="search"
-          @clear="search"
-        />
-        <el-button type="primary" :icon="Search" @click="search">查询</el-button>
-        <el-button :icon="Refresh" @click="resetFilters">重置</el-button>
-        <span class="muted">共 {{ total }} 个同步用户</span>
+  <!-- 根节点：标签页列表页采用单卡一体化工作台布局 -->
+  <div class="page page-fill workbench-page">
+    <div class="wb-panel">
+      <!-- 全局工具栏：刷新 / 批量操作 / 立即同步，保持原有按钮条件与绑定 -->
+      <div class="wb-toolbar">
+        <div class="wb-actions">
+          <el-button :icon="Refresh" @click="refreshCurrent">刷新</el-button>
+          <el-button
+            v-if="activeTab === 'users'"
+            :disabled="!selectedUsers.length"
+            @click="openBatchEditDialog"
+          >
+            批量编辑（{{ selectedUsers.length }}）
+          </el-button>
+          <el-button
+            v-if="activeTab === 'users'"
+            type="danger"
+            plain
+            :disabled="!selectedUsers.length"
+            @click="handleBatchDelete"
+          >
+            批量删除（{{ selectedUsers.length }}）
+          </el-button>
+          <el-button type="primary" :icon="Connection" :loading="syncing" @click="handleSync">
+            {{ syncing ? '同步中…' : '立即同步' }}
+          </el-button>
+        </div>
       </div>
-      <div v-else class="header-filters">
-        <span class="muted">配置 AD 域（LDAP）连接信息并保存，随后在「同步用户」页执行同步</span>
-      </div>
-      <div class="header-actions">
-        <el-button :icon="Refresh" @click="refreshCurrent">刷新</el-button>
-        <el-button
-          v-if="activeTab === 'users'"
-          :disabled="!selectedUsers.length"
-          @click="openBatchEditDialog"
-        >
-          批量编辑（{{ selectedUsers.length }}）
-        </el-button>
-        <el-button
-          v-if="activeTab === 'users'"
-          type="danger"
-          plain
-          :disabled="!selectedUsers.length"
-          @click="handleBatchDelete"
-        >
-          批量删除（{{ selectedUsers.length }}）
-        </el-button>
-        <el-button type="primary" :icon="Connection" :loading="syncing" @click="handleSync">
-          {{ syncing ? '同步中…' : '立即同步' }}
-        </el-button>
-      </div>
-    </div>
 
-    <el-tabs v-model="activeTab" class="page-tabs">
-      <el-tab-pane label="同步用户" name="users">
-        <el-card shadow="never">
-          <div class="table-wrap">
+      <!-- 标签页：同步用户 / AD 域配置，各页签独立工具栏、表格底栏或表单滚动区 -->
+      <el-tabs v-model="activeTab" class="page-tabs">
+        <el-tab-pane label="同步用户" name="users">
+          <!-- 页签工具栏：用户搜索与查询 / 重置 -->
+          <div class="wb-toolbar">
+            <div class="wb-filters">
+              <el-input
+                v-model="keyword"
+                class="wb-filter-search"
+                placeholder="搜索用户名 / 姓名"
+                clearable
+                :prefix-icon="Search"
+                @keyup.enter="search"
+                @clear="search"
+              />
+              <el-button type="primary" :icon="Search" @click="search">查询</el-button>
+              <el-button :icon="Refresh" @click="resetFilters">重置</el-button>
+            </div>
+          </div>
+          <!-- 页签数据区：单卡内直线型表格，去掉外框与斑马纹 -->
+          <div class="wb-table-wrap">
             <el-table
               v-loading="loading"
               :data="users"
               height="100%"
-              border
-              stripe
-              empty-text="暂无同步用户，请先配置 AD 域并点击「立即同步」"
               @selection-change="handleUserSelectionChange"
             >
               <el-table-column type="selection" width="46" />
@@ -761,10 +762,14 @@ onUnmounted(() => {
               <el-table-column label="创建时间" min-width="165">
                 <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
               </el-table-column>
+              <template #empty>
+                <el-empty description="暂无同步用户，请先配置 AD 域并点击「立即同步」" :image-size="72" />
+              </template>
             </el-table>
           </div>
-
-          <div class="pagination">
+          <!-- 底栏：左侧同步用户总数（原页头统计）、右侧分页保持原绑定 -->
+          <div class="wb-footer">
+            <span class="wb-footer-info">共 {{ total }} 个同步用户</span>
             <el-pagination
               v-model:current-page="page"
               v-model:page-size="pageSize"
@@ -775,12 +780,17 @@ onUnmounted(() => {
               @size-change="handleSizeChange"
             />
           </div>
-        </el-card>
-      </el-tab-pane>
+        </el-tab-pane>
 
-      <el-tab-pane label="AD 域配置" name="config">
-        <el-card v-loading="configLoading" shadow="never">
-          <div class="config-form-wrap">
+        <el-tab-pane label="AD 域配置" name="config">
+          <!-- 页签工具栏：配置说明（原页头配置说明） -->
+          <div class="wb-toolbar">
+            <div class="wb-filters">
+              <span class="muted">配置 AD 域（LDAP）连接信息并保存，随后在「同步用户」页执行同步</span>
+            </div>
+          </div>
+          <!-- 表单滚动区：保留原有 AD 域配置表单全部字段与操作 -->
+          <div v-loading="configLoading" class="wb-body">
             <el-form label-position="top" class="config-form">
               <el-row :gutter="16">
                 <el-col :span="8">
@@ -919,9 +929,9 @@ onUnmounted(() => {
               </div>
             </el-form>
           </div>
-        </el-card>
-      </el-tab-pane>
-    </el-tabs>
+        </el-tab-pane>
+      </el-tabs>
+    </div>
 
     <el-dialog
       v-model="batchEditVisible"
@@ -1127,11 +1137,9 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
-.config-form-wrap {
-  flex: 1;
-  min-height: 0;
-  overflow: auto;
-  padding: 14px 16px;
+/* 页签表格单元格左右间距收紧到 12px，与全局紧凑工作台风格一致 */
+.wb-table-wrap :deep(.el-table .cell) {
+  padding: 0 12px;
 }
 
 .config-form :deep(.el-form-item) {

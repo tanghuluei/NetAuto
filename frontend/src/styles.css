@@ -2,6 +2,51 @@
   box-sizing: border-box;
 }
 
+/* ==========================================================================
+   方案 D：单卡一体化 · 现代浅色工作台 —— 全局设计变量
+   纵向间距收紧、横向留白放大，统一整站配色 / 圆角 / 阴影 / 字号。
+   ========================================================================== */
+:root {
+  --na-primary: #2563eb;
+  --na-bg-page: #f4f6fb;
+  --na-surface: #ffffff;
+  --na-border: #e4e9f2;
+  --na-border-soft: #eef1f6;
+  --na-radius-card: 12px;
+  --na-radius-control: 6px;
+  --na-shadow-card: 0 1px 2px rgba(16, 24, 40, 0.04);
+  --na-text-primary: #1f2937;
+  --na-text-regular: #475467;
+  --na-text-secondary: #7a869a;
+  /* 页面左右留白与面板上下留白：纵向紧凑、横向舒展 */
+  --na-page-padding-x: 16px;
+  --na-panel-padding-x: 20px;
+  --na-panel-padding-y: 10px;
+
+  /* Element Plus 主题变量覆盖：系统管理页面也跟随全局色板与基础间距 */
+  --el-color-primary: #2563eb;
+  --el-color-primary-light-3: #5b8def;
+  --el-color-primary-light-5: #8fb3f5;
+  --el-color-primary-light-7: #bdd3fa;
+  --el-color-primary-light-8: #d6e4fc;
+  --el-color-primary-light-9: #eef4fe;
+  --el-color-primary-dark-2: #1d4ed8;
+  --el-text-color-primary: #1f2937;
+  --el-text-color-regular: #475467;
+  --el-text-color-secondary: #7a869a;
+  --el-text-color-placeholder: #a3adbd;
+  --el-border-color: #dfe4ec;
+  --el-border-color-light: #e8ecf3;
+  --el-border-color-lighter: #f0f2f6;
+  --el-fill-color-light: #f4f6fb;
+  --el-fill-color-lighter: #f8fafc;
+  --el-bg-color-page: #f4f6fb;
+  --el-border-radius-base: 6px;
+  --el-border-radius-small: 4px;
+  --el-dialog-border-radius: 12px;
+  --el-font-size-base: 13px;
+}
+
 html,
 body,
 #app {
@@ -12,8 +57,8 @@ body,
 body {
   font-family: 'Helvetica Neue', Helvetica, 'PingFang SC', 'Hiragino Sans GB',
     'Microsoft YaHei', Arial, sans-serif;
-  background: var(--el-fill-color-light);
-  color: var(--el-text-color-primary);
+  background: var(--na-bg-page);
+  color: var(--na-text-primary);
   -webkit-font-smoothing: antialiased;
 }
 
@@ -260,8 +305,69 @@ select {
   color: var(--el-text-color-regular);
 }
 
+/* 统一卡片形态：大圆角、淡边框、极轻阴影，减少视觉噪音 */
 .el-card {
-  border-radius: 8px;
+  border-color: var(--na-border);
+  border-radius: var(--na-radius-card);
+  box-shadow: var(--na-shadow-card);
+}
+
+/* 统一弹窗形态：头部 / 底栏细分割线，垂直紧凑、左右留白舒展 */
+.el-dialog {
+  border-radius: var(--na-radius-card);
+  overflow: hidden;
+}
+
+.el-dialog__header {
+  padding: 14px 24px 10px;
+  margin-right: 0;
+  border-bottom: 1px solid var(--na-border-soft);
+}
+
+.el-dialog__title {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--na-text-primary);
+}
+
+.el-dialog__body {
+  padding: 14px 24px;
+}
+
+.el-dialog__footer {
+  padding: 10px 24px 14px;
+  border-top: 1px solid var(--na-border-soft);
+}
+
+/* 统一直线型表格：浅色表头、宽松单元格左右间距、紧凑行高 */
+.el-table {
+  --el-table-header-bg-color: #f8fafc;
+  --el-table-header-text-color: #475467;
+  --el-table-border-color: var(--na-border-soft);
+  --el-table-row-hover-bg-color: #f5f8ff;
+  --el-table-text-color: #344054;
+  font-size: 13px;
+}
+
+.el-table th.el-table__cell {
+  padding: 8px 0;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.el-table td.el-table__cell {
+  padding: 8px 0;
+}
+
+.el-table .cell {
+  padding: 0 14px;
+}
+
+/* 统一输入控件 / 按钮圆角与高度，保证各页面控件观感一致 */
+.el-input__wrapper,
+.el-textarea__inner,
+.el-select__wrapper {
+  border-radius: var(--na-radius-control);
 }
 
 /* 表单校验错误统一显示在输入框内部最左侧，替代占位提示 */
@@ -331,13 +437,13 @@ select {
   pointer-events: auto;
 }
 
-/* 全局紧凑布局：统一收紧卡片、表单、弹窗与抽屉的上下间距 */
+/* 全局紧凑布局：纵向收紧、横向放松，避免旧页面四边紧贴 */
 .el-card__header {
-  padding: 8px 14px;
+  padding: 10px var(--na-panel-padding-x);
 }
 
 .el-card__body {
-  padding: 10px 14px;
+  padding: 12px var(--na-panel-padding-x);
 }
 
 /* 服务日志悬停详情：逐行展示各服务日志路径与大小，长路径自动换行避免撑宽提示框 */
@@ -362,24 +468,17 @@ select {
 }
 
 .el-form-item {
-  margin-bottom: 10px;
-}
-
-.el-dialog__header {
-  padding: 14px 20px 8px;
-}
-
-.el-dialog__body {
-  padding: 10px 20px;
+  margin-bottom: 8px;
 }
 
 .el-drawer__header {
-  padding: 14px 16px 0;
-  margin-bottom: 10px;
+  padding: 16px 24px 12px;
+  margin-bottom: 0;
+  border-bottom: 1px solid var(--na-border-soft);
 }
 
 .el-drawer__body {
-  padding: 10px 16px;
+  padding: 14px 24px;
 }
 
 .el-tabs__header {
@@ -517,4 +616,189 @@ select {
   font-size: 12px;
   line-height: 1.5;
   color: var(--el-color-danger-dark-2);
+}
+
+/* ==========================================================================
+   方案 D：单卡一体化页面骨架（各菜单页统一复用）
+   结构：.workbench-page > .wb-panel > [.wb-toolbar | .wb-table-wrap | .wb-footer]
+   ========================================================================== */
+.workbench-page {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.wb-panel {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--na-surface);
+  border: 1px solid var(--na-border);
+  border-radius: var(--na-radius-card);
+  box-shadow: var(--na-shadow-card);
+}
+
+/* 顶部筛选与操作区：纵向 padding 紧凑，横向留白放松，窄屏自动换行 */
+.wb-toolbar {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  padding: var(--na-panel-padding-y) var(--na-panel-padding-x);
+  border-bottom: 1px solid var(--na-border-soft);
+}
+
+.wb-filters {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  min-width: 0;
+}
+
+.wb-filters .el-input {
+  width: 150px;
+}
+
+.wb-filters .wb-filter-search {
+  width: 220px;
+}
+
+.wb-filters .el-select {
+  width: 132px;
+}
+
+.wb-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-left: auto;
+}
+
+/* 清除 Element Plus 相邻按钮自带 margin-left，统一由 flex gap 控制横向间距 */
+.wb-filters .el-button,
+.wb-actions .el-button,
+.wb-actions .el-dropdown {
+  margin-left: 0 !important;
+}
+
+.wb-table-wrap {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.wb-table-wrap > .el-table {
+  height: 100%;
+}
+
+/* 底部统计与分页：与面板左右留白对齐，垂直高度压缩 */
+.wb-footer {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px var(--na-panel-padding-x);
+  border-top: 1px solid var(--na-border-soft);
+}
+
+.wb-footer-info {
+  font-size: 12px;
+  color: var(--na-text-secondary);
+  white-space: nowrap;
+}
+
+.wb-footer .el-pagination {
+  flex-wrap: wrap;
+  row-gap: 4px;
+  padding: 0;
+}
+
+/* 单卡内表格去掉外框圆角冲突，保留行间细分隔线 */
+.wb-panel .el-table {
+  --el-table-border-color: var(--na-border-soft);
+}
+
+.wb-panel .el-table::before {
+  display: none;
+}
+
+/* 面板内可滚动的表单 / 看板内容区：用于非列表页（如文件服务器、仪表盘），与工具栏留白对齐 */
+.wb-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 12px var(--na-panel-padding-x) 16px;
+}
+
+/* 一体化面板内的标签页：标签栏作为面板头部并保持左右留白，标签内容区继承弹性高度
+   兼容两种结构：工具栏在标签页上方（.wb-toolbar + .el-tabs），或工具栏置于每个标签页内部 */
+.wb-panel > .el-tabs {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+}
+
+.wb-panel > .el-tabs > .el-tabs__header {
+  flex-shrink: 0;
+  margin: 0;
+  padding: 0 var(--na-panel-padding-x);
+  border-bottom: 1px solid var(--na-border-soft);
+}
+
+.wb-panel > .el-tabs > .el-tabs__content {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 0;
+}
+
+.wb-panel > .el-tabs .el-tab-pane {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+/* 标签页内的页头 / 子标签页同样占满剩余高度 */
+.wb-panel .el-tabs .wb-toolbar {
+  flex-shrink: 0;
+}
+
+/* 工单申请页 Teleport 页头容器：内容为子页面 Teleport 过来的 .wb-toolbar */
+#apply-page-header {
+  flex-shrink: 0;
+}
+
+/* 面板内嵌的旧式表格容器（部分弹窗或标签页内保留 table-wrap）兼容弹性布局 */
+.wb-table-wrap .table-wrap {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+/* 面板直接包裹的旧卡片不再重复绘制边框与阴影，避免单卡内出现嵌套外框；
+   面板内容区（.wb-body）内的分组卡片保留原有分隔样式 */
+.wb-panel > .el-card {
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  background: transparent;
+}
+
+/* 一体化面板顶部工具栏内的标签页切换（如通知渠道 / 发送记录）：去掉多余下边距 */
+.wb-panel .wb-toolbar .el-tabs__header {
+  margin: 0;
 }

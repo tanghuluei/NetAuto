@@ -114,6 +114,7 @@ async function submit() {
 </template>
 
 <style scoped>
+/* 登录页：浅色渐变背景 + 白色卡片，与后台现代浅色工作台统一 */
 .login-page {
   position: relative;
   min-height: 100vh;
@@ -122,22 +123,24 @@ async function submit() {
   justify-content: center;
   overflow: hidden;
   padding: 20px;
-  background: linear-gradient(135deg, #10233f 0%, #1b3a68 45%, #2563a8 100%);
+  background:
+    radial-gradient(circle at 18% 18%, #e3edff 0, transparent 42%),
+    linear-gradient(180deg, #f7f9fd 0%, #eef4ff 100%);
 }
 
 .orb {
   position: absolute;
   border-radius: 50%;
-  filter: blur(2px);
-  opacity: 0.5;
+  filter: blur(4px);
+  opacity: 1;
 }
 
 .orb-1 {
-  width: 420px;
-  height: 420px;
-  top: -140px;
-  right: -100px;
-  background: radial-gradient(circle, rgba(64, 158, 255, 0.55), transparent 68%);
+  width: 460px;
+  height: 460px;
+  top: -160px;
+  right: -120px;
+  background: radial-gradient(circle, rgba(59, 130, 246, 0.16), transparent 68%);
 }
 
 .orb-2 {
@@ -145,62 +148,66 @@ async function submit() {
   height: 520px;
   bottom: -220px;
   left: -160px;
-  background: radial-gradient(circle, rgba(0, 210, 180, 0.28), transparent 68%);
+  background: radial-gradient(circle, rgba(14, 165, 233, 0.12), transparent 68%);
 }
 
 .login-card {
   position: relative;
   z-index: 1;
-  width: 400px;
+  width: 380px;
   max-width: 100%;
-  padding: 40px 38px 30px;
-  border-radius: 14px;
-  background: rgba(255, 255, 255, 0.97);
-  box-shadow: 0 24px 60px rgba(3, 18, 40, 0.42);
+  padding: 34px 32px 26px;
+  border: 1px solid #e4e9f2;
+  border-radius: 16px;
+  background: #ffffff;
+  box-shadow: 0 18px 44px rgba(37, 99, 235, 0.1), 0 2px 8px rgba(16, 24, 40, 0.04);
 }
 
 .brand {
   text-align: center;
-  margin-bottom: 28px;
+  margin-bottom: 24px;
 }
 
 .brand-icon {
-  width: 64px;
-  height: 64px;
-  margin: 0 auto 14px;
+  width: 54px;
+  height: 54px;
+  margin: 0 auto 12px;
   display: flex;
   align-items: center;
   justify-content: center;
-  border-radius: 16px;
+  border-radius: 14px;
   color: #fff;
-  background: linear-gradient(135deg, #2563eb, #38bdf8);
-  box-shadow: 0 8px 20px rgba(37, 99, 235, 0.35);
+  background: linear-gradient(135deg, #2563eb, #60a5fa);
+  box-shadow: 0 8px 18px rgba(37, 99, 235, 0.24);
 }
 
 .brand h1 {
   margin: 0;
-  font-size: 28px;
-  letter-spacing: 2px;
-  color: #12263f;
+  font-size: 24px;
+  letter-spacing: 1px;
+  color: #1f2937;
 }
 
 .brand p {
-  margin: 6px 0 0;
-  font-size: 13px;
-  color: #8492a6;
-  letter-spacing: 1px;
+  margin: 5px 0 0;
+  font-size: 12.5px;
+  color: #7a869a;
+  letter-spacing: 0.5px;
 }
 
 .login-button {
   width: 100%;
-  margin-top: 6px;
-  letter-spacing: 6px;
+  height: 42px;
+  margin-top: 4px;
+  font-weight: 600;
+  letter-spacing: 4px;
 }
 
 .login-footer {
-  margin-top: 22px;
+  margin-top: 18px;
   text-align: center;
   font-size: 12px;
-  color: #a6adb8;
+  color: #98a2b3;
+  letter-spacing: 0.3px;
 }
 </style>

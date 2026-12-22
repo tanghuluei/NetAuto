@@ -310,35 +310,36 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="page page-fill">
-    <div class="page-header">
-      <div class="header-filters">
-        <el-input
-          v-model="filters.q"
-          placeholder="搜索模板名称"
-          clearable
-          :prefix-icon="Search"
-          @keyup.enter="search"
-          @clear="search"
-        />
-        <el-button type="primary" :icon="Search" @click="search">查询</el-button>
-        <el-button :icon="Refresh" @click="resetFilters">重置</el-button>
+  <div class="page page-fill workbench-page">
+    <!-- 单卡一体化面板：工具栏 / 表格 / 底栏 -->
+    <div class="wb-panel">
+      <!-- 工具栏：左侧筛选条件、右侧操作按钮 -->
+      <div class="wb-toolbar">
+        <div class="wb-filters">
+          <el-input
+            v-model="filters.q"
+            class="wb-filter-search"
+            placeholder="搜索模板名称"
+            clearable
+            :prefix-icon="Search"
+            @keyup.enter="search"
+            @clear="search"
+          />
+          <el-button type="primary" :icon="Search" @click="search">查询</el-button>
+          <el-button :icon="Refresh" @click="resetFilters">重置</el-button>
+        </div>
+        <div class="wb-actions">
+          <el-button :icon="Refresh" @click="loadTemplates()">刷新</el-button>
+          <el-button type="primary" :icon="Plus" @click="openCreate">新建模板</el-button>
+        </div>
       </div>
-      <div class="header-actions">
-        <el-button :icon="Refresh" @click="loadTemplates()">刷新</el-button>
-        <el-button type="primary" :icon="Plus" @click="openCreate">新建模板</el-button>
-      </div>
-    </div>
 
-    <el-card shadow="never">
-      <div class="table-wrap">
+      <!-- 数据区：单卡内直线型表格，去掉外框与斑马纹 -->
+      <div class="wb-table-wrap">
         <el-table
           v-loading="loading"
           :data="templates"
           height="100%"
-          border
-          stripe
-          empty-text="暂无模板"
         >
           <el-table-column prop="name" label="模板名称" min-width="180" show-overflow-tooltip />
           <el-table-column label="变量" min-width="220">
@@ -362,22 +363,30 @@ onMounted(() => {
           </el-table-column>
           <el-table-column label="操作" width="220">
             <template #default="{ row }">
-              <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
-              <el-button
-                link
-                type="primary"
-                :loading="renderLoadingId === row.id"
-                @click="openRender(row)"
-              >
-                渲染预览
-              </el-button>
-              <el-button link type="danger" @click="handleDelete(row)">删除</el-button>
+              <!-- 行操作按钮紧凑排列，避免相邻按钮间距叠加 -->
+              <div class="row-actions">
+                <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
+                <el-button
+                  link
+                  type="primary"
+                  :loading="renderLoadingId === row.id"
+                  @click="openRender(row)"
+                >
+                  渲染预览
+                </el-button>
+                <el-button link type="danger" @click="handleDelete(row)">删除</el-button>
+              </div>
             </template>
           </el-table-column>
+          <template #empty>
+            <el-empty description="暂无模板" :image-size="72" />
+          </template>
         </el-table>
       </div>
 
-      <div class="pagination">
+      <!-- 底部：分页保持原配置与绑定 -->
+      <div class="wb-footer">
+        <span class="wb-footer-info"></span>
         <el-pagination
           v-model:current-page="page"
           v-model:page-size="pageSize"
@@ -388,7 +397,7 @@ onMounted(() => {
           @size-change="handleSizeChange"
         />
       </div>
-    </el-card>
+    </div>
 
     <el-dialog
       v-model="createVisible"
@@ -523,6 +532,21 @@ onMounted(() => {
 </template>
 
 <style scoped>
+/* 行操作按钮紧凑排列，统一使用 gap 控制间距，避免相邻按钮 margin 叠加撑宽操作列 */
+.row-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+
+.row-actions .el-button {
+  height: auto;
+  margin-left: 0 !important;
+  padding: 0;
+  font-size: 13px;
+}
+
 .tag-item {
   margin-right: 4px;
 }

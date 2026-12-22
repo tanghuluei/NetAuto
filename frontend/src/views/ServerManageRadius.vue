@@ -1102,8 +1102,11 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="page radius-page">
-    <section class="hero-card">
+  <!-- 方案 D：单卡一体化浅色工作台外壳，弹窗保留为 wb-panel 的兄弟节点 -->
+  <div class="page page-fill workbench-page radius-page">
+    <div class="wb-panel">
+      <!-- 顶部工具栏：实时运行概览与操作，沿用 wb-toolbar 浅色工作台风格 -->
+      <section class="wb-toolbar hero-card">
       <div class="hero-copy">
         <div class="hero-eyebrow">
           <span class="hero-pulse" :class="{ offline: !runtimeOnline }"></span>
@@ -1169,18 +1172,23 @@ onMounted(() => {
 
       <section class="panel-area">
         <!-- 运行总览 -->
-        <div v-if="activeTab === 'overview'" class="panel-scroll" v-loading="overviewLoading">
-          <div class="section-head">
-            <div>
-              <h2 class="section-title">运行总览</h2>
-              <p class="section-sub">服务健康度、主备路由、外部 RADIUS 服务器与近期审计事件集中呈现；数据随实时事件自动刷新。</p>
+        <div v-if="activeTab === 'overview'" class="panel-fill" v-loading="overviewLoading">
+          <!-- 工具栏：左侧页签说明，右侧刷新总览 / 服务配置操作 -->
+          <div class="wb-toolbar">
+            <div class="wb-filters">
+              <div class="tab-heading">
+                <h2 class="section-title">运行总览</h2>
+                <p class="section-sub">服务健康度、主备路由、外部 RADIUS 服务器与近期审计事件集中呈现；数据随实时事件自动刷新。</p>
+              </div>
             </div>
-            <div class="head-actions">
+            <div class="wb-actions head-actions">
               <el-button :icon="Refresh" @click="loadOverview">刷新总览</el-button>
               <el-button type="primary" :icon="Setting" @click="goTab('server')">服务配置</el-button>
             </div>
           </div>
 
+          <!-- 内容区：面板内可滚动概览看板 -->
+          <div class="wb-body overview-body">
           <div class="overview-metrics">
             <div class="metric-card accent-blue">
               <div class="metric-icon"><el-icon><Connection /></el-icon></div>
@@ -1388,19 +1396,25 @@ onMounted(() => {
               <el-icon class="res-arrow"><ArrowRight /></el-icon>
             </button>
           </div>
+          </div>
         </div>
         <!-- 内置 RADIUS 服务 -->
-        <div v-if="activeTab === 'server'" class="panel-scroll" v-loading="configLoading">
-          <div class="section-head">
-            <div>
-              <h2 class="section-title">内置 RADIUS 服务</h2>
-              <p class="section-sub">平台自身作为 RADIUS 服务端提供认证、授权与计费；监听配置保存后独立进程自动热重载生效。</p>
+        <div v-if="activeTab === 'server'" class="panel-fill" v-loading="configLoading">
+          <!-- 工具栏：左侧页签说明，右侧刷新状态操作 -->
+          <div class="wb-toolbar">
+            <div class="wb-filters">
+              <div class="tab-heading">
+                <h2 class="section-title">内置 RADIUS 服务</h2>
+                <p class="section-sub">平台自身作为 RADIUS 服务端提供认证、授权与计费；监听配置保存后独立进程自动热重载生效。</p>
+              </div>
             </div>
-            <div class="head-actions">
+            <div class="wb-actions head-actions">
               <el-button :icon="Refresh" @click="loadBuiltinConfig">刷新状态</el-button>
             </div>
           </div>
 
+          <!-- 内容区：面板内可滚动运行状态与配置表单 -->
+          <div class="wb-body">
           <div class="server-grid">
             <div class="surface-card runtime-panel">
               <div class="card-head">
@@ -1543,21 +1557,27 @@ onMounted(() => {
               </el-form>
             </div>
           </div>
+          </div>
         </div>
 
         <!-- 外部 RADIUS 服务器与主备路由 -->
-        <div v-if="activeTab === 'external'" class="panel-scroll">
-          <div class="section-head">
-            <div>
-              <h2 class="section-title">外部 RADIUS 服务器与主备路由</h2>
-              <p class="section-sub">决定内置 / 外部主用侧，配置探测与转发超时、源 IP 和熔断策略；交换机始终只需指向平台端口。</p>
+        <div v-if="activeTab === 'external'" class="panel-fill">
+          <!-- 工具栏：左侧页签说明，右侧刷新状态 / 新增服务器操作 -->
+          <div class="wb-toolbar">
+            <div class="wb-filters">
+              <div class="tab-heading">
+                <h2 class="section-title">外部 RADIUS 服务器与主备路由</h2>
+                <p class="section-sub">决定内置 / 外部主用侧，配置探测与转发超时、源 IP 和熔断策略；交换机始终只需指向平台端口。</p>
+              </div>
             </div>
-            <div class="head-actions">
+            <div class="wb-actions head-actions">
               <el-button :icon="Refresh" @click="loadExternalTab">刷新状态</el-button>
               <el-button type="primary" :icon="Plus" @click="openCreateExternal">新增外部 RADIUS 服务器</el-button>
             </div>
           </div>
 
+          <!-- 内容区：面板内可滚动的主备配置与外部服务器列表 -->
+          <div class="wb-body external-body">
           <div class="routing-layout">
             <div class="surface-card routing-config" v-loading="failoverLoading">
               <div class="card-head">
@@ -1665,24 +1685,25 @@ onMounted(() => {
             </div>
           </div>
 
-          <div class="surface-card table-card external-table-card">
-            <div class="card-head">
-              <div>
+          <!-- 分组区：外部服务器列表，使用浅色工具栏 + 直线型表格 -->
+          <div class="table-panel external-table-panel">
+            <div class="wb-toolbar table-toolbar">
+              <div class="table-heading">
                 <div class="card-title">外部 RADIUS 服务器列表 <span class="count-chip">{{ externalServers.length }} 台</span></div>
                 <div class="card-sub">按优先级从小到大尝试在线服务器；认证 / 计费请求按实时代理密钥重签转发</div>
               </div>
-              <div class="table-tools">
+              <div class="wb-filters">
                 <el-input
                   v-model="externalKeyword"
+                  class="wb-filter-search"
                   placeholder="搜索名称 / 地址 / 状态"
                   clearable
                   :prefix-icon="Search"
-                  style="width: 220px"
                 />
               </div>
             </div>
-            <div class="table-wrap" v-loading="externalLoading">
-              <el-table :data="filteredExternalServers" max-height="420" stripe empty-text="暂无外部 RADIUS 服务器">
+            <div class="wb-table-wrap external-table-wrap" v-loading="externalLoading">
+              <el-table :data="filteredExternalServers" max-height="420">
                 <el-table-column prop="name" label="名称" min-width="140" />
                 <el-table-column label="地址 / 端口" min-width="200">
                   <template #default="{ row }">
@@ -1725,42 +1746,48 @@ onMounted(() => {
                 </el-table-column>
                 <el-table-column label="操作" width="180" fixed="right">
                   <template #default="{ row }">
-                    <el-button link type="primary" :loading="probingId === row.id" @click="handleProbeExternal(row)">探测</el-button>
-                    <el-button link type="primary" @click="openEditExternal(row)">编辑</el-button>
-                    <el-button link type="danger" @click="handleDeleteExternal(row)">删除</el-button>
+                    <!-- 行操作按钮紧凑排列 -->
+                    <div class="row-actions">
+                      <el-button link type="primary" :loading="probingId === row.id" @click="handleProbeExternal(row)">探测</el-button>
+                      <el-button link type="primary" @click="openEditExternal(row)">编辑</el-button>
+                      <el-button link type="danger" @click="handleDeleteExternal(row)">删除</el-button>
+                    </div>
                   </template>
                 </el-table-column>
+                <!-- 空状态统一使用 el-empty -->
+                <template #empty>
+                  <el-empty description="暂无外部 RADIUS 服务器" :image-size="72" />
+                </template>
               </el-table>
             </div>
+          </div>
           </div>
         </div>
         <!-- NAS 客户端 -->
         <div v-if="activeTab === 'nas'" class="panel-fill">
-          <div class="section-head">
-            <div>
-              <h2 class="section-title">NAS 客户端</h2>
-              <p class="section-sub">按来源 IP / NAS-IP-Address 匹配网段（更具体前缀优先），独立密钥优先于全局默认密钥。</p>
+          <!-- 工具栏：左侧页签说明与搜索筛选，右侧刷新 / 新增操作 -->
+          <div class="wb-toolbar">
+            <div class="wb-filters">
+              <div class="tab-heading">
+                <h2 class="section-title">NAS 客户端</h2>
+                <p class="section-sub">按来源 IP / NAS-IP-Address 匹配网段（更具体前缀优先），独立密钥优先于全局默认密钥。</p>
+              </div>
+              <el-input
+                v-model="nasKeyword"
+                class="wb-filter-search"
+                placeholder="搜索名称 / 网段 / 厂商"
+                clearable
+                :prefix-icon="Search"
+              />
             </div>
-            <div class="head-actions">
+            <div class="wb-actions head-actions">
               <el-button :icon="Refresh" @click="loadNasClients">刷新</el-button>
               <el-button type="primary" :icon="Plus" @click="openCreateNas">新增 NAS 客户端</el-button>
             </div>
           </div>
-          <div class="surface-card table-card">
-            <div class="card-head">
-              <div class="card-title">NAS 客户端列表 <span class="count-chip">{{ filteredNasClients.length }} / {{ nasClients.length }} 台</span></div>
-              <div class="table-tools">
-                <el-input
-                  v-model="nasKeyword"
-                  placeholder="搜索名称 / 网段 / 厂商"
-                  clearable
-                  :prefix-icon="Search"
-                  style="width: 220px"
-                />
-              </div>
-            </div>
-            <div class="table-wrap" v-loading="nasLoading">
-              <el-table :data="filteredNasClients" height="100%" stripe empty-text="暂无 NAS 客户端">
+          <!-- 数据区：单卡内直线型表格，去掉斑马纹与空提示文本 -->
+          <div class="wb-table-wrap" v-loading="nasLoading">
+            <el-table :data="filteredNasClients" height="100%">
                 <el-table-column prop="name" label="名称" min-width="150" />
                 <el-table-column label="IP / 网段" min-width="160">
                   <template #default="{ row }"><span class="mono-inline">{{ row.ip_cidr }}</span></template>
@@ -1785,42 +1812,50 @@ onMounted(() => {
                 </el-table-column>
                 <el-table-column label="操作" width="140" fixed="right">
                   <template #default="{ row }">
-                    <el-button link type="primary" @click="openEditNas(row)">编辑</el-button>
-                    <el-button link type="danger" @click="handleDeleteNas(row)">删除</el-button>
+                    <!-- 行操作按钮紧凑排列 -->
+                    <div class="row-actions">
+                      <el-button link type="primary" @click="openEditNas(row)">编辑</el-button>
+                      <el-button link type="danger" @click="handleDeleteNas(row)">删除</el-button>
+                    </div>
                   </template>
                 </el-table-column>
+                <!-- 空状态统一使用 el-empty -->
+                <template #empty>
+                  <el-empty description="暂无 NAS 客户端" :image-size="72" />
+                </template>
               </el-table>
             </div>
+          <!-- 底部：统计信息 -->
+          <div class="wb-footer">
+            <span class="wb-footer-info">NAS 客户端列表 · {{ filteredNasClients.length }} / {{ nasClients.length }} 台</span>
           </div>
         </div>
 
         <!-- 授权策略 -->
         <div v-if="activeTab === 'policies'" class="panel-fill">
-          <div class="section-head">
-            <div>
-              <h2 class="section-title">授权策略</h2>
-              <p class="section-sub">按优先级从小到大匹配；未命中任何策略时默认拒绝。放行策略可下发权限等级、VLAN、超时与自定义厂商属性。</p>
+          <!-- 工具栏：左侧页签说明与搜索筛选，右侧刷新 / 新增操作 -->
+          <div class="wb-toolbar">
+            <div class="wb-filters">
+              <div class="tab-heading">
+                <h2 class="section-title">授权策略</h2>
+                <p class="section-sub">按优先级从小到大匹配；未命中任何策略时默认拒绝。放行策略可下发权限等级、VLAN、超时与自定义厂商属性。</p>
+              </div>
+              <el-input
+                v-model="policyKeyword"
+                class="wb-filter-search"
+                placeholder="搜索名称 / 匹配内容 / 备注"
+                clearable
+                :prefix-icon="Search"
+              />
             </div>
-            <div class="head-actions">
+            <div class="wb-actions head-actions">
               <el-button :icon="Refresh" @click="loadPolicies">刷新</el-button>
               <el-button type="primary" :icon="Plus" @click="openCreatePolicy">新增策略</el-button>
             </div>
           </div>
-          <div class="surface-card table-card">
-            <div class="card-head">
-              <div class="card-title">策略列表 <span class="count-chip">{{ filteredPolicies.length }} / {{ policies.length }} 条</span></div>
-              <div class="table-tools">
-                <el-input
-                  v-model="policyKeyword"
-                  placeholder="搜索名称 / 匹配内容 / 备注"
-                  clearable
-                  :prefix-icon="Search"
-                  style="width: 240px"
-                />
-              </div>
-            </div>
-            <div class="table-wrap" v-loading="policiesLoading">
-              <el-table :data="filteredPolicies" height="100%" stripe empty-text="暂无授权策略">
+          <!-- 数据区：单卡内直线型表格，去掉斑马纹与空提示文本 -->
+          <div class="wb-table-wrap" v-loading="policiesLoading">
+            <el-table :data="filteredPolicies" height="100%">
                 <el-table-column prop="priority" label="优先级" width="78" align="center" />
                 <el-table-column prop="name" label="策略名称" min-width="140" />
                 <el-table-column label="匹配方式" width="105">
@@ -1860,28 +1895,43 @@ onMounted(() => {
                 </el-table-column>
                 <el-table-column label="操作" width="140" fixed="right">
                   <template #default="{ row }">
-                    <el-button link type="primary" @click="openEditPolicy(row)">编辑</el-button>
-                    <el-button link type="danger" @click="handleDeletePolicy(row)">删除</el-button>
+                    <!-- 行操作按钮紧凑排列 -->
+                    <div class="row-actions">
+                      <el-button link type="primary" @click="openEditPolicy(row)">编辑</el-button>
+                      <el-button link type="danger" @click="handleDeletePolicy(row)">删除</el-button>
+                    </div>
                   </template>
                 </el-table-column>
+                <!-- 空状态统一使用 el-empty -->
+                <template #empty>
+                  <el-empty description="暂无授权策略" :image-size="72" />
+                </template>
               </el-table>
             </div>
+          <!-- 底部：统计信息 -->
+          <div class="wb-footer">
+            <span class="wb-footer-info">策略列表 · {{ filteredPolicies.length }} / {{ policies.length }} 条</span>
           </div>
         </div>
 
         <!-- 认证测试 -->
-        <div v-if="activeTab === 'test'" class="panel-scroll">
-          <div class="section-head">
-            <div>
-              <h2 class="section-title">认证测试</h2>
-              <p class="section-sub">模拟模式复用内置认证逻辑，真实 UDP 模式验证监听端口、共享密钥、签名校验与当前主备回退完整链路。</p>
+        <div v-if="activeTab === 'test'" class="panel-fill">
+          <!-- 工具栏：左侧页签说明，右侧刷新 NAS 列表 / 查看审计日志操作 -->
+          <div class="wb-toolbar">
+            <div class="wb-filters">
+              <div class="tab-heading">
+                <h2 class="section-title">认证测试</h2>
+                <p class="section-sub">模拟模式复用内置认证逻辑，真实 UDP 模式验证监听端口、共享密钥、签名校验与当前主备回退完整链路。</p>
+              </div>
             </div>
-            <div class="head-actions">
+            <div class="wb-actions head-actions">
               <el-button :icon="Refresh" @click="loadNasClients">刷新 NAS 列表</el-button>
               <el-button type="primary" plain :icon="Document" @click="goTab('audit')">查看审计日志</el-button>
             </div>
           </div>
 
+          <!-- 内容区：面板内可滚动测试表单与链路说明 -->
+          <div class="wb-body">
           <div class="test-layout">
             <div class="surface-card test-form-card">
               <div class="card-head">
@@ -2019,41 +2069,40 @@ onMounted(() => {
               </div>
             </div>
           </div>
+          </div>
         </div>
         <!-- 计费会话 -->
         <div v-if="activeTab === 'sessions'" class="panel-fill">
-          <div class="section-head">
-            <div>
-              <h2 class="section-title">计费会话</h2>
-              <p class="section-sub">记录 NAS 上报的计费开始 / 更新 / 停止报文，维护在线状态、帧 IP、流量与下线原因。</p>
+          <!-- 工具栏：左侧页签说明与筛选条件，右侧刷新会话操作 -->
+          <div class="wb-toolbar">
+            <div class="wb-filters">
+              <div class="tab-heading">
+                <h2 class="section-title">计费会话</h2>
+                <p class="section-sub">记录 NAS 上报的计费开始 / 更新 / 停止报文，维护在线状态、帧 IP、流量与下线原因。</p>
+              </div>
+              <el-input
+                v-model="sessionFilters.q"
+                class="wb-filter-search"
+                placeholder="搜索用户名 / 会话 ID / NAS / 帧 IP"
+                clearable
+                :prefix-icon="Search"
+                @keyup.enter="searchSessions"
+                @clear="searchSessions"
+              />
+              <el-select v-model="sessionFilters.status" placeholder="会话状态" clearable @change="searchSessions">
+                <el-option label="在线" value="active" />
+                <el-option label="已停止" value="stopped" />
+              </el-select>
+              <el-button type="primary" :icon="Search" @click="searchSessions">查询</el-button>
+              <el-button :icon="Refresh" @click="resetSessionFilters">重置</el-button>
             </div>
-            <div class="head-actions">
+            <div class="wb-actions head-actions">
               <el-button :icon="Refresh" @click="loadSessions()">刷新会话</el-button>
             </div>
           </div>
-          <div class="surface-card table-card">
-            <div class="card-head">
-              <div class="card-title">会话记录 <span class="count-chip">共 {{ formatCount(sessionsTotal) }} 条</span></div>
-              <div class="table-tools filter-tools">
-                <el-input
-                  v-model="sessionFilters.q"
-                  placeholder="搜索用户名 / 会话 ID / NAS / 帧 IP"
-                  clearable
-                  :prefix-icon="Search"
-                  style="width: 250px"
-                  @keyup.enter="searchSessions"
-                  @clear="searchSessions"
-                />
-                <el-select v-model="sessionFilters.status" placeholder="会话状态" clearable style="width: 130px" @change="searchSessions">
-                  <el-option label="在线" value="active" />
-                  <el-option label="已停止" value="stopped" />
-                </el-select>
-                <el-button type="primary" :icon="Search" @click="searchSessions">查询</el-button>
-                <el-button :icon="Refresh" @click="resetSessionFilters">重置</el-button>
-              </div>
-            </div>
-            <div class="table-wrap" v-loading="sessionsLoading">
-              <el-table :data="sessions" height="100%" stripe empty-text="暂无计费会话">
+          <!-- 数据区：单卡内直线型表格，去掉斑马纹与空提示文本 -->
+          <div class="wb-table-wrap" v-loading="sessionsLoading">
+            <el-table :data="sessions" height="100%">
                 <el-table-column type="expand">
                   <template #default="{ row }">
                     <pre class="detail-json">{{ formatJson(row.detail) }}</pre>
@@ -2095,63 +2144,66 @@ onMounted(() => {
                 <el-table-column prop="terminate_cause" label="下线原因" min-width="125">
                   <template #default="{ row }">{{ row.terminate_cause || '-' }}</template>
                 </el-table-column>
+                <!-- 空状态统一使用 el-empty -->
+                <template #empty>
+                  <el-empty description="暂无计费会话" :image-size="72" />
+                </template>
               </el-table>
             </div>
-            <div class="pagination">
-              <el-pagination
-                v-model:current-page="sessionsPage"
-                v-model:page-size="sessionsPageSize"
-                :page-sizes="PAGE_SIZE_OPTIONS"
-                :total="sessionsTotal"
-                layout="total, sizes, prev, pager, next"
-                @current-change="() => loadSessions()"
-                @size-change="onSessionsSizeChange"
-              />
-            </div>
+          <!-- 底部：左侧统计信息、右侧分页 -->
+          <div class="wb-footer">
+            <span class="wb-footer-info">会话记录 · 共 {{ formatCount(sessionsTotal) }} 条</span>
+            <el-pagination
+              v-model:current-page="sessionsPage"
+              v-model:page-size="sessionsPageSize"
+              :page-sizes="PAGE_SIZE_OPTIONS"
+              :total="sessionsTotal"
+              layout="total, sizes, prev, pager, next"
+              @current-change="() => loadSessions()"
+              @size-change="onSessionsSizeChange"
+            />
           </div>
         </div>
 
         <!-- 审计日志 -->
         <div v-if="activeTab === 'audit'" class="panel-fill">
-          <div class="section-head">
-            <div>
-              <h2 class="section-title">审计日志</h2>
-              <p class="section-sub">完整记录认证、计费与平台登录事件，展开行可查看报文属性、授权结果与错误详情。</p>
+          <!-- 工具栏：左侧页签说明与筛选条件，右侧刷新日志操作 -->
+          <div class="wb-toolbar">
+            <div class="wb-filters">
+              <div class="tab-heading">
+                <h2 class="section-title">审计日志</h2>
+                <p class="section-sub">完整记录认证、计费与平台登录事件，展开行可查看报文属性、授权结果与错误详情。</p>
+              </div>
+              <el-input
+                v-model="logFilters.q"
+                class="wb-filter-search"
+                placeholder="搜索用户名 / NAS / 结果消息"
+                clearable
+                :prefix-icon="Search"
+                @keyup.enter="searchLogs"
+                @clear="searchLogs"
+              />
+              <el-select v-model="logFilters.event_type" placeholder="事件类型" clearable @change="searchLogs">
+                <el-option label="认证 / 授权" value="auth" />
+                <el-option label="计费" value="accounting" />
+                <el-option label="平台登录" value="platform" />
+              </el-select>
+              <el-select v-model="logFilters.status" placeholder="状态" clearable @change="searchLogs">
+                <el-option label="认证通过 / 成功" value="accept" />
+                <el-option label="认证拒绝" value="reject" />
+                <el-option label="异常 / 失败" value="error" />
+                <el-option label="处理中" value="pending" />
+              </el-select>
+              <el-button type="primary" :icon="Search" @click="searchLogs">查询</el-button>
+              <el-button :icon="Refresh" @click="resetLogFilters">重置</el-button>
             </div>
-            <div class="head-actions">
+            <div class="wb-actions head-actions">
               <el-button :icon="Refresh" @click="loadAuditLogs()">刷新日志</el-button>
             </div>
           </div>
-          <div class="surface-card table-card">
-            <div class="card-head">
-              <div class="card-title">事件记录 <span class="count-chip">共 {{ formatCount(logsTotal) }} 条</span></div>
-              <div class="table-tools filter-tools">
-                <el-input
-                  v-model="logFilters.q"
-                  placeholder="搜索用户名 / NAS / 结果消息"
-                  clearable
-                  :prefix-icon="Search"
-                  style="width: 240px"
-                  @keyup.enter="searchLogs"
-                  @clear="searchLogs"
-                />
-                <el-select v-model="logFilters.event_type" placeholder="事件类型" clearable style="width: 130px" @change="searchLogs">
-                  <el-option label="认证 / 授权" value="auth" />
-                  <el-option label="计费" value="accounting" />
-                  <el-option label="平台登录" value="platform" />
-                </el-select>
-                <el-select v-model="logFilters.status" placeholder="状态" clearable style="width: 130px" @change="searchLogs">
-                  <el-option label="认证通过 / 成功" value="accept" />
-                  <el-option label="认证拒绝" value="reject" />
-                  <el-option label="异常 / 失败" value="error" />
-                  <el-option label="处理中" value="pending" />
-                </el-select>
-                <el-button type="primary" :icon="Search" @click="searchLogs">查询</el-button>
-                <el-button :icon="Refresh" @click="resetLogFilters">重置</el-button>
-              </div>
-            </div>
-            <div class="table-wrap" v-loading="logsLoading">
-              <el-table :data="logs" height="100%" stripe empty-text="暂无认证审计日志">
+          <!-- 数据区：单卡内直线型表格，去掉斑马纹与空提示文本 -->
+          <div class="wb-table-wrap" v-loading="logsLoading">
+            <el-table :data="logs" height="100%">
                 <el-table-column type="expand">
                   <template #default="{ row }">
                     <pre class="detail-json">{{ formatJson(row.detail) }}</pre>
@@ -2185,22 +2237,28 @@ onMounted(() => {
                 <el-table-column prop="created_by" label="发起人" width="100">
                   <template #default="{ row }">{{ row.created_by || '-' }}</template>
                 </el-table-column>
+                <!-- 空状态统一使用 el-empty -->
+                <template #empty>
+                  <el-empty description="暂无认证审计日志" :image-size="72" />
+                </template>
               </el-table>
             </div>
-            <div class="pagination">
-              <el-pagination
-                v-model:current-page="logsPage"
-                v-model:page-size="logsPageSize"
-                :page-sizes="LOG_PAGE_SIZE_OPTIONS"
-                :total="logsTotal"
-                layout="total, sizes, prev, pager, next"
-                @current-change="() => loadAuditLogs()"
-                @size-change="onLogsSizeChange"
-              />
-            </div>
+          <!-- 底部：左侧统计信息、右侧分页 -->
+          <div class="wb-footer">
+            <span class="wb-footer-info">事件记录 · 共 {{ formatCount(logsTotal) }} 条</span>
+            <el-pagination
+              v-model:current-page="logsPage"
+              v-model:page-size="logsPageSize"
+              :page-sizes="LOG_PAGE_SIZE_OPTIONS"
+              :total="logsTotal"
+              layout="total, sizes, prev, pager, next"
+              @current-change="() => loadAuditLogs()"
+              @size-change="onLogsSizeChange"
+            />
           </div>
         </div>
       </section>
+    </div>
     </div>
 
     <el-dialog
@@ -4250,6 +4308,301 @@ onMounted(() => {
   }
   .hero-buttons .el-button {
     flex: 1;
+  }
+}
+
+/* ==========================================================================
+   方案 D：单卡一体化现代浅色工作台覆盖样式
+   仅调整布局与视觉：去除旧深色 Hero / 独立导航卡片 / 嵌套表格卡片，
+   所有实时状态信息、操作绑定与弹窗结构保持不变
+   ========================================================================== */
+.radius-page.workbench-page {
+  gap: 0;
+}
+
+/* 工作区：左侧导航与右侧面板贴合在统一面板内，去掉外层间距 */
+.radius-page .workspace {
+  flex: 1;
+  min-height: 0;
+  gap: 0;
+}
+
+/* 页签主体：工具栏 / 表格区 / 分页底栏直接贴合，不再使用旧版 gap 撑开 */
+.radius-page .panel-fill {
+  gap: 0;
+}
+
+/* 侧边导航：改为面板内浅色栏目，去掉独立卡片外框与渐变选中态 */
+.radius-page .nav-rail {
+  width: 204px;
+  padding: 10px 8px;
+  border: 0;
+  border-right: 1px solid var(--na-border-soft);
+  border-radius: 0;
+  background: var(--el-fill-color-extra-light);
+  box-shadow: none;
+}
+
+.radius-page .nav-item.active {
+  color: var(--na-primary);
+  background: var(--el-color-primary-light-9);
+  box-shadow: none;
+}
+
+.radius-page .nav-item.active .nav-icon {
+  color: var(--na-primary);
+  background: rgba(37, 99, 235, 0.12);
+}
+
+.radius-page .nav-item.active .nav-desc {
+  color: var(--na-text-secondary);
+}
+
+.radius-page .nav-item.active .nav-badge {
+  color: var(--na-primary);
+  background: var(--el-color-primary-light-8);
+}
+
+/* 顶部 Hero 收进 wb-toolbar：浅色背景、弱边框，不再使用深色渐变与大圆角外框 */
+.radius-page .hero-card.wb-toolbar {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  padding: var(--na-panel-padding-y) var(--na-panel-padding-x);
+  border: 0;
+  border-bottom: 1px solid var(--na-border-soft);
+  border-radius: 0;
+  overflow: visible;
+  color: var(--na-text-primary);
+  background: var(--na-surface);
+  box-shadow: none;
+}
+
+.hero-card::after {
+  display: none;
+}
+
+.hero-copy {
+  flex: 1 1 520px;
+  min-width: 0;
+}
+
+.hero-eyebrow {
+  padding: 2px 8px;
+  border-color: var(--na-border-soft);
+  background: var(--el-fill-color-extra-light);
+  color: var(--na-text-secondary);
+  letter-spacing: 0.04em;
+}
+
+.hero-card h1 {
+  margin: 4px 0 2px;
+  font-size: 18px;
+  color: var(--na-text-primary);
+}
+
+.hero-desc {
+  max-width: 840px;
+  color: var(--na-text-secondary);
+  line-height: 1.6;
+}
+
+.hero-chips {
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.hero-chip {
+  border-color: var(--na-border-soft);
+  background: var(--el-fill-color-extra-light);
+  color: var(--na-text-regular);
+}
+
+.hero-pulse {
+  background: #22c55e;
+  box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.16);
+}
+
+.hero-pulse.offline,
+.chip-dot.off {
+  background: #94a3b8;
+  box-shadow: none;
+}
+
+.chip-dot {
+  background: #22c55e;
+}
+
+.hero-side {
+  margin-left: auto;
+  gap: 10px;
+}
+
+.hero-live {
+  padding: 6px 10px;
+  border-color: var(--na-border-soft);
+  border-radius: 10px;
+  background: var(--el-fill-color-extra-light);
+}
+
+.hero-live-orb {
+  color: #16a34a;
+  background: rgba(34, 197, 94, 0.12);
+}
+
+.hero-live-orb.offline {
+  color: #94a3b8;
+  background: var(--el-fill-color);
+}
+
+.hero-live-label {
+  color: var(--na-text-secondary);
+}
+
+.hero-live-value {
+  color: var(--na-text-primary);
+  font-size: 13px;
+}
+
+.hero-card :deep(.hero-btn) {
+  height: 32px;
+  border-color: var(--na-border);
+  border-radius: var(--na-radius-control);
+  background: var(--na-surface);
+  color: var(--na-text-regular);
+}
+
+.hero-card :deep(.hero-btn:hover) {
+  border-color: var(--el-color-primary-light-5);
+  background: var(--el-color-primary-light-9);
+  color: var(--na-primary);
+}
+
+.hero-card :deep(.hero-btn.primary-btn) {
+  border-color: var(--na-primary);
+  background: var(--na-primary);
+  color: #fff;
+  font-weight: 500;
+}
+
+.hero-card :deep(.hero-btn.primary-btn:hover) {
+  border-color: var(--el-color-primary-light-3);
+  background: var(--el-color-primary-light-3);
+  color: #fff;
+}
+
+/* 页签工具栏：说明文字与筛选控件、操作按钮统一在同一行并允许换行 */
+.tab-heading,
+.table-heading {
+  min-width: 0;
+}
+
+.tab-heading {
+  flex: 1 1 240px;
+}
+
+.tab-heading .section-title {
+  font-size: 15px;
+}
+
+.tab-heading .section-sub {
+  margin: 2px 0 0;
+  max-width: 760px;
+}
+
+.table-heading .card-sub {
+  max-width: 720px;
+}
+
+.wb-toolbar .head-actions {
+  margin-left: auto;
+}
+
+/* 内容区：沿用 wb-body 滚动留白，内部功能分组卡片弱化边框与阴影，避免单卡内嵌套重卡片 */
+.wb-body {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+
+.wb-body .surface-card,
+.wb-body .metric-card {
+  border-color: var(--na-border-soft);
+  border-radius: var(--na-radius-card);
+  box-shadow: none;
+}
+
+/* 外部服务器列表分组：轻边框区块 + 内部 wb-toolbar 表头，不再叠加旧卡片外框 */
+.table-panel {
+  border: 1px solid var(--na-border-soft);
+  border-radius: var(--na-radius-card);
+  background: var(--na-surface);
+  overflow: hidden;
+}
+
+.table-panel .table-toolbar {
+  align-items: center;
+  padding: 10px 14px;
+}
+
+.table-toolbar .wb-filters {
+  margin-left: auto;
+}
+
+.external-table-wrap {
+  overflow: visible;
+}
+
+.external-table-wrap > .el-table {
+  height: auto;
+}
+
+/* 表格视觉统一：单元格左右收紧到 12px，表头与行高轻量收敛 */
+.radius-page .wb-table-wrap {
+  overflow: auto;
+}
+
+.radius-page :deep(.el-table) {
+  font-size: 12px;
+  --el-table-header-bg-color: var(--el-fill-color-light);
+}
+
+.radius-page :deep(.el-table .cell) {
+  padding: 0 12px;
+}
+
+.radius-page :deep(.el-table th.el-table__cell) {
+  font-weight: 600;
+  color: var(--na-text-regular);
+}
+
+.radius-page :deep(.el-table .el-table__cell) {
+  padding: 7px 0;
+}
+
+/* 行操作按钮紧凑排列，统一使用 gap 控制间距 */
+.row-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+
+.row-actions .el-button {
+  height: auto;
+  margin-left: 0 !important;
+  padding: 0;
+  font-size: 13px;
+}
+
+@media (max-width: 960px) {
+  .radius-page .nav-rail {
+    width: auto;
+    border-right: 0;
+    border-bottom: 1px solid var(--na-border-soft);
   }
 }
 </style>

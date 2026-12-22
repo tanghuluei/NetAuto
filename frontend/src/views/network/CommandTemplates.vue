@@ -358,39 +358,43 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="page page-fill">
-    <div class="page-header">
-      <div class="header-filters">
-        <el-input
-          v-model="filterKeyword"
-          placeholder="搜索模板名称 / 描述 / 型号"
-          clearable
-          :prefix-icon="Search"
-          @keyup.enter="loadTemplates"
-          @clear="loadTemplates"
-        />
-        <el-select
-          v-model="filterBizType"
-          placeholder="申请类型"
-          clearable
-          @change="loadTemplates"
-        >
-          <el-option label="MAC白名单" value="mac_whitelist" />
-          <el-option label="IP-MAC绑定" value="ip_binding" />
-          <el-option label="国际网权限" value="international" />
-        </el-select>
-        <el-button type="primary" :icon="Search" @click="loadTemplates">查询</el-button>
-        <el-button :icon="Refresh" @click="resetFilters">重置</el-button>
+  <div class="page page-fill workbench-page">
+    <!-- 单卡一体化面板：工具栏 / 表格 -->
+    <div class="wb-panel">
+      <!-- 工具栏：左侧筛选条件、右侧操作按钮 -->
+      <div class="wb-toolbar">
+        <div class="wb-filters">
+          <el-input
+            v-model="filterKeyword"
+            class="wb-filter-search"
+            placeholder="搜索模板名称 / 描述 / 型号"
+            clearable
+            :prefix-icon="Search"
+            @keyup.enter="loadTemplates"
+            @clear="loadTemplates"
+          />
+          <el-select
+            v-model="filterBizType"
+            placeholder="申请类型"
+            clearable
+            @change="loadTemplates"
+          >
+            <el-option label="MAC白名单" value="mac_whitelist" />
+            <el-option label="IP-MAC绑定" value="ip_binding" />
+            <el-option label="国际网权限" value="international" />
+          </el-select>
+          <el-button type="primary" :icon="Search" @click="loadTemplates">查询</el-button>
+          <el-button :icon="Refresh" @click="resetFilters">重置</el-button>
+        </div>
+        <div class="wb-actions">
+          <el-button :icon="Refresh" @click="loadTemplates">刷新</el-button>
+          <el-button type="primary" :icon="Plus" @click="openDialog()">新增模板</el-button>
+        </div>
       </div>
-      <div class="header-actions">
-        <el-button :icon="Refresh" @click="loadTemplates">刷新</el-button>
-        <el-button type="primary" :icon="Plus" @click="openDialog()">新增模板</el-button>
-      </div>
-    </div>
 
-    <el-card shadow="never">
-      <div class="table-wrap">
-        <el-table :data="templates" v-loading="loading" height="100%" border stripe>
+      <!-- 数据区：单卡内直线型表格，去掉外框与斑马纹 -->
+      <div class="wb-table-wrap">
+        <el-table :data="templates" v-loading="loading" height="100%">
           <el-table-column prop="name" label="模板名称" min-width="130" show-overflow-tooltip />
           <el-table-column prop="device_type" label="命令类型" width="85" align="center">
           <template #default="{ row }">
@@ -428,21 +432,27 @@ onMounted(() => {
           </el-table-column>
           <el-table-column label="操作" width="110" align="center">
           <template #default="{ row }">
-            <el-button link type="primary" size="small" @click="openDialog(row)">编辑</el-button>
-            <el-popconfirm
-              title="确定删除此模板?"
-              width="200"
-              @confirm="removeTemplate(row.id)"
-            >
-              <template #reference>
-                <el-button link type="danger" size="small">删除</el-button>
-              </template>
-            </el-popconfirm>
+            <!-- 行操作按钮紧凑排列，避免相邻按钮间距叠加 -->
+            <div class="row-actions">
+              <el-button link type="primary" size="small" @click="openDialog(row)">编辑</el-button>
+              <el-popconfirm
+                title="确定删除此模板?"
+                width="200"
+                @confirm="removeTemplate(row.id)"
+              >
+                <template #reference>
+                  <el-button link type="danger" size="small">删除</el-button>
+                </template>
+              </el-popconfirm>
+            </div>
           </template>
           </el-table-column>
+          <template #empty>
+            <el-empty description="暂无数据" :image-size="72" />
+          </template>
         </el-table>
       </div>
-    </el-card>
+    </div>
 
     <el-dialog
       v-model="dialogVisible"
@@ -554,6 +564,26 @@ onMounted(() => {
 </template>
 
 <style scoped>
+/* 行操作按钮紧凑排列，统一使用 gap 控制间距；popconfirm 引用按钮作为同一行子项参与排列 */
+.row-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+
+.row-actions .el-button {
+  height: auto;
+  margin-left: 0 !important;
+  padding: 0;
+  font-size: 13px;
+}
+
+.row-actions :deep(.el-popconfirm) {
+  display: inline-flex;
+}
+
 .tag-gap {
   margin-right: 4px;
   margin-bottom: 2px;

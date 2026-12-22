@@ -787,9 +787,12 @@ onMounted(async () => {
 </script>
 
 <template>
-  <div class="page page-fill">
-    <div class="page-header">
-      <div v-if="activeTab === 'tasks'" class="header-filters">
+  <!-- 方案 D：单卡一体化工作台，工具栏 + 标签页统一收进唯一面板 -->
+  <div class="page page-fill workbench-page">
+    <div class="wb-panel">
+      <!-- 顶部工具栏：左侧按当前标签页展示筛选条件，右侧展示全局操作按钮 -->
+      <div class="wb-toolbar">
+        <div v-if="activeTab === 'tasks'" class="wb-filters">
         <el-select
           v-model="collStatus"
           placeholder="采集状态"
@@ -806,9 +809,10 @@ onMounted(async () => {
         <el-button type="primary" :icon="Search" @click="searchCollTasks">查询</el-button>
         <el-button :icon="Refresh" @click="resetCollFilters">重置</el-button>
       </div>
-      <div v-else-if="activeTab === 'templates'" class="header-filters">
+      <div v-else-if="activeTab === 'templates'" class="wb-filters">
         <el-input
           v-model="collKeyword"
+          class="wb-filter-search"
           placeholder="搜索模板名称 / 厂商"
           clearable
           :prefix-icon="Search"
@@ -819,8 +823,8 @@ onMounted(async () => {
         <el-button :icon="Refresh" @click="resetCollKeyword">重置</el-button>
       </div>
 
-      <div class="header-actions">
-        <el-button :icon="Refresh" @click="refreshCurrent">刷新</el-button>
+        <div class="wb-actions">
+          <el-button :icon="Refresh" @click="refreshCurrent">刷新</el-button>
         <el-button
           v-if="activeTab === 'mapping'"
           type="primary"
@@ -836,93 +840,18 @@ onMounted(async () => {
         <el-button v-if="activeTab === 'templates'" type="primary" :icon="Plus" @click="openCreate">
           新建模板
         </el-button>
+        </div>
       </div>
-    </div>
 
-    <el-tabs v-model="activeTab" class="page-tabs">
+      <el-tabs v-model="activeTab" class="page-tabs">
       <el-tab-pane label="信息采集" name="tasks">
-                <el-dialog
-          v-model="runVisible"
-          :title="editTaskId != null ? `编辑并重新采集 #${editTaskId}` : '新建信息采集'"
-          width="780px"
-          top="6vh"
-          destroy-on-close
-          :close-on-click-modal="false"
-        >
-          <el-form label-width="90px">
-            <el-row :gutter="16">
-              <el-col :span="12">
-                <el-form-item label="名称">
-                  <el-input
-                    v-model="runName"
-                    placeholder="留空则按所选采集模板自动命名"
-                    maxlength="128"
-                  />
-                </el-form-item>
-              </el-col>
-              <el-col :span="12">
-                <el-form-item label="最大并发">
-                  <el-input-number
-                    v-model="runMaxConcurrency"
-                    :min="1"
-                    :max="MAX_RUN_CONCURRENCY"
-                    :step="1"
-                    step-strictly
-                    controls-position="right"
-                    style="width: 100%"
-                    @change="clampRunMaxConcurrency"
-                  />
-                </el-form-item>
-              </el-col>
-            </el-row>
-
-            <el-form-item label="采集模板">
-              <el-select
-                v-model="runCollectorIds"
-                multiple
-                filterable
-                placeholder="请选择采集模板（可多选）"
-                style="width: 100%"
-              >
-                <el-option
-                  v-for="item in collectors"
-                  :key="item.id"
-                  :label="`${item.name}（${(item.vendors || []).map(vendorLabel).join(' / ') || '未配置厂商'}）`"
-                  :value="item.id"
-                />
-              </el-select>
-            </el-form-item>
-
-            <el-form-item label="目标设备">
-              <DevicePicker v-model="runDeviceIds" />
-            </el-form-item>
-          </el-form>
-          <div class="form-tip">
-            采集模板会按设备厂商自动选择对应的命令与 TextFSM；同一个模板可为不同厂商分别配置。
-          </div>
-          <template #footer>
-            <el-button @click="runVisible = false">取消</el-button>
-            <el-button
-              type="primary"
-              :icon="VideoPlay"
-              :loading="runSaving"
-              @click="submitRun"
-            >
-              {{ editTaskId != null ? '保存并重新采集' : '开始采集' }}
-            </el-button>
-          </template>
-        </el-dialog>
-
-        <el-card shadow="never">
-          <div class="table-wrap">
-            <el-table
-              v-loading="collLoading"
-              :data="collTasks"
-              height="100%"
-              border
-              stripe
-              empty-text="暂无采集记录"
-            >
+        <!-- 数据区：单卡内直线型表格，去掉外框与斑马纹 -->
+        <div class="wb-table-wrap">
+          <el-table
+            v-loading="collLoading"
+            :data="collTasks"
+            height="100%"
+          >
               <el-table-column prop="name" label="名称" min-width="150" show-overflow-tooltip />
               <el-table-column label="采集模板" min-width="180">
                 <template #default="{ row }">{{ collectorNames(row.collector_ids) }}</template>
@@ -956,40 +885,45 @@ onMounted(async () => {
               </el-table-column>
               <el-table-column label="操作" width="240">
                 <template #default="{ row }">
-                  <el-button link type="primary" @click="openCollDetail(row)">详情</el-button>
-                  <el-button link type="primary" @click="openEditTask(row)">编辑</el-button>
-                  <el-button link type="primary" @click="handleExport(row)">Excel</el-button>
-                  <el-button link type="danger" @click="handleDeleteTask(row)">删除</el-button>
+                  <!-- 行操作按钮统一紧凑排列 -->
+                  <div class="row-actions">
+                    <el-button link type="primary" @click="openCollDetail(row)">详情</el-button>
+                    <el-button link type="primary" @click="openEditTask(row)">编辑</el-button>
+                    <el-button link type="primary" @click="handleExport(row)">Excel</el-button>
+                    <el-button link type="danger" @click="handleDeleteTask(row)">删除</el-button>
+                  </div>
                 </template>
               </el-table-column>
-            </el-table>
-          </div>
+              <!-- 空状态统一为 el-empty -->
+              <template #empty>
+                <el-empty description="暂无采集记录" :image-size="72" />
+              </template>
+          </el-table>
+        </div>
 
-          <div class="pagination">
-            <el-pagination
-              v-model:current-page="collPage"
-              v-model:page-size="collPageSize"
-              :page-sizes="PAGE_SIZE_OPTIONS"
-              :total="collTotal"
-              layout="total, sizes, prev, pager, next, jumper"
-              @current-change="handleCollPageChange"
-              @size-change="handleCollSizeChange"
-            />
-          </div>
-        </el-card>
+        <!-- 底部：统计信息与分页 -->
+        <div class="wb-footer">
+          <span class="wb-footer-info">共 {{ collTotal }} 条采集记录</span>
+          <el-pagination
+            v-model:current-page="collPage"
+            v-model:page-size="collPageSize"
+            :page-sizes="PAGE_SIZE_OPTIONS"
+            :total="collTotal"
+            layout="total, sizes, prev, pager, next, jumper"
+            @current-change="handleCollPageChange"
+            @size-change="handleCollSizeChange"
+          />
+        </div>
       </el-tab-pane>
 
       <el-tab-pane label="采集模板" name="templates">
-        <el-card shadow="never">
-          <div class="table-wrap">
-            <el-table
-              v-loading="loading"
-              :data="pagedCollectors"
-              height="100%"
-              border
-              stripe
-              empty-text="暂无采集模板"
-            >
+        <!-- 数据区：单卡内直线型表格，去掉外框与斑马纹 -->
+        <div class="wb-table-wrap">
+          <el-table
+            v-loading="loading"
+            :data="pagedCollectors"
+            height="100%"
+          >
               <el-table-column prop="name" label="名称" min-width="160" show-overflow-tooltip />
               <el-table-column label="支持厂商" min-width="220">
                 <template #default="{ row }">
@@ -1010,51 +944,133 @@ onMounted(async () => {
               </el-table-column>
               <el-table-column label="操作" width="140">
                 <template #default="{ row }">
-                  <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
-                  <el-button link type="danger" @click="handleDelete(row)">删除</el-button>
+                  <!-- 行操作按钮统一紧凑排列 -->
+                  <div class="row-actions">
+                    <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
+                    <el-button link type="danger" @click="handleDelete(row)">删除</el-button>
+                  </div>
                 </template>
               </el-table-column>
-            </el-table>
-          </div>
-          <div class="pagination">
-            <el-pagination
-              v-model:current-page="tplPage"
-              v-model:page-size="tplPageSize"
-              :page-sizes="PAGE_SIZE_OPTIONS"
-              :total="filteredCollectors.length"
-              layout="total, sizes, prev, pager, next, jumper"
-              @current-change="handleTplPageChange"
-              @size-change="handleTplSizeChange"
-            />
-          </div>
-        </el-card>
+              <!-- 空状态统一为 el-empty -->
+              <template #empty>
+                <el-empty description="暂无采集模板" :image-size="72" />
+              </template>
+          </el-table>
+        </div>
+        <!-- 底部：统计信息与分页 -->
+        <div class="wb-footer">
+          <span class="wb-footer-info">共 {{ filteredCollectors.length }} 个采集模板</span>
+          <el-pagination
+            v-model:current-page="tplPage"
+            v-model:page-size="tplPageSize"
+            :page-sizes="PAGE_SIZE_OPTIONS"
+            :total="filteredCollectors.length"
+            layout="total, sizes, prev, pager, next, jumper"
+            @current-change="handleTplPageChange"
+            @size-change="handleTplSizeChange"
+          />
+        </div>
       </el-tab-pane>
 
       <el-tab-pane label="中英映射表" name="mapping">
-        <el-card shadow="never">
-          <!-- 与系统信息卡片一致：表格按内容自适应高度，不参与 table-wrap 的 flex: 1 撑满 -->
-          <div class="mapping-table-wrap">
-            <MappingDescriptionsTable
-              :items="mappingPageItems"
-              :loading="mappingLoading"
-              empty-text="暂无 TextFSM 表头字段，请先创建采集模板"
-              @update-cn="updateMappingCn"
-            />
-          </div>
-          <div class="pagination">
-            <el-pagination
-              v-model:current-page="mappingPage"
-              v-model:page-size="mappingPageSize"
-              :page-sizes="PAGE_SIZE_OPTIONS"
-              :total="mappingTotal"
-              layout="total, sizes, prev, pager, next, jumper"
-              @current-change="handleMappingPageChange"
-              @size-change="handleMappingSizeChange"
-            />
-          </div>
-        </el-card>
+        <!-- 数据区：中英映射表按内容自适应高度，外层保持可滚动 -->
+        <div class="wb-table-wrap mapping-table-wrap">
+          <MappingDescriptionsTable
+            :items="mappingPageItems"
+            :loading="mappingLoading"
+            empty-text="暂无 TextFSM 表头字段，请先创建采集模板"
+            @update-cn="updateMappingCn"
+          />
+        </div>
+        <!-- 底部：统计信息与分页 -->
+        <div class="wb-footer">
+          <span class="wb-footer-info">共 {{ mappingTotal }} 个表头字段</span>
+          <el-pagination
+            v-model:current-page="mappingPage"
+            v-model:page-size="mappingPageSize"
+            :page-sizes="PAGE_SIZE_OPTIONS"
+            :total="mappingTotal"
+            layout="total, sizes, prev, pager, next, jumper"
+            @current-change="handleMappingPageChange"
+            @size-change="handleMappingSizeChange"
+          />
+        </div>
       </el-tab-pane>
-    </el-tabs>
+      </el-tabs>
+    </div>
+
+    <!-- 采集运行配置弹窗：保留在根节点内，作为 wb-panel 的兄弟节点 -->
+    <el-dialog
+      v-model="runVisible"
+      :title="editTaskId != null ? `编辑并重新采集 #${editTaskId}` : '新建信息采集'"
+      width="780px"
+      top="6vh"
+      destroy-on-close
+      :close-on-click-modal="false"
+    >
+      <el-form label-width="90px">
+        <el-row :gutter="16">
+          <el-col :span="12">
+            <el-form-item label="名称">
+              <el-input
+                v-model="runName"
+                placeholder="留空则按所选采集模板自动命名"
+                maxlength="128"
+              />
+            </el-form-item>
+          </el-col>
+          <el-col :span="12">
+            <el-form-item label="最大并发">
+              <el-input-number
+                v-model="runMaxConcurrency"
+                :min="1"
+                :max="MAX_RUN_CONCURRENCY"
+                :step="1"
+                step-strictly
+                controls-position="right"
+                style="width: 100%"
+                @change="clampRunMaxConcurrency"
+              />
+            </el-form-item>
+          </el-col>
+        </el-row>
+
+        <el-form-item label="采集模板">
+          <el-select
+            v-model="runCollectorIds"
+            multiple
+            filterable
+            placeholder="请选择采集模板（可多选）"
+            style="width: 100%"
+          >
+            <el-option
+              v-for="item in collectors"
+              :key="item.id"
+              :label="`${item.name}（${(item.vendors || []).map(vendorLabel).join(' / ') || '未配置厂商'}）`"
+              :value="item.id"
+            />
+          </el-select>
+        </el-form-item>
+
+        <el-form-item label="目标设备">
+          <DevicePicker v-model="runDeviceIds" />
+        </el-form-item>
+      </el-form>
+      <div class="form-tip">
+        采集模板会按设备厂商自动选择对应的命令与 TextFSM；同一个模板可为不同厂商分别配置。
+      </div>
+      <template #footer>
+        <el-button @click="runVisible = false">取消</el-button>
+        <el-button
+          type="primary"
+          :icon="VideoPlay"
+          :loading="runSaving"
+          @click="submitRun"
+        >
+          {{ editTaskId != null ? '保存并重新采集' : '开始采集' }}
+        </el-button>
+      </template>
+    </el-dialog>
 
     <el-dialog
       v-model="dialogVisible"
@@ -1165,7 +1181,6 @@ onMounted(async () => {
             ref="detailTableRef"
             :data="pagedDetailRuns"
             row-key="id"
-            border
             size="small"
             empty-text="暂无采集记录"
             @expand-change="handleDetailExpandChange"
@@ -1276,10 +1291,27 @@ onMounted(async () => {
   white-space: nowrap;
 }
 
-/* 中英映射表按内容自适应高度，不参与 table-wrap 的 flex: 1 撑满，避免卡片内表格下方出现大片空白 */
+/* 中英映射表放在标签页内容区：铺满剩余高度并允许纵向滚动，左右留白与工具栏对齐 */
 .mapping-table-wrap {
-  flex: 0 0 auto;
-  overflow: visible;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 12px var(--na-panel-padding-x);
+}
+
+/* 行操作按钮紧凑排列，统一使用 gap 控制间距，避免相邻按钮 margin 叠加撑宽操作列 */
+.row-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+
+.row-actions .el-button {
+  height: auto;
+  margin-left: 0 !important;
+  padding: 0;
+  font-size: 13px;
 }
 
 .variant-card {

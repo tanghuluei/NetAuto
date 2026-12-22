@@ -397,43 +397,132 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="page page-fill">
-    <div class="page-header">
-      <div class="header-filters">
-        <el-input
-          v-model="keyword"
-          placeholder="搜索名称 / 远端路径 / 创建人"
-          clearable
-          :prefix-icon="Search"
-          @keyup.enter="search"
-          @clear="search"
-        />
-        <el-select
-          v-model="statusFilter"
-          placeholder="传输状态"
-          clearable
-          style="width: 120px"
-          @change="search"
-          @clear="search"
-        >
-          <el-option label="等待中" value="pending" />
-          <el-option label="传输中" value="running" />
-          <el-option label="成功" value="success" />
-          <el-option label="部分成功" value="partial" />
-          <el-option label="文件不完整" value="incomplete" />
-          <el-option label="失败" value="failed" />
-          <el-option label="已取消" value="cancelled" />
-        </el-select>
-        <el-button type="primary" :icon="Search" @click="search">查询</el-button>
-        <el-button :icon="Refresh" @click="resetFilters">重置</el-button>
+  <div class="page page-fill workbench-page">
+    <div class="wb-panel">
+      <!-- 工具栏：左侧筛选条件、右侧操作按钮 -->
+      <div class="wb-toolbar">
+        <div class="wb-filters">
+          <el-input
+            v-model="keyword"
+            class="wb-filter-search"
+            placeholder="搜索名称 / 远端路径 / 创建人"
+            clearable
+            :prefix-icon="Search"
+            @keyup.enter="search"
+            @clear="search"
+          />
+          <el-select
+            v-model="statusFilter"
+            placeholder="传输状态"
+            clearable
+            @change="search"
+            @clear="search"
+          >
+            <el-option label="等待中" value="pending" />
+            <el-option label="传输中" value="running" />
+            <el-option label="成功" value="success" />
+            <el-option label="部分成功" value="partial" />
+            <el-option label="文件不完整" value="incomplete" />
+            <el-option label="失败" value="failed" />
+            <el-option label="已取消" value="cancelled" />
+          </el-select>
+          <el-button type="primary" :icon="Search" @click="search">查询</el-button>
+          <el-button :icon="Refresh" @click="resetFilters">重置</el-button>
+        </div>
+        <div class="wb-actions">
+          <el-button :icon="Refresh" @click="loadJobs()">刷新</el-button>
+          <el-button type="primary" :icon="Plus" @click="openCreate">新建传输</el-button>
+        </div>
       </div>
-      <div class="header-actions">
-        <el-button :icon="Refresh" @click="loadJobs()">刷新</el-button>
-        <el-button type="primary" :icon="Plus" @click="openCreate">新建传输</el-button>
+
+      <!-- 数据区：单卡内直线型表格，去掉外框与斑马纹，窄屏横向滚动保持列宽 -->
+      <div class="wb-table-wrap">
+        <div class="transfer-table-inner">
+          <el-table v-loading="loading" :data="jobs" height="100%">
+            <el-table-column prop="name" label="名称" min-width="180" show-overflow-tooltip />
+            <el-table-column label="协议" width="90">
+              <template #default="{ row }">
+                <el-tag size="small" effect="plain">{{ protocolLabel(row.protocol) }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="方向" width="80">
+              <template #default="{ row }">{{ row.direction === 'upload' ? '上传' : '下载' }}</template>
+            </el-table-column>
+            <el-table-column prop="remote_path" label="远程路径" min-width="200" show-overflow-tooltip />
+            <el-table-column label="文件数" width="80">
+              <template #default="{ row }">{{ row.total_files }}</template>
+            </el-table-column>
+            <el-table-column label="总大小" width="110">
+              <template #default="{ row }">{{ formatBytes(row.total_bytes) }}</template>
+            </el-table-column>
+            <!-- 列表列顺序固定为状态在进度前：优先展示传输结果状态，再展示进度明细 -->
+            <el-table-column label="状态" width="100">
+              <template #default="{ row }">
+                <el-tag :type="statusInfo(row.status).type" size="small">
+                  {{ statusInfo(row.status).label }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="进度" width="190">
+              <template #default="{ row }">
+                <el-progress
+                  :percentage="jobPercent(row)"
+                  :stroke-width="8"
+                  :status="
+                    row.status === 'failed'
+                      ? 'exception'
+                      : row.status === 'incomplete'
+                        ? 'warning'
+                        : undefined
+                  "
+                >
+                  <template #default>{{ jobPercent(row) }}%</template>
+                </el-progress>
+                <div class="muted progress-text">
+                  {{ formatBytes(row.transferred_bytes) }} / {{ formatBytes(row.total_bytes) }}
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column label="创建时间" min-width="165">
+              <template #default="{ row }">{{ row.created_at ? new Date(row.created_at).toLocaleString() : '-' }}</template>
+            </el-table-column>
+            <el-table-column label="创建人" width="110">
+              <template #default="{ row }">{{ row.created_by || '-' }}</template>
+            </el-table-column>
+            <el-table-column label="操作" width="160">
+              <template #default="{ row }">
+                <!-- 行操作按钮紧凑排列，保持原按钮与事件不变 -->
+                <div class="row-actions">
+                  <el-button link type="primary" @click="openDetail(row)">详情</el-button>
+                  <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
+                  <el-button link type="danger" @click="handleDelete(row)">删除</el-button>
+                </div>
+              </template>
+            </el-table-column>
+            <!-- 空状态统一使用 el-empty -->
+            <template #empty>
+              <el-empty description="暂无传输记录" :image-size="72" />
+            </template>
+          </el-table>
+        </div>
+      </div>
+
+      <!-- 底部：左侧记录统计、右侧分页 -->
+      <div class="wb-footer">
+        <span class="wb-footer-info">共 {{ total }} 条记录</span>
+        <el-pagination
+          v-model:current-page="page"
+          v-model:page-size="pageSize"
+          :page-sizes="PAGE_SIZE_OPTIONS"
+          :total="total"
+          layout="total, sizes, prev, pager, next, jumper"
+          @current-change="handlePageChange"
+          @size-change="handleSizeChange"
+        />
       </div>
     </div>
 
-        <el-dialog
+    <el-dialog
       v-model="formVisible"
       :title="editJobId != null ? `编辑并重新传输 #${editJobId}` : '新建传输'"
       width="820px"
@@ -573,82 +662,6 @@ onMounted(() => {
       </template>
     </el-dialog>
 
-    <el-card shadow="never">
-      <div class="table-wrap">
-        <el-table v-loading="loading" :data="jobs" height="100%" border stripe empty-text="暂无传输记录">
-          <el-table-column prop="name" label="名称" min-width="180" show-overflow-tooltip />
-          <el-table-column label="协议" width="90">
-            <template #default="{ row }">
-              <el-tag size="small" effect="plain">{{ protocolLabel(row.protocol) }}</el-tag>
-            </template>
-          </el-table-column>
-          <el-table-column label="方向" width="80">
-            <template #default="{ row }">{{ row.direction === 'upload' ? '上传' : '下载' }}</template>
-          </el-table-column>
-          <el-table-column prop="remote_path" label="远程路径" min-width="200" show-overflow-tooltip />
-          <el-table-column label="文件数" width="80">
-            <template #default="{ row }">{{ row.total_files }}</template>
-          </el-table-column>
-          <el-table-column label="总大小" width="110">
-            <template #default="{ row }">{{ formatBytes(row.total_bytes) }}</template>
-          </el-table-column>
-          <!-- 列表列顺序固定为状态在进度前：优先展示传输结果状态，再展示进度明细 -->
-          <el-table-column label="状态" width="100">
-            <template #default="{ row }">
-              <el-tag :type="statusInfo(row.status).type" size="small">
-                {{ statusInfo(row.status).label }}
-              </el-tag>
-            </template>
-          </el-table-column>
-          <el-table-column label="进度" width="190">
-            <template #default="{ row }">
-              <el-progress
-                :percentage="jobPercent(row)"
-                :stroke-width="8"
-                :status="
-                  row.status === 'failed'
-                    ? 'exception'
-                    : row.status === 'incomplete'
-                      ? 'warning'
-                      : undefined
-                "
-              >
-                <template #default>{{ jobPercent(row) }}%</template>
-              </el-progress>
-              <div class="muted progress-text">
-                {{ formatBytes(row.transferred_bytes) }} / {{ formatBytes(row.total_bytes) }}
-              </div>
-            </template>
-          </el-table-column>
-          <el-table-column label="创建时间" min-width="165">
-            <template #default="{ row }">{{ row.created_at ? new Date(row.created_at).toLocaleString() : '-' }}</template>
-          </el-table-column>
-          <el-table-column label="创建人" width="110">
-            <template #default="{ row }">{{ row.created_by || '-' }}</template>
-          </el-table-column>
-          <el-table-column label="操作" width="160">
-            <template #default="{ row }">
-              <el-button link type="primary" @click="openDetail(row)">详情</el-button>
-              <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
-              <el-button link type="danger" @click="handleDelete(row)">删除</el-button>
-            </template>
-          </el-table-column>
-        </el-table>
-      </div>
-
-      <div class="pagination">
-        <el-pagination
-          v-model:current-page="page"
-          v-model:page-size="pageSize"
-          :page-sizes="PAGE_SIZE_OPTIONS"
-          :total="total"
-          layout="total, sizes, prev, pager, next, jumper"
-          @current-change="handlePageChange"
-          @size-change="handleSizeChange"
-        />
-      </div>
-    </el-card>
-
     <el-drawer v-model="detailVisible" title="传输详情" size="1000px">
       <div v-loading="detailLoading" class="detail-body">
         <template v-if="detail">
@@ -685,7 +698,8 @@ onMounted(() => {
           </el-descriptions>
 
           <div class="section-title">设备与文件进度</div>
-          <el-table :data="pagedTargets" row-key="id" border size="small" empty-text="暂无传输明细">
+          <!-- 详情明细表统一去掉外框，与全站直线型表格风格一致 -->
+          <el-table :data="pagedTargets" row-key="id" size="small" empty-text="暂无传输明细">
             <el-table-column label="设备" min-width="150">
               <template #default="{ row }">
                 <div>{{ row.device_name || row.device_id }}</div>
@@ -762,6 +776,39 @@ onMounted(() => {
 </template>
 
 <style scoped>
+/* 表格外层横向滚动：窄屏下保持列宽不被压缩 */
+.wb-table-wrap {
+  overflow: auto;
+}
+
+.transfer-table-inner {
+  height: 100%;
+  min-width: 1440px;
+}
+
+.transfer-table-inner :deep(.el-table) {
+  height: 100%;
+}
+
+.transfer-table-inner :deep(.el-table .cell) {
+  padding: 0 12px;
+}
+
+/* 行操作按钮紧凑排列，统一使用 gap 控制间距 */
+.row-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+
+.row-actions .el-button {
+  height: auto;
+  margin-left: 0 !important;
+  padding: 0;
+  font-size: 13px;
+}
+
 .form-tip {
   margin-left: 12px;
   font-size: 12px;
