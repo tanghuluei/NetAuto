@@ -90,11 +90,11 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 3. 启动：`docker compose up -d --build`
 4. 访问前端 <http://localhost:8080>（`WEB_PORT` 可改）、API 文档 <http://localhost:8080/api/docs>；使用 `admin / <INITIAL_ADMIN_PASSWORD>` 登录，生产环境首次登录强制修改密码。
 
-Compose 服务拓扑：`web`（Nginx）、`api`、`watchdog`、`servers`（RADIUS + 文件服务器）、`worker`（`--pool=threads --concurrency=8`）、`beat`、`db`（PostgreSQL）、`redis`。`APP_ENV=production`、`TASK_MODE=celery`。`api` / `servers` / `worker` / `beat` 共享 `./data/app` 与 `./logs`；`watchdog` 挂载 `./logs` 与 `/var/run/docker.sock`。Celery Beat 调度状态保存在 `./data/app/celerybeat-schedule`。备份时请同时备份 `./data`（PostgreSQL / Redis / 应用数据）和 `./logs`。
+Compose 服务拓扑：`web`（Nginx）、`api`、`servers`（RADIUS + 文件服务器）、`worker`（`--pool=threads --concurrency=8`）、`beat`、`db`（PostgreSQL）、`redis`。`APP_ENV=production`、`TASK_MODE=celery`。`api` / `servers` / `worker` / `beat` 共享 `./data/app` 与 `./logs`。Celery Beat 调度状态保存在 `./data/app/celerybeat-schedule`。备份时请同时备份 `./data`（PostgreSQL / Redis / 应用数据）和 `./logs`。
 
 `servers` 容器默认映射宿主机端口（均可在 `.env` 调整）：RADIUS 认证 / 计费 UDP `1812` / `1813`，FTP 控制 TCP `21`、被动端口 `30000-30100`、TFTP UDP `69`。文件服务器进程每秒轮询配置并自动重启对应服务；RADIUS 监听地址 / 端口在进程启动时读取，修改后需同步容器端口变量并重建 `servers` 容器。RADIUS 与文件服务器每 10 秒写入运行心跳，页面超过 45 秒无心跳显示离线。
 
-> `api` / `servers` / `worker` / `beat` / `watchdog` 复用后端镜像（默认 `netauto-api:latest`），`web` 默认 `netauto-web:latest`；可通过 `NETAUTO_API_IMAGE` / `NETAUTO_WEB_IMAGE` 指定 GHCR 预构建镜像（如 `ghcr.io/<owner>/<repo>:main-api` / `main-web`），随后 `docker compose pull && docker compose up -d`。本地构建时 `backend/Dockerfile` 与 `frontend/Dockerfile` 分别通过 `target: backend` / `target: web` 选择阶段。`api` / `worker` / `beat` 的 `stop_grace_period` 为 `10s`，`servers` 为 `15s`，`watchdog` 为 `30s`；`api` 设置 `restart: "no"` 由看门狗控制启停。`api` 容器启动命令与开发脚本均启用 `--timeout-graceful-shutdown 5`。
+> `api` / `servers` / `worker` / `beat` 复用后端镜像（默认 `netauto-api:latest`），`web` 默认 `netauto-web:latest`；可通过 `NETAUTO_API_IMAGE` / `NETAUTO_WEB_IMAGE` 指定 GHCR 预构建镜像（如 `ghcr.io/<owner>/<repo>:main-api` / `main-web`），随后 `docker compose pull && docker compose up -d`。本地构建时 `backend/Dockerfile` 与 `frontend/Dockerfile` 分别通过 `target: backend` / `target: web` 选择阶段。`api` / `worker` / `beat` 的 `stop_grace_period` 为 `10s`，`servers` 为 `15s`；全部服务均使用 `restart: unless-stopped`，容器异常退出由 Docker 自动拉起。`api` 容器启动命令与开发脚本均启用 `--timeout-graceful-shutdown 5`。
 
 ### 1.3 方式 B：手动前后端分离开发
 
@@ -243,7 +243,7 @@ NetAuto/
 │   │   ├── services/            # 批量下发、文件传输、采集、配置检查、备份、调度、任务分发、设置、初始化、network/、report 等
 │   │   ├── workers/             # Celery 应用与任务（celery_app.py、tasks.py）
 │   │   ├── main.py              # FastAPI 入口（仅 API，含 colorama 初始化与启动校验）
-│   │   └── watchdog.py          # API 看门狗（python -m app.watchdog local|docker）
+│   │   └── watchdog.py          # API 看门狗（仅本地部署，python -m app.watchdog local）
 │   ├── scripts/
 │   │   ├── reset_database.py    # 清空并重建数据库
 │   │   ├── reset_admin_password.py # 重置 admin 密码（清待改密、旧 Token 失效）
@@ -256,7 +256,7 @@ NetAuto/
 │   │   └── test_web_login_system_log.py
 │   ├── requirements.txt
 │   ├── uvicorn_log_config.json  # Uvicorn 日志格式（本地时间戳）
-│   ├── Dockerfile               # 后端镜像（API / worker / beat / servers / watchdog）
+│   ├── Dockerfile               # 后端镜像（API / worker / beat / servers）
 │   ├── start_servers.sh         # 独立服务器进程统一启动脚本（Docker servers 容器 / Linux 手动）
 │   ├── .dockerignore
 │   └── data/                    # SQLite / 运行数据（不入库）
@@ -333,34 +333,30 @@ NetAuto/
 | 形态 | 组成 | 适用场景 |
 | --- | --- | --- |
 | 本地开发 | 本地看门狗（`app.watchdog local`）+ Uvicorn（API）+ Vite（页面）+ 文件服务器 / RADIUS / Celery（可选）独立进程 | 日常开发、调试；API 异常时整套业务停机，不自动重启 |
-| 标准 Compose | watchdog（独立容器）+ web（Nginx）+ api + servers（RADIUS + FTP/TFTP 同容器）+ worker + beat + db + redis | 生产、批量下发、定时任务、RADIUS 认证 / 计费、FTP/TFTP；API 异常时自动恢复业务栈 |
+| 标准 Compose | web（Nginx）+ api + servers（RADIUS + FTP/TFTP 同容器）+ worker + beat + db + redis | 生产、批量下发、定时任务、RADIUS 认证 / 计费、FTP/TFTP；各容器异常退出由 Docker 重启策略自动拉起 |
 | 小规模单机 | api + db，`TASK_MODE=eager` | 内网小规模、希望减少依赖（服务器进程可按需启动） |
 
 ### 5.2 API 看门狗（`backend/app/watchdog.py`）
 
-看门狗只依赖 Python 标准库，入口 `python -m app.watchdog local|docker`，**只通过 API `/health` 与 API 进程 / 容器状态判断异常，全程不连接数据库和 Redis**。
+看门狗只用于本地部署，只依赖 Python 标准库，入口 `python -m app.watchdog local`，**只通过 API `/health` 与 API 进程状态判断异常，全程不连接数据库和 Redis**。Docker 部署不使用看门狗，各容器通过 `restart: unless-stopped` 处理异常退出。
 
-- **健康判定**：周期性请求 `GET /health`（绕过系统代理，单次超时默认 2 秒），要求 HTTP 200 且 JSON `status == "ok"`；启动宽限期（默认 120 秒）内不因失败触发故障，首次健康后进入运行监控；运行中连续失败达到阈值（默认 3 次）判定异常，任一次成功清零计数；进程 / 容器退出立即判定异常。
+- **健康判定**：周期性请求 `GET /health`（绕过系统代理，单次超时默认 2 秒），要求 HTTP 200 且 JSON `status == "ok"`；启动宽限期（默认 120 秒）内不因失败触发故障，首次健康后进入运行监控；运行中连续失败达到阈值（默认 3 次）判定异常，任一次成功清零计数；进程退出立即判定异常。
 - **本地模式 `local`**：先拉起 API，健康后拉起文件服务器、RADIUS、Celery（`TASK_MODE=celery` 时）与 Vite。看门狗作为父进程精确托管子进程树（Windows Job Object + 针对托管根 PID 的 `taskkill /T` 兜底；Linux / macOS 独立会话 / 进程组），不按进程名误杀。API 异常后按“前端 → Celery Beat / Worker → RADIUS → 文件服务器 → API”停止全部业务进程并退出，不保留、不自动重启；不操作数据库与 Redis。`logs/watchdog.lock` 防止本地重复启动。依赖进程异常退出不会触发看门狗动作。
-- **Docker 模式 `docker`**：仅操作当前 Compose 项目白名单服务 `api`、`web`、`servers`、`worker`、`beat`，绝不操作 `db`、`redis` 和 `watchdog` 自身。API 异常时：并行停止 `web / beat / worker / servers` 再停止 `api` → 启动 `api` 并等待 `/health` 健康（最长 `WATCHDOG_STARTUP_GRACE` 秒，期间容器退出立即判失败）→ 依次启动 `servers / worker / beat / web` → 成功后旧看门狗以退出码 **75** 退出，由 `restart: unless-stopped` 启动新实例接管。单次故障最多尝试 `WATCHDOG_MAX_RECOVERIES`（默认 2）次，失败按退避时间重试；全部失败则停止全部业务容器并进入待人工处理（看门狗保持运行但不再重试），排查后执行 `docker compose up -d`，API 恢复健康后看门狗自动以 75 退出并由新实例接管。计划维护 / 停机请用 `docker compose stop` 或 `down`，单独停止 `api` 会被视为异常触发整套恢复。
-- **范围**：只监控 API `/health` 与 API 进程 / 容器状态，不监控前端、服务器进程、Worker、Beat 自身健康（Docker 下它们各自保留 `restart: unless-stopped`）。
-- **日志**：本地模式由看门狗进程内共享写入器将子进程 stdout / stderr 管道按服务分别头插写入 `logs/backend.log/<服务名>/<服务名>.log` 与 `logs/frontend.log/frontend.log`，并通过 `NETAUTO_LOG_SERVICE` 标识子进程服务、通过 `NETAUTO_LOG_STDOUT_CAPTURED=1` 让 Python 子进程只保留控制台流输出、不直接打开服务日志文件，避免 Windows 下多进程句柄导致轮转重命名失败，也避免重复落盘。Docker 模式看门狗同时输出到 `docker compose logs -f watchdog` 与 `logs/backend.log/watchdog/watchdog.log`。日志名区分来源：`netauto.watchdog.<mode>` 看门狗、`uvicorn*` API、`__main__` 独立服务器、`celery*` Worker/Beat。
-- **安全**：Docker 模式挂载 `/var/run/docker.sock` 等价于宿主机 Docker 管理权限，代码已限定只操作白名单服务，但仍须限制 `docker-compose.yml` 与 Docker Socket 访问权限，不要在其中运行不可信代码。
+- **范围**：只监控 API `/health` 与 API 进程状态，不监控前端、服务器进程、Worker、Beat 自身健康，也不操作数据库与 Redis。
+- **日志**：本地模式由看门狗进程内共享写入器将子进程 stdout / stderr 管道按服务分别头插写入 `logs/backend.log/<服务名>/<服务名>.log` 与 `logs/frontend.log/frontend.log`，并通过 `NETAUTO_LOG_SERVICE` 标识子进程服务、通过 `NETAUTO_LOG_STDOUT_CAPTURED=1` 让 Python 子进程只保留控制台流输出、不直接打开服务日志文件，避免 Windows 下多进程句柄导致轮转重命名失败，也避免重复落盘。日志名区分来源：`netauto.watchdog.local` 看门狗、`uvicorn*` API、`__main__` 独立服务器、`celery*` Worker/Beat。
 
-看门狗配置（可写在根目录 `.env`，本地由启动脚本导出、Docker 由 Compose 注入；非法值会导致看门狗启动失败并退出）：
+看门狗配置（可写在根目录 `.env`，本地由启动脚本导出；非法值会导致看门狗启动失败并退出）：
 
 | 变量 | 作用 | 默认值 |
 | --- | --- | --- |
-| `WATCHDOG_API_URL` | API 健康检查地址；本地默认 `http://127.0.0.1:${BACKEND_PORT}/health`，Docker 固定 `http://api:8000/health` | 见左 |
+| `WATCHDOG_API_URL` | API 健康检查地址；本地默认 `http://127.0.0.1:${BACKEND_PORT}/health` | 见左 |
 | `WATCHDOG_POLL_INTERVAL` | 健康探测与监控间隔（秒，> 0） | `3` |
 | `WATCHDOG_HTTP_TIMEOUT` | 单次 `/health` 请求超时（秒，> 0） | `2` |
 | `WATCHDOG_FAILURE_THRESHOLD` | 运行监控中判定异常所需连续失败次数 | `3` |
-| `WATCHDOG_STARTUP_GRACE` | API 启动 / 恢复启动宽限期（秒，> 0） | `120` |
-| `WATCHDOG_STOP_TIMEOUT` | 停止单个业务容器 / 进程组的优雅等待秒数（> 0），超时强制结束 | `20` |
-| `WATCHDOG_MAX_RECOVERIES` | Docker 单次故障最多恢复尝试次数（>= 1） | `2` |
-| `WATCHDOG_RECOVERY_BACKOFF` | 恢复失败重试退避秒数，逗号分隔；次数多于配置时复用最后一个 | `5,15,30` |
+| `WATCHDOG_STARTUP_GRACE` | API 启动宽限期（秒，> 0） | `120` |
+| `WATCHDOG_STOP_TIMEOUT` | 停止单个业务进程组的优雅等待秒数（> 0），超时强制结束 | `20` |
 
-> 修改 `WATCHDOG_*` 后需重新执行启动脚本（本地）或 `docker compose up -d` 重建 `watchdog` 容器（Docker）。看门狗默认健康探测间隔为 **3 秒**；API 对 `/health` 的逐条访问日志和 `beat.heartbeat` 逐条日志均会被汇总为每小时一条（见第 7 节）。
+> 修改 `WATCHDOG_*` 后需重新执行本地启动脚本。看门狗默认健康探测间隔为 **3 秒**；API 对 `/health` 的逐条访问日志和 `beat.heartbeat` 逐条日志均会被汇总为每小时一条（见第 7 节）。
 
 ---
 
@@ -467,7 +463,7 @@ logs/
 │   ├── radius-server/radius-server.log # 独立 RADIUS 服务
 │   ├── celery-worker/celery-worker.log # Celery Worker（含 Celery Beat 心跳小时汇总）
 │   ├── celery-beat/celery-beat.log # Celery Beat 调度进程
-│   └── watchdog/watchdog.log       # API 看门狗（本地 / Docker）
+│   └── watchdog/watchdog.log       # API 看门狗（本地）
 ├── frontend.log/
 │   └── frontend.log                # 前端 Vite 开发服务器输出（本地看门狗启动时写入）
 ├── task/
@@ -490,7 +486,7 @@ logs/
 - **任务日志**：统一归档到 `task/<任务类型>/<执行时间>/...`（精确到秒，使用系统配置时区）：批量下发 `task/batch_deploy/<时间>/task_<id>/target_<id>.log`（同一任务所有目标共用开始时间目录），信息采集 `task/collector/<时间>/collector_<id>/run_<id>.log`；数据库只存 `log_path`，前端详情按需读取。单设备下发日志、单次采集日志均可直接下载。
 - **清理**：所有类型日志统一按“保留历史日志文件数”清理：启动时一次、运行期间每小时一次，Celery Beat 投递 `logs.cleanup` 任务；运行日志清理轮转备份（`backend.log/<服务名>/<服务名>_*.log`、`frontend.log/frontend_*.log`、`network/deploy_*.log`，并兼容清理旧目录 `backend/app_*.log`、`frontend/frontend_*.log`）始终保留当前活跃文件；`task/`、`system_logs/` 及旧版 `tasks/`、`collectors/` 目录同样参与，任务日志删除后同步清理 `task/` 下已空的任务类型 / 时间 / 任务目录。系统日志按天分文件、任务日志按执行目录分文件，不做单文件轮转。
 - **性能**：系统日志列表按文件 `mtime` / 大小缓存读取与 JSON 解析，文件未变化不重复解析；模板、采集模板、定时任务、配置检查规则等列表预加载关联数据避免 N+1 查询。
-- Docker Compose 为 `api`、`servers`、`worker`、`beat`、`watchdog` 共享宿主机 `./logs`（容器内 `/app/logs`），保证写入与页面下载一致；各容器通过 `NETAUTO_LOG_SERVICE` 或启动参数写入自己的服务日志文件。
+- Docker Compose 为 `api`、`servers`、`worker`、`beat` 共享宿主机 `./logs`（容器内 `/app/logs`），保证写入与页面下载一致；各容器通过 `NETAUTO_LOG_SERVICE` 或启动参数写入自己的服务日志文件。
 
 ---
 
@@ -503,8 +499,8 @@ logs/
 - **设备操作防护**：每台设备操作前获取设备级互斥锁（见 4.3），并发上限 1~32，单进程全局 64 并发槽位；批量下发可选下发前自动备份 + 失败即停，**平台不提供自动回滚**，需回滚时通过配置比对后重新下发。高危命令检查由后端扫描、前端二次确认，后端不强制拦截但会记录审计；可通过系统设置开关。
 - **审计**：设备、模板、批量下发、备份、配置下载、系统设置、用户、AD 同步、RADIUS、业务工单、通知、报表、配置检查等均写系统日志；业务下发写业务日志；Web 登录成功 / 失败写系统日志（`login` / `user`，含结果、原因、来源 IP）；执行记录（批量下发、采集、传输、备份、定时运行等）仅管理员可见并记录创建人。
 - **来源 IP**：默认取直连地址，仅直连命中 `TRUSTED_PROXIES` 时采信 `X-Forwarded-For`。
-- **生产加固**：启动校验默认密钥、CORS、Mock 与初始管理员密码；`SECRET_KEY` / `CREDENTIAL_KEY` / `POSTGRES_PASSWORD` 使用强随机值，`CORS_ORIGINS` 限定来源；看门狗 Docker Socket 与 `docker-compose.yml` 限制访问权限；FTP/TFTP 仅在受控内网开放；RADIUS UDP 仅可信网络开放并为不同 NAS 配置独立密钥。
-- **可靠性机制**：任务记录心跳与僵尸回收（见 4.4）；Celery 统一运行模式降级 / 恢复与设备锁域隔离；日志多进程锁 + 原子替换；API 看门狗本地停机保护与 Docker 自动恢复；`GET /health` 只检查 API 自身，不因数据库 / Redis 抖动触发整套停机。
+- **生产加固**：启动校验默认密钥、CORS、Mock 与初始管理员密码；`SECRET_KEY` / `CREDENTIAL_KEY` / `POSTGRES_PASSWORD` 使用强随机值，`CORS_ORIGINS` 限定来源；`docker-compose.yml` 限制访问权限；FTP/TFTP 仅在受控内网开放；RADIUS UDP 仅可信网络开放并为不同 NAS 配置独立密钥。
+- **可靠性机制**：任务记录心跳与僵尸回收（见 4.4）；Celery 统一运行模式降级 / 恢复与设备锁域隔离；日志多进程锁 + 原子替换；API 看门狗本地停机保护（Docker 容器异常退出由 `restart: unless-stopped` 自动拉起）；`GET /health` 只检查 API 自身，不因数据库 / Redis 抖动触发整套停机。
 
 ---
 

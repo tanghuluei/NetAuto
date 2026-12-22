@@ -1,17 +1,10 @@
-"""NetAuto API 看门狗。
+"""NetAuto 本地 API 看门狗。
 
-支持两种运行模式：
+仅用于本地部署（Docker 部署不使用本模块）：由本地启动脚本拉起，与 API 一起启动；
+API 卡死或异常退出后停止前端、RADIUS、FTP/TFTP、Celery Worker / Beat 以及 API 本身，
+看门狗随后退出，不自动重启业务，也不触碰数据库和 Redis。
 
-- local：由本地启动脚本拉起，与 API 一起启动；API 卡死或异常退出后停止
-  前端、RADIUS、FTP/TFTP、Celery Worker / Beat 以及 API 本身，看门狗随后退出，
-  不自动重启业务，也不触碰数据库和 Redis。
-- docker：作为独立容器（restart: unless-stopped）与 API 一起启动；API 卡死或异常退出后
-  停止整套业务容器，再按“API 优先、健康后启动依赖服务”的顺序自动恢复。恢复成功后
-  旧看门狗以退出码 75 退出，由 Docker 自动启动新的看门狗进程继续监控新业务栈；
-  连续恢复失败时停止全部业务容器并进入待人工处理状态（不再反复重启恢复），
-  待人工修复并重新拉起健康 API 后看门狗再退出交由 Docker 启动新实例接管。
-
-看门狗核心逻辑只依赖 Python 标准库，便于在本地虚拟环境和后端镜像中直接运行；
+看门狗核心逻辑只依赖 Python 标准库，便于在本地虚拟环境中直接运行；
 日志配置优先复用 app.core.log_setup 的轮转设置写入 logs/backend.log/watchdog/watchdog.log，
 导入失败时退化为标准库头插处理器写同一文件。
 
@@ -25,46 +18,33 @@ from __future__ import annotations
 
 import argparse
 import ctypes
-import http.client
 import json
 import logging
 import os
 import re
 import shutil
 import signal
-import socket
 import subprocess
 import sys
 import threading
 import time
 import urllib.error
-import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Mapping, Protocol, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 # app/watchdog.py -> backend -> 项目根目录
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 ROOT_DIR = BACKEND_DIR.parent
 
 # 退出码约定：
-# 0：正常停止（Docker 模式下容器被手动停止，不会触发 unless-stopped 重启）
+# 0：正常停止（用户按 Ctrl+C 或终端关闭）
 # 1：本地模式检测到 API 异常并完成业务进程清理
 # 2：看门狗自身配置或启动错误
-# 75：Docker 模式恢复成功或待人工状态下 API 恢复健康，旧进程退出并交给 Docker
-#     按 restart: unless-stopped 启动新看门狗实例（EX_TEMPFAIL）
 EXIT_OK = 0
 EXIT_API_FAILURE = 1
 EXIT_WATCHDOG_ERROR = 2
-EXIT_ROTATE = 75
-
-# Docker 业务服务名称（与 docker-compose.yml 中的 service 名称保持一致）
-API_SERVICE = "api"
-# 停止依赖服务时前端优先，启动时独立服务器、Worker/Beat 先于前端
-DEPENDENT_STOP_ORDER: tuple[str, ...] = ("web", "beat", "worker", "servers")
-DEPENDENT_START_ORDER: tuple[str, ...] = ("servers", "worker", "beat", "web")
-ALL_BUSINESS_SERVICES: tuple[str, ...] = (API_SERVICE,) + DEPENDENT_STOP_ORDER
 
 
 def get_log_dir() -> Path:
@@ -72,7 +52,7 @@ def get_log_dir() -> Path:
     configured = os.environ.get("LOG_DIR", "").strip()
     if configured:
         return Path(configured)
-    # Docker 镜像中代码位于 /app，不存在项目根目录的 frontend / .venv，回退到 /app/logs
+    # 与项目根目录脱节时（例如只拷贝了 backend 运行）回退到 backend/logs
     if (ROOT_DIR / "frontend").exists() or (ROOT_DIR / ".venv").exists():
         return ROOT_DIR / "logs"
     return BACKEND_DIR / "logs"
@@ -152,27 +132,6 @@ def _env_int(env: Mapping[str, str], name: str, default: int, *, minimum: int = 
     return value
 
 
-def _env_backoff(env: Mapping[str, str], name: str, default: str) -> tuple[float, ...]:
-    """解析逗号分隔的重试退避秒数，例如 "5,15,30"。"""
-    raw = env.get(name)
-    text = default if raw is None or raw.strip() == "" else raw
-    values: list[float] = []
-    for part in text.split(","):
-        item = part.strip()
-        if not item:
-            continue
-        try:
-            value = float(item)
-        except ValueError as exc:
-            raise ValueError(f"{name} 必须是逗号分隔的数字，当前值：{raw!r}") from exc
-        if value < 0:
-            raise ValueError(f"{name} 中不能包含负数，当前值：{raw!r}")
-        values.append(value)
-    if not values:
-        raise ValueError(f"{name} 至少需要配置一个退避秒数")
-    return tuple(values)
-
-
 @dataclass(frozen=True)
 class WatchdogConfig:
     """看门狗运行参数，均支持通过 WATCHDOG_* 环境变量覆盖。"""
@@ -184,9 +143,6 @@ class WatchdogConfig:
     failure_threshold: int = 3
     startup_grace: float = 120.0
     stop_timeout: float = 20.0
-    # Docker 单次故障默认最多恢复 2 次（首次恢复 + 1 次重试），仍失败则进入待人工处理状态
-    max_recoveries: int = 2
-    recovery_backoff: tuple[float, ...] = (5.0, 15.0, 30.0)
 
     @classmethod
     def from_env(
@@ -203,20 +159,18 @@ class WatchdogConfig:
             failure_threshold=_env_int(env, "WATCHDOG_FAILURE_THRESHOLD", 3, minimum=1),
             startup_grace=_env_float(env, "WATCHDOG_STARTUP_GRACE", 120.0),
             stop_timeout=_env_float(env, "WATCHDOG_STOP_TIMEOUT", 20.0),
-            max_recoveries=_env_int(env, "WATCHDOG_MAX_RECOVERIES", 2, minimum=1),
-            recovery_backoff=_env_backoff(env, "WATCHDOG_RECOVERY_BACKOFF", "5,15,30"),
         )
 
 
 # ---------------------------------------------------------------------------
-# API 健康状态机（本地 / Docker 共用）
+# API 健康状态机
 # ---------------------------------------------------------------------------
 
 
 def probe_health(url: str, timeout: float) -> bool:
     """请求 API /health 并校验返回 JSON 的 status 字段。
 
-    显式绕过系统代理，避免 HTTP_PROXY 截获 127.0.0.1 或 Docker 内部域名请求。
+    显式绕过系统代理，避免 HTTP_PROXY 截获 127.0.0.1 请求。
     任何网络错误、超时、非 200 或非预期 JSON 都视为 API 不健康。
     """
     try:
@@ -340,7 +294,7 @@ def setup_logging(mode: str) -> logging.Logger:
         # 兜底处理器同样按“最新条目置顶”写入且不长期持有文件句柄
         file_handler = _FallbackPrependLogHandler(log_path)
         file_handler.setFormatter(formatter)
-    # 日志器名称已包含运行模式（netauto.watchdog.<mode>），便于在 watchdog.log 中区分本地/Docker
+    # 日志器名称带运行模式（netauto.watchdog.<mode>），便于在 watchdog.log 中区分来源
     stream_handler = logging.StreamHandler(sys.stdout)
     stream_handler.setFormatter(formatter)
     logger.addHandler(stream_handler)
@@ -1049,381 +1003,7 @@ class SingleInstanceLock:
 
 
 # ---------------------------------------------------------------------------
-# Docker API 客户端（仅使用标准库通过 Unix Socket 调用 Docker Engine API）
-# ---------------------------------------------------------------------------
-
-
-class DockerApiError(RuntimeError):
-    """Docker API 调用失败。"""
-
-
-class _UnixHTTPConnection(http.client.HTTPConnection):
-    """通过 Unix Domain Socket 访问 Docker Engine API 的 HTTP 连接。"""
-
-    def __init__(self, socket_path: str, timeout: float):
-        super().__init__("localhost", timeout=timeout)
-        self._socket_path = socket_path
-
-    def connect(self) -> None:
-        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        sock.settimeout(self.timeout)
-        sock.connect(self._socket_path)
-        self.sock = sock
-
-
-class DockerClient:
-    """最小化 Docker Engine API 客户端，只实现查询、启动、停止容器所需接口。"""
-
-    def __init__(self, socket_path: str | None = None, timeout: float = 35.0):
-        self.socket_path = socket_path or os.environ.get(
-            "WATCHDOG_DOCKER_SOCKET", "/var/run/docker.sock"
-        )
-        self.timeout = timeout
-        self._prefix: str | None = None
-
-    def _raw(
-        self,
-        method: str,
-        path: str,
-        *,
-        timeout: float | None = None,
-    ) -> tuple[int, bytes]:
-        """发送一次原始 HTTP 请求并返回状态码和响应体。"""
-        conn = _UnixHTTPConnection(self.socket_path, timeout or self.timeout)
-        try:
-            conn.request(method, path, headers={"Host": "docker", "Content-Type": "application/json"})
-            response = conn.getresponse()
-            body = response.read()
-            return response.status, body
-        except OSError as exc:
-            raise DockerApiError(f"无法访问 Docker API（{self.socket_path}）：{exc}") from exc
-        finally:
-            conn.close()
-
-    def _ensure_prefix(self) -> str:
-        """通过 /version 协商 API 版本前缀，避免硬编码版本在旧/新 Docker 上失效。"""
-        if self._prefix:
-            return self._prefix
-        status, body = self._raw("GET", "/version", timeout=min(self.timeout, 10.0))
-        if status != 200:
-            raise DockerApiError(
-                f"Docker /version 返回异常状态 {status}：{body[:200]!r}"
-            )
-        try:
-            api_version = str(json.loads(body.decode("utf-8")).get("ApiVersion") or "").strip()
-        except (ValueError, UnicodeDecodeError) as exc:
-            raise DockerApiError("解析 Docker /version 响应失败") from exc
-        if not api_version:
-            raise DockerApiError("Docker /version 未返回 ApiVersion")
-        self._prefix = f"/v{api_version}"
-        return self._prefix
-
-    def _api(
-        self,
-        method: str,
-        path: str,
-        *,
-        allowed: tuple[int, ...] = (200, 201, 204, 304),
-        timeout: float | None = None,
-    ) -> tuple[int, bytes]:
-        """带版本前缀调用 Docker API，非允许状态码抛出 DockerApiError。"""
-        prefix = self._ensure_prefix()
-        status, body = self._raw(method, prefix + path, timeout=timeout)
-        if status not in allowed:
-            detail = body[:300].decode("utf-8", errors="replace")
-            raise DockerApiError(f"Docker API {method} {path} 返回 {status}：{detail}")
-        return status, body
-
-    def inspect_container(self, ref: str) -> dict[str, Any] | None:
-        """查询单个容器详情，不存在时返回 None。"""
-        quoted = urllib.parse.quote(ref, safe="")
-        status, body = self._api("GET", f"/containers/{quoted}/json", allowed=(200, 404))
-        if status == 404:
-            return None
-        try:
-            data = json.loads(body.decode("utf-8"))
-        except (ValueError, UnicodeDecodeError) as exc:
-            raise DockerApiError(f"解析容器 {ref} 详情失败") from exc
-        return data if isinstance(data, dict) else None
-
-    def list_containers(self, project: str | None = None) -> list[dict[str, Any]]:
-        """列出容器；传入 Compose 项目名时只返回该项目下的容器。"""
-        query: dict[str, str] = {"all": "1"}
-        if project is not None:
-            filters = {"label": [f"com.docker.compose.project={project}"]}
-            query["filters"] = json.dumps(filters, separators=(",", ":"))
-        path = "/containers/json?" + urllib.parse.urlencode(query)
-        _status, body = self._api("GET", path)
-        try:
-            data = json.loads(body.decode("utf-8"))
-        except (ValueError, UnicodeDecodeError) as exc:
-            raise DockerApiError("解析 Docker 容器列表失败") from exc
-        if not isinstance(data, list):
-            raise DockerApiError("Docker 容器列表格式不正确")
-        return [item for item in data if isinstance(item, dict)]
-
-    def stop_container(self, container_id: str, timeout: float) -> None:
-        """停止容器并等待其退出；Docker 的 stop 会把容器标记为手动停止。"""
-        quoted = urllib.parse.quote(container_id, safe="")
-        seconds = max(1, int(round(timeout)))
-        self._api(
-            "POST",
-            f"/containers/{quoted}/stop?t={seconds}",
-            timeout=timeout + 15.0,
-        )
-
-    def start_container(self, container_id: str) -> None:
-        """启动已存在的停止状态容器（304 表示已在运行，同样视为成功）。"""
-        quoted = urllib.parse.quote(container_id, safe="")
-        self._api("POST", f"/containers/{quoted}/start")
-
-    def discover_compose_project(self) -> str:
-        """从看门狗自身容器标签读取 Compose 项目名，限定后续只操作本项目容器。"""
-
-        def extract_project(info: dict[str, Any] | None) -> str | None:
-            if not info:
-                return None
-            labels = (info.get("Config") or {}).get("Labels") or {}
-            value = labels.get("com.docker.compose.project")
-            return str(value) if value else None
-
-        hostname = socket.gethostname()
-        project = extract_project(self.inspect_container(hostname))
-        if project:
-            return project
-
-        # 某些运行时主机名不是容器 ID，回退遍历容器列表按 ID 前缀/名称匹配自身
-        containers = self.list_containers()
-        for item in containers:
-            container_id = str(item.get("Id") or "")
-            names = [str(name).lstrip("/") for name in (item.get("Names") or [])]
-            if container_id.startswith(hostname) or hostname in names:
-                labels = item.get("Labels") or {}
-                value = labels.get("com.docker.compose.project")
-                if value:
-                    return str(value)
-        raise DockerApiError(
-            "无法从看门狗容器读取 Compose 项目名，请确认容器由 docker compose 启动并挂载了 Docker Socket"
-        )
-
-
-class DockerBackend(Protocol):
-    """恢复逻辑依赖的 Docker 业务容器操作接口（测试可注入假实现）。"""
-
-    def api_exited(self) -> bool:
-        ...
-
-    def stop_services(self, services: Sequence[str], timeout: float) -> None:
-        ...
-
-    def start_service(self, service: str) -> None:
-        ...
-
-
-class ComposeDockerBackend:
-    """基于 Compose 标签定位并操作当前项目的业务容器。"""
-
-    def __init__(self, client: DockerClient, project: str, logger: logging.Logger):
-        self.client = client
-        self.project = project
-        self.logger = logger
-
-    def _service_map(self) -> dict[str, dict[str, str]]:
-        """返回 service 名称到容器 ID / 名称 / 状态的映射。"""
-        mapping: dict[str, dict[str, str]] = {}
-        for item in self.client.list_containers(self.project):
-            labels = item.get("Labels") or {}
-            service = labels.get("com.docker.compose.service")
-            if not service:
-                continue
-            names = item.get("Names") or []
-            mapping[str(service)] = {
-                "id": str(item.get("Id") or ""),
-                "name": str(names[0]).lstrip("/") if names else str(item.get("Id") or "")[:12],
-                "state": str(item.get("State") or "unknown").lower(),
-            }
-        return mapping
-
-    def api_exited(self) -> bool:
-        """API 容器不存在返回 False（启动宽限期处理），退出/死亡返回 True。"""
-        info = self._service_map().get(API_SERVICE)
-        if not info:
-            return False
-        return info["state"] in ("exited", "dead")
-
-    def stop_services(self, services: Sequence[str], timeout: float) -> None:
-        """并行停止指定服务容器；已停止或尚未创建的容器跳过。"""
-        mapping = self._service_map()
-        targets: list[dict[str, str]] = []
-        for service in services:
-            info = mapping.get(service)
-            if not info:
-                self.logger.warning("未找到 Compose 服务 %s 的容器，跳过停止", service)
-                continue
-            if info["state"] in ("exited", "dead", "created"):
-                continue
-            targets.append({"service": service, **info})
-        if not targets:
-            return
-
-        errors: list[str] = []
-        # 并行发送 stop，避免多个容器各自等待优雅退出时间导致清理时间叠加
-        threads: list[tuple[str, threading.Thread, list[BaseException]]] = []
-        for target in targets:
-            captured: list[BaseException] = []
-
-            def _stop_one(info: dict[str, str] = target, bucket: list[BaseException] = captured) -> None:
-                try:
-                    self.client.stop_container(info["id"], timeout)
-                except BaseException as exc:  # 在线程中保存异常，主线程统一汇总
-                    bucket.append(exc)
-
-            thread = threading.Thread(
-                target=_stop_one,
-                name=f"stop-{target['service']}",
-                daemon=True,
-            )
-            thread.start()
-            threads.append((target["service"], thread, captured))
-        for service, thread, captured in threads:
-            thread.join(timeout + 20.0)
-            if thread.is_alive():
-                errors.append(f"{service}: 停止请求超时")
-            elif captured:
-                errors.append(f"{service}: {captured[0]}")
-        if errors:
-            raise DockerApiError("停止容器失败：" + "；".join(errors))
-
-    def start_service(self, service: str) -> None:
-        """按 service 名称启动已有容器（Compose 启动顺序由看门狗显式控制）。"""
-        info = self._service_map().get(service)
-        if not info:
-            raise DockerApiError(f"未找到 Compose 服务 {service} 对应的容器")
-        self.client.start_container(info["id"])
-
-
-# ---------------------------------------------------------------------------
-# Docker 恢复流程
-# ---------------------------------------------------------------------------
-
-
-@dataclass(frozen=True)
-class RecoveryOutcome:
-    """一次故障触发的恢复结果。"""
-
-    recovered: bool
-    aborted: bool
-    attempts: int
-
-
-def wait_for_api_healthy(
-    backend: DockerBackend,
-    config: WatchdogConfig,
-    stop_event: threading.Event,
-    logger: logging.Logger,
-    probe: Callable[[str, float], bool] = probe_health,
-) -> bool:
-    """在启动宽限期内等待恢复后的 API 健康；收到停止信号或容器退出时提前结束。"""
-    deadline = time.monotonic() + config.startup_grace
-    while not stop_event.is_set():
-        if backend.api_exited():
-            raise RuntimeError("API 容器在恢复启动过程中退出")
-        if probe(config.api_health_url, config.http_timeout):
-            return True
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            return False
-        # 使用 Event.wait 保证收到 SIGTERM 时可立即中断等待
-        stop_event.wait(min(config.poll_interval, remaining))
-    return False
-
-
-def recover_docker_stack(
-    config: WatchdogConfig,
-    backend: DockerBackend,
-    logger: logging.Logger,
-    stop_event: threading.Event,
-    probe: Callable[[str, float], bool] = probe_health,
-) -> RecoveryOutcome:
-    """停止整套业务并按 API 优先顺序恢复，失败时退避重试。
-
-    每次尝试前都重新停止依赖服务和 API，确保失败后不会留下半套运行状态。
-    恢复成功后由调用方以 EXIT_ROTATE 退出，Docker 再启动新看门狗接替；
-    所有尝试均失败时停止全部业务容器并返回 recovered=False。
-    """
-
-    def stop_all_business() -> None:
-        """兜底停止全部业务容器，单次失败只记录不影响后续尝试。"""
-        try:
-            backend.stop_services(DEPENDENT_STOP_ORDER, config.stop_timeout)
-            backend.stop_services((API_SERVICE,), config.stop_timeout)
-        except Exception as exc:  # noqa: BLE001 - 清理阶段需要吞掉异常继续退出
-            logger.error("停止业务容器失败：%s", exc)
-
-    mutated = False
-
-    def abort(attempt: int) -> RecoveryOutcome:
-        """停止信号中止恢复：已经变更过容器时兜底停干净，避免留下半套业务。"""
-        nonlocal mutated
-        if mutated:
-            logger.warning("恢复过程中收到停止信号，正在停止已变更的业务容器")
-            stop_all_business()
-            mutated = False
-        return RecoveryOutcome(False, True, attempt)
-
-    for attempt in range(1, config.max_recoveries + 1):
-        if stop_event.is_set():
-            return RecoveryOutcome(False, True, attempt - 1)
-        logger.warning("开始第 %d/%d 次恢复整套业务", attempt, config.max_recoveries)
-        try:
-            # 先停依赖服务再停 API，防止依赖服务在 API 不可用时继续处理请求
-            mutated = True
-            backend.stop_services(DEPENDENT_STOP_ORDER, config.stop_timeout)
-            backend.stop_services((API_SERVICE,), config.stop_timeout)
-            if stop_event.is_set():
-                return abort(attempt)
-
-            backend.start_service(API_SERVICE)
-            if stop_event.is_set():
-                return abort(attempt)
-            if not wait_for_api_healthy(backend, config, stop_event, logger, probe):
-                if stop_event.is_set():
-                    return abort(attempt)
-                raise RuntimeError(
-                    f"API 在 {config.startup_grace:g} 秒启动宽限期内未恢复健康"
-                )
-
-            for service in DEPENDENT_START_ORDER:
-                backend.start_service(service)
-            logger.info(
-                "整套业务恢复成功：API 已通过健康检查，已重新启动 %s",
-                "、".join(DEPENDENT_START_ORDER),
-            )
-            return RecoveryOutcome(True, False, attempt)
-        except Exception as exc:  # noqa: BLE001 - Docker API/启动超时统一按本次恢复失败处理
-            logger.error("第 %d 次恢复失败：%s", attempt, exc)
-            if stop_event.is_set():
-                return abort(attempt)
-            # 失败后清理本次尝试可能已启动的容器，为下次重试或最终停机做准备
-            stop_all_business()
-            mutated = False
-            if attempt < config.max_recoveries:
-                backoff = config.recovery_backoff[min(attempt - 1, len(config.recovery_backoff) - 1)]
-                if backoff > 0:
-                    logger.info("%.0f 秒后进行下一次恢复", backoff)
-                    if stop_event.wait(backoff):
-                        return RecoveryOutcome(False, True, attempt)
-
-    logger.critical(
-        "连续 %d 次恢复均失败，停止全部业务容器，看门狗进入待人工处理状态",
-        config.max_recoveries,
-    )
-    stop_all_business()
-    return RecoveryOutcome(False, False, config.max_recoveries)
-
-
-# ---------------------------------------------------------------------------
-# 本地 / Docker 运行入口
+# 本地运行入口
 # ---------------------------------------------------------------------------
 
 
@@ -1512,98 +1092,20 @@ def run_local(
     return exit_code
 
 
-def wait_for_manual_recovery(
-    config: WatchdogConfig,
-    logger: logging.Logger,
-    stop_event: threading.Event,
-    *,
-    probe: Callable[[str, float], bool] = probe_health,
-    poll_interval: float | None = None,
-) -> int:
-    """恢复次数耗尽后进入待人工处理状态。
-
-    此时看门狗进程保持运行、不再尝试恢复业务，避免无限重启循环；人工修复并重新
-    拉起业务栈（例如 docker compose up -d）后，探测到 API 恢复健康即以 EXIT_ROTATE
-    退出，由 Docker 的 restart: unless-stopped 启动新看门狗接管监控。
-    收到停止信号则正常退出。
-    """
-    interval = max(10.0, config.poll_interval) if poll_interval is None else max(0.01, poll_interval)
-    while not stop_event.is_set():
-        if probe(config.api_health_url, config.http_timeout):
-            logger.info("检测到 API 已恢复健康，退出并交由 Docker 启动新看门狗接管")
-            return EXIT_ROTATE
-        stop_event.wait(interval)
-    logger.info("收到停止信号，待人工处理状态下退出")
-    return EXIT_OK
-
-
-def run_docker(config: WatchdogConfig, logger: logging.Logger) -> int:
-    """Docker 部署模式：API 异常时自动恢复整套业务，成功后由新看门狗接替。"""
-    client = DockerClient(timeout=max(30.0, config.stop_timeout + 15.0))
-    try:
-        project = client.discover_compose_project()
-    except DockerApiError as exc:
-        logger.error("Docker 看门狗初始化失败：%s", exc)
-        return EXIT_WATCHDOG_ERROR
-
-    backend = ComposeDockerBackend(client, project, logger)
-    logger.info(
-        "Docker 看门狗已启动：Compose 项目=%s，API 健康地址=%s，最多恢复 %d 次",
-        project,
-        config.api_health_url,
-        config.max_recoveries,
-    )
-
-    stop_event = threading.Event()
-    install_stop_handlers(stop_event)
-    guard = ApiGuard(config)
-
-    while not stop_event.is_set():
-        healthy = probe_health(config.api_health_url, config.http_timeout)
-        api_exited = False
-        try:
-            api_exited = backend.api_exited()
-        except DockerApiError as exc:
-            # 读取容器状态失败时不伪造“已退出”，健康探测连续失败仍可触发恢复
-            logger.warning("读取 API 容器状态失败：%s", exc)
-        decision = guard.observe(healthy, api_exited, time.monotonic())
-
-        if decision.failure_reason:
-            logger.error("检测到 API 异常：%s，开始自动恢复整套业务", decision.failure_reason)
-            outcome = recover_docker_stack(config, backend, logger, stop_event)
-            if outcome.aborted or stop_event.is_set():
-                logger.info("收到停止信号，中止恢复并退出看门狗")
-                return EXIT_OK
-            if outcome.recovered:
-                logger.info(
-                    "恢复完成，旧看门狗以退出码 %d 退出，由 Docker 启动新看门狗继续监控新业务栈",
-                    EXIT_ROTATE,
-                )
-                return EXIT_ROTATE
-            logger.critical(
-                "自动恢复失败，整套业务已停止，看门狗进入待人工处理状态（不再自动重启恢复）；"
-                "请排查修复后执行 docker compose up -d 重新拉起业务栈，"
-                "API 恢复健康后看门狗将自动交给新实例继续监控"
-            )
-            return wait_for_manual_recovery(config, logger, stop_event)
-
-        stop_event.wait(config.poll_interval)
-
-    logger.info("收到停止信号，Docker 看门狗退出")
-    return EXIT_OK
-
-
 def main(argv: Sequence[str] | None = None) -> int:
-    """命令行入口：python -m app.watchdog local|docker。"""
-    parser = argparse.ArgumentParser(description="NetAuto API 看门狗")
-    parser.add_argument("mode", choices=("local", "docker"), help="local=本地停机模式，docker=自动恢复模式")
+    """命令行入口：python -m app.watchdog local（仅支持本地部署模式）。"""
+    parser = argparse.ArgumentParser(description="NetAuto 本地 API 看门狗")
+    parser.add_argument(
+        "mode",
+        nargs="?",
+        default="local",
+        choices=("local",),
+        help="运行模式（仅支持 local）",
+    )
     args = parser.parse_args(argv)
 
-    if args.mode == "local":
-        port = os.environ.get("BACKEND_PORT", "8000")
-        default_url = f"http://127.0.0.1:{port}/health"
-    else:
-        default_url = "http://api:8000/health"
+    port = os.environ.get("BACKEND_PORT", "8000")
+    default_url = f"http://127.0.0.1:{port}/health"
     api_health_url = os.environ.get("WATCHDOG_API_URL", "").strip() or default_url
 
     try:
@@ -1622,9 +1124,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         config.startup_grace,
         config.stop_timeout,
     )
-    if args.mode == "local":
-        return run_local(config, logger)
-    return run_docker(config, logger)
+    return run_local(config, logger)
 
 
 if __name__ == "__main__":
