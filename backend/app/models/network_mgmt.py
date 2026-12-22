@@ -47,8 +47,8 @@ class NetworkDevice(Base, TimestampMixin):
     brand_model: Mapped[str] = mapped_column(String(128), default="")
     # 楼栋/位置标签，可多选
     location_tags: Mapped[list] = mapped_column(JSON, default=list)
-    # 可选 WiFi 名称：用于工单申请单 WiFi 名称下拉选项（与楼栋/位置标签一样来源于设备清单）
-    wifi_name: Mapped[str] = mapped_column(String(128), default="")
+    # 可选 WiFi 名称（可多个，与楼栋/位置标签一样来源于设备清单）：汇总后作为工单申请 WiFi 名称下拉选项
+    wifi_names: Mapped[list] = mapped_column(JSON, default=list)
     description: Mapped[str] = mapped_column(Text, default="")
 
 

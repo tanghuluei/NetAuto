@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 import unittest
 from pathlib import Path
@@ -15,8 +16,8 @@ from fastapi import HTTPException  # noqa: E402
 from sqlalchemy import create_engine  # noqa: E402
 from sqlalchemy.orm import sessionmaker  # noqa: E402
 
-from app.api.network_devices import list_wifi_names  # noqa: E402
-from app.core.db import Base  # noqa: E402
+from app.api.network_devices import list_devices, list_wifi_names  # noqa: E402
+from app.core.db import Base, _migrate_device_wifi_names  # noqa: E402
 from app.models import InternationalRequest, MacWhitelist, NetworkDevice, User  # noqa: E402
 from app.schemas_network import InternationalPayload, MacWhitelistPayload  # noqa: E402
 from app.services.network import workflow  # noqa: E402
@@ -44,7 +45,7 @@ class NetworkDeviceWifiTest(unittest.TestCase):
                     device_type="OA",
                     brand_model="H3C",
                     location_tags=["A栋"],
-                    wifi_name="OA-WiFi",
+                    wifi_names=["OA-WiFi", "Guest-WiFi"],
                 ),
                 NetworkDevice(
                     name="交换机B",
@@ -52,7 +53,7 @@ class NetworkDeviceWifiTest(unittest.TestCase):
                     device_type="OA",
                     brand_model="H3C",
                     location_tags=["A栋"],
-                    wifi_name="OA-WiFi",
+                    wifi_names=["OA-WiFi"],
                 ),
                 NetworkDevice(
                     name="交换机C",
@@ -60,7 +61,7 @@ class NetworkDeviceWifiTest(unittest.TestCase):
                     device_type="MES",
                     brand_model="H3C",
                     location_tags=["B栋"],
-                    wifi_name="",
+                    wifi_names=[],
                 ),
             ]
         )
@@ -73,12 +74,14 @@ class NetworkDeviceWifiTest(unittest.TestCase):
         self.db.close()
         self.engine.dispose()
 
-    def test_device_dict_contains_wifi_name(self) -> None:
+    def test_device_dict_contains_wifi_names(self) -> None:
         device = self.db.query(NetworkDevice).filter_by(name="交换机A").one()
-        self.assertEqual(workflow.device_dict(device)["wifi_name"], "OA-WiFi")
+        self.assertEqual(
+            workflow.device_dict(device)["wifi_names"], ["OA-WiFi", "Guest-WiFi"]
+        )
 
     def test_list_wifi_names_returns_distinct_non_empty_sorted(self) -> None:
-        self.assertEqual(list_wifi_names(self.db), ["OA-WiFi"])
+        self.assertEqual(list_wifi_names(self.db), ["Guest-WiFi", "OA-WiFi"])
         self.db.add(
             NetworkDevice(
                 name="交换机D",
@@ -86,12 +89,53 @@ class NetworkDeviceWifiTest(unittest.TestCase):
                 device_type="OA",
                 brand_model="H3C",
                 location_tags=["A栋"],
-                wifi_name=" Guest-WiFi ",
+                wifi_names=[" Guest-WiFi ", "MES-WiFi"],
             )
         )
         self.db.commit()
-        # 返回前统一去除首尾空格并排序
-        self.assertEqual(list_wifi_names(self.db), ["Guest-WiFi", "OA-WiFi"])
+        # 汇总所有设备的多值列表，去除首尾空格、去重并排序
+        self.assertEqual(
+            list_wifi_names(self.db), ["Guest-WiFi", "MES-WiFi", "OA-WiFi"]
+        )
+
+    def test_list_devices_filters_by_one_of_multiple_wifi_names(self) -> None:
+        devices = list_devices(wifi_name="Guest-WiFi", db=self.db, _=self.user)
+        self.assertEqual([item["name"] for item in devices], ["交换机A"])
+        devices = list_devices(wifi_name="MES-WiFi", db=self.db, _=self.user)
+        self.assertEqual(devices, [])
+
+    def test_migrate_single_wifi_name_column_to_list(self) -> None:
+        engine = create_engine("sqlite://")
+        with engine.begin() as connection:
+            connection.exec_driver_sql(
+                "CREATE TABLE network_devices ("
+                "id INTEGER PRIMARY KEY, "
+                "wifi_name VARCHAR(128) NOT NULL DEFAULT '')"
+            )
+            connection.exec_driver_sql(
+                "INSERT INTO network_devices (id, wifi_name) VALUES "
+                "(1, 'OA-WiFi'), (2, ''), (3, ' Guest-WiFi ')"
+            )
+            connection.exec_driver_sql(
+                "ALTER TABLE network_devices ADD COLUMN wifi_names JSON"
+            )
+            _migrate_device_wifi_names(connection)
+            rows = connection.exec_driver_sql(
+                "SELECT id, wifi_names FROM network_devices ORDER BY id"
+            ).fetchall()
+            self.assertEqual(
+                [json.loads(row[1]) for row in rows],
+                [["OA-WiFi"], [], ["Guest-WiFi"]],
+            )
+            columns = {
+                row[1]
+                for row in connection.exec_driver_sql(
+                    "PRAGMA table_info(network_devices)"
+                ).fetchall()
+            }
+            self.assertNotIn("wifi_name", columns)
+            self.assertIn("wifi_names", columns)
+        engine.dispose()
 
     def test_validate_wifi_name_requires_registered_name(self) -> None:
         self.assertEqual(workflow.validate_wifi_name(self.db, " OA-WiFi "), "OA-WiFi")
@@ -100,6 +144,9 @@ class NetworkDeviceWifiTest(unittest.TestCase):
         self.assertEqual(ctx.exception.status_code, 400)
         with self.assertRaises(HTTPException):
             workflow.validate_wifi_name(self.db, "  ")
+
+    def test_validate_wifi_name_accepts_any_name_in_device_list(self) -> None:
+        self.assertEqual(workflow.validate_wifi_name(self.db, "Guest-WiFi"), "Guest-WiFi")
 
     def test_validate_wifi_name_allows_unchanged_history_value(self) -> None:
         # 历史被驳回工单原 WiFi 名称未修改时允许保留，避免设备清单调整后无法重新提交

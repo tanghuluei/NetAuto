@@ -269,12 +269,12 @@ def _ensure_columns() -> None:
                 "enable_password_enc",
                 "enable_password_enc TEXT NOT NULL DEFAULT ''",
             )
-            # 可选 WiFi 名称：填写后作为工单申请 WiFi 名称下拉选项
+            # 可选 WiFi 名称列表：填写后汇总作为工单申请 WiFi 名称下拉选项（旧单值列由迁移转换）
             _add_column(
                 connection,
                 "network_devices",
-                "wifi_name",
-                "wifi_name VARCHAR(128) NOT NULL DEFAULT ''",
+                "wifi_names",
+                "wifi_names JSON",
             )
         for request_table in ("mac_whitelist", "ip_binding", "international_requests"):
             if request_table in tables:
@@ -1627,6 +1627,60 @@ def _migrate_discover_policies(connection) -> None:
     _drop_column(connection, "scheduled_tasks", "discover_device_type")
 
 
+def _migrate_device_wifi_names(connection) -> None:
+    """把网络设备旧单值 WiFi 名称列 wifi_name 迁移为多值 JSON 列表 wifi_names。
+
+    仅当旧列存在时执行：非空旧值转为单元素数组，空值回填空数组；完成后删除旧列。
+    已存在的新列数据不覆盖，兼容 SQLite 与 PostgreSQL。
+    """
+    tables = _table_names(connection)
+    if "network_devices" not in tables:
+        return
+    columns = _table_columns(connection, "network_devices")
+    if "wifi_names" not in columns:
+        return
+    if "wifi_name" not in columns:
+        return
+    rows = connection.execute(
+        text(
+            "SELECT id, COALESCE(wifi_name, '') FROM network_devices "
+            "WHERE TRIM(COALESCE(wifi_name, '')) <> ''"
+        )
+    ).fetchall()
+    for device_id, old_name in rows:
+        name = str(old_name).strip()
+        if not name:
+            continue
+        # 仅当新列为空时回填，保留已有列表数据
+        current = connection.execute(
+            text("SELECT wifi_names FROM network_devices WHERE id = :id"),
+            {"id": device_id},
+        ).first()
+        raw_current = current[0] if current else None
+        if isinstance(raw_current, str):
+            try:
+                parsed = json.loads(raw_current)
+            except (TypeError, ValueError):
+                parsed = None
+            if parsed:
+                continue
+        elif raw_current:
+            continue
+        connection.execute(
+            text("UPDATE network_devices SET wifi_names = :names WHERE id = :id"),
+            {"names": json.dumps([name], ensure_ascii=False), "id": device_id},
+        )
+    # 旧数据空值统一回填空数组，避免读取到 NULL
+    connection.execute(
+        text(
+            "UPDATE network_devices SET wifi_names = :empty "
+            "WHERE wifi_names IS NULL OR CAST(wifi_names AS TEXT) = ''"
+        ),
+        {"empty": json.dumps([])},
+    )
+    _drop_column(connection, "network_devices", "wifi_name")
+
+
 def _migrate_legacy_schema() -> None:
     """把旧版凭据/分组/采集器/定时任务数据结构迁移到新模型。"""
     dialect = engine.dialect.name
@@ -1681,6 +1735,8 @@ def _migrate_legacy_schema() -> None:
             _cleanup_legacy_discovery(connection)
             # 自动发现固定区域 / 类型迁移为历史默认策略（兜底），随后删除旧列
             _migrate_discover_policies(connection)
+            # 设备 WiFi 名称由单值列迁移为多值列表列，随后删除旧列
+            _migrate_device_wifi_names(connection)
             _ensure_foreign_keys(connection, is_sqlite)
             _drop_table(connection, "credentials", cascade=not is_sqlite)
             _drop_table(connection, "device_groups", cascade=not is_sqlite)

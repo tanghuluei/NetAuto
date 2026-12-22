@@ -29,6 +29,21 @@ def _clean_list(value: list[str] | None) -> list[str]:
     return [str(item).strip() for item in (value or []) if str(item).strip()]
 
 
+def _clean_wifi_names(value: list[str] | None) -> list[str]:
+    """清洗设备 WiFi 名称列表：去首尾空格、去空值、按原顺序去重并限制单个名称长度。"""
+    names: list[str] = []
+    seen: set[str] = set()
+    for item in value or []:
+        text = str(item).strip()
+        if not text or text in seen:
+            continue
+        if len(text) > 128:
+            raise HTTPException(status_code=400, detail="WiFi名称长度不能超过 128 个字符")
+        seen.add(text)
+        names.append(text)
+    return names
+
+
 def _validate_subnets(subnets: list[str]) -> list[str]:
     items = _clean_list(subnets)
     if not items:
@@ -69,9 +84,15 @@ def list_devices(
         query = query.filter(NetworkDevice.device_type == device_type)
     if location:
         query = query.filter(NetworkDevice.location_tags.contains(location))
-    if wifi_name:
-        query = query.filter(NetworkDevice.wifi_name == wifi_name)
     devices = query.order_by(NetworkDevice.id.desc()).all()
+    if wifi_name:
+        # 设备可维护多个 WiFi 名称，按精确名称筛选列表；在 Python 中过滤以兼容 SQLite / PostgreSQL JSON 列表
+        target_wifi = wifi_name.strip()
+        devices = [
+            device
+            for device in devices
+            if any(str(name).strip() == target_wifi for name in (device.wifi_names or []))
+        ]
     return [device_dict(device) for device in devices]
 
 
@@ -90,14 +111,14 @@ def list_locations(
 def list_wifi_names(
     db: Session = Depends(get_db), _: User = Depends(get_current_user)
 ):
-    """工单申请 WiFi 名称下拉选项：汇总设备清单中已填写的非空 WiFi 名称。"""
-    rows = (
-        db.query(NetworkDevice.wifi_name)
-        .filter(NetworkDevice.wifi_name.isnot(None))
-        .distinct()
-        .all()
-    )
-    return sorted({str(row[0]).strip() for row in rows if row[0] and str(row[0]).strip()})
+    """工单申请 WiFi 名称下拉选项：汇总设备清单中已填写的全部 WiFi 名称（去重排序）。"""
+    names: set[str] = set()
+    for (wifi_names,) in db.query(NetworkDevice.wifi_names).all():
+        for name in wifi_names or []:
+            text = str(name).strip()
+            if text:
+                names.add(text)
+    return sorted(names)
 
 
 @router.get("/devices/business-types")
@@ -148,7 +169,7 @@ def create_device(
         device_type=device_type,
         brand_model=brand_model,
         location_tags=tags,
-        wifi_name=(payload.wifi_name or "").strip(),
+        wifi_names=_clean_wifi_names(payload.wifi_names),
         description=payload.description or "",
     )
     db.add(device)
@@ -215,8 +236,8 @@ def update_device(
         if not tags:
             raise HTTPException(status_code=400, detail="楼栋/位置标签为必填项, 请至少填写一个")
         device.location_tags = tags
-    if "wifi_name" in data:
-        device.wifi_name = (data.get("wifi_name") or "").strip()
+    if "wifi_names" in data:
+        device.wifi_names = _clean_wifi_names(data.get("wifi_names"))
     if "description" in data:
         device.description = data["description"] or ""
 

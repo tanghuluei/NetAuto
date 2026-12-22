@@ -77,7 +77,7 @@ def device_dict(device: NetworkDevice) -> dict[str, Any]:
         "device_type": device.device_type,
         "brand_model": device.brand_model,
         "location_tags": device.location_tags or [],
-        "wifi_name": device.wifi_name or "",
+        "wifi_names": device.wifi_names or [],
         "description": device.description or "",
         "created_at": iso(device.created_at),
         "updated_at": iso(device.updated_at),
@@ -216,11 +216,12 @@ def validate_wifi_name(
     value = validate_required(wifi_name, "WiFi名称")
     if current and value == (current or "").strip():
         return value
-    valid_names = {
-        str(row[0]).strip()
-        for row in db.query(NetworkDevice.wifi_name).all()
-        if row[0] and str(row[0]).strip()
-    }
+    valid_names: set[str] = set()
+    for (names,) in db.query(NetworkDevice.wifi_names).all():
+        for name in names or []:
+            text = str(name).strip()
+            if text:
+                valid_names.add(text)
     if value not in valid_names:
         raise HTTPException(
             status_code=400,

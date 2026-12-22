@@ -934,7 +934,7 @@ export async function getNetworkLocations(): Promise<string[]> {
 }
 
 export async function getNetworkWifiNames(): Promise<string[]> {
-  // 工单申请的 WiFi 名称下拉选项来自设备清单中已填写的非空 wifi_name
+  // 工单申请的 WiFi 名称下拉选项来自设备清单中已填写的全部非空 wifi_names
   const { data } = await client.get('/network/devices/wifi-names')
   return Array.isArray(data) ? data : []
 }

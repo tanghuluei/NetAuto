@@ -18,8 +18,8 @@ class NetworkDevicePayload(BaseModel):
     device_type: str
     brand_model: str
     location_tags: list[str] = Field(default_factory=list)
-    # 可选 WiFi 名称，供工单申请的 WiFi 名称下拉菜单使用
-    wifi_name: str = Field(default="", max_length=128)
+    # 可选 WiFi 名称（支持多个），供工单申请的 WiFi 名称下拉菜单使用
+    wifi_names: list[str] = Field(default_factory=list)
     description: str = ""
 
 
@@ -32,7 +32,7 @@ class NetworkDeviceUpdate(NetworkDevicePayload):
     device_type: str | None = None
     brand_model: str | None = None
     location_tags: list[str] | None = None
-    wifi_name: str | None = Field(default=None, max_length=128)
+    wifi_names: list[str] | None = None
     description: str | None = None
 
 

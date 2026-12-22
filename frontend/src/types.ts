@@ -860,8 +860,8 @@ export interface NetworkDevice {
   device_type: string
   brand_model: string
   location_tags: string[]
-  /** 可选 WiFi 名称：汇总后作为工单申请 WiFi 名称下拉选项 */
-  wifi_name?: string
+  /** 可选 WiFi 名称（支持多个）：汇总后作为工单申请 WiFi 名称下拉选项 */
+  wifi_names?: string[]
   description?: string
   created_at?: string
   updated_at?: string

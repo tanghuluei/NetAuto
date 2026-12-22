@@ -37,8 +37,8 @@ interface DeviceForm {
   device_type: string
   brand_model: string
   location_tags: string[]
-  // 可选 WiFi 名称：保存后出现在工单申请 WiFi 名称下拉菜单
-  wifi_name: string
+  // 可选 WiFi 名称（支持多个）：保存后汇总出现在工单申请 WiFi 名称下拉菜单
+  wifi_names: string[]
   description: string
 }
 
@@ -112,7 +112,7 @@ function emptyDeviceForm(): DeviceForm {
     device_type: '',
     brand_model: '',
     location_tags: [],
-    wifi_name: '',
+    wifi_names: [],
     description: ''
   }
 }
@@ -231,7 +231,7 @@ function openDeviceForm(row?: NetworkDevice) {
           device_type: row.device_type || '',
           brand_model: row.brand_model || '',
           location_tags: [...(row.location_tags || [])],
-          wifi_name: row.wifi_name || '',
+          wifi_names: [...(row.wifi_names || [])],
           description: row.description || ''
         }
       : {}
@@ -275,7 +275,7 @@ async function saveDevice() {
       device_type: devForm.device_type.trim(),
       brand_model: devForm.brand_model.trim(),
       location_tags: devForm.location_tags,
-      wifi_name: devForm.wifi_name.trim(),
+      wifi_names: devForm.wifi_names.map((item) => item.trim()).filter(Boolean),
       description: devForm.description
     }
     if (devForm.id) {
@@ -571,8 +571,19 @@ onMounted(() => {
                   </el-tag>
                 </template>
               </el-table-column>
-              <el-table-column label="WiFi名称" min-width="120" show-overflow-tooltip>
-                <template #default="{ row }">{{ row.wifi_name || '-' }}</template>
+              <el-table-column label="WiFi名称" min-width="150">
+                <template #default="{ row }">
+                  <el-tag
+                    v-for="wifi in row.wifi_names || []"
+                    :key="wifi"
+                    size="small"
+                    type="info"
+                    class="tag-gap"
+                  >
+                    {{ wifi }}
+                  </el-tag>
+                  <span v-if="!(row.wifi_names || []).length" class="muted">-</span>
+                </template>
               </el-table-column>
               <el-table-column prop="description" label="备注" min-width="120" show-overflow-tooltip />
               <el-table-column label="操作" width="110" align="center">
@@ -743,13 +754,14 @@ onMounted(() => {
           <el-col :span="12">
             <el-form-item label="WiFi名称">
               <el-select
-                v-model="devForm.wifi_name"
+                v-model="devForm.wifi_names"
+                multiple
                 filterable
                 allow-create
                 default-first-option
                 clearable
                 style="width: 100%"
-                placeholder="可选，选择或输入 WiFi 名称（将出现在申请单 WiFi 名称下拉菜单）"
+                placeholder="可选（可多选/输入），保存后出现在申请单 WiFi 名称下拉菜单"
               >
                 <el-option v-for="item in wifiNames" :key="item" :label="item" :value="item" />
               </el-select>
@@ -853,7 +865,7 @@ onMounted(() => {
         style="margin-bottom: 12px"
         :title="
           importKind === 'devices'
-            ? 'Excel/CSV 列: 设备名称、管理IP、协议(ssh/telnet，默认ssh)、端口(留空按协议默认22/23)、登录账号(可选)、登录密码(可选)、特权密码(可选)、业务类型(必填)、品牌型号(必填)、位置标签(逗号分隔)、WiFi名称(可选)、备注'
+            ? 'Excel/CSV 列: 设备名称、管理IP、协议(ssh/telnet，默认ssh)、端口(留空按协议默认22/23)、登录账号(可选)、登录密码(可选)、特权密码(可选)、业务类型(必填)、品牌型号(必填)、位置标签(逗号分隔)、WiFi名称(多个逗号分隔，可选)、备注'
             : 'Excel/CSV 列: 名称、IP地址、登录账号、登录密码、设备型号(必填)、业务类型(必填)、所属园区、网段掩码(逗号分隔)、备注'
         "
       />
