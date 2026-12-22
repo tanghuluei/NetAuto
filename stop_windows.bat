@@ -1,24 +1,27 @@
 @echo off
-chcp 65001 >nul
+chcp 936 >nul
 setlocal
 cd /d "%~dp0"
+rem ×¢Òâ£º±¾½Å±¾Ê¹ÓÃ GBK£¨CP936£©±àÂëÓë CRLF ĞĞÎ²£¬±ÜÃâ cmd ½âÎöÖĞÎÄÊ±´íĞĞ£»¶ÁÈ¡ UTF-8 .env Ê±ÁÙÊ±ÇĞ»»´úÂëÒ³¡£
 
 rem ============================================================
-rem NetAuto åœæ­¢è„šæœ¬ï¼ˆWindowsï¼‰
-rem å‘åå°ç‹¬ç«‹éšè—æ§åˆ¶å°è¿è¡Œçš„çœ‹é—¨ç‹—å‘é€åœæ­¢è¯·æ±‚ï¼Œç”±çœ‹é—¨ç‹—ä¼˜é›…åœæ­¢
-rem APIã€æ–‡ä»¶æœåŠ¡å™¨ã€RADIUSã€Celery ä¸å‰ç«¯å¹¶é€€å‡ºï¼Œæ•°æ®åº“ä¸ Redis ä¸å—ç®¡ç†ã€‚
+rem NetAuto Í£Ö¹½Å±¾£¨Windows£©
+rem ÏòºóÌ¨¶ÀÁ¢Òş²Ø¿ØÖÆÌ¨ÔËĞĞµÄ¿´ÃÅ¹··¢ËÍÍ£Ö¹ÇëÇó£¬ÓÉ¿´ÃÅ¹·ÓÅÑÅÍ£Ö¹
+rem API¡¢ÎÄ¼ş·şÎñÆ÷¡¢RADIUS¡¢Celery ÓëÇ°¶Ë²¢ÍË³ö£¬Êı¾İ¿âÓë Redis ²»ÊÜ¹ÜÀí¡£
 rem ============================================================
 
-rem è¯»å–æ ¹ç›®å½• .env ä¸­çš„ LOG_DIR ç­‰å˜é‡ï¼Œä¿è¯ä¸å¯åŠ¨è„šæœ¬å®šä½åŒä¸€çŠ¶æ€ç›®å½•
+rem ¶ÁÈ¡¸ùÄ¿Â¼ .env ÖĞµÄ LOG_DIR µÈ±äÁ¿£¬±£Ö¤ÓëÆô¶¯½Å±¾¶¨Î»Í¬Ò»×´Ì¬Ä¿Â¼
+chcp 65001 >nul
 if exist ".env" (
     for /f "usebackq eol=# tokens=1,* delims==" %%A in (".env") do (
         if not "%%A"=="" if not defined %%A set "%%A=%%B"
     )
 )
+chcp 936 >nul
 
 set "VENV_PY=%CD%\.venv\Scripts\python.exe"
 if not exist "%VENV_PY%" (
-    echo [é”™è¯¯] æœªæ‰¾åˆ°è™šæ‹Ÿç¯å¢ƒ .venvï¼Œè¯·å…ˆè¿è¡Œ start_windows.batã€‚
+    echo [´íÎó] Î´ÕÒµ½ĞéÄâ»·¾³ .venv£¬ÇëÏÈÔËĞĞ start_windows.bat¡£
     pause
     exit /b 1
 )
@@ -29,7 +32,8 @@ set "STOP_EXIT=%ERRORLEVEL%"
 popd
 if not "%STOP_EXIT%"=="0" (
     echo.
-    echo [æç¤º] åœæ­¢çœ‹é—¨ç‹—å¤±è´¥ï¼ˆé€€å‡ºç =%STOP_EXIT%ï¼‰ï¼Œè¯·æŸ¥çœ‹ logs\backend.log\watchdog\watchdog.logã€‚
-    pause
+    echo [ÌáÊ¾] Í£Ö¹¿´ÃÅ¹·Ê§°Ü£¨ÍË³öÂë=%STOP_EXIT%£©£¬Çë²é¿´ logs\backend.log\watchdog\watchdog.log¡£
 )
+echo.
+pause
 endlocal & exit /b %STOP_EXIT%

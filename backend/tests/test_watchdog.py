@@ -671,6 +671,31 @@ class TestRunLocalSupervision(unittest.TestCase):
             self.assertFalse(stop_path.exists())
 
 
+class TestWindowsBatchScripts(unittest.TestCase):
+    """Windows 批处理脚本编码与行尾检查：GBK(CP936) + CRLF，防止 cmd 解析中文时错行。"""
+
+    def test_batch_scripts_use_gbk_crlf_and_watchdog_commands(self) -> None:
+        root = BACKEND_DIR.parent
+        for name in ("start_windows.bat", "stop_windows.bat"):
+            raw = (root / name).read_bytes()
+            # 不使用 UTF-8 BOM（cmd 会把 BOM 当作命令字符）
+            self.assertNotEqual(raw[:3], b"\xef\xbb\xbf", name)
+            # 不允许存在裸 LF，避免 cmd 将中文注释与下一行命令拼接
+            self.assertEqual(raw.replace(b"\r\n", b"").count(b"\n"), 0, name)
+            self.assertGreater(raw.count(b"\r\n"), 0, name)
+            text = raw.decode("gbk")
+            self.assertIn("chcp 936 >nul", text, name)
+            # 读取 UTF-8 .env 时临时切换代码页，读完切回 936
+            self.assertIn("chcp 65001 >nul", text, name)
+            self.assertIn("app.watchdog", text, name)
+        start = (root / "start_windows.bat").read_bytes().decode("gbk")
+        stop = (root / "stop_windows.bat").read_bytes().decode("gbk")
+        self.assertIn("-m app.watchdog start", start)
+        self.assertIn("-m app.watchdog stop", stop)
+        gitattributes = (root / ".gitattributes").read_text(encoding="utf-8")
+        self.assertIn("*.bat text eol=crlf", gitattributes)
+
+
 class TestServiceLogLayout(unittest.TestCase):
     def test_each_backend_service_has_own_log_and_frontend_has_own_file(self) -> None:
         import unittest.mock
