@@ -6,7 +6,8 @@ import {
   deployNetworkRequest,
   getErrorMessage,
   getNetworkDeployTask,
-  previewNetworkDeploy
+  previewNetworkDeploy,
+  undoNetworkRequest
 } from '../../api'
 import type {
   NetworkDeployPreview,
@@ -15,7 +16,11 @@ import type {
   NetworkModule
 } from '../../types'
 
-const props = defineProps<{ module: NetworkModule }>()
+// action=deploy 为下发确认；action=undo 为独立撤销确认（成功后工单才允许删除）
+const props = withDefaults(
+  defineProps<{ module: NetworkModule; action?: 'deploy' | 'undo' }>(),
+  { action: 'deploy' }
+)
 const visible = defineModel<boolean>({ default: false })
 const emit = defineEmits<{ (e: 'success'): void }>()
 
@@ -50,6 +55,14 @@ const moduleLabel = computed(() => {
   if (props.module === 'ip_binding') return 'IP-MAC绑定'
   return '国际网权限'
 })
+
+const isUndo = computed(() => props.action === 'undo')
+const actionLabel = computed(() => (isUndo.value ? '撤销' : '下发'))
+const dialogTitle = computed(() =>
+  isUndo.value
+    ? `撤销确认 - ${moduleLabel.value}命令预览`
+    : `下发确认 - ${moduleLabel.value}命令预览`
+)
 
 function taskStatusLabel(status: string): string {
   return TASK_STATUS_LABELS[status] || status || '-'
@@ -86,7 +99,7 @@ async function loadPreview() {
   loading.value = true
   error.value = ''
   try {
-    preview.value = await previewNetworkDeploy(props.module, recordId.value)
+    preview.value = await previewNetworkDeploy(props.module, recordId.value, props.action)
   } catch (e) {
     error.value = getErrorMessage(e)
   } finally {
@@ -105,9 +118,9 @@ function finishTask(task: NetworkDeployTask) {
   deploying.value = false
   applyTask(task)
   if (task.status === 'success') {
-    ElMessage.success(task.message || '下发成功')
+    ElMessage.success(task.message || `${actionLabel.value}成功`)
   } else {
-    ElMessage.error(task.message || '下发失败')
+    ElMessage.error(task.message || `${actionLabel.value}失败`)
   }
   emit('success')
 }
@@ -138,7 +151,9 @@ async function doDeploy() {
   taskMessage.value = ''
   stopPolling()
   try {
-    const data = await deployNetworkRequest(props.module, recordId.value)
+    const data = isUndo.value
+      ? await undoNetworkRequest(props.module, recordId.value)
+      : await deployNetworkRequest(props.module, recordId.value)
     taskMessage.value = data.message || ''
     taskStatus.value = data.task?.status || data.status || ''
     if (data.task) applyTask(data.task)
@@ -146,7 +161,7 @@ async function doDeploy() {
       // 未返回任务信息时按兼容逻辑直接展示结果
       results.value = data.results || []
       deploying.value = false
-      ElMessage.success(data.message || '下发完成')
+      ElMessage.success(data.message || `${actionLabel.value}完成`)
       emit('success')
       return
     }
@@ -178,7 +193,7 @@ defineExpose({ open })
 <template>
   <el-dialog
     v-model="visible"
-    :title="`下发确认 - ${moduleLabel}命令预览`"
+    :title="dialogTitle"
     width="760px"
     top="6vh"
     destroy-on-close
@@ -223,7 +238,7 @@ defineExpose({ open })
         show-icon
         :closable="false"
         class="mb12"
-        :title="`下发任务 #${taskId ?? '-'} 已提交后台执行，当前状态：${taskStatusLabel(taskStatus || 'pending')}`"
+        :title="`${actionLabel}任务 #${taskId ?? '-'} 已提交后台执行，当前状态：${taskStatusLabel(taskStatus || 'pending')}`"
       />
       <el-alert
         v-else-if="taskMessage"
@@ -235,7 +250,7 @@ defineExpose({ open })
       />
 
       <div v-if="results.length" class="result-block">
-        <el-divider content-position="left">下发结果</el-divider>
+        <el-divider content-position="left">{{ actionLabel }}结果</el-divider>
         <el-table :data="results" size="small" border>
           <el-table-column prop="device_name" label="设备" min-width="150" show-overflow-tooltip />
           <el-table-column prop="template_name" label="模板" min-width="110" show-overflow-tooltip />
@@ -253,7 +268,7 @@ defineExpose({ open })
     <template #footer>
       <el-button @click="visible = false">关闭</el-button>
       <el-button type="primary" :loading="deploying" :disabled="!preview || deploying" @click="doDeploy">
-        {{ deploying ? '下发中...' : '确认下发' }}
+        {{ deploying ? `${actionLabel}中...` : `确认${actionLabel}` }}
       </el-button>
     </template>
   </el-dialog>

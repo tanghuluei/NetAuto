@@ -19,7 +19,11 @@ import DeployLogDialog from '../../components/network/DeployLogDialog.vue'
 import { useAppSettingsStore } from '../../stores/appSettings'
 import { useAuthStore } from '../../stores/auth'
 import { formatTime, type NetworkRequest } from '../../types'
-import { networkStatusLabel, networkStatusType } from '../../utils/network'
+import {
+  MAC_FORMAT_PLACEHOLDER,
+  networkRowStatusLabel,
+  networkRowStatusType
+} from '../../utils/network'
 import { PAGE_SIZE_OPTIONS, readPageSize, savePageSize } from '../../utils/pageSize'
 import { useRealtime } from '../../utils/realtime'
 
@@ -60,6 +64,8 @@ const editingId = ref<number | null>(null)
 const form = reactive<MacForm>(emptyForm())
 const deployVisible = ref(false)
 const deployRef = ref<InstanceType<typeof DeployDialog>>()
+const undoVisible = ref(false)
+const undoRef = ref<InstanceType<typeof DeployDialog>>()
 const logVisible = ref(false)
 const logRef = ref<InstanceType<typeof DeployLogDialog>>()
 
@@ -211,6 +217,16 @@ function openDeploy(id: number) {
   deployRef.value?.open(id)
 }
 
+/** 打开独立撤销确认弹窗（预览撤销命令后再提交后台撤销任务） */
+function openUndo(id: number) {
+  undoRef.value?.open(id)
+}
+
+function handleTaskFinished() {
+  loadList()
+  emit('changed')
+}
+
 function openLog(row: NetworkRequest) {
   logRef.value?.open(row.deploy_log || [])
 }
@@ -218,9 +234,7 @@ function openLog(row: NetworkRequest) {
 async function removeRow(row: NetworkRequest) {
   try {
     await ElMessageBox.confirm(
-      row.status === 'deployed'
-        ? '该工单已生效, 删除时将自动下发撤销命令, 确认删除?'
-        : '确认删除该工单? 删除操作将记录系统日志。',
+      '确认删除该工单？删除操作将记录系统日志且不可恢复。',
       '删除确认',
       { type: 'warning' }
     )
@@ -239,12 +253,21 @@ async function removeRow(row: NetworkRequest) {
 
 async function batchDelete() {
   if (!selection.value.length) return
-  const hasDeployed = selection.value.some((row) => row.status === 'deployed')
+  if (selection.value.some((row) => row.needs_undo)) {
+    ElMessage.warning('选中工单中包含尚未完成撤销的工单，请先逐条完成撤销')
+    return
+  }
+  if (
+    selection.value.some(
+      (row) => row.status === 'deploying' || row.undo_status === 'undoing'
+    )
+  ) {
+    ElMessage.warning('选中工单中包含正在下发或撤销中的工单，请等待执行完成后再删除')
+    return
+  }
   try {
     await ElMessageBox.confirm(
-      `确认删除选中的 ${selection.value.length} 条工单?${
-        hasDeployed ? '其中含已生效工单, 删除时将自动下发撤销命令。' : ''
-      }删除操作将记录日志。`,
+      `确认删除选中的 ${selection.value.length} 条工单？删除操作将记录日志且不可恢复。`,
       '批量删除',
       { type: 'warning' }
     )
@@ -295,6 +318,7 @@ onMounted(() => {
             <el-option label="待下发" value="approved" />
             <el-option label="下发中" value="deploying" />
             <el-option label="已生效" value="deployed" />
+            <el-option label="已撤销" value="undone" />
             <el-option label="下发失败" value="failed" />
             <el-option label="已驳回" value="rejected" />
           </el-select>
@@ -313,7 +337,7 @@ onMounted(() => {
           <el-button
             v-if="auth.isAdmin"
             type="danger"
-            :disabled="!selection.length || selection.some((row) => row.status === 'deploying')"
+            :disabled="!selection.length || selection.some((row) => row.status === 'deploying' || row.undo_status === 'undoing')"
             @click="batchDelete"
           >
             批量删除({{ selection.length }})
@@ -371,12 +395,12 @@ onMounted(() => {
           <el-table-column prop="reason" label="事由" min-width="110" show-overflow-tooltip />
           <el-table-column prop="status" label="状态" width="92">
             <template #default="{ row }">
-              <el-tag :type="networkStatusType(row.status)" size="small">
-                {{ networkStatusLabel(row.status) }}
+              <el-tag :type="networkRowStatusType(row)" size="small">
+                {{ networkRowStatusLabel(row) }}
               </el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="下发结果" min-width="150" show-overflow-tooltip>
+          <el-table-column label="执行结果" min-width="150" show-overflow-tooltip>
             <template #default="{ row }">{{ row.deploy_message || '-' }}</template>
           </el-table-column>
           <el-table-column label="审批意见" width="120" show-overflow-tooltip>
@@ -387,7 +411,7 @@ onMounted(() => {
           <el-table-column label="提交时间" width="160">
             <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
           </el-table-column>
-          <el-table-column label="操作" width="185">
+          <el-table-column label="操作" width="245">
             <template #default="{ row }">
               <el-button
                 v-if="row.status === 'rejected' && (auth.isAdmin || row.applicant_id === auth.user?.id)"
@@ -399,13 +423,31 @@ onMounted(() => {
                 编辑
               </el-button>
               <el-button
-                v-if="auth.isAdmin && (row.status === 'failed' || (appSettings.networkDeployConfirm('mac_whitelist') && row.status === 'approved'))"
+                v-if="auth.isAdmin && !row.undo_status && (row.status === 'failed' || (appSettings.networkDeployConfirm('mac_whitelist') && row.status === 'approved'))"
                 type="primary"
                 link
                 size="small"
                 @click="openDeploy(row.id)"
               >
                 下发
+              </el-button>
+              <el-button
+                v-if="auth.isAdmin && (row.undo_status === 'undone' || row.needs_undo)"
+                :type="row.undo_status === 'undone' ? 'info' : 'warning'"
+                link
+                size="small"
+                :disabled="row.status === 'deploying' || row.undo_status === 'undoing' || row.undo_status === 'undone'"
+                @click="openUndo(row.id)"
+              >
+                {{
+                  row.undo_status === 'undone'
+                    ? '已撤销'
+                    : row.undo_status === 'undoing'
+                      ? '撤销中'
+                      : row.undo_status === 'undo_failed'
+                        ? '重试撤销'
+                        : '撤销'
+                }}
               </el-button>
               <el-button
                 v-if="row.deploy_log?.length"
@@ -421,7 +463,8 @@ onMounted(() => {
                 type="danger"
                 link
                 size="small"
-                :disabled="row.status === 'deploying'"
+                :disabled="row.status === 'deploying' || row.undo_status === 'undoing' || row.needs_undo || row.can_delete === false"
+                :title="row.needs_undo ? '请先执行撤销并等待成功后再删除' : ''"
                 @click="removeRow(row)"
               >
                 删除
@@ -447,14 +490,21 @@ onMounted(() => {
       ref="deployRef"
       v-model="deployVisible"
       module="mac_whitelist"
-      @success="loadList"
+      @success="handleTaskFinished"
+    />
+    <DeployDialog
+      ref="undoRef"
+      v-model="undoVisible"
+      module="mac_whitelist"
+      action="undo"
+      @success="handleTaskFinished"
     />
     <DeployLogDialog ref="logRef" v-model="logVisible" />
 
     <el-dialog
       v-model="dialogVisible"
       class="request-dialog"
-      width="600px"
+      width="640px"
       top="6vh"
       destroy-on-close
       :close-on-click-modal="false"
@@ -472,7 +522,7 @@ onMounted(() => {
               {{
                 editingId
                   ? '修改申请信息后将重新提交审批'
-                  : '填写 MAC 地址与接入位置，提交后按设备清单匹配目标设备'
+                  : '填写 MAC 地址与接入位置'
               }}
             </div>
           </div>
@@ -490,12 +540,11 @@ onMounted(() => {
         <el-form-item label="MAC地址" required>
           <el-input
             v-model="form.mac_address"
+            class="mac-format-input"
             clearable
-            placeholder="请输入设备 MAC 地址"
+            :placeholder="MAC_FORMAT_PLACEHOLDER"
+            :title="MAC_FORMAT_PLACEHOLDER"
           />
-          <div class="request-field-tip">
-            支持 AA:BB:CC:DD:EE:FF、AA-BB-CC-DD-EE-FF、AABB-CCDD-EEFF 等格式
-          </div>
         </el-form-item>
         <el-form-item label="使用人" required>
           <el-input v-model="form.user_name" clearable placeholder="请输入使用人姓名" />
@@ -512,9 +561,6 @@ onMounted(() => {
           >
             <el-option v-for="item in bizTypes" :key="item" :label="item" :value="item" />
           </el-select>
-          <div class="request-field-tip">
-            按“楼栋/位置 + 业务类型”匹配设备清单中的网络设备
-          </div>
         </el-form-item>
         <el-form-item label="楼栋/位置" required>
           <el-select
@@ -527,9 +573,6 @@ onMounted(() => {
           >
             <el-option v-for="item in locations" :key="item" :label="item" :value="item" />
           </el-select>
-          <div class="request-field-tip">
-            选项来自设备清单；下发时匹配所有选中位置下的设备
-          </div>
         </el-form-item>
         <el-form-item label="WiFi名称" required>
           <el-select
@@ -541,9 +584,6 @@ onMounted(() => {
           >
             <el-option v-for="item in wifiNames" :key="item" :label="item" :value="item" />
           </el-select>
-          <div class="request-field-tip">
-            选项来自设备清单已登记的 WiFi 名称
-          </div>
         </el-form-item>
         <el-form-item label="事由">
           <el-input

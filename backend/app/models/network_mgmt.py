@@ -127,6 +127,10 @@ class MacWhitelist(Base, TimestampMixin):
     # 最近一次下发/撤销任务的结果或失败原因，列表状态列与日志弹窗展示
     deploy_message: Mapped[str] = mapped_column(Text, default="")
     deploy_log: Mapped[list] = mapped_column(JSON, default=list)
+    # 独立撤销状态：''=未撤销/无需撤销, undoing=撤销中, undone=已撤销, undo_failed=撤销失败
+    undo_status: Mapped[str] = mapped_column(String(20), default="")
+    undo_task_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    undone_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     applicant = relationship("User", foreign_keys=[applicant_id])
     approver = relationship("User", foreign_keys=[approver_id])
@@ -168,6 +172,10 @@ class IpBinding(Base, TimestampMixin):
     )
     deploy_message: Mapped[str] = mapped_column(Text, default="")
     deploy_log: Mapped[list] = mapped_column(JSON, default=list)
+    # 独立撤销状态：''=未撤销/无需撤销, undoing=撤销中, undone=已撤销, undo_failed=撤销失败
+    undo_status: Mapped[str] = mapped_column(String(20), default="")
+    undo_task_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    undone_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     applicant = relationship("User", foreign_keys=[applicant_id])
     approver = relationship("User", foreign_keys=[approver_id])
@@ -204,6 +212,10 @@ class InternationalRequest(Base, TimestampMixin):
     )
     deploy_message: Mapped[str] = mapped_column(Text, default="")
     deploy_log: Mapped[list] = mapped_column(JSON, default=list)
+    # 独立撤销状态：''=未撤销/无需撤销, undoing=撤销中, undone=已撤销, undo_failed=撤销失败
+    undo_status: Mapped[str] = mapped_column(String(20), default="")
+    undo_task_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    undone_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     applicant = relationship("User", foreign_keys=[applicant_id])
     approver = relationship("User", foreign_keys=[approver_id])
@@ -226,7 +238,7 @@ class NetworkDeployTask(Base, TimestampMixin):
     id: Mapped[int] = mapped_column(primary_key=True)
     module: Mapped[str] = mapped_column(String(32), nullable=False)
     request_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
-    # deploy=下发/重试 / undo=删除已生效工单时的撤销
+    # deploy=下发/重试 / undo=独立撤销（成功后工单才允许删除）
     action: Mapped[str] = mapped_column(String(16), default="deploy", index=True)
     status: Mapped[str] = mapped_column(String(16), default="pending", index=True)
     # 幂等键唯一约束：同一抢占动作/重试尝试不会生成重复任务

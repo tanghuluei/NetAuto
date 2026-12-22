@@ -3,7 +3,7 @@
 三类工单共享同一套路由与流程，仅请求模型和业务标签不同。
 """
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
@@ -48,8 +48,11 @@ MODULE_CONFIG = {
 
 
 def _list_filters(module: str, model, query, status: str, keyword: str, location: str, campus: str):
-    if status:
-        query = query.filter(model.status == status)
+    if status == "undone":
+        # 已撤销工单使用独立 undo_status 标记，状态筛选单独支持
+        query = query.filter(model.undo_status == "undone")
+    elif status:
+        query = query.filter(model.status == status, model.undo_status != "undone")
     if keyword:
         if module == "ip_binding":
             query = query.filter(
@@ -102,7 +105,7 @@ def _build_router(module: str, prefix: str, label: str, create_model, update_mod
             .all()
         )
         return {
-            "items": [workflow.request_dict(item, module) for item in items],
+            "items": [workflow.request_dict(item, module, db) for item in items],
             "total": total,
             "page": page,
             "page_size": page_size,
@@ -122,7 +125,7 @@ def _build_router(module: str, prefix: str, label: str, create_model, update_mod
             .order_by(model.id.desc())
             .all()
         )
-        return [workflow.request_dict(item, module) for item in items]
+        return [workflow.request_dict(item, module, db) for item in items]
 
     pending_approval.__name__ = f"network_{module}_pending_approval"
     router.add_api_route(
@@ -190,17 +193,18 @@ def _build_router(module: str, prefix: str, label: str, create_model, update_mod
 
     def preview_item(
         item_id: int,
+        action: str = Query("deploy", description="deploy=下发预览 / undo=撤销预览"),
         db: Session = Depends(get_db),
         _: User = Depends(require_admin),
     ):
-        return workflow.preview_request(db, module, item_id)
+        return workflow.preview_request(db, module, item_id, action)
 
     preview_item.__name__ = f"network_{module}_preview"
     router.add_api_route(
         "/deploy-preview/{item_id}",
         preview_item,
         methods=["GET"],
-        summary=f"{label}下发预览",
+        summary=f"{label}下发/撤销预览",
     )
 
     def deploy_item(
@@ -223,6 +227,17 @@ def _build_router(module: str, prefix: str, label: str, create_model, update_mod
 
     retry_item.__name__ = f"network_{module}_retry"
     router.add_api_route("/retry/{item_id}", retry_item, methods=["POST"], summary=f"重试{label}下发")
+
+    def undo_item(
+        item_id: int,
+        db: Session = Depends(get_db),
+        user: User = Depends(require_admin),
+    ):
+        # 独立撤销：成功后工单才允许删除，失败保留工单并支持仅重试失败目标
+        return workflow.undo_request(db, module, item_id, user)
+
+    undo_item.__name__ = f"network_{module}_undo"
+    router.add_api_route("/undo/{item_id}", undo_item, methods=["POST"], summary=f"撤销{label}")
 
     def delete_item(
         item_id: int,

@@ -50,10 +50,15 @@ MODULE_LABELS = {
     "international": "国际网权限",
 }
 
-# 工单活动状态（含下发中），用于重复申请校验
+# 工单活动状态（含下发中），用于重复申请校验（已撤销工单不占用 MAC/IP，可重新申请）
 ACTIVE_REQUEST_STATUSES = ("pending", "approved", "deploying", "deployed")
 # 允许发起下发/重试的工单状态
 DEPLOY_ALLOWED_STATUSES = ("approved", "failed")
+# 撤销状态：空=未撤销/无需撤销, undoing=撤销中, undone=已撤销, undo_failed=撤销失败
+UNDO_STATUS_NONE = ""
+UNDO_STATUS_UNDOING = "undoing"
+UNDO_STATUS_UNDONE = "undone"
+UNDO_STATUS_FAILED = "undo_failed"
 # 任务终态
 TASK_TERMINAL_STATUSES = ("success", "partial", "failed", "cancelled")
 # 单任务目标并发上限：设备操作本身有全局并发槽位与端点锁保护，这里限制单任务线程数
@@ -155,18 +160,111 @@ def _dhcp_target_spec(server: DhcpServer) -> dict:
     }
 
 
-def latest_deploy_task(db: Session, module: str, request_id: int) -> NetworkDeployTask | None:
-    """返回工单最近一次下发任务（用于失败重试时只克隆失败目标）。"""
+def latest_task(
+    db: Session, module: str, request_id: int, action: str
+) -> NetworkDeployTask | None:
+    """返回工单最近一次指定动作（deploy / undo）的任务。"""
     return (
         db.query(NetworkDeployTask)
         .filter(
             NetworkDeployTask.module == module,
             NetworkDeployTask.request_id == request_id,
-            NetworkDeployTask.action == "deploy",
+            NetworkDeployTask.action == action,
         )
         .order_by(NetworkDeployTask.id.desc())
         .first()
     )
+
+
+def latest_deploy_task(db: Session, module: str, request_id: int) -> NetworkDeployTask | None:
+    """返回工单最近一次下发任务（用于失败重试时只克隆失败目标）。"""
+    return latest_task(db, module, request_id, "deploy")
+
+
+def latest_undo_task(db: Session, module: str, request_id: int) -> NetworkDeployTask | None:
+    """返回工单最近一次撤销任务（用于撤销失败重试时只克隆失败目标）。"""
+    return latest_task(db, module, request_id, "undo")
+
+
+def _target_spec_from_row(target: NetworkDeployTarget) -> dict:
+    """从任务目标快照恢复创建任务所需的目标规格。"""
+    return {
+        "target_type": target.target_type,
+        "target_id": target.target_id,
+        "target_name": target.target_name,
+        "target_ip": target.target_ip,
+        "target_port": target.target_port,
+        "protocol": target.protocol,
+        "brand_model": target.brand_model,
+        "endpoint_key": target.endpoint_key,
+        "attempt_count": target.attempt_count or 0,
+    }
+
+
+def _dedupe_target_specs(rows: list[NetworkDeployTarget]) -> list[dict]:
+    """同一物理端点只保留最后一条记录，避免多次下发/重试生成重复撤销目标。"""
+    dedup: dict[str, dict] = {}
+    for row in rows:
+        key = row.endpoint_key or f"{row.target_type}:{row.target_id}"
+        dedup[key] = _target_spec_from_row(row)
+    return list(dedup.values())
+
+
+def undo_target_specs(
+    db: Session, module: str, item, retry_from: NetworkDeployTask | None = None
+) -> list[dict]:
+    """解析撤销任务目标：优先只撤销历史上成功下发的目标，兼容无任务记录的历史工单。
+
+    - 撤销重试：只克隆最近一次撤销任务的失败目标；
+    - 首次撤销：汇总所有下发任务中 status=success 的目标（部分成功工单只撤销成功部分）；
+    - 历史已生效但无任务记录：回退按当前设备清单解析全部目标。
+    """
+    if retry_from is not None:
+        failed_targets = sorted(
+            [t for t in retry_from.targets if t.status == "failed"],
+            key=lambda t: t.id,
+        )
+        if not failed_targets:
+            raise HTTPException(status_code=400, detail="原撤销任务没有失败目标可重试")
+        return [_target_spec_from_row(t) for t in failed_targets]
+
+    rows = (
+        db.query(NetworkDeployTarget)
+        .join(NetworkDeployTask, NetworkDeployTask.id == NetworkDeployTarget.task_id)
+        .filter(
+            NetworkDeployTask.module == module,
+            NetworkDeployTask.request_id == item.id,
+            NetworkDeployTask.action == "deploy",
+            NetworkDeployTarget.status == "success",
+        )
+        .order_by(NetworkDeployTarget.id)
+        .all()
+    )
+    if rows:
+        return _dedupe_target_specs(rows)
+
+    # 兼容历史已生效工单（下发任务记录已被清理或旧版本数据）
+    if module == "ip_binding":
+        servers = resolve_target_servers(item, db)
+        if not servers:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"{target_hint(item, module)} 未匹配到可撤销的DHCP服务器, "
+                    f"请检查设备清单(DHCP服务器)配置"
+                ),
+            )
+        return [_dhcp_target_spec(server) for server in servers]
+    devices = resolve_target_devices(item, db)
+    if not devices:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"{target_hint(item, module)} 未匹配到任何可撤销设备, "
+                f"请检查设备清单的楼栋标签与业务类型配置"
+            ),
+        )
+    return [_network_target_spec(device) for device in devices]
 
 
 def create_deploy_task(
@@ -220,6 +318,9 @@ def create_deploy_task(
             }
             for t in failed_targets
         ]
+    elif action == "undo":
+        # 独立撤销任务：只撤销成功下发过的目标，失败重试仅克隆上次撤销失败目标
+        target_specs = undo_target_specs(db, module, item, retry_from=retry_from)
     elif module == "ip_binding":
         servers = resolve_target_servers(item, db)
         if not servers:
@@ -370,10 +471,11 @@ def compose_task_message(
 
 
 def sync_request_from_task(db: Session, task_id: int, commit: bool = True) -> bool:
-    """任务完成后回写工单状态、失败原因与下发日志。
+    """任务完成后回写工单状态、失败原因与执行日志。
 
-    仅当工单仍处于 deploying 时回写，避免覆盖已被删除/人工处理的工单状态；
-    撤销任务或工单已删除时直接跳过。
+    - 下发任务：仅当工单仍处于 deploying 时回写 deployed / failed；
+    - 撤销任务：仅当工单仍处于 undoing 且指向本次任务时回写 undone / undo_failed，
+      成功撤销后保留工单状态不变，由独立 undo_status 标识已撤销。
     """
     task = db.get(NetworkDeployTask, task_id)
     if task is None:
@@ -381,7 +483,7 @@ def sync_request_from_task(db: Session, task_id: int, commit: bool = True) -> bo
     # 避免读取到 update(synchronize_session=False) 之前缓存的旧状态
     db.expire(task)
     task = db.get(NetworkDeployTask, task_id)
-    if task is None or task.action != "deploy" or task.request_id is None:
+    if task is None or task.request_id is None:
         return False
     if task.status not in TASK_TERMINAL_STATUSES:
         return False
@@ -398,6 +500,36 @@ def sync_request_from_task(db: Session, task_id: int, commit: bool = True) -> bo
         .populate_existing()
         .all()
     )
+    logs = flatten_target_results(targets)
+    if task.action == "undo":
+        undo_success = task.status == "success"
+        # 撤销重试保留之前失败尝试的日志，便于在日志弹窗查看完整撤销过程
+        if task.attempt > 1 and isinstance(item.deploy_log, list) and item.deploy_log:
+            logs = [*item.deploy_log, *logs]
+        values = {
+            model.undo_status: (
+                UNDO_STATUS_UNDONE if undo_success else UNDO_STATUS_FAILED
+            ),
+            model.undo_task_id: task.id,
+            model.undone_at: utcnow() if undo_success else None,
+            model.deploy_message: task.message or "",
+            model.deploy_log: logs,
+        }
+        updated = (
+            db.query(model)
+            .filter(
+                model.id == task.request_id,
+                model.undo_status == UNDO_STATUS_UNDOING,
+                model.undo_task_id == task.id,
+            )
+            .update(values, synchronize_session=False)
+        )
+        if commit:
+            db.commit()
+        return updated == 1
+
+    if task.action != "deploy":
+        return False
     new_status = "deployed" if task.status == "success" else "failed"
     updated = (
         db.query(model)
@@ -406,7 +538,7 @@ def sync_request_from_task(db: Session, task_id: int, commit: bool = True) -> bo
             {
                 model.status: new_status,
                 model.deploy_message: task.message or "",
-                model.deploy_log: flatten_target_results(targets),
+                model.deploy_log: logs,
             },
             synchronize_session=False,
         )
@@ -481,7 +613,7 @@ def refresh_task_counts(db: Session, task_id: int, commit: bool = True) -> None:
     db.expire(task)
     if completed:
         sync_request_from_task(db, task_id, commit=commit)
-        # 撤销任务在工单删除后独立执行，完成时补写系统审计日志
+        # 撤销任务在后台独立执行，完成时补写系统审计日志
         if (
             task.action == "undo"
             and previous_status not in TASK_TERMINAL_STATUSES

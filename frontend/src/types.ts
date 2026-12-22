@@ -977,6 +977,13 @@ export interface NetworkRequest {
   approved_at?: string | null
   deploy_message?: string
   deploy_log?: NetworkDeployResult[]
+  // 独立撤销状态：''=未撤销/无需撤销 / undoing / undone / undo_failed
+  undo_status?: string
+  undo_task_id?: number | null
+  undone_at?: string | null
+  // 是否仍有未撤销的设备配置（为 true 时必须先撤销才允许删除）
+  needs_undo?: boolean
+  can_delete?: boolean
   created_at?: string
   updated_at?: string
   // 各模块字段，按 module 存在其中一部分

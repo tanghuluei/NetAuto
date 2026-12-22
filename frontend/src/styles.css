@@ -466,12 +466,9 @@ select {
   color: var(--el-text-color-regular);
 }
 
-.request-field-tip {
-  width: 100%;
-  margin-top: 4px;
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--el-text-color-secondary);
+/* MAC 输入框完整格式提示较长：缩小占位提示字号，完整内容通过输入框 title 悬停查看 */
+.mac-format-input .el-input__inner::placeholder {
+  font-size: 11px;
 }
 
 .request-dialog-footer {

@@ -64,6 +64,7 @@ class NetworkDeployTaskTest(unittest.TestCase):
                     device_type="OA",
                     brand_model="H3C",
                     location_tags=["A栋"],
+                    wifi_names=["OA-WiFi"],
                 ),
                 NetworkDevice(
                     name="交换机B",
@@ -73,6 +74,7 @@ class NetworkDeployTaskTest(unittest.TestCase):
                     device_type="OA",
                     brand_model="H3C",
                     location_tags=["A栋"],
+                    wifi_names=["OA-WiFi"],
                 ),
                 NetworkDevice(
                     name="交换机C",
@@ -82,6 +84,7 @@ class NetworkDeployTaskTest(unittest.TestCase):
                     device_type="OA",
                     brand_model="H3C",
                     location_tags=["B栋"],
+                    wifi_names=["OA-WiFi"],
                 ),
             ]
         )
@@ -264,6 +267,178 @@ class NetworkDeployTaskTest(unittest.TestCase):
         self.db.expire_all()
         self.assertIsNone(self.db.get(NetworkDeployTask, done_id))
         self.assertIsNotNone(self.db.get(NetworkDeployTask, active["task_id"]))
+
+    def _finish_task(self, task_id: int, statuses: list[str]) -> None:
+        targets = (
+            self.db.query(NetworkDeployTarget)
+            .filter(NetworkDeployTarget.task_id == task_id)
+            .order_by(NetworkDeployTarget.id)
+            .all()
+        )
+        now = utcnow()
+        for target, status in zip(targets, statuses):
+            self.db.query(NetworkDeployTarget).filter(
+                NetworkDeployTarget.id == target.id
+            ).update(
+                {
+                    "status": status,
+                    "message": "成功" if status == "success" else "模拟失败",
+                    "finished_at": now,
+                },
+                synchronize_session=False,
+            )
+        self.db.commit()
+        deploy_task_service.refresh_task_counts(self.db, task_id)
+        self.db.expire_all()
+
+    def test_undo_is_independent_and_required_before_delete(self) -> None:
+        item = self._create_request()
+        deploy = workflow.do_deploy(self.db, "mac_whitelist", item.id, self.user)
+        self._finish_task(deploy["task_id"], ["success", "success"])
+        item = self.db.get(MacWhitelist, item.id)
+        self.assertEqual(item.status, "deployed")
+        self.assertTrue(workflow.request_needs_undo(self.db, "mac_whitelist", item))
+        self.assertFalse(workflow.request_can_delete(self.db, "mac_whitelist", item))
+
+        # 未执行撤销前删除被后端拒绝，且不会自动创建撤销任务
+        with self.assertRaises(HTTPException) as ctx:
+            workflow.delete_request(self.db, "mac_whitelist", item.id, self.user)
+        self.assertIn("尚未完成撤销", ctx.exception.detail)
+        self.assertEqual(
+            self.db.query(NetworkDeployTask)
+            .filter(NetworkDeployTask.action == "undo")
+            .count(),
+            0,
+        )
+
+        undo = workflow.undo_request(self.db, "mac_whitelist", item.id, self.user)
+        undo_task = self.db.get(NetworkDeployTask, undo["task_id"])
+        self.assertEqual(undo_task.action, "undo")
+        self.assertEqual(undo_task.total, 2)
+        item = self.db.get(MacWhitelist, item.id)
+        self.assertEqual(item.undo_status, "undoing")
+
+        # 撤销中同样禁止删除
+        with self.assertRaises(HTTPException):
+            workflow.delete_request(self.db, "mac_whitelist", item.id, self.user)
+
+        self._finish_task(undo_task.id, ["success", "success"])
+        item = self.db.get(MacWhitelist, item.id)
+        self.assertEqual(item.status, "deployed")
+        self.assertEqual(item.undo_status, "undone")
+        self.assertIsNotNone(item.undone_at)
+        self.assertEqual(item.undo_task_id, undo_task.id)
+        self.assertFalse(workflow.request_needs_undo(self.db, "mac_whitelist", item))
+        self.assertTrue(workflow.request_can_delete(self.db, "mac_whitelist", item))
+
+        # 撤销成功后不允许重新下发，但可删除工单且保留撤销任务历史
+        with self.assertRaises(HTTPException) as ctx:
+            workflow.do_deploy(self.db, "mac_whitelist", item.id, self.user)
+        self.assertIn("不允许重新下发", ctx.exception.detail)
+        result = workflow.delete_request(self.db, "mac_whitelist", item.id, self.user)
+        self.assertEqual(result["message"], "删除成功")
+        self.assertIsNone(self.db.get(MacWhitelist, item.id))
+        self.assertIsNotNone(self.db.get(NetworkDeployTask, undo_task.id))
+
+    def test_undo_for_partial_failed_request_and_retry_failed_targets_only(self) -> None:
+        item = self._create_request()
+        deploy = workflow.do_deploy(self.db, "mac_whitelist", item.id, self.user)
+        # 部分成功：第一个目标成功、第二个失败，工单状态为 failed 但仍需先撤销
+        self._finish_task(deploy["task_id"], ["success", "failed"])
+        item = self.db.get(MacWhitelist, item.id)
+        self.assertEqual(item.status, "failed")
+        self.assertTrue(workflow.request_needs_undo(self.db, "mac_whitelist", item))
+        with self.assertRaises(HTTPException):
+            workflow.delete_request(self.db, "mac_whitelist", item.id, self.user)
+
+        first_undo = workflow.undo_request(self.db, "mac_whitelist", item.id, self.user)
+        first_task = self.db.get(NetworkDeployTask, first_undo["task_id"])
+        # 仅撤销成功下发过的那个目标
+        self.assertEqual(first_task.total, 1)
+        self._finish_task(first_task.id, ["failed"])
+        item = self.db.get(MacWhitelist, item.id)
+        self.assertEqual(item.undo_status, "undo_failed")
+        self.assertEqual(item.undo_task_id, first_task.id)
+        self.assertFalse(workflow.request_can_delete(self.db, "mac_whitelist", item))
+        with self.assertRaises(HTTPException) as ctx:
+            workflow.delete_request(self.db, "mac_whitelist", item.id, self.user)
+        self.assertIn("尚未完成撤销", ctx.exception.detail)
+
+        # 重试撤销只克隆上次撤销失败目标，成功后工单可删除
+        second_undo = workflow.undo_request(self.db, "mac_whitelist", item.id, self.user)
+        second_task = self.db.get(NetworkDeployTask, second_undo["task_id"])
+        self.assertEqual(second_task.action, "undo")
+        self.assertEqual(second_task.attempt, 2)
+        self.assertEqual(second_task.parent_task_id, first_task.id)
+        self.assertEqual(second_task.total, 1)
+        self.assertEqual(
+            second_task.targets[0].target_id, first_task.targets[0].target_id
+        )
+        self._finish_task(second_task.id, ["success"])
+        item = self.db.get(MacWhitelist, item.id)
+        self.assertEqual(item.undo_status, "undone")
+        # 撤销重试日志保留首次失败记录并追加本次成功记录
+        self.assertEqual(len(item.deploy_log), 2)
+        workflow.delete_request(self.db, "mac_whitelist", item.id, self.user)
+        self.assertIsNone(self.db.get(MacWhitelist, item.id))
+
+    def test_undone_request_releases_mac_for_new_application(self) -> None:
+        item = self._create_request()
+        deploy = workflow.do_deploy(self.db, "mac_whitelist", item.id, self.user)
+        self._finish_task(deploy["task_id"], ["success", "success"])
+        undo = workflow.undo_request(self.db, "mac_whitelist", item.id, self.user)
+        self._finish_task(undo["task_id"], ["success", "success"])
+        self.db.expire_all()
+
+        class Payload:
+            mac_address = "AA-BB-CC-DD-EE-01"
+            user_name = "李四"
+            biz_type = "OA"
+            locations = ["A栋"]
+            wifi_name = "OA-WiFi"
+            reason = "重新开通"
+
+        created = workflow.create_request(
+            self.db, "mac_whitelist", Payload(), self.user
+        )
+        self.assertNotEqual(created.id, item.id)
+        self.assertEqual(created.status, "approved")
+
+    def test_batch_delete_blocks_unfinished_undo(self) -> None:
+        active = self._create_request("AA-BB-CC-DD-EE-02")
+        deploy = workflow.do_deploy(self.db, "mac_whitelist", active.id, self.user)
+        self._finish_task(deploy["task_id"], ["success", "success"])
+        pending = MacWhitelist(
+            mac_address="AA-BB-CC-DD-EE-03",
+            user_name="王五",
+            biz_type="OA",
+            locations=["A栋"],
+            wifi_name="OA-WiFi",
+            status="rejected",
+            applicant_id=self.user.id,
+            applicant_name="管理员",
+        )
+        self.db.add(pending)
+        self.db.commit()
+        self.db.refresh(pending)
+
+        with self.assertRaises(HTTPException) as ctx:
+            workflow.batch_delete_requests(
+                self.db, "mac_whitelist", [pending.id, active.id], self.user
+            )
+        self.assertIn("请先逐条完成撤销", ctx.exception.detail)
+        # 整批失败时不删除任何工单
+        self.assertIsNotNone(self.db.get(MacWhitelist, pending.id))
+        self.assertIsNotNone(self.db.get(MacWhitelist, active.id))
+
+        undo = workflow.undo_request(self.db, "mac_whitelist", active.id, self.user)
+        self._finish_task(undo["task_id"], ["success", "success"])
+        result = workflow.batch_delete_requests(
+            self.db, "mac_whitelist", [pending.id, active.id], self.user
+        )
+        self.assertEqual(result["deleted"], 2)
+        self.assertIsNone(self.db.get(MacWhitelist, pending.id))
+        self.assertIsNone(self.db.get(MacWhitelist, active.id))
 
 
 if __name__ == "__main__":

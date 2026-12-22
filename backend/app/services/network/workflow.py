@@ -1,4 +1,4 @@
-"""业务工单核心流程：校验、审批、预览、后台下发/重试、删除撤销。
+"""业务工单核心流程：校验、审批、预览、后台下发/重试、独立撤销与删除。
 
 三类工单共用同一套流程，按模块区分目标资源：
 - MAC 白名单 / 国际网权限：按 楼栋/位置 + 业务类型 匹配 network_devices，走 SSH/Telnet 下发
@@ -26,6 +26,8 @@ from app.models import (
     InternationalRequest,
     IpBinding,
     MacWhitelist,
+    NetworkDeployTarget,
+    NetworkDeployTask,
     NetworkDevice,
     User,
 )
@@ -38,12 +40,18 @@ from app.services.network.deploy_task_service import (
     MODULE_LABELS,
     MODULE_MODELS,
     TASK_TERMINAL_STATUSES,
+    UNDO_STATUS_FAILED,
+    UNDO_STATUS_NONE,
+    UNDO_STATUS_UNDONE,
+    UNDO_STATUS_UNDOING,
     create_deploy_task,
     dispatch_task,
     latest_deploy_task,
+    latest_undo_task,
     resolve_target_devices,
     resolve_target_servers,
     target_hint,
+    undo_target_specs,
 )
 from app.services.network.mac_utils import MAC_FORMAT_HINT, is_valid_mac, normalize_mac
 
@@ -117,7 +125,59 @@ def template_dict(tpl) -> dict[str, Any]:
     }
 
 
-def request_dict(item, module: str) -> dict[str, Any]:
+def request_needs_undo(db: Session, module: str, item) -> bool:
+    """判断工单是否仍有设备配置尚未撤销。
+
+    只有实际成功下发过设备配置的工单才需要先撤销：
+    - 已生效（deployed）工单；
+    - 下发失败但历史下发任务中存在成功目标（部分成功）的工单；
+    - 已发起撤销但尚未成功（撤销中 / 撤销失败）的工单。
+    """
+    undo_status = (getattr(item, "undo_status", "") or "").strip()
+    if undo_status == UNDO_STATUS_UNDONE:
+        return False
+    if undo_status in (UNDO_STATUS_UNDOING, UNDO_STATUS_FAILED):
+        return True
+    if item.status == "deployed":
+        return True
+    if item.status != "failed":
+        return False
+    # 失败工单需检查所有下发任务中是否存在成功目标（重试可能只记录失败目标）
+    return (
+        db.query(NetworkDeployTarget.id)
+        .join(NetworkDeployTask, NetworkDeployTask.id == NetworkDeployTarget.task_id)
+        .filter(
+            NetworkDeployTask.module == module,
+            NetworkDeployTask.request_id == item.id,
+            NetworkDeployTask.action == "deploy",
+            NetworkDeployTarget.status == "success",
+        )
+        .first()
+        is not None
+    )
+
+
+def request_can_delete(db: Session, module: str, item) -> bool:
+    """只有不在执行中且不存在待撤销配置的工单才允许删除。"""
+    if item.status == "deploying":
+        return False
+    if (getattr(item, "undo_status", "") or "") == UNDO_STATUS_UNDOING:
+        return False
+    return not request_needs_undo(db, module, item)
+
+
+def request_dict(item, module: str, db: Session | None = None) -> dict[str, Any]:
+    undo_status = getattr(item, "undo_status", "") or ""
+    needs_undo = request_needs_undo(db, module, item) if db is not None else False
+    can_delete = (
+        request_can_delete(db, module, item)
+        if db is not None
+        else (
+            item.status != "deploying"
+            and undo_status != UNDO_STATUS_UNDOING
+            and (undo_status == UNDO_STATUS_UNDONE or not needs_undo)
+        )
+    )
     data: dict[str, Any] = {
         "id": item.id,
         "module": module,
@@ -131,6 +191,12 @@ def request_dict(item, module: str) -> dict[str, Any]:
         "approved_at": iso(item.approved_at),
         "deploy_message": item.deploy_message or "",
         "deploy_log": item.deploy_log or [],
+        # 独立撤销状态与删除/撤销操作提示，前端据此展示「已撤销」标签与禁用删除按钮
+        "undo_status": undo_status,
+        "undo_task_id": getattr(item, "undo_task_id", None),
+        "undone_at": iso(getattr(item, "undone_at", None)),
+        "needs_undo": needs_undo,
+        "can_delete": can_delete,
         "created_at": iso(item.created_at),
         "updated_at": iso(item.updated_at),
     }
@@ -300,6 +366,8 @@ def create_request(db: Session, module: str, payload, user: User):
             .filter(
                 MacWhitelist.mac_address == mac,
                 MacWhitelist.status.in_(ACTIVE_STATUSES),
+                # 已撤销工单不占用 MAC，如需重新开通可新建申请
+                MacWhitelist.undo_status != UNDO_STATUS_UNDONE,
             )
             .first()
         )
@@ -343,7 +411,11 @@ def create_request(db: Session, module: str, payload, user: User):
             )
         ip_exists = (
             db.query(IpBinding)
-            .filter(IpBinding.ip_address == ip, IpBinding.status.in_(ACTIVE_STATUSES))
+            .filter(
+                IpBinding.ip_address == ip,
+                IpBinding.status.in_(ACTIVE_STATUSES),
+                IpBinding.undo_status != UNDO_STATUS_UNDONE,
+            )
             .first()
         )
         if ip_exists:
@@ -353,7 +425,11 @@ def create_request(db: Session, module: str, payload, user: User):
             )
         mac_exists = (
             db.query(IpBinding)
-            .filter(IpBinding.mac_address == mac, IpBinding.status.in_(ACTIVE_STATUSES))
+            .filter(
+                IpBinding.mac_address == mac,
+                IpBinding.status.in_(ACTIVE_STATUSES),
+                IpBinding.undo_status != UNDO_STATUS_UNDONE,
+            )
             .first()
         )
         if mac_exists:
@@ -437,6 +513,7 @@ def update_request(db: Session, module: str, item, payload, user: User):
                 MacWhitelist.id != item.id,
                 MacWhitelist.mac_address == item.mac_address,
                 MacWhitelist.status.in_(ACTIVE_STATUSES),
+                MacWhitelist.undo_status != UNDO_STATUS_UNDONE,
             )
             .first()
         )
@@ -475,6 +552,7 @@ def update_request(db: Session, module: str, item, payload, user: User):
                 IpBinding.id != item.id,
                 IpBinding.ip_address == ip,
                 IpBinding.status.in_(ACTIVE_STATUSES),
+                IpBinding.undo_status != UNDO_STATUS_UNDONE,
             )
             .first()
         )
@@ -489,6 +567,7 @@ def update_request(db: Session, module: str, item, payload, user: User):
                 IpBinding.id != item.id,
                 IpBinding.mac_address == mac,
                 IpBinding.status.in_(ACTIVE_STATUSES),
+                IpBinding.undo_status != UNDO_STATUS_UNDONE,
             )
             .first()
         )
@@ -587,21 +666,75 @@ def _summary(item, module: str) -> str:
 # -------------------------------------------------------------- 预览与下发 ----
 
 
-def preview_request(db: Session, module: str, item_id: int) -> dict[str, Any]:
+def _undo_retry_source(db: Session, module: str, item):
+    """撤销失败时定位最近一次撤销任务，仅重试其中失败的目标。"""
+    if (getattr(item, "undo_status", "") or "") != UNDO_STATUS_FAILED:
+        return None
+    candidate = latest_undo_task(db, module, item.id)
+    if candidate is not None and any(t.status == "failed" for t in candidate.targets):
+        return candidate
+    return None
+
+
+def _undo_target_objects(db: Session, module: str, item) -> list:
+    """按撤销目标快照加载当前设备 / DHCP 服务器对象，用于撤销命令预览。"""
+    specs = undo_target_specs(
+        db, module, item, retry_from=_undo_retry_source(db, module, item)
+    )
+    if module == "ip_binding":
+        servers = []
+        for spec in specs:
+            server = db.get(DhcpServer, spec["target_id"])
+            if server is not None:
+                servers.append(server)
+        if not servers:
+            raise HTTPException(status_code=400, detail="可撤销的DHCP服务器不存在或已被删除")
+        return servers
+    devices = []
+    for spec in specs:
+        device = db.get(NetworkDevice, spec["target_id"])
+        if device is not None:
+            devices.append(device)
+    if not devices:
+        raise HTTPException(status_code=400, detail="可撤销的网络设备不存在或已被删除")
+    return devices
+
+
+def preview_request(
+    db: Session, module: str, item_id: int, action: str = "deploy"
+) -> dict[str, Any]:
+    """预览下发或撤销命令；action=deploy 下发预览，action=undo 独立撤销预览。"""
+    if action not in ("deploy", "undo"):
+        raise HTTPException(status_code=400, detail="不支持的操作类型")
     item = get_request_or_404(db, module, item_id)
+    action_label = "撤销" if action == "undo" else "下发"
+    if action == "undo":
+        undo_status = (item.undo_status or "").strip()
+        if item.status == "deploying":
+            raise HTTPException(status_code=400, detail="该工单正在下发中, 无法执行撤销")
+        if undo_status == UNDO_STATUS_UNDOING:
+            raise HTTPException(status_code=400, detail="该工单正在撤销中, 请等待撤销完成")
+        if undo_status == UNDO_STATUS_UNDONE:
+            raise HTTPException(status_code=400, detail="该工单已完成撤销, 无需重复撤销")
+        if not request_needs_undo(db, module, item):
+            raise HTTPException(status_code=400, detail="该工单未成功下发设备配置, 无需撤销")
 
     if module == "ip_binding":
-        servers = resolve_target_servers(item, db)
+        servers = (
+            _undo_target_objects(db, module, item)
+            if action == "undo"
+            else resolve_target_servers(item, db)
+        )
         if not servers:
             raise HTTPException(
                 status_code=400,
                 detail=f"{target_hint(item, module)} 未匹配到DHCP服务器, 请检查设备清单(DHCP服务器)配置",
             )
-        templates = executor.match_templates(db, "ip_binding", "deploy")
+        templates = executor.match_templates(db, "ip_binding", action)
         if not templates:
             raise HTTPException(
                 status_code=400,
-                detail="未匹配到可下发的命令模板(申请类型=IP-MAC绑定 + 命令类型=下发), 请在命令模板中配置",
+                detail=f"未匹配到可{action_label}的命令模板(申请类型=IP-MAC绑定 + 命令类型={action_label}), 请在命令模板中配置",
             )
         grouped_commands = []
         for server in servers:
@@ -645,7 +778,7 @@ def preview_request(db: Session, module: str, item_id: int) -> dict[str, Any]:
         primary = servers[0]
         return {
             "module": module,
-            "item": request_dict(item, module),
+            "item": request_dict(item, module, db),
             "dhcp_config": {
                 "server_name": primary.name,
                 "server_address": primary.ip_address,
@@ -657,7 +790,11 @@ def preview_request(db: Session, module: str, item_id: int) -> dict[str, Any]:
             "commands": grouped_commands,
         }
 
-    target_devices = resolve_target_devices(item, db)
+    target_devices = (
+        _undo_target_objects(db, module, item)
+        if action == "undo"
+        else resolve_target_devices(item, db)
+    )
     if not target_devices:
         raise HTTPException(
             status_code=400,
@@ -665,10 +802,10 @@ def preview_request(db: Session, module: str, item_id: int) -> dict[str, Any]:
         )
     try:
         if module == "mac_whitelist":
-            commands = executor.render_commands_for_mac(item, target_devices, db)
+            commands = executor.render_commands_for_mac(item, target_devices, db, action)
             model_label = "MAC白名单"
         else:
-            commands = executor.render_commands_for_intl(item, target_devices, db)
+            commands = executor.render_commands_for_intl(item, target_devices, db, action)
             model_label = "国际网权限"
     except template_dsl.TemplateDslError as exc:
         raise HTTPException(
@@ -677,11 +814,11 @@ def preview_request(db: Session, module: str, item_id: int) -> dict[str, Any]:
         ) from exc
 
     if not commands or all(not item_commands["commands"] for item_commands in commands):
-        templates = executor.match_templates(db, module, "deploy")
+        templates = executor.match_templates(db, module, action)
         if not templates:
             raise HTTPException(
                 status_code=400,
-                detail=f"未匹配到可下发的命令模板(申请类型={model_label} + 命令类型=下发), 请在命令模板中配置",
+                detail=f"未匹配到可{action_label}的命令模板(申请类型={model_label} + 命令类型={action_label}), 请在命令模板中配置",
             )
         model_set = {tpl.model for tpl in templates if (tpl.model or "").strip()}
         brand_set = {device.brand_model for device in target_devices if device.brand_model}
@@ -695,7 +832,8 @@ def preview_request(db: Session, module: str, item_id: int) -> dict[str, Any]:
 
     return {
         "module": module,
-        "item": request_dict(item, module),
+        "item": request_dict(item, module, db),
+        "action": action,
         "target_devices": [
             {
                 "id": device.id,
@@ -723,6 +861,13 @@ def do_deploy(
     item = get_request_or_404(db, module, item_id)
     if retry_only and item.status != "failed":
         raise HTTPException(status_code=400, detail="记录不存在或状态非下发失败")
+    undo_status = (item.undo_status or "").strip()
+    if undo_status:
+        # 工单一旦进入撤销流程（撤销中 / 已撤销 / 撤销失败）均不允许重新下发
+        raise HTTPException(
+            status_code=400,
+            detail="该工单已执行撤销流程，不允许重新下发；如需重新开通请新建申请",
+        )
     if item.status not in DEPLOY_ALLOWED_STATUSES:
         raise HTTPException(
             status_code=400,
@@ -736,10 +881,14 @@ def do_deploy(
             retry_from = candidate
 
     model = MODULE_MODELS[module]
-    # 原子占用工单状态：approved/failed -> deploying，防止重复下发
+    # 原子占用工单状态：approved/failed -> deploying，同时要求未进入撤销流程，防止与撤销并发
     claimed = (
         db.query(model)
-        .filter(model.id == item_id, model.status.in_(DEPLOY_ALLOWED_STATUSES))
+        .filter(
+            model.id == item_id,
+            model.status.in_(DEPLOY_ALLOWED_STATUSES),
+            model.undo_status == UNDO_STATUS_NONE,
+        )
         .update(
             {model.status: "deploying", model.deploy_message: ""},
             synchronize_session=False,
@@ -794,37 +943,120 @@ def retry_deploy(db: Session, module: str, item_id: int, user: User) -> dict[str
     return do_deploy(db, module, item_id, user, retry_only=True)
 
 
+# ------------------------------------------------------------------ 撤销 ----
+
+
+def undo_request(db: Session, module: str, item_id: int, user: User) -> dict[str, Any]:
+    """独立撤销工单：提交后台撤销任务，成功后工单才允许删除。
+
+    仅实际成功下发过设备配置的工单可执行撤销；撤销成功后工单保持原状态并由
+    undo_status=undone 标记，不允许再次下发，只能查看日志或删除。
+    """
+    label = MODULE_LABELS[module]
+    item = get_request_or_404(db, module, item_id)
+    undo_status = (item.undo_status or "").strip()
+    if item.status == "deploying":
+        raise HTTPException(
+            status_code=400, detail="该工单正在下发中, 请等待下发完成后再执行撤销"
+        )
+    if undo_status == UNDO_STATUS_UNDOING:
+        raise HTTPException(status_code=400, detail="该工单正在撤销中, 请等待撤销完成")
+    if undo_status == UNDO_STATUS_UNDONE:
+        raise HTTPException(status_code=400, detail="该工单已完成撤销, 无需重复操作")
+    if not request_needs_undo(db, module, item):
+        raise HTTPException(status_code=400, detail="该工单未成功下发设备配置, 无需撤销")
+
+    retry_from = _undo_retry_source(db, module, item)
+    model = MODULE_MODELS[module]
+    # 原子占用撤销状态，防止并发重复提交撤销任务
+    claimed = (
+        db.query(model)
+        .filter(
+            model.id == item_id,
+            model.undo_status.in_(("", UNDO_STATUS_FAILED)),
+            model.status != "deploying",
+        )
+        .update(
+            {model.undo_status: UNDO_STATUS_UNDOING, model.undo_task_id: None},
+            synchronize_session=False,
+        )
+    )
+    if claimed != 1:
+        db.rollback()
+        raise HTTPException(status_code=400, detail="工单状态已变化，请刷新后重试")
+    try:
+        task = create_deploy_task(
+            db, module, item, user, action="undo", retry_from=retry_from
+        )
+        db.query(model).filter(model.id == item_id).update(
+            {model.undo_task_id: task.id}, synchronize_session=False
+        )
+        db.commit()
+    except Exception:
+        # 目标解析失败或任务创建失败时回滚撤销状态，保持原状态可再次操作
+        db.rollback()
+        raise
+
+    db.refresh(item)
+    retry_note = f"（仅重试失败目标，第 {task.attempt} 次尝试）" if retry_from else ""
+    audit(
+        user,
+        "undo",
+        module,
+        f"{label}撤销任务 #{task.id} 已提交{retry_note}: {_summary(item, module)}",
+    )
+    task = dispatch_task(db, task)
+    db.refresh(item)
+    if (
+        task is not None
+        and task.status in ("failed", "partial")
+        and (item.undo_status or "") != UNDO_STATUS_UNDOING
+    ):
+        return {
+            "message": task.message or "撤销任务派发失败",
+            "status": item.undo_status or item.status,
+            "undo_status": item.undo_status or "",
+            "task_id": task.id,
+            "task": network_deploy_task_dict(task, with_targets=True),
+            "results": [],
+        }
+    message = "已提交撤销任务" + retry_note
+    if task is not None and task.status == "success":
+        message = task.message or "撤销成功"
+    return {
+        "message": message,
+        "status": item.undo_status or item.status,
+        "undo_status": item.undo_status or "",
+        "task_id": task.id if task is not None else None,
+        "task": network_deploy_task_dict(task, with_targets=True) if task is not None else None,
+        "results": [],
+    }
+
+
 # ------------------------------------------------------------------ 删除 ----
 
 
 def delete_request(db: Session, module: str, item_id: int, user: User) -> dict[str, Any]:
+    """删除工单：不自动触发撤销，必须先成功执行独立撤销后才允许删除。"""
     label = MODULE_LABELS[module]
     item = get_request_or_404(db, module, item_id)
     if item.status == "deploying":
         raise HTTPException(
             status_code=400, detail="该工单正在下发中, 请等待下发完成后再删除"
         )
+    if (item.undo_status or "") == UNDO_STATUS_UNDOING:
+        raise HTTPException(
+            status_code=400, detail="该工单正在撤销中, 请等待撤销完成后再删除"
+        )
+    if request_needs_undo(db, module, item):
+        raise HTTPException(
+            status_code=400, detail="该工单尚未完成撤销, 请先执行撤销并等待成功后再删除"
+        )
     summary = _summary(item, module)
-    undo_task = None
-    undo_note = ""
-    if item.status == "deployed":
-        try:
-            # 已生效工单删除时生成撤销任务（快照保留工单字段），删除与任务创建同一事务提交
-            undo_task = create_deploy_task(db, module, item, user, action="undo")
-        except HTTPException as exc:
-            undo_note = f"未提交撤销下发: {exc.detail}"
     db.delete(item)
     db.commit()
-    if undo_task is not None:
-        undo_task = dispatch_task(db, undo_task)
-        undo_note = f"已提交撤销下发任务 #{undo_task.id}"
-    suffix = f" {undo_note}" if undo_note else ""
-    audit(user, "delete", module, f"删除{label}工单: {summary}{suffix}")
-    message = "删除成功" + (f" ({undo_note})" if undo_note else "")
-    return {
-        "message": message,
-        "undo_task_id": undo_task.id if undo_task is not None else None,
-    }
+    audit(user, "delete", module, f"删除{label}工单: {summary}")
+    return {"message": "删除成功", "undo_task_id": None}
 
 
 def batch_delete_requests(db: Session, module: str, ids: list[int], user: User) -> dict[str, Any]:
@@ -835,37 +1067,28 @@ def batch_delete_requests(db: Session, module: str, ids: list[int], user: User) 
         raise HTTPException(
             status_code=400, detail="选中工单中包含正在下发中的工单, 请等待下发完成后再删除"
         )
+    if any((item.undo_status or "") == UNDO_STATUS_UNDOING for item in items):
+        raise HTTPException(
+            status_code=400, detail="选中工单中包含正在撤销中的工单, 请等待撤销完成后再删除"
+        )
+    if any(request_needs_undo(db, module, item) for item in items):
+        raise HTTPException(
+            status_code=400, detail="选中工单中包含尚未完成撤销的工单, 请先逐条完成撤销"
+        )
     summaries: list[str] = []
-    undo_notes: list[str] = []
-    undo_tasks = []
     for item in items:
-        summary = _summary(item, module)
-        summaries.append(summary)
-        if item.status == "deployed":
-            try:
-                undo_task = create_deploy_task(db, module, item, user, action="undo")
-                undo_tasks.append(undo_task)
-                undo_notes.append(f"{summary}: 已提交撤销下发任务 #{undo_task.id}")
-            except HTTPException as exc:
-                undo_notes.append(f"{summary}: 未提交撤销下发({exc.detail})")
+        summaries.append(_summary(item, module))
         db.delete(item)
     db.commit()
-    for task in undo_tasks:
-        dispatch_task(db, task)
     detail = (
         f"批量删除{label}工单 {len(summaries)} 条: "
         f"{', '.join(summaries[:10])}{'...' if len(summaries) > 10 else ''}"
     )
-    if undo_notes:
-        detail += "; 撤销下发: " + "; ".join(undo_notes[:5])
     audit(user, "delete", module, detail)
-    message = f"已删除 {len(summaries)} 条"
-    if undo_tasks:
-        message += f"（{len(undo_tasks)} 条已生效工单已提交撤销下发任务）"
     return {
-        "message": message,
+        "message": f"已删除 {len(summaries)} 条",
         "deleted": len(summaries),
-        "undo_task_ids": [task.id for task in undo_tasks],
+        "undo_task_ids": [],
     }
 
 

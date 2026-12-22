@@ -1074,9 +1074,12 @@ export async function approveNetworkRequest(
 
 export async function previewNetworkDeploy(
   module: NetworkModule,
-  id: number
+  id: number,
+  action: 'deploy' | 'undo' = 'deploy'
 ): Promise<NetworkDeployPreview> {
-  const { data } = await client.get(`${NETWORK_MODULE_PATHS[module]}/deploy-preview/${id}`)
+  const { data } = await client.get(`${NETWORK_MODULE_PATHS[module]}/deploy-preview/${id}`, {
+    params: action === 'undo' ? { action } : undefined
+  })
   return data
 }
 
@@ -1093,6 +1096,14 @@ export async function retryNetworkDeploy(
   id: number
 ): Promise<NetworkDeploySubmitResponse> {
   const { data } = await client.post(`${NETWORK_MODULE_PATHS[module]}/retry/${id}`)
+  return data
+}
+
+export async function undoNetworkRequest(
+  module: NetworkModule,
+  id: number
+): Promise<NetworkDeploySubmitResponse> {
+  const { data } = await client.post(`${NETWORK_MODULE_PATHS[module]}/undo/${id}`)
   return data
 }
 

@@ -276,6 +276,9 @@ def _ensure_columns() -> None:
                 "wifi_names",
                 "wifi_names JSON",
             )
+        undo_datetime_type = (
+            "DATETIME" if _is_sqlite else "TIMESTAMP WITH TIME ZONE"
+        )
         for request_table in ("mac_whitelist", "ip_binding", "international_requests"):
             if request_table in tables:
                 # 工单最近一次下发/撤销任务的结果或失败原因
@@ -284,6 +287,25 @@ def _ensure_columns() -> None:
                     request_table,
                     "deploy_message",
                     "deploy_message TEXT NOT NULL DEFAULT ''",
+                )
+                # 独立撤销状态：旧工单默认未撤销，撤销成功后工单才允许删除
+                _add_column(
+                    connection,
+                    request_table,
+                    "undo_status",
+                    "undo_status VARCHAR(20) NOT NULL DEFAULT ''",
+                )
+                _add_column(
+                    connection,
+                    request_table,
+                    "undo_task_id",
+                    "undo_task_id INTEGER",
+                )
+                _add_column(
+                    connection,
+                    request_table,
+                    "undone_at",
+                    f"undone_at {undo_datetime_type}",
                 )
         if "config_check_rules" in tables:
             # 配置检查规则统一为 unified 类型；旧库缺列时先默认 unified，旧值由下方迁移改写
