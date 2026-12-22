@@ -109,6 +109,7 @@ def import_devices(rows: list[dict[str, Any]], db: Session, user: User) -> dict[
                 device_type=device_type,
                 brand_model=brand,
                 location_tags=_split_list(_value(row, "位置标签", "楼栋/位置", "location_tags")),
+                wifi_name=_value(row, "WiFi名称", "WIFI名称", "wifi_name")[:128],
                 description=_value(row, "描述", "备注", "description"),
             )
         )
@@ -141,6 +142,7 @@ def export_devices(db: Session, keyword: str | None, device_type: str | None, us
         "业务类型",
         "品牌型号",
         "楼栋/位置",
+        "WiFi名称",
         "备注",
     ]
     rows = [
@@ -155,6 +157,7 @@ def export_devices(db: Session, keyword: str | None, device_type: str | None, us
             device.device_type,
             device.brand_model or "",
             ",".join(device.location_tags or []),
+            device.wifi_name or "",
             device.description or "",
         ]
         for device in devices

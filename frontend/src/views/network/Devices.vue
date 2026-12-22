@@ -15,6 +15,7 @@ import {
   getNetworkDeviceBusinessTypes,
   getNetworkDevices,
   getNetworkLocations,
+  getNetworkWifiNames,
   importNetworkData,
   updateDhcpServer,
   updateNetworkDevice
@@ -36,6 +37,8 @@ interface DeviceForm {
   device_type: string
   brand_model: string
   location_tags: string[]
+  // 可选 WiFi 名称：保存后出现在工单申请 WiFi 名称下拉菜单
+  wifi_name: string
   description: string
 }
 
@@ -65,8 +68,9 @@ const devices = ref<NetworkDevice[]>([])
 // 标签页数量：清单全部记录数，不受筛选条件影响
 const deviceTotal = ref(0)
 const devLoading = ref(false)
-const devQuery = reactive({ keyword: '', device_type: '', location: '' })
+const devQuery = reactive({ keyword: '', device_type: '', location: '', wifi_name: '' })
 const locationTags = ref<string[]>([])
+const wifiNames = ref<string[]>([])
 const deviceBizTypes = ref<string[]>([])
 const devFormVisible = ref(false)
 const devForm = reactive<DeviceForm>(emptyDeviceForm())
@@ -108,6 +112,7 @@ function emptyDeviceForm(): DeviceForm {
     device_type: '',
     brand_model: '',
     location_tags: [],
+    wifi_name: '',
     description: ''
   }
 }
@@ -145,6 +150,7 @@ function resetDeviceFilters() {
   devQuery.keyword = ''
   devQuery.device_type = ''
   devQuery.location = ''
+  devQuery.wifi_name = ''
   loadDevices()
 }
 
@@ -189,13 +195,15 @@ async function loadCounts() {
 
 async function loadMeta() {
   try {
-    const [locations, deviceTypes, dhcpCampuses, dhcpTypes] = await Promise.all([
+    const [locations, wifiOptions, deviceTypes, dhcpCampuses, dhcpTypes] = await Promise.all([
       getNetworkLocations(),
+      getNetworkWifiNames(),
       getNetworkDeviceBusinessTypes(),
       getDhcpCampuses(),
       getDhcpBusinessTypes()
     ])
     locationTags.value = locations
+    wifiNames.value = wifiOptions
     deviceBizTypes.value = deviceTypes
     campuses.value = dhcpCampuses
     dhcpBizTypes.value = dhcpTypes
@@ -223,6 +231,7 @@ function openDeviceForm(row?: NetworkDevice) {
           device_type: row.device_type || '',
           brand_model: row.brand_model || '',
           location_tags: [...(row.location_tags || [])],
+          wifi_name: row.wifi_name || '',
           description: row.description || ''
         }
       : {}
@@ -266,6 +275,7 @@ async function saveDevice() {
       device_type: devForm.device_type.trim(),
       brand_model: devForm.brand_model.trim(),
       location_tags: devForm.location_tags,
+      wifi_name: devForm.wifi_name.trim(),
       description: devForm.description
     }
     if (devForm.id) {
@@ -471,6 +481,15 @@ onMounted(() => {
         >
           <el-option v-for="item in locationTags" :key="item" :label="item" :value="item" />
         </el-select>
+        <el-select
+          v-model="devQuery.wifi_name"
+          placeholder="WiFi名称"
+          clearable
+          filterable
+          @change="loadDevices"
+        >
+          <el-option v-for="item in wifiNames" :key="item" :label="item" :value="item" />
+        </el-select>
         <el-button type="primary" :icon="Search" @click="loadDevices">查询</el-button>
         <el-button :icon="Refresh" @click="resetDeviceFilters">重置</el-button>
       </div>
@@ -551,6 +570,9 @@ onMounted(() => {
                     {{ tag }}
                   </el-tag>
                 </template>
+              </el-table-column>
+              <el-table-column label="WiFi名称" min-width="120" show-overflow-tooltip>
+                <template #default="{ row }">{{ row.wifi_name || '-' }}</template>
               </el-table-column>
               <el-table-column prop="description" label="备注" min-width="120" show-overflow-tooltip />
               <el-table-column label="操作" width="110" align="center">
@@ -718,6 +740,21 @@ onMounted(() => {
               </el-select>
             </el-form-item>
           </el-col>
+          <el-col :span="12">
+            <el-form-item label="WiFi名称">
+              <el-select
+                v-model="devForm.wifi_name"
+                filterable
+                allow-create
+                default-first-option
+                clearable
+                style="width: 100%"
+                placeholder="可选，选择或输入 WiFi 名称（将出现在申请单 WiFi 名称下拉菜单）"
+              >
+                <el-option v-for="item in wifiNames" :key="item" :label="item" :value="item" />
+              </el-select>
+            </el-form-item>
+          </el-col>
           <el-col :span="24">
             <el-form-item label="备注">
               <el-input v-model="devForm.description" type="textarea" :rows="2" />
@@ -816,7 +853,7 @@ onMounted(() => {
         style="margin-bottom: 12px"
         :title="
           importKind === 'devices'
-            ? 'Excel/CSV 列: 设备名称、管理IP、协议(ssh/telnet，默认ssh)、端口(留空按协议默认22/23)、登录账号(可选)、登录密码(可选)、特权密码(可选)、业务类型(必填)、品牌型号(必填)、位置标签(逗号分隔)、备注'
+            ? 'Excel/CSV 列: 设备名称、管理IP、协议(ssh/telnet，默认ssh)、端口(留空按协议默认22/23)、登录账号(可选)、登录密码(可选)、特权密码(可选)、业务类型(必填)、品牌型号(必填)、位置标签(逗号分隔)、WiFi名称(可选)、备注'
             : 'Excel/CSV 列: 名称、IP地址、登录账号、登录密码、设备型号(必填)、业务类型(必填)、所属园区、网段掩码(逗号分隔)、备注'
         "
       />

@@ -10,6 +10,7 @@ import {
   getNetworkDeviceBusinessTypes,
   getNetworkLocations,
   getNetworkRequests,
+  getNetworkWifiNames,
   exportNetworkData,
   updateNetworkRequest
 } from '../../api'
@@ -48,6 +49,7 @@ const page = ref(1)
 const pageSize = ref(readPageSize('network-international', 30, PAGE_SIZE_OPTIONS))
 const filters = reactive({ status: '', keyword: '' })
 const locations = ref<string[]>([])
+const wifiNames = ref<string[]>([])
 const bizTypes = ref<string[]>([])
 const selection = ref<NetworkRequest[]>([])
 const exporting = ref(false)
@@ -89,11 +91,13 @@ async function loadList(showLoading = true) {
 
 async function loadMeta() {
   try {
-    const [locationTags, types] = await Promise.all([
+    const [locationTags, wifiOptions, types] = await Promise.all([
       getNetworkLocations(),
+      getNetworkWifiNames(),
       getNetworkDeviceBusinessTypes()
     ])
     locations.value = locationTags
+    wifiNames.value = wifiOptions
     bizTypes.value = types
   } catch {
     // 下拉选项来源于设备台账，加载失败时允许手动输入业务类型
@@ -262,6 +266,7 @@ useRealtime(
   'network',
   () => {
     loadList(false)
+    loadMeta()
     emit('changed')
   },
   { debounceMs: 600 }
@@ -490,7 +495,14 @@ onMounted(() => {
           </el-select>
         </el-form-item>
         <el-form-item label="WiFi名称" required>
-          <el-input v-model="form.wifi_name" placeholder="必填，将作为命令模板变量 {WIFI} 渲染" />
+          <el-select
+            v-model="form.wifi_name"
+            filterable
+            style="width: 100%"
+            placeholder="选项来自设备清单已登记的 WiFi 名称"
+          >
+            <el-option v-for="item in wifiNames" :key="item" :label="item" :value="item" />
+          </el-select>
         </el-form-item>
         <el-form-item label="事由">
           <el-input v-model="form.reason" type="textarea" :rows="2" />

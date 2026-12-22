@@ -77,6 +77,7 @@ def device_dict(device: NetworkDevice) -> dict[str, Any]:
         "device_type": device.device_type,
         "brand_model": device.brand_model,
         "location_tags": device.location_tags or [],
+        "wifi_name": device.wifi_name or "",
         "description": device.description or "",
         "created_at": iso(device.created_at),
         "updated_at": iso(device.updated_at),
@@ -204,6 +205,30 @@ def validate_locations(db: Session, locations: list[str] | None) -> list[str]:
     return items
 
 
+def validate_wifi_name(
+    db: Session, wifi_name: str | None, current: str | None = None
+) -> str:
+    """校验 WiFi 名称：必填且必须已在设备清单中登记（与楼栋/位置标签一致）。
+
+    current 为编辑被驳回申请时的原值：原值未变化时允许保留，避免历史工单因设备清单
+    后续调整 WiFi 名称而无法再次提交。
+    """
+    value = validate_required(wifi_name, "WiFi名称")
+    if current and value == (current or "").strip():
+        return value
+    valid_names = {
+        str(row[0]).strip()
+        for row in db.query(NetworkDevice.wifi_name).all()
+        if row[0] and str(row[0]).strip()
+    }
+    if value not in valid_names:
+        raise HTTPException(
+            status_code=400,
+            detail=f"WiFi名称 {value} 未在设备清单中登记, 请与设备清单的 WiFi 名称保持一致",
+        )
+    return value
+
+
 def resolve_scope(
     db: Session, ip: str, campus: str, biz_type: str | None = None
 ) -> tuple[DhcpServer | None, str | None]:
@@ -249,7 +274,7 @@ def create_request(db: Session, module: str, payload, user: User):
         mac = validate_mac(payload.mac_address)
         user_name = validate_required(payload.user_name, "使用人")
         biz_type = validate_required(payload.biz_type, "业务类型")
-        wifi_name = validate_required(payload.wifi_name, "WiFi名称")
+        wifi_name = validate_wifi_name(db, payload.wifi_name)
         locations = validate_locations(db, payload.locations)
         existing = (
             db.query(MacWhitelist)
@@ -332,7 +357,7 @@ def create_request(db: Session, module: str, payload, user: User):
     else:
         mac = validate_mac(payload.mac_address)
         biz_type = validate_required(payload.biz_type, "业务类型")
-        wifi_name = validate_required(payload.wifi_name, "WiFi名称")
+        wifi_name = validate_wifi_name(db, payload.wifi_name)
         locations = validate_locations(db, payload.locations)
         item = InternationalRequest(
             mac_address=mac,
@@ -378,7 +403,7 @@ def update_request(db: Session, module: str, item, payload, user: User):
         if "locations" in data:
             item.locations = validate_locations(db, data["locations"])
         if "wifi_name" in data:
-            item.wifi_name = validate_required(data["wifi_name"], "WiFi名称")
+            item.wifi_name = validate_wifi_name(db, data["wifi_name"], item.wifi_name)
         if "reason" in data:
             item.reason = data["reason"] or ""
         conflict = (
@@ -467,7 +492,7 @@ def update_request(db: Session, module: str, item, payload, user: User):
         if "locations" in data:
             item.locations = validate_locations(db, data["locations"])
         if "wifi_name" in data:
-            item.wifi_name = validate_required(data["wifi_name"], "WiFi名称")
+            item.wifi_name = validate_wifi_name(db, data["wifi_name"], item.wifi_name)
         if "reason" in data:
             item.reason = data["reason"] or ""
         summary = f"{item.mac_address}"

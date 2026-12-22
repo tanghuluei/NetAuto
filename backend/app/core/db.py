@@ -269,6 +269,13 @@ def _ensure_columns() -> None:
                 "enable_password_enc",
                 "enable_password_enc TEXT NOT NULL DEFAULT ''",
             )
+            # 可选 WiFi 名称：填写后作为工单申请 WiFi 名称下拉选项
+            _add_column(
+                connection,
+                "network_devices",
+                "wifi_name",
+                "wifi_name VARCHAR(128) NOT NULL DEFAULT ''",
+            )
         for request_table in ("mac_whitelist", "ip_binding", "international_requests"):
             if request_table in tables:
                 # 工单最近一次下发/撤销任务的结果或失败原因

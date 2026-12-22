@@ -922,6 +922,7 @@ export async function getNetworkDevices(params: {
   keyword?: string
   device_type?: string
   location?: string
+  wifi_name?: string
 } = {}): Promise<NetworkDevice[]> {
   const { data } = await client.get('/network/devices', { params })
   return Array.isArray(data) ? data : []
@@ -929,6 +930,12 @@ export async function getNetworkDevices(params: {
 
 export async function getNetworkLocations(): Promise<string[]> {
   const { data } = await client.get('/network/devices/locations')
+  return Array.isArray(data) ? data : []
+}
+
+export async function getNetworkWifiNames(): Promise<string[]> {
+  // 工单申请的 WiFi 名称下拉选项来自设备清单中已填写的非空 wifi_name
+  const { data } = await client.get('/network/devices/wifi-names')
   return Array.isArray(data) ? data : []
 }
 
