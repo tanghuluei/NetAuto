@@ -106,7 +106,7 @@ python -m venv .venv
 pip install -r backend/requirements.txt
 cd backend
 # 配置统一放在项目根目录 .env；仓库未提供 .env.example，请手工创建 .env
-uvicorn app.main:app --reload --reload-dir app --port 8000 --log-config uvicorn_log_config.json
+uvicorn app.main:app --reload --reload-dir app --port 8000
 ```
 
 前端另开终端：
@@ -252,10 +252,10 @@ NetAuto/
 │   │   ├── test_celery_heartbeat_log.py
 │   │   ├── test_health_access_log.py
 │   │   ├── test_log_setup.py
+│   │   ├── test_loop_heartbeat.py
 │   │   ├── test_watchdog.py
 │   │   └── test_web_login_system_log.py
 │   ├── requirements.txt
-│   ├── uvicorn_log_config.json  # Uvicorn 日志格式（本地时间戳）
 │   ├── Dockerfile               # 后端镜像（API / worker / beat / servers）
 │   ├── start_servers.sh         # 独立服务器进程统一启动脚本（Docker servers 容器 / Linux 手动）
 │   ├── .dockerignore

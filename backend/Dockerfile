@@ -31,4 +31,4 @@ EXPOSE 8000
 # 仅在 Compose 内网使用，不要将该端口直接暴露到公网。
 # --timeout-graceful-shutdown 5：收到停止信号后最多等待 5 秒关闭现有 HTTP 连接，
 # 避免 Uvicorn 默认无限等待连接导致被 Docker stop_grace_period 强杀。
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips=*", "--timeout-graceful-shutdown", "5", "--log-config", "uvicorn_log_config.json"]
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips=*", "--timeout-graceful-shutdown", "5"]

@@ -1155,9 +1155,8 @@ class LocalStack:
                     port,
                     "--timeout-graceful-shutdown",
                     "5",
-                    # Uvicorn 日志统一带本地时间戳，--reload 父进程启动日志也带时间
-                    "--log-config",
-                    "uvicorn_log_config.json",
+                    # Uvicorn 应用日志由 app.core.log_setup 在应用导入时统一配置为本地时间戳格式，
+                    # 不再依赖额外的 --log-config 文件，避免相对路径缺失导致 API 启动失败
                 ],
                 BACKEND_DIR,
                 backend_service_log_path("api"),
