@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Plus, Refresh, Search } from '@element-plus/icons-vue'
+import { Connection, Plus, Refresh, Search } from '@element-plus/icons-vue'
 import {
   batchDeleteNetworkRequests,
   createNetworkRequest,
@@ -487,44 +487,80 @@ onMounted(() => {
 
     <el-dialog
       v-model="dialogVisible"
-      :title="editingId ? '编辑被驳回的申请' : 'IP-MAC绑定登记'"
-      width="580px"
+      class="request-dialog"
+      width="620px"
       top="6vh"
       destroy-on-close
       :close-on-click-modal="false"
     >
+      <template #header>
+        <div class="request-dialog-header">
+          <div class="request-dialog-icon">
+            <el-icon><Connection /></el-icon>
+          </div>
+          <div>
+            <div class="request-dialog-title">
+              {{ editingId ? '编辑被驳回的 IP-MAC 绑定申请' : '新增 IP-MAC 绑定申请' }}
+            </div>
+            <div class="request-dialog-subtitle">
+              {{
+                editingId
+                  ? '修改申请信息后将重新提交审批'
+                  : '填写 IP、MAC 与所属园区，系统会自动匹配对应的 DHCP Scope'
+              }}
+            </div>
+          </div>
+        </div>
+      </template>
       <el-alert
         v-if="appSettings.networkApproval('ip_binding')"
-        title="本模块已开启审批流程: 提交后需审批通过才可下发"
+        class="request-approval-tip"
+        title="提交后需管理员审批通过，才会生成并下发设备命令"
         type="info"
+        show-icon
         :closable="false"
-        style="margin-bottom: 12px"
       />
-      <el-form :model="form" label-width="100px">
+      <el-form :model="form" label-width="92px">
         <el-form-item label="IP地址" required>
-          <el-input v-model="form.ip_address" placeholder="格式: 192.168.1.100" @blur="resolveScope" />
+          <el-input
+            v-model="form.ip_address"
+            clearable
+            placeholder="请输入需要绑定的 IP 地址，如 192.168.1.100"
+            @blur="resolveScope"
+          />
+          <div class="request-field-tip">
+            输入 IP、园区与业务类型后，会自动匹配 DHCP Scope
+          </div>
         </el-form-item>
         <el-form-item label="MAC地址" required>
           <el-input
             v-model="form.mac_address"
-            placeholder="支持 AA:BB:CC:DD:EE:FF / AA-BB-CC-DD-EE-FF / AABB-CCDD-EEFF 等格式"
+            clearable
+            placeholder="请输入设备 MAC 地址"
           />
+          <div class="request-field-tip">
+            支持 AA:BB:CC:DD:EE:FF、AA-BB-CC-DD-EE-FF、AABB-CCDD-EEFF 等格式
+          </div>
         </el-form-item>
         <el-form-item label="使用人" required>
-          <el-input v-model="form.user_name" />
+          <el-input v-model="form.user_name" clearable placeholder="请输入使用人姓名" />
         </el-form-item>
         <el-form-item label="业务类型" required>
           <el-select
             v-model="form.biz_type"
             filterable
+            clearable
             allow-create
             default-first-option
             style="width: 100%"
-            placeholder="选择或输入业务类型（OA/MES等），按 所属园区 + 业务类型 匹配 DHCP 服务器"
+            placeholder="请选择或输入业务类型，如 OA、MES"
             @change="resolveScope"
           >
             <el-option v-for="item in bizTypes" :key="item" :label="item" :value="item" />
           </el-select>
+          <div class="request-field-tip">
+            按“所属园区 + 业务类型”匹配 DHCP 服务器
+          </div>
         </el-form-item>
         <el-form-item label="所属园区" required>
           <el-select
@@ -532,28 +568,46 @@ onMounted(() => {
             filterable
             clearable
             style="width: 100%"
-            placeholder="选项来自 DHCP 服务器清单的所属园区"
+            placeholder="请选择所属园区"
             @change="resolveScope"
           >
             <el-option v-for="item in campuses" :key="item" :label="item" :value="item" />
           </el-select>
+          <div class="request-field-tip">
+            选项来自 DHCP 服务器清单
+          </div>
         </el-form-item>
         <el-form-item v-if="scopeInfo" label="Scope信息">
-          <el-tag type="success" size="small">Scope ID: {{ scopeInfo.scope_id }}</el-tag>
-          <el-tag size="small" type="info" style="margin-left: 6px">
-            {{ scopeInfo.server_name }}<template v-if="scopeInfo.server_ip"> ({{ scopeInfo.server_ip }})</template>
-          </el-tag>
+          <div class="request-scope-card">
+            <div class="request-scope-head">
+              <el-icon><Connection /></el-icon>
+              <span>已匹配 Scope ID：{{ scopeInfo.scope_id }}</span>
+            </div>
+            <div class="request-scope-sub">
+              {{ scopeInfo.server_name
+              }}<template v-if="scopeInfo.server_ip">（{{ scopeInfo.server_ip }}）</template>
+            </div>
+          </div>
         </el-form-item>
-        <el-form-item v-if="scopeError" label=" ">
-          <el-text type="danger" size="small">{{ scopeError }}</el-text>
+        <el-form-item v-if="scopeError" label="匹配提示">
+          <div class="request-scope-error">{{ scopeError }}</div>
         </el-form-item>
         <el-form-item label="事由">
-          <el-input v-model="form.reason" type="textarea" :rows="2" />
+          <el-input
+            v-model="form.reason"
+            type="textarea"
+            :rows="3"
+            placeholder="请简要说明申请原因（选填）"
+          />
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="dialogVisible = false">取消</el-button>
-        <el-button type="primary" :loading="saving" @click="submit">提交</el-button>
+        <div class="request-dialog-footer">
+          <el-button @click="dialogVisible = false">取消</el-button>
+          <el-button type="primary" :loading="saving" @click="submit">
+            {{ editingId ? '保存并重新提交' : '提交申请' }}
+          </el-button>
+        </div>
       </template>
     </el-dialog>
   </div>

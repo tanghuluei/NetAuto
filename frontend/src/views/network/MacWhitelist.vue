@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Plus, Refresh, Search } from '@element-plus/icons-vue'
+import { Plus, Refresh, Search, Tickets } from '@element-plus/icons-vue'
 import {
   batchDeleteNetworkRequests,
   createNetworkRequest,
@@ -453,69 +453,114 @@ onMounted(() => {
 
     <el-dialog
       v-model="dialogVisible"
-      :title="editingId ? '编辑被驳回的申请' : 'MAC白名单登记'"
-      width="540px"
+      class="request-dialog"
+      width="600px"
       top="6vh"
       destroy-on-close
       :close-on-click-modal="false"
     >
+      <template #header>
+        <div class="request-dialog-header">
+          <div class="request-dialog-icon">
+            <el-icon><Tickets /></el-icon>
+          </div>
+          <div>
+            <div class="request-dialog-title">
+              {{ editingId ? '编辑被驳回的 MAC 白名单申请' : '新增 MAC 白名单申请' }}
+            </div>
+            <div class="request-dialog-subtitle">
+              {{
+                editingId
+                  ? '修改申请信息后将重新提交审批'
+                  : '填写 MAC 地址与接入位置，提交后按设备清单匹配目标设备'
+              }}
+            </div>
+          </div>
+        </div>
+      </template>
       <el-alert
         v-if="appSettings.networkApproval('mac_whitelist')"
-        title="本模块已开启审批流程: 提交后需审批通过才可下发"
+        class="request-approval-tip"
+        title="提交后需管理员审批通过，才会生成并下发设备命令"
         type="info"
+        show-icon
         :closable="false"
-        style="margin-bottom: 12px"
       />
-      <el-form :model="form" label-width="90px">
+      <el-form :model="form" label-width="92px">
         <el-form-item label="MAC地址" required>
           <el-input
             v-model="form.mac_address"
-            placeholder="支持 AA:BB:CC:DD:EE:FF / AA-BB-CC-DD-EE-FF / AABB-CCDD-EEFF 等格式"
+            clearable
+            placeholder="请输入设备 MAC 地址"
           />
+          <div class="request-field-tip">
+            支持 AA:BB:CC:DD:EE:FF、AA-BB-CC-DD-EE-FF、AABB-CCDD-EEFF 等格式
+          </div>
         </el-form-item>
         <el-form-item label="使用人" required>
-          <el-input v-model="form.user_name" />
+          <el-input v-model="form.user_name" clearable placeholder="请输入使用人姓名" />
         </el-form-item>
         <el-form-item label="业务类型" required>
           <el-select
             v-model="form.biz_type"
             filterable
+            clearable
             allow-create
             default-first-option
             style="width: 100%"
-            placeholder="选择或输入业务类型（OA/MES等），按 楼栋/位置 + 业务类型 匹配设备台账中的目标设备"
+            placeholder="请选择或输入业务类型，如 OA、MES"
           >
             <el-option v-for="item in bizTypes" :key="item" :label="item" :value="item" />
           </el-select>
+          <div class="request-field-tip">
+            按“楼栋/位置 + 业务类型”匹配设备清单中的网络设备
+          </div>
         </el-form-item>
         <el-form-item label="楼栋/位置" required>
           <el-select
             v-model="form.locations"
             multiple
             filterable
+            clearable
             style="width: 100%"
-            placeholder="可多选（选项来自设备台账楼栋标签），下发时解析所有选中楼栋匹配设备的并集"
+            placeholder="请选择楼栋或位置（可多选）"
           >
             <el-option v-for="item in locations" :key="item" :label="item" :value="item" />
           </el-select>
+          <div class="request-field-tip">
+            选项来自设备清单；下发时匹配所有选中位置下的设备
+          </div>
         </el-form-item>
         <el-form-item label="WiFi名称" required>
           <el-select
             v-model="form.wifi_name"
             filterable
+            clearable
             style="width: 100%"
-            placeholder="选项来自设备清单已登记的 WiFi 名称"
+            placeholder="请选择 WiFi 名称"
           >
             <el-option v-for="item in wifiNames" :key="item" :label="item" :value="item" />
           </el-select>
+          <div class="request-field-tip">
+            选项来自设备清单已登记的 WiFi 名称
+          </div>
         </el-form-item>
         <el-form-item label="事由">
-          <el-input v-model="form.reason" type="textarea" :rows="2" />
+          <el-input
+            v-model="form.reason"
+            type="textarea"
+            :rows="3"
+            placeholder="请简要说明申请原因（选填）"
+          />
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="dialogVisible = false">取消</el-button>
-        <el-button type="primary" :loading="saving" @click="submit">提交</el-button>
+        <div class="request-dialog-footer">
+          <el-button @click="dialogVisible = false">取消</el-button>
+          <el-button type="primary" :loading="saving" @click="submit">
+            {{ editingId ? '保存并重新提交' : '提交申请' }}
+          </el-button>
+        </div>
       </template>
     </el-dialog>
   </div>

@@ -389,3 +389,135 @@ select {
 .el-table .cell {
   word-break: break-word;
 }
+
+
+/* 工单申请弹窗统一样式：头部信息区、表单提示与底部操作区 */
+.el-dialog.request-dialog {
+  border-radius: 14px;
+  overflow: hidden;
+}
+
+.request-dialog .el-dialog__header {
+  padding: 0;
+  margin: 0;
+  border-bottom: 1px solid var(--el-border-color-lighter);
+}
+
+.request-dialog-header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 18px 48px 14px 22px;
+  background: linear-gradient(
+    135deg,
+    var(--el-color-primary-light-9) 0%,
+    var(--el-bg-color) 72%
+  );
+}
+
+.request-dialog-icon {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  color: #fff;
+  font-size: 20px;
+  background: linear-gradient(135deg, var(--el-color-primary), var(--el-color-primary-light-3));
+  box-shadow: 0 6px 14px rgba(64, 158, 255, 0.24);
+}
+
+.request-dialog-title {
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--el-text-color-primary);
+}
+
+.request-dialog-subtitle {
+  margin-top: 2px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--el-text-color-secondary);
+}
+
+.request-dialog .el-dialog__body {
+  padding: 16px 22px 6px;
+}
+
+.request-dialog .el-dialog__footer {
+  padding: 12px 22px 16px;
+  border-top: 1px solid var(--el-border-color-lighter);
+}
+
+.request-dialog .request-approval-tip {
+  margin-bottom: 14px;
+  border-radius: 8px;
+}
+
+.request-dialog .el-form-item {
+  margin-bottom: 14px;
+}
+
+.request-dialog .el-form-item__label {
+  font-weight: 500;
+  color: var(--el-text-color-regular);
+}
+
+.request-field-tip {
+  width: 100%;
+  margin-top: 4px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--el-text-color-secondary);
+}
+
+.request-dialog-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.request-dialog-footer .el-button {
+  min-width: 88px;
+  margin-left: 0 !important;
+}
+
+.request-scope-card {
+  width: 100%;
+  padding: 8px 12px;
+  border: 1px solid var(--el-color-success-light-5);
+  border-radius: 8px;
+  background: var(--el-color-success-light-9);
+  line-height: 1.5;
+}
+
+.request-scope-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--el-color-success-dark-2);
+}
+
+.request-scope-sub {
+  margin-top: 2px;
+  padding-left: 20px;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+}
+
+.request-scope-error {
+  width: 100%;
+  padding: 8px 12px;
+  border: 1px solid var(--el-color-danger-light-5);
+  border-radius: 8px;
+  background: var(--el-color-danger-light-9);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--el-color-danger-dark-2);
+}
