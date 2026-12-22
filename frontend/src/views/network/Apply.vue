@@ -5,6 +5,7 @@ import IpBinding from './IpBinding.vue'
 import MacWhitelist from './MacWhitelist.vue'
 import { getNetworkStats } from '../../api'
 import { useTabQuery } from '../../utils/tabQuery'
+import { useRealtime } from '../../utils/realtime'
 
 type ApplyTab = 'mac_whitelist' | 'ip_binding' | 'international'
 
@@ -32,6 +33,9 @@ async function loadCounts() {
     // 统计失败时保留上一次的数字，不影响列表使用
   }
 }
+
+// 网络工单数量变化时由 SSE 推送刷新标签页计数
+useRealtime('network', loadCounts, { debounceMs: 600 })
 
 onMounted(loadCounts)
 </script>

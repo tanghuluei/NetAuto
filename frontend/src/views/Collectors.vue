@@ -34,6 +34,7 @@ import MappingDescriptionsTable, { type MappingCell } from '../components/Mappin
 import { DIALOG_PAGE_SIZE_OPTIONS, PAGE_SIZE_OPTIONS, readPageSize, savePageSize } from '../utils/pageSize'
 import { useSingleExpand } from '../utils/singleExpand'
 import { useTabQuery } from '../utils/tabQuery'
+import { useRealtime } from '../utils/realtime'
 
 type TagType = 'primary' | 'success' | 'info' | 'warning' | 'danger'
 
@@ -753,6 +754,28 @@ watch(activeTab, (tab) => {
     loadMappingRows()
   }
 })
+
+// 采集任务 / 模板 / 运行进度变化时由 SSE 推送静默刷新当前标签数据与已打开详情
+useRealtime(
+  'collectors',
+  async () => {
+    if (activeTab.value === 'tasks') {
+      await loadCollTasks(false)
+      if (detailVisible.value && collDetailId.value != null) {
+        try {
+          const result = await getCollectionTask(collDetailId.value)
+          if (collDetailId.value === result.id) collDetail.value = result
+        } catch {
+          // SSE 静默刷新失败不打断当前查看
+        }
+      }
+    } else if (activeTab.value === 'templates') {
+      await loadCollectors(false)
+    }
+    // 中英映射为可编辑表单页，自动刷新会覆盖未保存输入，因此不自动重载映射行
+  },
+  { debounceMs: 500 }
+)
 
 onMounted(async () => {
   await loadVendors()

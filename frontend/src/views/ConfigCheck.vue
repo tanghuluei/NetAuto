@@ -27,6 +27,7 @@ import DevicePicker from '../components/DevicePicker.vue'
 import { DIALOG_PAGE_SIZE_OPTIONS, PAGE_SIZE_OPTIONS, readPageSize, savePageSize } from '../utils/pageSize'
 import { useSingleExpand } from '../utils/singleExpand'
 import { useTabQuery } from '../utils/tabQuery'
+import { useRealtime } from '../utils/realtime'
 
 type TagType = 'primary' | 'success' | 'info' | 'warning' | 'danger'
 type ItemMode = 'contains' | 'regex'
@@ -699,6 +700,22 @@ watch(activeTab, (tab) => {
   if (tab === 'runs') loadRuns()
   else loadRules()
 })
+
+// 配置检查规则 / 运行中任务进度变化时由 SSE 推送静默刷新列表与详情抽屉
+useRealtime(
+  'config_check',
+  async () => {
+    if (activeTab.value === 'runs') {
+      await loadRuns(false)
+      if (detailVisible.value && detailId.value != null) {
+        await loadDetail(detailId.value, false)
+      }
+    } else {
+      await loadRules(false)
+    }
+  },
+  { debounceMs: 500 }
+)
 
 onMounted(() => {
   loadRuns()

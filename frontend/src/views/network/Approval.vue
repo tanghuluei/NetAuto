@@ -9,6 +9,7 @@ import {
 } from '../../api'
 import { useAppSettingsStore } from '../../stores/appSettings'
 import { useTabQuery } from '../../utils/tabQuery'
+import { useRealtime } from '../../utils/realtime'
 import { formatTime, type NetworkModule, type NetworkRequest } from '../../types'
 
 const appSettings = useAppSettingsStore()
@@ -135,6 +136,9 @@ async function confirmApprove() {
     approving.value = false
   }
 }
+
+// 网络工单提交 / 审批 / 下发状态变化时由 SSE 推送静默刷新待审批列表
+useRealtime('network', () => loadAll(false), { debounceMs: 600 })
 
 onMounted(async () => {
   await appSettings.load()

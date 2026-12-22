@@ -126,6 +126,8 @@ class Settings(BaseSettings):
 
     database_url: str = f"sqlite:///{(PROJECT_ROOT / 'backend' / 'data' / 'netauto.db').as_posix()}"
     redis_url: str = "redis://localhost:6379/0"
+    # 实时推送（SSE）跨进程事件是否通过 Redis Pub/Sub 广播；无 Redis 时可关闭，仅保留进程内推送
+    realtime_redis_enabled: bool = True
     task_mode: str = "eager"  # eager | celery
     # Celery 运行中失联时，设备锁为在途任务保留的宽限期（秒），0 表示立即降级
     celery_degrade_grace_seconds: int = 60

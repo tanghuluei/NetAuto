@@ -12,6 +12,7 @@ import {
 } from '../api'
 import { formatTime, type ReportRecord, type ReportSection } from '../types'
 import { PAGE_SIZE_OPTIONS, readPageSize, savePageSize } from '../utils/pageSize'
+import { useRealtime } from '../utils/realtime'
 
 type TagType = 'primary' | 'success' | 'info' | 'warning' | 'danger'
 type ReportType = 'config' | 'compliance' | 'audit' | 'inspection'
@@ -207,6 +208,22 @@ async function handleDelete(row: ReportRecord) {
     if (error !== 'cancel' && error !== 'close') ElMessage.error(getErrorMessage(error))
   }
 }
+
+// 报表生成状态变化时由 SSE 推送静默刷新列表与当前打开的报表详情
+useRealtime(
+  'reports',
+  async () => {
+    await loadReports(false)
+    if (detailVisible.value && detail.value?.id != null) {
+      try {
+        detail.value = await getReport(detail.value.id)
+      } catch {
+        // SSE 静默刷新失败保留当前内容
+      }
+    }
+  },
+  { debounceMs: 600 }
+)
 
 onMounted(() => {
   loadReports()

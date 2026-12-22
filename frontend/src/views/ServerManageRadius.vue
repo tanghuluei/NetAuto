@@ -39,6 +39,7 @@ import {
   type RadiusVendor
 } from '../types'
 import { LOG_PAGE_SIZE_OPTIONS, PAGE_SIZE_OPTIONS, readPageSize, savePageSize } from '../utils/pageSize'
+import { useRealtime } from '../utils/realtime'
 
 type TagType = 'primary' | 'success' | 'info' | 'warning' | 'danger'
 
@@ -790,6 +791,52 @@ watch(activeTab, (tab) => {
   if (tab === 'sessions') loadSessions()
   if (tab === 'audit') loadAuditLogs()
 })
+
+// 只刷新运行状态字段，不把服务端配置回填到正在编辑的表单
+async function refreshRadiusRuntime(): Promise<void> {
+  if (activeTab.value === 'server') {
+    try {
+      const data = await getRadiusBuiltinConfig()
+      if (builtinConfig.value) {
+        builtinConfig.value = {
+          ...builtinConfig.value,
+          runtime: data.runtime,
+          has_default_secret: data.has_default_secret
+        }
+      }
+    } catch {
+      // 状态查询失败保留上一次快照
+    }
+  } else if (activeTab.value === 'external') {
+    try {
+      const data = await getRadiusFailoverConfig()
+      failoverConfig.value = data
+    } catch {
+      // 主备状态查询失败保留上一次快照
+    }
+  }
+}
+
+// RADIUS 会话 / 审计日志 / 服务状态变化时由 SSE 推送静默刷新当前标签；有编辑表单的配置页不自动覆盖输入
+useRealtime(
+  'radius',
+  () => {
+    const tab = activeTab.value
+    refreshRadiusRuntime()
+    if (tab === 'external') {
+      loadExternalServers()
+    } else if (tab === 'nas') {
+      loadNasClients()
+    } else if (tab === 'policies') {
+      loadPolicies()
+    } else if (tab === 'sessions') {
+      loadSessions(false)
+    } else if (tab === 'audit') {
+      loadAuditLogs(false)
+    }
+  },
+  { debounceMs: 800 }
+)
 
 onMounted(() => {
   loadBuiltinConfig()

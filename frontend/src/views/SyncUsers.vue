@@ -23,6 +23,7 @@ import {
 } from '../types'
 import { PAGE_SIZE_OPTIONS, readPageSize, savePageSize } from '../utils/pageSize'
 import MaskedPasswordInput from '../components/MaskedPasswordInput.vue'
+import { useRealtime } from '../utils/realtime'
 
 type TagType = 'primary' | 'success' | 'info' | 'warning' | 'danger'
 
@@ -142,7 +143,8 @@ async function loadUsers(showLoading = true) {
     })
     users.value = result.items
     total.value = result.total
-    selectedUsers.value = []
+    // 仅显式加载 / 翻页时清空勾选，SSE 静默刷新保留用户当前勾选
+    if (showLoading) selectedUsers.value = []
   } catch (error) {
     if (showLoading) {
       users.value = []
@@ -658,6 +660,19 @@ function clearUserScopes() {
   configForm.scope_roles = next
   configForm.sync_users = []
 }
+
+// AD 同步结果与同步用户变化时由 SSE 推送静默刷新列表；AD 配置页存在未保存修改时不自动覆盖表单
+useRealtime(
+  'sync_users',
+  () => {
+    if (activeTab.value === 'users') {
+      loadUsers(false)
+    } else if (!isConfigDirty()) {
+      loadConfig(false)
+    }
+  },
+  { debounceMs: 600 }
+)
 
 onMounted(async () => {
   await Promise.all([loadUsers(), loadConfig()])

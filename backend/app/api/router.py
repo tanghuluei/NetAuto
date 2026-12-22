@@ -16,6 +16,7 @@ from app.api import (
     network_requests,
     notifications,
     radius,
+    realtime,
     reports,
     scheduled_tasks,
     settings,
@@ -30,6 +31,8 @@ api_router = APIRouter()
 
 # 认证、账号中心与业务工单由各路由自行校验角色；仪表盘仅管理员可见
 api_router.include_router(auth.router)
+# 实时推送（SSE）接口自行校验登录态与连接上限，三种角色均可建立连接
+api_router.include_router(realtime.router)
 api_router.include_router(
     dashboard.router, dependencies=[Depends(require_admin)]
 )

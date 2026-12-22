@@ -4,6 +4,7 @@ import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { CircleCheck, FolderOpened, Monitor, Refresh, Tickets } from '@element-plus/icons-vue'
 import { getDashboardSummary, getErrorMessage } from '../api'
+import { useRealtime } from '../utils/realtime'
 import {
   formatTime,
   type BatchDeployTask,
@@ -100,17 +101,21 @@ function sourceLabel(source?: string) {
   return source ? map[source] || source : '-'
 }
 
-async function load() {
-  loading.value = true
+async function load(showLoading = true) {
+  // SSE 推送触发的静默刷新不显示整页遮罩，避免运行中任务频繁刷新造成闪烁
+  if (showLoading) loading.value = true
   try {
     summary.value = await getDashboardSummary()
     lastUpdated.value = new Date().toLocaleTimeString()
   } catch (error) {
-    ElMessage.error(getErrorMessage(error))
+    if (showLoading) ElMessage.error(getErrorMessage(error))
   } finally {
-    loading.value = false
+    if (showLoading) loading.value = false
   }
 }
+
+// 设备 / 任务 / 备份 / 工单数据变化时由 SSE 推送触发静默刷新
+useRealtime(['dashboard', 'network'], () => load(false), { debounceMs: 500 })
 
 onMounted(() => {
   load()

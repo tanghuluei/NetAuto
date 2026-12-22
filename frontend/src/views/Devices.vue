@@ -44,6 +44,7 @@ import {
   type Vendor
 } from '../types'
 import { usePageHeaderStore } from '../stores/pageHeader'
+import { useRealtime } from '../utils/realtime'
 
 interface DeviceForm {
   id: number | null
@@ -812,6 +813,18 @@ async function handleDelete(row: Device) {
     }
   }
 }
+
+// 设备与备份数据变化时由 SSE 推送静默刷新列表；备份 / 比对弹窗打开时同步刷新弹窗数据
+useRealtime(
+  ['devices', 'backups'],
+  async () => {
+    await loadDevices(false)
+    await loadAllTotal(false)
+    if (backupDialogVisible.value) await loadBackupRows()
+    if (compareVisible.value) await loadCompareRows()
+  },
+  { debounceMs: 600 }
+)
 
 onMounted(async () => {
   loadMeta()

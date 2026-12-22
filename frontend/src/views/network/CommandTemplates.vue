@@ -12,6 +12,7 @@ import {
   updateCommandTemplate
 } from '../../api'
 import type { CommandTemplateItem, NetworkModule } from '../../types'
+import { useRealtime } from '../../utils/realtime'
 
 interface TemplateForm {
   name: string
@@ -184,6 +185,16 @@ async function removeTemplate(id: number) {
     ElMessage.error(getErrorMessage(error))
   }
 }
+
+// 网络命令模板 / 设备型号台账变化时由 SSE 推送静默刷新列表与型号选项
+useRealtime(
+  'network',
+  () => {
+    loadTemplates(false)
+    loadDeviceModels()
+  },
+  { debounceMs: 600 }
+)
 
 onMounted(() => {
   loadTemplates()

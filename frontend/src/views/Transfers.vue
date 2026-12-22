@@ -15,6 +15,7 @@ import type { TransferDetail, TransferJob, TransferTarget } from '../types'
 import DevicePicker from '../components/DevicePicker.vue'
 import MaskedPasswordInput from '../components/MaskedPasswordInput.vue'
 import { DIALOG_PAGE_SIZE_OPTIONS, PAGE_SIZE_OPTIONS, readPageSize, savePageSize } from '../utils/pageSize'
+import { useRealtime } from '../utils/realtime'
 
 type TagType = 'primary' | 'success' | 'info' | 'warning' | 'danger'
 
@@ -161,7 +162,7 @@ async function refreshDetail(id: number) {
   try {
     detail.value = await getTransfer(id)
   } catch {
-    // 轮询期间静默失败
+    // SSE 静默刷新失败不打断页面
   }
 }
 
@@ -377,6 +378,18 @@ async function handleDownloadTarget(target: TransferTarget) {
     ElMessage.error(getErrorMessage(error))
   }
 }
+
+// 传输任务进度与目标状态变化时由 SSE 推送静默刷新列表与已打开详情
+useRealtime(
+  'transfers',
+  async () => {
+    await loadJobs(false)
+    if (detailVisible.value && detail.value?.id != null) {
+      await refreshDetail(detail.value.id)
+    }
+  },
+  { debounceMs: 500 }
+)
 
 onMounted(() => {
   loadJobs()

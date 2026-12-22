@@ -224,11 +224,21 @@ cd backend
 
 - **RADIUS**：独立进程监听 UDP 认证（默认 1812）/ 计费（默认 1813），配置保存在 `radius_builtin_configs`（旧表 `radius_server_configs` 启动迁移）；支持 PAP、Message-Authenticator、计费 Request Authenticator 校验；NAS 客户端按单 IP 或 CIDR 配置共享密钥与厂商，更具体前缀优先，未匹配回退全局密钥；认证源可复用本地 `users` 或 `ldap.*` 任意 AD 账号绑定校验；授权策略按优先级匹配全部 / 用户名 / AD 组 / 平台角色，放行下发权限等级、VLAN（RFC 3580）、Filter-Id、超时与厂商属性，未命中默认拒绝。并发信号量上限 64、单 IP 限流 200 次/秒；外部服务器探测线程池上限 8，配置读取 2 秒缓存。主备回退：交换机指向平台端口，平台按当前主用侧转发；主用内置异常 / 停用 / 缺少认证源或密钥时回退外部；主用外部按优先级尝试心跳在线服务器，全部不可用或超时回退内置；认证失败与策略拒绝不触发回退，主用恢复自动切回。转发时用入站 / 外部密钥重新加解密与签名，审计记录 `backend`、`primary_source`、`fallback_from`、`fallback_reason` 等。
 - **业务工单**：独立台账 `network_devices` / `dhcp_servers` 与模板 `command_templates`；三类工单共用审批 / 下发 / 撤销流程。开启审批时提交进入待审批；关闭审批直接待下发；开启下发前确认时管理员需预览确认后下发，关闭时审批通过自动提交下发任务。MAC 白名单 / 国际网按“楼栋位置 + 业务类型”匹配网络设备，IP-MAC 绑定按“园区 + 业务类型”匹配 DHCP 服务器并解析 Scope ID；模板按 `business_type + device_type + model` 匹配，MAC 按 `mac_format` 转换。网络设备按 `protocol` 选择 SSH / Telnet 并通过 Netmiko 执行（按品牌型号解析厂商），配置特权密码时先进入 enable。
-  - **后台下发任务（方案 C）**：新增 `network_deploy_tasks`（任务，含 `action=deploy/undo`、`idempotency_key` 唯一约束、`attempt`、`parent_task_id`、`request_snapshot`、心跳与时间字段）与 `network_deploy_targets`（目标快照与逐模板命令明细）；工单新增 `deploy_message` 字段与 `deploying` 状态。HTTP 请求只做校验、条件 `UPDATE` 原子占用工单状态（`approved/failed -> deploying`）、生成任务与目标快照并派发到 Celery / 本地线程，不再同步等待设备返回；前端下发弹窗提交后仅轮询该任务状态与目标结果，工单列表页不设定时轮询，需手动点击“刷新”查看最新下发状态。
+  - **后台下发任务（方案 C）**：新增 `network_deploy_tasks`（任务，含 `action=deploy/undo`、`idempotency_key` 唯一约束、`attempt`、`parent_task_id`、`request_snapshot`、心跳与时间字段）与 `network_deploy_targets`（目标快照与逐模板命令明细）；工单新增 `deploy_message` 字段与 `deploying` 状态。HTTP 请求只做校验、条件 `UPDATE` 原子占用工单状态（`approved/failed -> deploying`）、生成任务与目标快照并派发到 Celery / 本地线程，不再同步等待设备返回；前端下发弹窗提交后仅轮询该任务状态与目标结果，工单列表页通过 SSE 实时刷新下发状态（也可点击“刷新”手动刷新）。
   - **并发与失败重试**：任务执行期间每 60 秒刷新心跳，每个目标在进程内 `global_concurrency_slot`（全局 64 槽位）内执行，并统一持有物理端点锁 `endpoint_lock(host, port)`（网络设备按管理 IP + 实际端口，DHCP 按服务器 IP），与自动化设备同端点互斥；不同资产配置同一 IP:端口时同样串行。任务完成后按目标结果汇总 `success / partial / failed`，回写工单 `deployed / failed`、`deploy_message`（具体失败目标与原因）与 `deploy_log`。失败工单重试只克隆最近一次任务中的失败目标（已成功目标不重复执行），每次尝试使用独立幂等键 `{action}:{module}:{request_id}:attempt:{n}`。
   - **撤销、回收与清理**：删除已生效工单时在删除前生成 `undo` 任务（工单字段快照保留），删除与任务创建同一事务提交后后台执行撤销；`deploying` 状态工单禁止删除 / 批量删除。僵尸任务回收（`recover_stale_network_deploy_tasks`）会把超时的任务 / 目标标记失败并把 `deploying` 工单置为 `failed`，原因区分排队超时与执行无心跳超时；历史任务清理（`history_cleanup`）按保留天数删除终态任务 / 目标并清理 `task/network_deploy/...` 日志文件。台账与工单均支持 Excel 导入导出，审计写入系统日志与业务日志。
-- **AD 域**：所有 LDAP 连接 `read_only=True`，仅绑定认证、分页查询、目录浏览与组查询。同步按 LDAP 分页；同步范围支持多选 OU / 容器、组、指定用户，按“指定用户 > 组 > OU/容器（更具体 DN 优先）”确定范围角色；目录浏览树按层级返回全部 OU / 容器 / 组 / 用户明细（不读取密码等敏感属性），已选范围区域仅展示指定用户数量统计；缩小同步范围会删除平台中不再在范围内的同步账号记录（不修改 AD）；同名本地账号跳过并计入冲突。AD 同步由定时任务 `ldap_sync` 调度或“立即同步”手工触发：手动同步写入 `ldap_sync_runs` 记录并派发后台任务（Celery 优先，不可用时回退本地线程），页面轮询运行状态展示结果；同步入口统一持有全局命名互斥锁（Redis 或进程内锁），手动与定时任务不会并发写 `users`；运行期间刷新心跳，超时记录由僵尸任务回收标记失败，终态记录纳入历史任务清理。AD 用户登录用 AD 绑定校验，平台资料只读、不允许改密、不触发强制改密弹窗。
+- **AD 域**：所有 LDAP 连接 `read_only=True`，仅绑定认证、分页查询、目录浏览与组查询。同步按 LDAP 分页；同步范围支持多选 OU / 容器、组、指定用户，按“指定用户 > 组 > OU/容器（更具体 DN 优先）”确定范围角色；目录浏览树按层级返回全部 OU / 容器 / 组 / 用户明细（不读取密码等敏感属性），已选范围区域仅展示指定用户数量统计；缩小同步范围会删除平台中不再在范围内的同步账号记录（不修改 AD）；同名本地账号跳过并计入冲突。AD 同步由定时任务 `ldap_sync` 调度或“立即同步”手工触发：手动同步写入 `ldap_sync_runs` 记录并派发后台任务（Celery 优先，不可用时回退本地线程），页面通过 SSE 实时刷新列表并轮询运行状态展示结果；同步入口统一持有全局命名互斥锁（Redis 或进程内锁），手动与定时任务不会并发写 `users`；运行期间刷新心跳，超时记录由僵尸任务回收标记失败，终态记录纳入历史任务清理。AD 用户登录用 AD 绑定校验，平台资料只读、不允许改密、不触发强制改密弹窗。
 - **外部通知与报表**：通知渠道敏感字段用 `CREDENTIAL_KEY` 加密保存，编辑留空保持原值，发送由后台任务执行并记录状态 / 响应 / 错误；通知渠道操作含发送消息 / 编辑 / 删除，启用停用在编辑弹窗中设置。报表创建后立即派发后台生成任务，生成完成可查看汇总与明细分表并导出 Excel。
+
+### 2.9 实时推送（SSE）
+
+- **目标**：页面数据变化后自动刷新，替代全站手工刷新；推送只发“某类数据已失效”的轻量主题事件，前端按主题防抖后重新调用原有查询接口，页面接口仍是唯一数据源，避免推送内容与查询结果不一致。
+- **后端事件总线**（`backend/app/core/realtime.py`）：每个进程内维护 SSE 订阅者队列，并通过 Redis Pub/Sub 通道 `netauto:realtime:events` 跨进程广播（覆盖多 API Worker、Celery Worker、独立文件服务器 / RADIUS 进程）；事件带 `origin` 实例标识去重，避免本进程收到自己的 Redis 回环事件。发布只做内存入队与后台非阻塞发送，队列满时丢弃最旧事件；无 Redis 或 Redis 暂不可用时自动退避重连，本进程事件仍可推送。`REALTIME_REDIS_ENABLED=false` 可完全关闭 Redis 广播，仅保留单进程推送。
+- **数据库提交钩子**：`backend/app/core/db.py` 在全局 Session 类安装 `before_flush` / `do_orm_execute` / `after_commit` / `after_rollback` 钩子，事务成功提交后按变更表（含 `Query.update()` / `delete()` 批量语句）映射为页面主题并发布，回滚不发布；系统日志写文件路径在 `system_log.py` 显式发布 `system_logs` 主题。表到主题映射集中在 `TABLE_TOPICS`（如 `batch_deploy_tasks → batch_deploy/dashboard/system_info`、`devices → devices/dashboard/system_info`、`radius_sessions → radius`），刷新令牌表 `refresh_tokens` 忽略不触发页面刷新。
+- **SSE 接口**（`backend/app/api/realtime.py`）：`GET /api/realtime/events`，复用 Bearer Access Token 鉴权；响应带 `X-Accel-Buffering: no`、`Cache-Control: no-cache, no-transform`。连接建立与每 30 秒用短事务复查账号启用状态和 `token_version`，Access Token 到期或账号被禁用 / 改密后主动结束流；单用户最多 10 条并发连接，超限返回 429；可选 `topics` 查询参数过滤主题（最多 32 个）。每 10 秒发送 `server_time` 心跳（携带 ISO 时间与毫秒时间戳），每 15 秒发送 `system_info` 刷新信号兜底在线状态 / 任务数。
+- **前端客户端**（`frontend/src/utils/realtime.ts`）：使用 `fetch` 流式读取 + 手动解析 SSE 帧，并携带 `Authorization: Bearer`（不使用会把令牌写入 URL 的 `EventSource`）；401 时先调用现有单飞刷新逻辑换新 Access Token 再重连；断线按 1s / 2s / 4s / 8s / 15s 指数退避重连，重连成功、标签页从隐藏恢复可见或网络恢复时触发一次全量重同步；`MainLayout.vue` 登录期间保持全局单连接，退出 / 卸载时关闭。`useRealtime(topics, handler, { debounceMs })` 在页面 `setup` 中订阅主题，收到事件后静默刷新（不显示整页加载遮罩）；`useServerClock()` 基于心跳与 `system-info` 返回的 `server_time` 校准偏移并本地每秒走秒，系统信息页的服务器时间与已运行时长因此实时递增且不额外请求接口。
+- **页面接入**：仪表盘、系统设置（系统信息卡）、设备管理 / 备份、模板、批量下发、文件传输、信息采集、配置检查、报表、定时任务、通知、系统日志、用户管理、AD 同步用户、文件服务器、RADIUS、业务工单各页均已按主题接入；表单页收到事件只刷新只读状态 / 列表，不覆盖正在编辑的表单（AD 域配置脏检查后跳过、RADIUS / 文件服务器配置页不自动重置输入）。
+- **反向代理**：`frontend/nginx.conf` 为 `location = /api/realtime/events` 单独关闭 `proxy_buffering` / `proxy_cache` / gzip 并把 `proxy_read_timeout` 延长到 3600 秒；Vite 开发代理默认支持流式转发。
 
 ---
 
@@ -238,8 +248,8 @@ cd backend
 NetAuto/
 ├── backend/
 │   ├── app/
-│   │   ├── api/                 # REST 接口：auth、automation、config、users、system、network、server-manage、notifications、reports、dashboard
-│   │   ├── core/                # 配置、数据库、JWT、密码哈希、凭据加密、日志设置与轮转、系统日志、依赖
+│   │   ├── api/                 # REST 接口：auth、automation、config、users、system、network、server-manage、notifications、reports、dashboard、realtime（SSE）
+│   │   ├── core/                # 配置、数据库、JWT、密码哈希、凭据加密、日志设置与轮转、系统日志、实时推送事件总线（realtime.py）、依赖
 │   │   ├── drivers/             # 设备驱动抽象、Netmiko 驱动、厂商注册表、SSH 旧算法兼容
 │   │   ├── models/              # SQLAlchemy 数据模型（自动化设备、业务工单、系统设置等）
 │   │   ├── schemas.py
@@ -258,6 +268,7 @@ NetAuto/
 │   │   ├── test_log_setup.py
 │   │   ├── test_loop_heartbeat.py
 │   │   ├── test_network_deploy_tasks.py
+│   │   ├── test_realtime.py
 │   │   ├── test_watchdog.py
 │   │   └── test_web_login_system_log.py
 │   ├── requirements.txt
@@ -272,6 +283,7 @@ NetAuto/
 │   │   ├── router/              # 前端路由与角色守卫
 │   │   ├── stores/              # auth、appSettings（业务工单开关等）
 │   │   ├── views/               # 各功能页面：Devices、BatchDeploy、Transfers、Collectors、ConfigCheck、Settings、network/ 等
+│   │   ├── utils/               # 通用工具：认证会话与刷新、SSE 实时客户端（realtime.ts）、分页、Tab 参数、密码校验等
 │   │   ├── api/index.ts
 │   │   └── types.ts
 │   ├── nginx.conf
@@ -408,7 +420,8 @@ NetAuto/
 | `REFRESH_TOKEN_EXPIRE_HOURS` | Refresh Token 默认登录保持时长（小时）；可在系统设置「超时设置 → 登录保持时长（小时）」中覆盖（键 `timeout.login_idle_hours`，1~168） | `12` |
 | `AUTH_COOKIE_SECURE` | Refresh Cookie 的 `Secure` 属性：`auto` 按请求是否 HTTPS 自动决定（兼容当前纯 HTTP 与未来 HTTPS 反代），`true` 始终开启，`false` 关闭 | `auto` |
 | `DATABASE_URL` | 数据库连接串 | 本地 SQLite `backend/data/netauto.db`；Compose 覆盖为 PostgreSQL |
-| `REDIS_URL` | Celery 消息代理与设备锁 Redis 地址 | `redis://localhost:6379/0`；仅 `TASK_MODE=celery` 使用 |
+| `REDIS_URL` | Celery 消息代理、设备锁与 SSE 跨进程事件广播 Redis 地址 | `redis://localhost:6379/0`；仅 `TASK_MODE=celery` 使用 |
+| `REALTIME_REDIS_ENABLED` | SSE 事件是否通过 Redis Pub/Sub 跨进程广播；设为 `false` 时仅进程内推送（无 Redis 的单机部署可关闭） | `true` |
 | `TASK_MODE` | 任务模式：`eager`（本地回退 runner：8 worker + 有界队列 128）/ `celery`（Worker + Beat，失联自动降级 `degraded_local`） | `eager`；Compose 用 `celery` |
 | `CELERY_DEGRADE_GRACE_SECONDS` | Celery 失联后设备锁宽限期（秒），0 表示立即降级 | `60`，范围 0~3600 |
 | `DATA_DIR` | 运行数据目录（上传 / 下载中转、FTP/TFTP 共享根目录、布局默认值、Celery Beat 调度文件） | `./backend/data`；Compose 为 `/app/data` |
@@ -472,7 +485,7 @@ NetAuto/
 - **热生效**：运行参数修改后立即生效，无需重启；日志固定每天 00:00 按天轮转（不再提供轮转方式 / 周期 / 单文件大小上限配置），保留日志天数写入 `logs/.state/.log_rotation_policy.json` 由所有进程热同步；自动发现最长时长对新执行任务生效；登录保持时长对后续登录 / 刷新签发的新会话生效。旧键 `security.login_idle_hours`、`log.rotation`、`log.when`、`log.max_bytes`、`log.backup_count` 启动时自动迁移或清理，分组 `device` / `security` → `timeout`、`backup` / `log` → `log_backup`。部分规则（如 AD 域绑定密码留空保持原值）按各配置接口定义。
 - **文件服务器配置**（「服务器管理 → 文件服务器」，键前缀 `server_manage.file_server.*`，分组 `server_manage_file_server`）：共享根目录 `file_server`（相对 `DATA_DIR`，也支持绝对路径，不存在自动创建）、启用 FTP（默认开，默认账号密码 `ftp/ftp`）、FTP 端口 21（1~65535）、FTP 账号 `ftp`、FTP 密码 `ftp`（加密保存，页面默认 `*` 掩码、按住眼睛查看明文，留空保持原密码，恢复默认并保存恢复为默认密码 `ftp`）、FTP 被动端口 `30000-30100`、启用 TFTP（默认开）、TFTP 端口 69（UDP）。旧版 `server_config.file_server.*` 与 `file_server.*` 键启动时自动迁移为当前键并删除旧键。页面按钮“刷新”“保存配置”及每项“恢复默认”；保存后由独立进程约 1 秒内检测应用。
 - **系统信息面板**（`GET /api/system/settings/system-info`，只读采集、不返回密钥 / 连接串）：分三组——**运行状态**（任务模式、运行模式、Celery Beat、Redis、设备锁、降级开始时间、设备锁宽限期、本地待处理任务、本地调度线程、进行中任务、启用定时任务、最近触发时间；eager 模式下 Beat / Redis 显示“不适用”；鼠标悬停 Celery Beat 状态标签时通过 `beat_detail` 查看整条 Redis 心跳链路详情：最近心跳时间、Redis 键 TTL 剩余秒数，或键缺失 / Redis 读取失败等异常原因与可能故障环节）、**数据规模**（设备数、备份数、用户数（启用 / 总数）、数据库类型与 SQLite 大小，PostgreSQL 不采集库大小）、**运行环境**（服务、版本、环境、Mock 驱动、主机名、PID、操作系统、Python、时区、已运行时长、服务器时间、启动时间、日志目录、服务日志（后端各服务与前端日志生成数量 / 总大小，悬停查看逐项路径与大小）、数据目录、数据盘可用）。不再展示单独“运行说明”行，统一运行模式说明在悬停运行模式标签时显示。
-- **通用交互**：所有菜单页（含仪表盘、工单申请 / 审批等列表页）均通过页头“刷新”按钮或重新进入页面手动刷新，不再在页面可见时定时轮询（已移除 `useAutoRefresh`）；仅后台任务提交后的进度弹窗 / 任务状态查询会按任务生命周期轮询并以终态停止。刷新保留已展开详情行，同一时间只展开一行；全局加载遮罩（`.el-loading-mask`）禁用文本选中，系统设置页刷新请求未完成前忽略重复调用，快速双击刷新不会重复请求也不会选中页面文字；详情抽屉 / 弹窗中的表格支持“条/页”与跳转分页。`GET /api/system/settings/public` 仅返回工单公开配置（`network`，含业务工单开关与当前用户审批权限）；`layout-defaults` 保存在 `DATA_DIR/ui_layout_defaults.json`（管理员访问 `/ui-save` 写入全局默认，版本号更新后所有浏览器下次刷新 / 切页强制覆盖本地记录）。
+- **通用交互**：登录后主布局保持一条 SSE 实时连接，所有菜单页（含仪表盘、工单申请 / 审批、设备管理、配置管理、服务器管理、用户管理、系统设置 / 日志等列表页与状态卡）在对应数据变化后自动静默刷新，也可通过页头“刷新”按钮手动刷新；系统信息页服务器时间与已运行时长由心跳校准后每秒本地走秒。SSE 事件经防抖后合并刷新，不显示整页加载遮罩；断线重连或标签页恢复可见后自动补齐当前页数据。表单页收到事件只刷新只读状态 / 列表，不覆盖正在编辑的表单；AD 域配置存在未保存修改时不自动覆盖。仅后台任务提交后的进度弹窗 / 任务状态查询仍按任务生命周期轮询并以终态停止。刷新保留已展开详情行，同一时间只展开一行；全局加载遮罩（`.el-loading-mask`）禁用文本选中，系统设置页刷新请求未完成前忽略重复调用，快速双击刷新不会重复请求也不会选中页面文字；详情抽屉 / 弹窗中的表格支持“条/页”与跳转分页。`GET /api/system/settings/public` 仅返回工单公开配置（`network`，含业务工单开关与当前用户审批权限）；`layout-defaults` 保存在 `DATA_DIR/ui_layout_defaults.json`（管理员访问 `/ui-save` 写入全局默认，版本号更新后所有浏览器下次刷新 / 切页强制覆盖本地记录）。
 
 ---
 
@@ -560,6 +573,7 @@ API 以 `/api` 为前缀，按菜单分组：设备管理 `/api/automation/*`，
 | RADIUS | `GET/PUT .../radius/builtin-config`、`GET/PUT .../radius/failover-config`、`GET/POST .../radius/external-servers`、`PUT/DELETE .../external-servers/{id}`、`POST .../external-servers/{id}/probe`、`GET/POST .../radius/nas-clients`、`PUT/DELETE .../nas-clients/{id}`、`POST .../radius/auth-test`、`GET/POST .../radius/policies`、`PUT/DELETE .../policies/{id}`、`GET .../radius/sessions`、`GET .../radius/audit-logs` |
 | 业务工单 | `GET/POST /api/network/devices`（及 `{id}` 更新删除、`locations`、`business-types`）、`GET/POST .../dhcp-servers`（及 `campuses`、`business-types`）、`GET/POST .../command-templates`、`GET/POST .../mac-whitelist|ip-binding|international`、`GET .../{module}/pending-approval`、`POST .../{module}/{id}/approve`、`GET .../{module}/deploy-preview/{id}`、`POST .../deploy|retry/{id}`（提交后台任务并返回 `task_id` / 任务快照）、`PUT/DELETE .../{module}/{id}`、`POST .../batch-delete`、`POST .../ip-binding/resolve-scope`、`GET .../stats|my-requests|pending-tasks|business-logs`、`GET /api/network/deploy-tasks/{task_id}`（轮询下发任务 / 目标结果）、`POST .../import/{kind}`、`GET .../export/{kind}` |
 | 通知与报表 | `GET/POST /api/notifications/channels`、`PUT/DELETE .../{id}`、`POST .../{id}/send`、`GET .../logs`；`GET/POST /api/reports`、`GET/DELETE /api/reports/{id}`、`GET /api/reports/{id}/export` |
+| 实时推送 | `GET /api/realtime/events`（SSE，`Authorization: Bearer`，支持 `topics` 过滤，心跳携带 `server_time`） |
 | 仪表盘 | `GET /api/dashboard/summary` |
 
 ---
@@ -572,13 +586,14 @@ API 以 `/api` 为前缀，按菜单分组：设备管理 `/api/automation/*`，
 2. **Redis 设备锁**保证跨 Worker 互斥；Redis 不可达时统一运行模式降级为 `degraded_local`，宽限期结束后设备锁降级为进程内锁，此期间只能运行单个 API 实例，Redis 恢复后再扩容 API。
 3. **连接与超时**：通过系统设置控制超时；`TASK_MODE=celery` 下合理配置 Worker 与 Beat 心跳监控，观察系统设置“系统信息”面板中的运行状态。
 4. **存储与可观测性**：备份记录（配置对比用）可改存对象存储；采集原始输出已落文件；日志集中采集，链路接入 Prometheus / 监控告警。
-5. **高可用与迁移**：API 与 Worker 无状态化，数据库主从、Redis Sentinel / Cluster；当前自动建表（`create_all`），生产建议引入 Alembic 迁移。
+5. **实时推送与代理**：多 API Worker / Celery / 独立服务部署时保持 `REALTIME_REDIS_ENABLED=true` 并确保各进程使用同一 Redis；反向代理为 `/api/realtime/events` 关闭响应缓冲并设置足够长的读取超时（参考 `frontend/nginx.conf`），网关空闲超时建议不小于 60 秒以兼容 10 秒心跳。
+6. **高可用与迁移**：API 与 Worker 无状态化，数据库主从、Redis Sentinel / Cluster；当前自动建表（`create_all`），生产建议引入 Alembic 迁移。
 
 ### 10.2 已知限制
 
 - 文件传输暂不支持目录级上传；配置类操作依赖 SSH / Telnet CLI，不含 NETCONF / RESTCONF 配置驱动（自动发现支持 SNMP）。
 - 不提供基于厂商 `configure replace` / candidate config 的精确 diff 与原子回滚；批量下发失败时需人工通过备份对比后重新下发。
-- 配置模板不支持 CSV / Excel 批量变量与按设备差异化变量；批量下发暂无标签目标选择与 SSE 实时日志。
+- 配置模板不支持 CSV / Excel 批量变量与按设备差异化变量；批量下发暂无标签目标选择与逐行 SSE 实时日志（列表与详情进度仍通过 SSE 自动刷新）。
 - RADIUS 审计不含 TACACS+ 逐命令审计；配置检查无导出功能；配置模板保存不保留历史版本。
 - 数据库迁移依赖启动自动建表 / 兼容处理，未使用 Alembic；SQLite 删除历史记录后文件不会自动缩小（需手动 `VACUUM`）。
 
@@ -616,6 +631,8 @@ API 以 `/api` 为前缀，按菜单分组：设备管理 `/api/automation/*`，
   无论生产还是非生产环境，使用默认密码 `admin` 登录都强制改密；通过 `reset_admin_password.py` 重置后会清除待改密标记。AD 同步用户不受影响。
 - **Q16：登录保持时长如何计算，为什么一段时间没操作又要重新登录？**
   在「系统设置 → 超时设置 → 登录保持时长（小时）」配置（键 `timeout.login_idle_hours`，默认 12，范围 1~168）。登录后在时长内打开页面、切回标签页或有操作，前端会通过 `/api/auth/refresh` 轮换 Refresh Cookie 并重新顺延；连续超过该时长无任何活动则 Refresh Cookie 过期，需要重新登录。页面刷新（F5）时由路由守卫等待单次 Cookie 恢复与用户信息校验：Access Token 过期会先尝试刷新并重放原请求，成功则保留当前地址；Cookie 已失效时后端返回 401 并清除旧 Cookie，前端只执行一次导航回登录页并保留 `redirect` 参数。多标签页并发刷新由 Web Locks 串行化并由 BroadcastChannel / localStorage 同步新令牌，后端 30 秒宽限窗口内的 409 通过 `Retry-After` 控制轮询等待；窗口结束仍冲突则统一失效退出，不会出现页面刷新无效或需要反复刷新多次的情况。
+- **Q17：页面没有实时刷新 / 实时连接断开怎么办？**
+  确认已登录且浏览器网络面板中 `/api/realtime/events` 返回 `200 text/event-stream`；若经 Nginx 等反向代理，请确认已对 SSE 路径关闭缓冲并延长读取超时（参考 `frontend/nginx.conf`）。多 API 实例或 Celery Worker 产生的变更需通过 Redis 广播，请保持 `REALTIME_REDIS_ENABLED=true` 且各进程 `REDIS_URL` 指向同一实例；单机无 Redis 可设 `REALTIME_REDIS_ENABLED=false`，本进程任务事件仍会推送但跨进程事件不会到达。连接断开后前端会自动指数退避重连并在重连后重同步当前页数据，Access Token 到期时自动刷新令牌后重连。
 
 ---
 

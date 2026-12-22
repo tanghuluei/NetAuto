@@ -13,6 +13,7 @@ import {
 } from '../api'
 import { formatTime, type NotificationChannel, type NotificationLog } from '../types'
 import { PAGE_SIZE_OPTIONS, readPageSize, savePageSize } from '../utils/pageSize'
+import { useRealtime } from '../utils/realtime'
 
 type TagType = 'primary' | 'success' | 'info' | 'warning' | 'danger'
 type ChannelType = 'email' | 'webhook' | 'wecom' | 'dingtalk' | 'feishu'
@@ -312,6 +313,16 @@ watch(activeTab, (tab) => {
   if (tab === 'channels') loadChannels()
   if (tab === 'logs') loadLogs()
 })
+
+// 通知渠道与发送记录变化时由 SSE 推送静默刷新当前标签页（发送中的记录随后续事件更新）
+useRealtime(
+  'notifications',
+  () => {
+    if (activeTab.value === 'channels') loadChannels(false)
+    else loadLogs(false)
+  },
+  { debounceMs: 600 }
+)
 
 onMounted(() => {
   loadChannels()

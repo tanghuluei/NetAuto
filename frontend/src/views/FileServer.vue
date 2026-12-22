@@ -9,6 +9,7 @@ import {
   getFileServerStatus,
   saveFileServerConfig
 } from '../api'
+import { useRealtime } from '../utils/realtime'
 import {
   type FileServerServiceStatus,
   type FileServerStatus,
@@ -137,6 +138,19 @@ function resetItem(item: SystemSettingItem) {
   }
   form[item.key] = item.default
 }
+
+// 文件服务器进程状态变化时由 SSE 推送静默刷新状态卡；不重新覆盖正在编辑的表单配置
+useRealtime(
+  'file_server',
+  async () => {
+    try {
+      fileServerStatus.value = await getFileServerStatus()
+    } catch {
+      // 状态查询失败保留上一次快照
+    }
+  },
+  { debounceMs: 800 }
+)
 
 onMounted(() => {
   load()

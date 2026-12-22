@@ -14,6 +14,7 @@ from app.core.health_access_log import (
     shutdown_health_access_summary,
 )
 from app.core.log_setup import cleanup_old_logs, resolve_log_service, setup_logging
+from app.core.realtime import start_realtime_bridge, stop_realtime_bridge
 from app.drivers.ssh_compat import enable_legacy_ssh_algorithms
 from app.services.bootstrap import ensure_admin, validate_production_settings
 from app.services.network.seed import ensure_network_seed
@@ -52,6 +53,8 @@ async def lifespan(_: FastAPI):
     setup_logging(runtime=True, service=API_LOG_SERVICE)
     # 过滤 Uvicorn 对 /health 的逐条访问日志，改由后台线程每小时输出一条汇总，避免刷屏
     install_health_access_summary()
+    # 启动实时事件 Redis 订阅桥接：把 Celery Worker / 独立服务提交的变更事件转发给 SSE 连接
+    start_realtime_bridge()
     cleanup_old_logs(runtime=True)
     # 老固件设备只支持 SHA-1 KEX / ssh-rsa，启动时内置补回旧算法
     enable_legacy_ssh_algorithms()
@@ -100,8 +103,9 @@ async def lifespan(_: FastAPI):
         if settings.task_mode == "celery":
             stop_celery_fallback_monitor()
         stop_local_scheduler()
-        # 应用关闭时停止健康检查访问汇总线程，避免后台线程残留在测试或重载进程中
+        # 应用关闭时停止健康检查访问汇总线程与实时事件桥接线程，避免后台线程残留
         shutdown_health_access_summary()
+        stop_realtime_bridge()
 
 
 app = FastAPI(

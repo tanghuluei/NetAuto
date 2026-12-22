@@ -90,5 +90,9 @@ def write_system_log(
         # 系统日志统一写入 logs/system.log/system_logs.log；最新记录放在文件最上方，
         # 写入内部带进程间锁与原子替换，避免并发交错
         prepend_file_text(log_dir / SYSTEM_LOG_FILENAME, line)
+        # 系统日志写入的是文件而非数据库，这里显式发布系统日志主题供 SSE 实时刷新
+        from app.core.realtime import publish_realtime
+
+        publish_realtime("system_logs", {"action": action, "target_type": target_type})
     except Exception as exc:  # noqa: BLE001
         logger.warning("写入系统日志失败：%s", exc)

@@ -22,6 +22,7 @@ import {
 import MaskedPasswordInput from '../../components/MaskedPasswordInput.vue'
 import type { DhcpServer, NetworkDevice, NetworkImportResult } from '../../types'
 import { useTabQuery } from '../../utils/tabQuery'
+import { useRealtime } from '../../utils/realtime'
 
 interface DeviceForm {
   id: number | null
@@ -421,6 +422,16 @@ async function exportList(kind: 'devices' | 'dhcp-servers') {
     ElMessage.error(getErrorMessage(error))
   }
 }
+
+// 网络设备 / DHCP 服务器变化时由 SSE 推送静默刷新当前标签页与计数
+useRealtime(
+  'network',
+  () => {
+    refreshActive(false)
+    loadCounts()
+  },
+  { debounceMs: 600 }
+)
 
 onMounted(() => {
   loadDevices()

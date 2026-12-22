@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch, type Component } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, type Component } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   ArrowDown,
@@ -27,6 +27,7 @@ import {
 import AccountSettings from '../components/AccountSettings.vue'
 import { useAuthStore } from '../stores/auth'
 import { usePageHeaderStore } from '../stores/pageHeader'
+import { connectRealtime, disconnectRealtime } from '../utils/realtime'
 import type { Role } from '../types'
 
 const route = useRoute()
@@ -221,6 +222,21 @@ async function handleCommand(command: string) {
     router.replace('/login')
   }
 }
+
+// 实时推送连接跟随主布局生命周期：登录后建立全局 SSE，退出 / 布局卸载时关闭
+onMounted(() => {
+  connectRealtime()
+})
+onBeforeUnmount(() => {
+  disconnectRealtime()
+})
+watch(
+  () => auth.token,
+  (token) => {
+    if (token) connectRealtime()
+    else disconnectRealtime()
+  }
+)
 </script>
 
 <template>

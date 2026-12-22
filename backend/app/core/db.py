@@ -12,6 +12,7 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 from app.core.config import get_settings
+from app.core.realtime import install_db_realtime_hooks
 
 logger = logging.getLogger(__name__)
 
@@ -63,6 +64,8 @@ if _is_sqlite:
 SessionLocal = sessionmaker(
     bind=engine, autoflush=False, expire_on_commit=False, class_=Session
 )
+# 安装事务提交后的实时失效事件钩子：所有使用 Session 的 API / Worker / 独立服务自动生效
+install_db_realtime_hooks()
 
 
 class Base(DeclarativeBase):

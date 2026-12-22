@@ -14,6 +14,7 @@ import { useAuthStore } from '../stores/auth'
 import { PAGE_SIZE_OPTIONS, readPageSize, savePageSize } from '../utils/pageSize'
 import MaskedPasswordInput from '../components/MaskedPasswordInput.vue'
 import { validatePasswordPolicy } from '../utils/password'
+import { useRealtime } from '../utils/realtime'
 
 type TagType = 'primary' | 'success' | 'info' | 'warning' | 'danger'
 
@@ -204,6 +205,9 @@ async function handleDelete(row: User) {
     }
   }
 }
+
+// 平台用户变化（含 AD 同步写入）时由 SSE 推送静默刷新列表
+useRealtime('users', () => loadUsers(false), { debounceMs: 500 })
 
 onMounted(() => {
   loadUsers()

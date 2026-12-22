@@ -21,6 +21,7 @@ import { useAuthStore } from '../../stores/auth'
 import { formatTime, type NetworkRequest } from '../../types'
 import { networkStatusLabel, networkStatusType } from '../../utils/network'
 import { PAGE_SIZE_OPTIONS, readPageSize, savePageSize } from '../../utils/pageSize'
+import { useRealtime } from '../../utils/realtime'
 
 interface IpForm {
   ip_address: string
@@ -74,8 +75,9 @@ function emptyForm(): IpForm {
   return { ip_address: '', mac_address: '', user_name: '', biz_type: '', campus: '', reason: '' }
 }
 
-async function loadList() {
-  loading.value = true
+async function loadList(showLoading = true) {
+  // SSE 推送触发的静默刷新不显示加载遮罩
+  if (showLoading) loading.value = true
   try {
     const result = await getNetworkRequests('ip_binding', {
       page: page.value,
@@ -87,11 +89,13 @@ async function loadList() {
     list.value = result.items
     total.value = result.total
   } catch (error) {
-    list.value = []
-    total.value = 0
-    ElMessage.error(getErrorMessage(error))
+    if (showLoading) {
+      list.value = []
+      total.value = 0
+      ElMessage.error(getErrorMessage(error))
+    }
   } finally {
-    loading.value = false
+    if (showLoading) loading.value = false
   }
 }
 
@@ -292,6 +296,16 @@ async function batchDelete() {
     ElMessage.error(getErrorMessage(error))
   }
 }
+
+// 网络工单状态 / 下发进度变化时由 SSE 推送静默刷新列表并通知父页面更新计数
+useRealtime(
+  'network',
+  () => {
+    loadList(false)
+    emit('changed')
+  },
+  { debounceMs: 600 }
+)
 
 onMounted(() => {
   loadList()

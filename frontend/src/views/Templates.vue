@@ -17,6 +17,7 @@ import {
   type TemplateItem
 } from '../types'
 import { PAGE_SIZE_OPTIONS, readPageSize, savePageSize } from '../utils/pageSize'
+import { useRealtime } from '../utils/realtime'
 
 const loading = ref(false)
 const templates = ref<TemplateItem[]>([])
@@ -299,6 +300,9 @@ async function handleDelete(row: TemplateItem) {
     }
   }
 }
+
+// 配置模板变化时由 SSE 推送静默刷新列表
+useRealtime('templates', () => loadTemplates(false), { debounceMs: 500 })
 
 onMounted(() => {
   loadTemplates()

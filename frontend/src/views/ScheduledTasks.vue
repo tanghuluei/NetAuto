@@ -24,6 +24,7 @@ import DevicePicker from '../components/DevicePicker.vue'
 import MaskedPasswordInput from '../components/MaskedPasswordInput.vue'
 import { PAGE_SIZE_OPTIONS, readPageSize, savePageSize } from '../utils/pageSize'
 import { useSingleExpand } from '../utils/singleExpand'
+import { useRealtime } from '../utils/realtime'
 
 type TagType = 'primary' | 'success' | 'info' | 'warning' | 'danger'
 
@@ -708,6 +709,18 @@ async function handleDelete(row: ScheduledTask) {
     }
   }
 }
+
+// 定时任务配置 / 执行记录变化时由 SSE 推送静默刷新列表与已打开的执行记录抽屉
+useRealtime(
+  'scheduled_tasks',
+  async () => {
+    await loadAll(false)
+    if (runsVisible.value && runsTarget.value) {
+      await loadRuns(runsTarget.value, false)
+    }
+  },
+  { debounceMs: 500 }
+)
 
 onMounted(() => {
   loadAll()

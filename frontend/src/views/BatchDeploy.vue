@@ -21,6 +21,7 @@ import {
 import DevicePicker from '../components/DevicePicker.vue'
 import { DIALOG_PAGE_SIZE_OPTIONS, PAGE_SIZE_OPTIONS, readPageSize, savePageSize } from '../utils/pageSize'
 import { useSingleExpand } from '../utils/singleExpand'
+import { useRealtime } from '../utils/realtime'
 
 type TagType = 'primary' | 'success' | 'info' | 'warning' | 'danger'
 
@@ -302,7 +303,7 @@ async function refreshDetail(id: number) {
   try {
     detail.value = await getBatchDeploy(id)
   } catch {
-    // 轮询期间的静默失败不打断页面
+    // SSE 静默刷新失败不打断页面
   }
 }
 
@@ -339,6 +340,18 @@ async function downloadTargetLog(row: { id: number }) {
     ElMessage.error(getErrorMessage(error))
   }
 }
+
+// 批量下发任务与目标进度变化时由 SSE 推送静默刷新列表和已打开详情
+useRealtime(
+  'batch_deploy',
+  async () => {
+    await loadTasks(false)
+    if (detailVisible.value && detail.value?.id != null) {
+      await refreshDetail(detail.value.id)
+    }
+  },
+  { debounceMs: 400 }
+)
 
 onMounted(() => {
   resetForm()

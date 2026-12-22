@@ -11,6 +11,7 @@ import { useAuthStore } from '../stores/auth'
 import { formatTime, type NetworkBusinessLogItem, type SystemLog } from '../types'
 import { LOG_PAGE_SIZE_OPTIONS, readPageSize, savePageSize } from '../utils/pageSize'
 import { useTabQuery } from '../utils/tabQuery'
+import { useRealtime } from '../utils/realtime'
 
 const auth = useAuthStore()
 // 业务日志仅管理员可读，非管理员不展示该 Tab；兼容旧链接中的 ?tab=deploy
@@ -467,6 +468,9 @@ function reloadActive(showLoading = true) {
     loadLogs(showLoading)
   }
 }
+
+// 新写入的系统日志 / 业务日志由 SSE 推送触发静默刷新当前标签页
+useRealtime('system_logs', () => reloadActive(false), { debounceMs: 600 })
 
 // 首次进入按 URL 中的 tab 加载对应日志，避免刷新后仍显示默认标签的数据
 onMounted(reloadActive)

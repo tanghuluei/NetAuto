@@ -12,6 +12,7 @@ import {
   saveSystemSettings
 } from '../api'
 import { useAppSettingsStore } from '../stores/appSettings'
+import { useRealtime, useServerClock } from '../utils/realtime'
 import {
   formatTime,
   type LogInfo,
@@ -26,6 +27,16 @@ const loading = ref(false)
 const saving = ref(false)
 const items = ref<SystemSettingItem[]>([])
 const systemInfo = ref<SystemInfo | null>(null)
+// 服务器时钟：SSE 心跳中的 server_time 持续校准，每秒本地推进，不产生额外接口请求
+const { now: serverNow, syncFromServer } = useServerClock()
+const liveServerTime = computed(() => formatTime(new Date(serverNow.value).toISOString()))
+const liveUptimeText = computed(() => {
+  const info = systemInfo.value
+  if (!info) return '-'
+  const started = Date.parse(info.started_at)
+  if (!Number.isFinite(started)) return formatDuration(info.uptime_seconds)
+  return formatDuration(Math.max(0, Math.floor((serverNow.value - started) / 1000)))
+})
 const logInfo = ref<LogInfo | null>(null)
 // 记录「恢复默认」后待清空的密钥字段，保存时传 null 清除
 const clearedSecrets = reactive<Record<string, boolean>>({})
@@ -76,6 +87,8 @@ async function load(showLoading = true) {
     ])
     items.value = settingResult.items
     systemInfo.value = info
+    // 用接口返回的服务器时间校准本地时钟偏移，随后由本地每秒递增显示服务器时间与运行时长
+    syncFromServer(info.server_time)
     logInfo.value = log
     applySettingsToForm(settingResult.items)
     const rawRequested = typeof route.query.tab === 'string' ? route.query.tab : ''
@@ -329,6 +342,25 @@ watch(activeTab, (tab) => {
   router.replace({ path: route.path, query: { ...route.query, tab } })
 })
 
+/** SSE 收到 system_info 事件时仅刷新系统信息卡，不覆盖正在编辑的系统设置表单 */
+async function refreshSystemInfo(): Promise<void> {
+  try {
+    const [info, log] = await Promise.all([
+      getSystemInfo(),
+      getLogInfo().catch(() => null)
+    ])
+    systemInfo.value = info
+    // 用接口返回的服务器时间校准本地时钟偏移
+    syncFromServer(info.server_time)
+    if (log) logInfo.value = log
+  } catch {
+    // 静默失败：保留上一次系统信息快照，下一轮事件重试
+  }
+}
+
+// 系统状态（运行时模式 / Celery / Redis / 任务数 / 磁盘）与服务器时间由 SSE 推送触发刷新
+useRealtime('system_info', refreshSystemInfo, { debounceMs: 500 })
+
 onMounted(() => {
   load()
 })
@@ -426,8 +458,8 @@ onMounted(() => {
         <el-descriptions-item label="操作系统">{{ systemInfo.os_info || '-' }}</el-descriptions-item>
         <el-descriptions-item label="Python">{{ systemInfo.python_version || '-' }}</el-descriptions-item>
         <el-descriptions-item label="时区">{{ systemInfo.timezone }}</el-descriptions-item>
-        <el-descriptions-item label="已运行时长">{{ formatDuration(systemInfo.uptime_seconds) }}</el-descriptions-item>
-        <el-descriptions-item label="服务器时间">{{ formatTime(systemInfo.server_time) }}</el-descriptions-item>
+        <el-descriptions-item label="已运行时长">{{ liveUptimeText }}</el-descriptions-item>
+        <el-descriptions-item label="服务器时间">{{ liveServerTime }}</el-descriptions-item>
         <el-descriptions-item label="启动时间">{{ formatTime(systemInfo.started_at) }}</el-descriptions-item>
         <el-descriptions-item label="日志目录">
           {{ logInfo?.log_dir || '-' }}
