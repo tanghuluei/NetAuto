@@ -786,6 +786,10 @@ def _migrate_system_settings(connection) -> None:
                 ")"
             )
         )
+        # AD 域配置不再采集邮箱属性，清理旧配置键
+        connection.execute(
+            text("DELETE FROM system_settings WHERE key = 'ldap.email_attribute'")
+        )
         # 页面自动刷新已下线，除仪表盘内置 5 秒外其余页面均手动刷新，清理旧轮询配置
         connection.execute(
             text("DELETE FROM system_settings WHERE key LIKE 'poll.%'")

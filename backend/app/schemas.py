@@ -62,7 +62,6 @@ class LdapConfigUpdate(BaseModel):
     user_filter: str = Field(default="", max_length=1024)
     username_attribute: str = Field(default="sAMAccountName", max_length=128)
     display_name_attribute: str = Field(default="displayName", max_length=128)
-    email_attribute: str = Field(default="mail", max_length=128)
     default_role: RoleLiteral = "viewer"
     connect_timeout: int = Field(default=1, ge=1, le=60)
     # 同步范围：可多选 OU / 容器、AD 组与指定用户，全部留空表示同步 Base DN 下全部用户

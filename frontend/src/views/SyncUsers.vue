@@ -973,7 +973,7 @@ onUnmounted(() => {
       <div class="scope-search-bar">
         <el-input
           v-model="scopeKeyword"
-          placeholder="搜索 OU / 容器 / 组 / 用户（名称 / 账号 / 邮箱）"
+          placeholder="搜索 OU / 容器 / 组 / 用户（名称 / 账号）"
           clearable
           :prefix-icon="Search"
           @keyup.enter="searchScopeDirectory"
@@ -1021,7 +1021,6 @@ onUnmounted(() => {
               <span class="scope-name" :title="data.dn">{{ data.name }}</span>
               <template v-if="data.type === 'user'">
                 <span v-if="data.username" class="scope-detail">账号：{{ data.username }}</span>
-                <span v-if="data.email" class="scope-detail">{{ data.email }}</span>
                 <el-tag v-if="data.disabled" size="small" type="danger" effect="plain">已禁用</el-tag>
               </template>
               <span v-else-if="data.description" class="scope-desc">{{ data.description }}</span>
@@ -1075,7 +1074,6 @@ onUnmounted(() => {
               </span>
               <template v-if="data.type === 'user'">
                 <span v-if="data.username" class="scope-detail">账号：{{ data.username }}</span>
-                <span v-if="data.email" class="scope-detail">{{ data.email }}</span>
                 <el-tag v-if="data.disabled" size="small" type="danger" effect="plain">已禁用</el-tag>
               </template>
               <span v-else-if="data.description && data.type !== 'root'" class="scope-desc">

@@ -310,7 +310,7 @@ onMounted(() => {
         ref="formRef"
         :model="form"
         :rules="rules"
-        label-width="84px"
+        label-width="100px"
         @focusin="formRef?.clearValidate()"
       >
         <el-row :gutter="12">
