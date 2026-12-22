@@ -53,6 +53,7 @@ import type {
   RadiusPolicy,
   RadiusBuiltinConfig,
   RadiusFailoverConfig,
+  RadiusRuntimeStatus,
   RadiusExternalServer,
   RadiusSession,
   ReportRecord,
@@ -1270,6 +1271,11 @@ export async function updateRadiusBuiltinConfig(payload: Record<string, any>): P
   return data
 }
 
+export async function getRadiusRuntimeStatus(): Promise<RadiusRuntimeStatus> {
+  const { data } = await client.get('/server-manage/radius/runtime-status')
+  return data
+}
+
 export async function getRadiusFailoverConfig(): Promise<RadiusFailoverConfig> {
   const { data } = await client.get('/server-manage/radius/failover-config')
   return data
@@ -1332,7 +1338,8 @@ export async function testRadiusAuth(payload: {
   calling_station_id?: string
   called_station_id?: string
   groups?: string
-}): Promise<{ ok: boolean; pending: boolean; log_id: number; message: string }> {
+  test_mode?: 'simulate' | 'udp'
+}): Promise<{ ok: boolean; pending: boolean; log_id: number; test_mode?: string; message: string }> {
   const { data } = await client.post('/server-manage/radius/auth-test', payload)
   return data
 }

@@ -24,6 +24,7 @@ from app.services.radius_service import (
     _sanitize_detail,
     add_audit_log,
     get_policy_list,
+    get_radius_runtime_status,
     get_radius_external_servers,
     get_radius_nas_clients,
     save_radius_builtin_config,
@@ -116,10 +117,21 @@ def update_radius_failover_config(
             "probe_interval_seconds": payload.probe_interval_seconds,
             "probe_timeout_seconds": payload.probe_timeout_seconds,
             "proxy_timeout_seconds": payload.proxy_timeout_seconds,
+            "proxy_total_timeout_seconds": payload.proxy_total_timeout_seconds,
+            "proxy_source_ip": payload.proxy_source_ip,
         },
         request,
     )
     return serialize_radius_failover_config(db)
+
+
+# ---------- RADIUS 服务运行时状态与指标 ----------
+@router.get("/runtime-status")
+def read_radius_runtime_status(
+    _: User = Depends(require_admin), db: Session = Depends(get_db)
+):
+    """返回独立 RADIUS 服务进程在线状态、已生效监听配置与认证 / 计费运行指标。"""
+    return get_radius_runtime_status(db)
 
 
 # ---------- 外部 RADIUS 服务器 ----------
@@ -347,13 +359,19 @@ def create_radius_auth_test(
     admin: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
-    """提交后台模拟认证测试（走内置 RADIUS 与真实 Access-Request 相同的认证 / 授权逻辑）。"""
+    """提交后台认证测试：simulate 复用内置认证逻辑，udp 通过真实 UDP 验证监听端口与主备链路。"""
     client: RadiusNasClient | None = None
     if payload.nas_client_id is not None:
         client = db.get(RadiusNasClient, payload.nas_client_id)
         if client is None:
             raise HTTPException(status_code=404, detail="NAS 客户端不存在")
     data = payload.model_dump()
+    test_mode = str(data.get("test_mode") or "simulate")
+    pending_message = (
+        "已提交后台真实 UDP 认证测试，等待 RADIUS 服务响应"
+        if test_mode == "udp"
+        else "已提交后台模拟认证测试，等待认证 / 授权结果"
+    )
     pending = add_audit_log(
         db,
         event_type="auth",
@@ -365,8 +383,12 @@ def create_radius_auth_test(
         nas_identifier=data.get("nas_identifier") or "",
         calling_station_id=data.get("calling_station_id") or "",
         called_station_id=data.get("called_station_id") or "",
-        reply_message="已提交后台认证测试，等待认证 / 授权结果",
-        detail={"simulated": True, "request": _sanitize_detail(data)},
+        reply_message=pending_message,
+        detail={
+            "simulated": test_mode != "udp",
+            "test_mode": test_mode,
+            "request": _sanitize_detail(data),
+        },
         created_by=admin.username,
     )
     dispatch_radius_auth_test(pending.id, data, admin.username)
@@ -378,6 +400,7 @@ def create_radius_auth_test(
             "log_id": pending.id,
             "username": data.get("username"),
             "nas_client_id": payload.nas_client_id,
+            "test_mode": test_mode,
         },
         request,
     )
@@ -385,7 +408,8 @@ def create_radius_auth_test(
         "ok": True,
         "pending": True,
         "log_id": pending.id,
-        "message": "已提交后台认证测试，结果将在「审计日志」标签页展示",
+        "test_mode": test_mode,
+        "message": pending_message + "，结果将在「审计日志」标签页展示",
     }
 
 

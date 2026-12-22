@@ -483,6 +483,68 @@ def _ensure_columns() -> None:
                 "password_enc",
                 "password_enc TEXT NOT NULL DEFAULT ''",
             )
+        # RADIUS 增强配置与运行指标增量列：旧库无损补列，保留原有路由 / 外部服务器 / 运行状态数据
+        radius_datetime_type = "DATETIME" if _is_sqlite else "TIMESTAMP WITH TIME ZONE"
+        if "radius_routing_configs" in tables:
+            _add_column(
+                connection,
+                "radius_routing_configs",
+                "proxy_total_timeout_seconds",
+                "proxy_total_timeout_seconds INTEGER NOT NULL DEFAULT 6",
+            )
+            _add_column(
+                connection,
+                "radius_routing_configs",
+                "proxy_source_ip",
+                "proxy_source_ip VARCHAR(64) NOT NULL DEFAULT ''",
+            )
+        if "radius_external_servers" in tables:
+            _add_column(
+                connection,
+                "radius_external_servers",
+                "probe_method",
+                "probe_method VARCHAR(16) NOT NULL DEFAULT ''",
+            )
+        if "radius_runtime_states" in tables:
+            _add_column(
+                connection,
+                "radius_runtime_states",
+                "bind_host",
+                "bind_host VARCHAR(64) NOT NULL DEFAULT ''",
+            )
+            _add_column(
+                connection,
+                "radius_runtime_states",
+                "listen_config_hash",
+                "listen_config_hash VARCHAR(64) NOT NULL DEFAULT ''",
+            )
+            _add_column(
+                connection,
+                "radius_runtime_states",
+                "config_reloaded_at",
+                f"config_reloaded_at {radius_datetime_type}",
+            )
+            _add_column(
+                connection,
+                "radius_runtime_states",
+                "last_reload_error",
+                "last_reload_error TEXT NOT NULL DEFAULT ''",
+            )
+            for metric_column in (
+                "auth_challenges",
+                "auth_errors",
+                "acct_accepts",
+                "acct_errors",
+                "dedup_hits",
+                "dropped_rate_limit",
+                "dropped_overload",
+            ):
+                _add_column(
+                    connection,
+                    "radius_runtime_states",
+                    metric_column,
+                    f"{metric_column} INTEGER NOT NULL DEFAULT 0",
+                )
         # 后台任务心跳列：执行期间定期刷新，僵尸任务回收按最近心跳判断是否仍在运行；
         # 旧库启动时自动补列，兼容 SQLite 与 PostgreSQL 的时间类型
         heartbeat_type = "DATETIME" if _is_sqlite else "TIMESTAMP WITH TIME ZONE"

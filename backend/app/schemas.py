@@ -433,6 +433,10 @@ class RadiusFailoverConfigIn(BaseModel):
     probe_interval_seconds: int = Field(default=30, ge=5, le=3600)
     probe_timeout_seconds: int = Field(default=2, ge=1, le=10)
     proxy_timeout_seconds: int = Field(default=3, ge=1, le=30)
+    # 多台外部 RADIUS 转发共享的整体时间预算（秒），必须大于等于单次转发超时
+    proxy_total_timeout_seconds: int = Field(default=6, ge=1, le=60)
+    # 转发外部 RADIUS 时绑定的本机出口源 IP，留空自动选择
+    proxy_source_ip: str = Field(default="", max_length=64)
 
 
 class RadiusExternalServerIn(BaseModel):
@@ -468,6 +472,8 @@ class RadiusAuthTestIn(BaseModel):
     called_station_id: str = Field(default="", max_length=128)
     # 模拟测试时可选指定 AD 组名或 DN，多个用英文逗号分隔；留空则自动读取 AD memberOf
     groups: str = Field(default="", max_length=1000)
+    # simulate=仅复用内置认证逻辑 / udp=通过真实 UDP 向本机 RADIUS 监听端口发起 Access-Request
+    test_mode: Literal["simulate", "udp"] = "simulate"
 
 
 class RadiusPolicyIn(BaseModel):

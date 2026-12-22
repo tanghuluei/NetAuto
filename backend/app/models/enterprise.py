@@ -69,6 +69,10 @@ class RadiusRoutingConfig(Base, TimestampMixin):
     probe_timeout_seconds: Mapped[int] = mapped_column(Integer, default=2)
     # 转发认证 / 计费请求等待外部 RADIUS 响应超时（秒）
     proxy_timeout_seconds: Mapped[int] = mapped_column(Integer, default=3)
+    # 多台外部服务器转发共享的整体时间预算（秒），避免依次超时拖慢 NAS 响应
+    proxy_total_timeout_seconds: Mapped[int] = mapped_column(Integer, default=6)
+    # 转发外部 RADIUS 时绑定的本机出口源 IP，留空由系统路由自动选择
+    proxy_source_ip: Mapped[str] = mapped_column(String(64), default="")
     updated_by: Mapped[str] = mapped_column(String(64), default="")
 
 
@@ -102,6 +106,8 @@ class RadiusExternalServer(Base, TimestampMixin):
     )
     last_error: Mapped[str] = mapped_column(Text, default="")
     consecutive_failures: Mapped[int] = mapped_column(Integer, default=0)
+    # 最近一次成功探测实际使用的探测方式：status-server / access-request
+    probe_method: Mapped[str] = mapped_column(String(16), default="")
 
 
 class RadiusNasClient(Base, TimestampMixin):
@@ -189,14 +195,28 @@ class RadiusRuntimeState(Base):
     instance_id: Mapped[str] = mapped_column(String(64), default="")
     hostname: Mapped[str] = mapped_column(String(128), default="")
     pid: Mapped[int] = mapped_column(Integer, default=0)
+    # 当前实际监听的地址与端口（热重载后同步更新）
+    bind_host: Mapped[str] = mapped_column(String(64), default="")
     auth_port: Mapped[int] = mapped_column(Integer, default=1812)
     acct_port: Mapped[int] = mapped_column(Integer, default=1813)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # 已生效监听配置摘要与最近一次热重载结果
+    listen_config_hash: Mapped[str] = mapped_column(String(64), default="")
+    config_reloaded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_reload_error: Mapped[str] = mapped_column(Text, default="")
     auth_requests: Mapped[int] = mapped_column(Integer, default=0)
     auth_accepts: Mapped[int] = mapped_column(Integer, default=0)
     auth_rejects: Mapped[int] = mapped_column(Integer, default=0)
+    # 认证挑战 / 异常、计费成功 / 异常、重传去重命中与限流 / 过载丢弃计数
+    auth_challenges: Mapped[int] = mapped_column(Integer, default=0)
+    auth_errors: Mapped[int] = mapped_column(Integer, default=0)
     acct_requests: Mapped[int] = mapped_column(Integer, default=0)
+    acct_accepts: Mapped[int] = mapped_column(Integer, default=0)
+    acct_errors: Mapped[int] = mapped_column(Integer, default=0)
+    dedup_hits: Mapped[int] = mapped_column(Integer, default=0)
+    dropped_rate_limit: Mapped[int] = mapped_column(Integer, default=0)
+    dropped_overload: Mapped[int] = mapped_column(Integer, default=0)
     updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 

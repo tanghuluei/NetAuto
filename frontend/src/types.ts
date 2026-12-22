@@ -1123,14 +1123,26 @@ export interface RadiusRuntimeStatus {
   message: string
   hostname: string
   pid: number
+  bind_host?: string
   auth_port: number
   acct_port: number
   started_at?: string | null
   heartbeat_at?: string | null
+  // 已生效监听配置摘要与最近一次热重载结果
+  listen_config_hash?: string
+  config_reloaded_at?: string | null
+  last_reload_error?: string
   auth_requests: number
   auth_accepts: number
   auth_rejects: number
+  auth_challenges: number
+  auth_errors: number
   acct_requests: number
+  acct_accepts: number
+  acct_errors: number
+  dedup_hits: number
+  dropped_rate_limit: number
+  dropped_overload: number
 }
 
 export interface RadiusBuiltinConfig {
@@ -1152,6 +1164,9 @@ export interface RadiusFailoverConfig {
   probe_interval_seconds: number
   probe_timeout_seconds: number
   proxy_timeout_seconds: number
+  // 多台外部 RADIUS 转发共享的整体时间预算与可选转发源 IP
+  proxy_total_timeout_seconds: number
+  proxy_source_ip: string
   updated_by?: string
   builtin_available: boolean
   builtin_enabled: boolean
@@ -1174,6 +1189,8 @@ export interface RadiusExternalServer {
   last_probe_at?: string | null
   heartbeat_at?: string | null
   last_error?: string
+  // 最近一次成功探测方式：status-server / access-request
+  probe_method?: string
   consecutive_failures: number
   created_at?: string
   updated_at?: string
