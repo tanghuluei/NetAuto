@@ -348,6 +348,12 @@ select {
   word-break: break-all;
 }
 
+/* 加载遮罩禁止文本选中：刷新按钮触发 v-loading 后遮罩覆盖页头，快速双击第二下会命中遮罩并把选中范围落到页面文本上 */
+.el-loading-mask {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
 /* 系统信息标签悬停详情：心跳链路等长说明自动换行，避免提示框过宽超出视口 */
 .el-popper.system-info-tooltip {
   max-width: 480px;

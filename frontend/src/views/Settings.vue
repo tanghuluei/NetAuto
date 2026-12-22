@@ -82,6 +82,8 @@ const groups = computed(() => {
 })
 
 async function load(showLoading = true) {
+  // 防止加载中重复触发（如连续点击刷新）：请求未结束前直接忽略新的刷新调用
+  if (loading.value) return
   if (showLoading) loading.value = true
   try {
     const [settingResult, info, log] = await Promise.all([
@@ -350,7 +352,7 @@ onMounted(() => {
         <span class="muted">运行参数修改后立即生效，无需重启服务</span>
       </div>
       <div class="header-actions">
-        <el-button :icon="Refresh" @click="load">刷新</el-button>
+        <el-button :icon="Refresh" @click="load()">刷新</el-button>
         <el-button type="primary" :loading="saving" @click="save">保存设置</el-button>
       </div>
     </div>
