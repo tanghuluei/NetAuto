@@ -415,7 +415,7 @@ class TestNewestFirstLogs(unittest.TestCase):
         published = publish_rotation_policy_from_settings(runtime)
         self.assertEqual(published.mode, "size")
         expected_policy = Path(self._tmp.name) / ".state" / ".log_rotation_policy.json"
-        self.assertEqual(rotation_policy_file(), expected_policy)
+        self.assertEqual(rotation_policy_file().resolve(), expected_policy.resolve())
         self.assertEqual(rotation_policy_file().exists(), True)
         loaded = load_shared_rotation_policy()
         self.assertEqual(loaded.max_bytes, 2048)
@@ -520,6 +520,43 @@ class TestNewestFirstLogs(unittest.TestCase):
         self.assertEqual(log_setup._cleanup_orphan_lock_files(root), 1)
         self.assertFalse(other_lock.exists())
 
+        # 旧版锁文件（首字节 0 + 绝对路径文本）与摘要不匹配的损坏锁文件同样安全处理
+        fake_settings = mock.Mock(log_backup_count=90)
+        legacy_target = service_log_path("radius-server")
+        prepend_file_text(legacy_target, "x\n")
+        legacy_digest = hashlib.sha1(
+            str(legacy_target.resolve(strict=False)).encode("utf-8")
+        ).hexdigest()[:20]
+        legacy_lock = lock_dir / f"{legacy_digest}.lock"
+        legacy_lock.write_bytes(
+            b"\0" + str(legacy_target.resolve(strict=False)).encode("utf-8") + b"\n"
+        )
+        os.utime(legacy_lock, (old, old))
+        with mock.patch.object(
+            log_setup, "_effective_settings", return_value=fake_settings
+        ):
+            self.assertEqual(log_setup._cleanup_orphan_lock_files(root), 0)
+        self.assertTrue(legacy_lock.exists())
+        # 旧路径格式目标日志被删除后同样作为孤儿锁清理
+        legacy_target.unlink()
+        with mock.patch.object(
+            log_setup, "_effective_settings", return_value=fake_settings
+        ):
+            self.assertEqual(log_setup._cleanup_orphan_lock_files(root), 1)
+        self.assertFalse(legacy_lock.exists())
+        # 摘要与目标路径不匹配的锁文件（目标仍存在）不得保留
+        mismatched = lock_dir / "00000000000000000000.lock"
+        mismatched.write_bytes(
+            b'\0{"kind":"abs","path":' + str(path.resolve(strict=False)).encode("utf-8") + b"}"
+        )
+        os.utime(mismatched, (old, old))
+        path.write_text("alive\n", encoding="utf-8")
+        with mock.patch.object(
+            log_setup, "_effective_settings", return_value=fake_settings
+        ):
+            self.assertEqual(log_setup._cleanup_orphan_lock_files(root), 1)
+        self.assertFalse(mismatched.exists())
+
     def test_legacy_state_files_migrated_and_cleaned(self) -> None:
         import time as time_mod
 
@@ -554,7 +591,8 @@ class TestNewestFirstLogs(unittest.TestCase):
             cleanup_old_logs(runtime=False)
 
         self.assertEqual(
-            rotation_policy_file(), root / ".state" / ".log_rotation_policy.json"
+            rotation_policy_file().resolve(),
+            (root / ".state" / ".log_rotation_policy.json").resolve(),
         )
         self.assertTrue(rotation_policy_file().exists())
         self.assertFalse(legacy_policy.exists())

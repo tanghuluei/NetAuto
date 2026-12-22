@@ -305,6 +305,79 @@ def _lock_digest_for_target(target: Path) -> str:
     ).hexdigest()[:20]
 
 
+def _same_lock_file(handle, lock_path: Path) -> bool:
+    """校验已打开的锁句柄是否仍指向路径上的同一个文件（防止锁文件被清理后失效）。"""
+    try:
+        handle_stat = os.fstat(handle.fileno())
+        path_stat = lock_path.stat()
+    except OSError:
+        return False
+    # 文件标识可用时比对设备号与 inode / 文件索引；锁文件被删除或替换后必须重新打开
+    if handle_stat.st_ino and path_stat.st_ino:
+        if handle_stat.st_ino != path_stat.st_ino:
+            return False
+    if handle_stat.st_dev and path_stat.st_dev:
+        if handle_stat.st_dev != path_stat.st_dev:
+            return False
+    return True
+
+
+def _encode_lock_metadata(target: Path) -> bytes:
+    """生成锁文件目标元数据：日志目录内的文件记录相对路径，天然兼容 Docker 容器路径。"""
+    resolved = target.resolve(strict=False)
+    try:
+        relative = resolved.relative_to(_log_root().resolve(strict=False))
+    except ValueError:
+        payload = {"kind": "abs", "path": str(resolved)}
+    else:
+        payload = {"kind": "logs", "path": relative.as_posix()}
+    return json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode(
+        "utf-8"
+    )
+
+
+def _decode_lock_metadata(lock_path: Path) -> tuple[str, str] | None:
+    """解析锁文件首字节后的目标元数据，兼容旧版绝对路径文本；无法识别时返回 None。
+
+    - 新格式（JSON）：{"kind":"logs","path":"backend.log/api/api.log"} 或 {"kind":"abs","path":"..."}；
+    - 旧版（7b115b2 前）：首字节 0 后直接跟目标日志绝对路径文本，按 abs 兼容识别；
+    - 仅 1 字节占位 / 损坏内容返回 None，由孤儿锁清理在宽限期后回收。
+    """
+    try:
+        raw = lock_path.read_bytes()
+    except OSError:
+        return None
+    if len(raw) <= 2 or raw[0:1] != b"\x00":
+        return None
+    try:
+        text = raw[1:].decode("utf-8").strip()
+    except UnicodeDecodeError:
+        return None
+    if not text:
+        return None
+    try:
+        data = json.loads(text)
+    except ValueError:
+        # 兼容旧版路径文本锁文件：目标必须为绝对路径，后续仍会校验摘要与文件存在性
+        legacy_path = Path(text)
+        if legacy_path.is_absolute():
+            return ("abs", text)
+        return None
+    if not isinstance(data, dict):
+        return None
+    kind = str(data.get("kind") or "")
+    path_value = str(data.get("path") or "").strip()
+    if kind == "logs":
+        if not path_value or path_value.startswith("/") or path_value.startswith("\\"):
+            return None
+        if "\\" in path_value and path_value[1:2] == ":":
+            return None
+        return (kind, path_value)
+    if kind == "abs" and path_value:
+        return (kind, path_value)
+    return None
+
+
 def _try_lock_handle(handle) -> bool:
     """尝试非阻塞获取锁文件首字节锁；已占用返回 False，不等待。"""
     try:
@@ -600,65 +673,81 @@ def _rotation_time_bucket(timestamp: float, when: str, monthly: bool):
 
 @contextmanager
 def _interprocess_file_lock(target: Path):
-    """跨进程日志文件锁：锁文件位于 logs/.state/locks/，Windows 使用 msvcrt，POSIX 使用 flock。"""
+    """跨进程日志文件锁：锁文件位于 logs/.state/locks/，Windows 使用 msvcrt，POSIX 使用 flock。
+
+    清理任务可能删除无主的孤儿锁文件：POSIX 下删除已打开的锁文件会让后续进程在
+    新文件上加锁而破坏互斥，因此拿到锁后校验句柄仍指向路径上的同一文件，不一致
+    则关闭重新打开并重试，直到超时。
+    """
     lock_dir = _interprocess_lock_dir()
     digest = _lock_digest_for_target(target)
     lock_path = lock_dir / f"{digest}.lock"
-    handle = open(lock_path, "a+b")
-    try:
-        # 锁文件首字节为固定 1 字节锁占位字节（msvcrt / flock 均只锁首字节）
-        handle.seek(0, os.SEEK_END)
-        if handle.tell() == 0:
-            handle.write(b"\0")
-            handle.flush()
-        if os.name == "nt":
-            import msvcrt
-
-            deadline = time.monotonic() + _INTERPROCESS_LOCK_TIMEOUT_SECONDS
-            while True:
-                try:
-                    handle.seek(0)
-                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-                    break
-                except OSError:
-                    if time.monotonic() >= deadline:
-                        raise TimeoutError(f"等待日志文件锁超时：{target}")
-                    time.sleep(0.01)
-        else:
-            import fcntl
-
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
-        # 已持有进程间锁后再补写目标日志绝对路径（位于锁占位字节之后），
-        # 供清理任务判断锁是否仍对应真实日志文件（孤儿锁清理）并提供排障信息；
-        # 写入失败不影响加锁本身，旧版本仅 1 字节的锁文件也能正常锁定。
+    deadline = time.monotonic() + _INTERPROCESS_LOCK_TIMEOUT_SECONDS
+    metadata = _encode_lock_metadata(target)
+    while True:
+        handle = open(lock_path, "a+b")
         try:
+            # 锁文件首字节为固定 1 字节锁占位字节（msvcrt / flock 均只锁首字节）
             handle.seek(0, os.SEEK_END)
-            if handle.tell() <= 1:
-                target_bytes = str(target.resolve(strict=False)).encode("utf-8")
-                handle.write(b"\n" + target_bytes + b"\n")
+            if handle.tell() == 0:
+                handle.write(b"\0")
                 handle.flush()
-        except OSError:
-            pass
-        try:
-            yield
-        finally:
+            if os.name == "nt":
+                import msvcrt
+
+                acquired = False
+                while True:
+                    try:
+                        handle.seek(0)
+                        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                        acquired = True
+                        break
+                    except OSError:
+                        if time.monotonic() >= deadline:
+                            raise TimeoutError(f"等待日志文件锁超时：{target}")
+                        time.sleep(0.01)
+                if not acquired:
+                    continue
+            else:
+                import fcntl
+
+                while True:
+                    try:
+                        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except OSError:
+                        if time.monotonic() >= deadline:
+                            raise TimeoutError(f"等待日志文件锁超时：{target}")
+                        time.sleep(0.01)
+            if not _same_lock_file(handle, lock_path):
+                # 持有的锁文件已被清理 / 替换，释放后重新打开当前路径上的锁文件
+                _unlock_handle(handle)
+                handle.close()
+                handle = None
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(f"等待日志文件锁超时：{target}")
+                continue
+            # 已持有进程间锁后再补写目标日志元数据（位于锁占位字节之后），
+            # 供清理任务判断锁是否仍对应真实日志文件（孤儿锁清理）并提供排障信息；
+            # 写入失败不影响加锁本身，旧版本仅 1 字节的锁文件也能正常锁定。
             try:
-                if os.name == "nt":
-                    import msvcrt
-
-                    handle.seek(0)
-                    msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
-                else:
-                    import fcntl
-
-                    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+                handle.seek(0, os.SEEK_END)
+                if handle.tell() <= 1:
+                    handle.write(b"\n" + metadata + b"\n")
+                    handle.flush()
             except OSError:
                 pass
-    finally:
-        try:
-            handle.close()
-        except OSError:
-            pass
+            try:
+                yield
+            finally:
+                _unlock_handle(handle)
+            break
+        finally:
+            if handle is not None:
+                try:
+                    handle.close()
+                except OSError:
+                    pass
 
 
 def _replace_with_retry(
@@ -1399,19 +1488,30 @@ def prune_empty_task_dirs(relpath: str) -> None:
         parent = parent.parent
 
 
-def _lock_target_from_file(lock_path: Path) -> str | None:
-    """读取锁文件记录的目标日志绝对路径；旧格式 / 损坏文件返回 None。"""
-    try:
-        raw = lock_path.read_bytes()
-    except OSError:
-        return None
-    if len(raw) <= 2:
-        return None
-    # 新格式：首字节为 0 值锁占位字节，随后换行 + UTF-8 目标路径 + 换行
-    if raw[0:1] != b"\x00":
-        return None
-    text = raw[1:].decode("utf-8", errors="replace").strip()
-    return text or None
+def _lock_target_exists(root: Path, lock_path: Path, metadata: tuple[str, str]) -> bool:
+    """判断锁文件元数据指向的日志目标是否仍存在（相对 logs 记录兼容 Docker 容器路径）。"""
+    kind, value = metadata
+    if kind == "logs":
+        candidate = root / value
+        try:
+            resolved = candidate.resolve(strict=False)
+            resolved.relative_to(root.resolve(strict=False))
+        except (OSError, ValueError):
+            return False
+        return candidate.exists()
+    if kind == "abs":
+        try:
+            # 旧格式 / 外部绝对路径锁文件：摘要必须与目标绝对路径一致，目标存在则保留
+            target_path = Path(value)
+            if not target_path.is_absolute():
+                return False
+            return (
+                lock_path.stem == _lock_digest_for_target(target_path)
+                and target_path.exists()
+            )
+        except (OSError, ValueError):
+            return False
+    return False
 
 
 def _cleanup_orphan_lock_files(root: Path) -> int:
@@ -1420,7 +1520,7 @@ def _cleanup_orphan_lock_files(root: Path) -> int:
     安全约束：
     - 跳过修改时间在宽限期内的锁文件，避免误删并发写入刚创建、目标日志尚未落盘的锁；
     - 尝试非阻塞加锁，仍被进程持有的锁一律跳过；
-    - 新格式锁文件校验摘要与内部记录的目标日志绝对路径一致，目标不存在才判定孤儿；
+    - 新格式锁文件校验摘要与内部记录的目标日志路径一致，目标不存在才判定孤儿；
     - 旧格式（仅 1 字节占位、无目标路径）锁文件在超过宽限期且未被占用时视为无效锁清理。
     """
     lock_dir = root / STATE_DIR_NAME / INTERPROCESS_LOCK_DIR_NAME
@@ -1441,22 +1541,12 @@ def _cleanup_orphan_lock_files(root: Path) -> int:
             continue
         if now - stat.st_mtime < _ORPHAN_LOCK_GRACE_SECONDS:
             continue
-        target = _lock_target_from_file(lock_path)
-        if target is None:
+        metadata = _decode_lock_metadata(lock_path)
+        if metadata is None:
             # 旧格式 / 损坏锁文件：无目标信息，仅清理长期未被占用的残留
             orphan = True
         else:
-            orphan = True
-            try:
-                target_path = Path(target)
-                if (
-                    target_path.is_absolute()
-                    and lock_path.stem == _lock_digest_for_target(target_path)
-                    and target_path.exists()
-                ):
-                    orphan = False
-            except (OSError, ValueError):
-                orphan = True
+            orphan = not _lock_target_exists(root, lock_path, metadata)
         if not orphan:
             continue
         handle = _open_lock_file_for_cleanup(lock_path)
@@ -1500,36 +1590,36 @@ def cleanup_old_logs(runtime: bool = True) -> int:
     root = _log_root()
     # 每次清理前先迁移旧版本散落在 logs 根目录的状态文件 / 锁文件，兼容滚动升级
     _migrate_legacy_runtime_state()
-    # 孤儿锁清理与历史日志保留数无关：即使“保留历史日志文件数”设为 0 也执行，
-    # 避免任务日志删除后锁文件永久残留
-    removed = _cleanup_orphan_lock_files(root)
-    if keep <= 0:
-        return removed
-    # 运行日志家族按“保留历史日志文件数”清理历史备份，活跃文件本身不参与删除；
-    # 覆盖各后端服务日志、前端 frontend.log、业务日志 network/deploy.log 的轮转备份
-    log_families = [
-        *(service_log_path(name) for name in BACKEND_LOG_SERVICES),
-        frontend_log_path(),
-        root / NETWORK_LOG_DIR_NAME / NETWORK_LOG_FILENAME,
-    ]
-    # 兼容清理历史目录：旧版 logs/backend/app_*.log 与旧版 logs/frontend/frontend_*.log
-    # 仍按保留历史文件数清理备份，避免升级后遗留文件永久占用磁盘
-    legacy_runtime_logs = (
-        root / "backend" / "app.log",
-        root / "frontend" / FRONTEND_LOG_FILENAME,
-    )
-    for base_path in (*log_families, *legacy_runtime_logs):
-        removed += _prune_log_backups(base_path, keep)
-    # 清理空目录前稍微等待，避免与正在创建子目录的写入线程竞争
-    should_prune_dirs = (
-        time.time() - getattr(cleanup_old_logs, "_last_dir_prune", 0.0) > 300
-    )
-    # task：统一任务日志归档目录；tasks/collectors 为旧版本遗留目录，仅参与清理避免残留文件永久占用磁盘
-    for subdir in (TASK_LOG_ROOT, "tasks", "collectors", "system_logs"):
-        base = root / subdir
-        removed += _prune_files(_iter_files(base), keep)
+    removed = 0
+    if keep > 0:
+        # 运行日志家族按“保留历史日志文件数”清理历史备份，活跃文件本身不参与删除；
+        # 覆盖各后端服务日志、前端 frontend.log、业务日志 network/deploy.log 的轮转备份
+        log_families = [
+            *(service_log_path(name) for name in BACKEND_LOG_SERVICES),
+            frontend_log_path(),
+            root / NETWORK_LOG_DIR_NAME / NETWORK_LOG_FILENAME,
+        ]
+        # 兼容清理历史目录：旧版 logs/backend/app_*.log 与旧版 logs/frontend/frontend_*.log
+        # 仍按保留历史文件数清理备份，避免升级后遗留文件永久占用磁盘
+        legacy_runtime_logs = (
+            root / "backend" / "app.log",
+            root / "frontend" / FRONTEND_LOG_FILENAME,
+        )
+        for base_path in (*log_families, *legacy_runtime_logs):
+            removed += _prune_log_backups(base_path, keep)
+        # 清理空目录前稍微等待，避免与正在创建子目录的写入线程竞争
+        should_prune_dirs = (
+            time.time() - getattr(cleanup_old_logs, "_last_dir_prune", 0.0) > 300
+        )
+        # task：统一任务日志归档目录；tasks/collectors 为旧版本遗留目录，仅参与清理避免残留文件永久占用磁盘
+        for subdir in (TASK_LOG_ROOT, "tasks", "collectors", "system_logs"):
+            base = root / subdir
+            removed += _prune_files(_iter_files(base), keep)
+            if should_prune_dirs:
+                _remove_empty_dirs(base)
         if should_prune_dirs:
-            _remove_empty_dirs(base)
-    if should_prune_dirs:
-        cleanup_old_logs._last_dir_prune = time.time()
+            cleanup_old_logs._last_dir_prune = time.time()
+    # 孤儿锁清理放在日志删除之后，使本次清理删除任务日志后产生的锁也能同批回收；
+    # 该步骤与历史日志保留数无关，即使“保留历史日志文件数”为 0 也会执行
+    removed += _cleanup_orphan_lock_files(root)
     return removed

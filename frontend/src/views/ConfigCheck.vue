@@ -31,9 +31,11 @@ import { useTabQuery } from '../utils/tabQuery'
 type TagType = 'primary' | 'success' | 'info' | 'warning' | 'danger'
 type ItemMode = 'contains' | 'regex'
 
-// 分支说明输入框空值时的提示文案：替代分支卡片内单独占一行的分支提示
-const BRANCH_REMARK_PLACEHOLDER =
+// 分支判断条件的提示文案：说明分支通过条件与空接口 / 取反判断用法（填入判断条件输入框占位提示，避免单独占行）
+const BRANCH_CONDITION_TIP =
   '分支可不配置检查项，判断条件命中即视为该分支通过；空接口可用「块内为空」分支直接通过，或用「不包含 / 不正则」匹配不存在某配置的块。'
+// 判断条件填写示例（鼠标悬停 title 中展示，避免与提示文案争抢占位空间）
+const BRANCH_CONDITION_EXAMPLE = '块内存在该配置时才检查本分支，例如：switchport mode access'
 
 interface ItemDraft {
   content: string
@@ -966,15 +968,12 @@ onMounted(() => {
           <span class="block-label">结尾</span>
           <el-input
             v-model="ruleForm.block_end_content"
-            placeholder="可选，留空到下一个起始块或配置末尾；如 ^#$ / ^!$"
+            placeholder="可选，留空到下一个起始块或配置末尾；建议华为结尾用正则 ^#$，思科用 ^!$"
           />
           <el-select v-model="ruleForm.block_end_mode" style="width: 110px">
             <el-option label="包含" value="contains" />
             <el-option label="正则" value="regex" />
           </el-select>
-        </div>
-        <div class="block-tip">
-          逐行匹配；块内容包含起始行和结尾行；结尾留空时块持续到下一个起始块或配置末尾。建议华为配置块结尾用正则 <code>^#$</code>，思科用 <code>^!$</code>。
         </div>
       </el-card>
 
@@ -990,10 +989,17 @@ onMounted(() => {
               <div class="step-header">
                 <span class="step-title">分支 {{ branchIndex + 1 }}</span>
                 <el-input
+                  v-model="branch.expression"
+                  size="small"
+                  clearable
+                  maxlength="2000"
+                  placeholder="组合表达式：如 1 and (2 or 3)，留空默认全部检查项「且」组合（支持 and / or / not、且 / 或 / 非、&& / || 与括号）"
+                  class="branch-expression"
+                />
+                <el-input
                   v-model="branch.remark"
                   size="small"
-                  :placeholder="BRANCH_REMARK_PLACEHOLDER"
-                  :title="BRANCH_REMARK_PLACEHOLDER"
+                  placeholder="分支说明（可选）"
                   maxlength="255"
                   class="step-remark"
                 />
@@ -1014,7 +1020,8 @@ onMounted(() => {
               <el-input
                 v-model="branch.condition_content"
                 :disabled="branch.condition_mode === 'empty'"
-                :placeholder="branch.condition_mode === 'empty' ? '块内没有任何子配置时命中（无需填写）' : '块内存在该配置时才检查本分支，例如：switchport mode access'"
+                :placeholder="branch.condition_mode === 'empty' ? '块内没有任何子配置时命中（无需填写）' : BRANCH_CONDITION_TIP"
+                :title="branch.condition_mode === 'empty' ? '块内没有任何子配置时命中（无需填写）' : BRANCH_CONDITION_TIP + ' 示例：' + BRANCH_CONDITION_EXAMPLE"
               />
               <el-select v-model="branch.condition_mode" class="branch-condition-mode">
                 <el-option label="包含" value="contains" />
@@ -1023,15 +1030,6 @@ onMounted(() => {
                 <el-option label="不正则（取反）" value="not_regex" />
                 <el-option label="块内为空" value="empty" />
               </el-select>
-            </div>
-            <div class="branch-condition-row">
-              <span class="branch-label">组合表达式</span>
-              <el-input
-                v-model="branch.expression"
-                clearable
-                maxlength="2000"
-                placeholder="如 1 and (2 or 3)，留空默认全部检查项「且」组合"
-              />
             </div>
             <div class="branch-items">
               <div v-for="(item, itemIndex) in branch.items" :key="itemIndex" class="item-row">
@@ -1546,18 +1544,6 @@ onMounted(() => {
   width: 110px;
 }
 
-.block-tip {
-  color: var(--el-text-color-secondary);
-  font-size: 12px;
-  line-height: 1.6;
-}
-
-.block-tip code {
-  padding: 0 4px;
-  background: var(--el-fill-color-light);
-  border-radius: 3px;
-}
-
 .branch-card {
   margin-bottom: 12px;
 }
@@ -1593,6 +1579,13 @@ onMounted(() => {
 .branch-condition-mode {
   flex: 0 0 140px;
   width: 140px;
+}
+
+/* 分支头部的组合表达式输入框：与分支说明、删除按钮同行，节省分支卡片纵向空间 */
+.branch-expression {
+  flex: 1 1 300px;
+  min-width: 220px;
+  max-width: 420px;
 }
 
 .branch-empty-tip {
