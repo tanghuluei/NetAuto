@@ -30,6 +30,7 @@ from app.services.network import config as network_config
 from app.services.network import template_dsl
 from app.services.network.deploy_log import write_deploy_log
 from app.services.network.mac_utils import format_mac
+from app.services.network.status_labels import task_status_label
 from app.services.settings_service import get_runtime_settings
 
 # 命令模板支持的 DSL 变量（双花括号语法，用于模板编辑提示）
@@ -603,7 +604,8 @@ def execute_network_target(
                 details.append(detail)
                 _target_log(
                     log_path,
-                    f"[{detail['template_name']}] {detail['status']}\n"
+                    # 任务日志中的命令执行状态统一以中文记录
+                    f"[{detail['template_name']}] {task_status_label(detail['status'])}\n"
                     f"> {detail['command']}\n{detail['message']}",
                 )
     except Exception as exc:
@@ -622,7 +624,11 @@ def execute_network_target(
         status, message = _summarize_details(details, action)
         base_result["status"] = status
         base_result["message"] = message[:4000]
-    _target_log(log_path, f"执行结束，状态: {base_result['status']}，结果: {base_result['message']}")
+    # 任务日志中的目标状态统一以中文记录
+    _target_log(
+        log_path,
+        f"执行结束，状态: {task_status_label(base_result['status'])}，结果: {base_result['message']}",
+    )
     return base_result
 
 
@@ -761,7 +767,8 @@ def execute_dhcp_target(
                 details.append(detail)
                 _target_log(
                     log_path,
-                    f"[{detail['template_name']}] {detail['status']}\n"
+                    # 任务日志中的命令执行状态统一以中文记录
+                    f"[{detail['template_name']}] {task_status_label(detail['status'])}\n"
                     f"> {detail['command']}\n{detail['message']}",
                 )
     except Exception as exc:
@@ -780,7 +787,11 @@ def execute_dhcp_target(
         status, message = _summarize_details(details, action)
         base_result["status"] = status
         base_result["message"] = message[:4000]
-    _target_log(log_path, f"执行结束，状态: {base_result['status']}，结果: {base_result['message']}")
+    # 任务日志中的目标状态统一以中文记录
+    _target_log(
+        log_path,
+        f"执行结束，状态: {task_status_label(base_result['status'])}，结果: {base_result['message']}",
+    )
     return base_result
 
 

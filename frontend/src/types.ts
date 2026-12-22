@@ -1050,6 +1050,7 @@ export interface NetworkTaskItem {
   biz_type?: string
   location?: string
   status?: string
+  undo_status?: string
   action?: 'approve' | 'deploy'
   created_at?: string
 }
@@ -1084,6 +1085,7 @@ export interface NetworkBusinessLogItem {
   operator: string
   device: string
   status: string
+  status_label?: string
   command: string
   message: string
 }

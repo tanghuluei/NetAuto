@@ -351,6 +351,7 @@ onMounted(() => {
             <el-option label="下发中" value="deploying" />
             <el-option label="已生效" value="deployed" />
             <el-option label="已撤销" value="undone" />
+            <el-option label="撤销失败" value="undo_failed" />
             <el-option label="下发失败" value="failed" />
             <el-option label="已驳回" value="rejected" />
           </el-select>

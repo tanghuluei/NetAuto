@@ -9,6 +9,7 @@ import {
 } from '../api'
 import { useAuthStore } from '../stores/auth'
 import { formatTime, type NetworkBusinessLogItem, type SystemLog } from '../types'
+import { formatNetworkStatusText, localizeNetworkLogText } from '../utils/network'
 import { LOG_PAGE_SIZE_OPTIONS, readPageSize, savePageSize } from '../utils/pageSize'
 import { useTabQuery } from '../utils/tabQuery'
 import { useRealtime } from '../utils/realtime'
@@ -252,12 +253,42 @@ function businessLevelTagType(level?: string): 'danger' | 'warning' | 'info' | '
   return 'info'
 }
 
+/** 业务日志级别中文展示，避免系统日志页出现英文级别 */
+function formatBusinessLevel(level?: string): string {
+  const value = (level || '').toUpperCase()
+  if (value === 'ERROR') return '错误'
+  if (value === 'WARN' || value === 'WARNING') return '警告'
+  if (value === 'INFO') return '信息'
+  return level || '-'
+}
+
 function businessStatusTagType(status?: string): 'danger' | 'warning' | 'info' | 'success' {
   const value = (status || '').toLowerCase()
   if (value === 'success') return 'success'
-  if (value === 'failed' || value === 'fail' || value === 'error') return 'danger'
-  if (value === 'partial' || value === 'skipped') return 'warning'
+  if (
+    value === 'failed' ||
+    value === 'fail' ||
+    value === 'error' ||
+    value === 'undo_failed'
+  ) {
+    return 'danger'
+  }
+  if (
+    value === 'partial' ||
+    value === 'skipped' ||
+    value === 'undoing' ||
+    value === 'pending' ||
+    value === 'deploying'
+  ) {
+    return 'warning'
+  }
   return 'info'
+}
+
+/** 业务日志状态列统一中文展示（优先使用后端返回的中文状态，兼容历史英文记录） */
+function formatBusinessStatus(status?: string, statusLabel?: string): string {
+  if (statusLabel) return statusLabel
+  return formatNetworkStatusText(status)
 }
 
 // 兼容历史系统日志：旧 server_config.radius.* 动作码按新 server_manage.radius.* 展示
@@ -267,12 +298,33 @@ function normalizeSystemLogAction(action: string): string {
     : action
 }
 
+// 业务工单审计动作中文展示（仍保留原始 action 用于筛选与详情解析）
+const NETWORK_LOG_ACTION_LABELS: Record<string, string> = {
+  'network.create': '创建',
+  'network.update': '编辑',
+  'network.delete': '删除',
+  'network.import': '导入',
+  'network.export': '导出',
+  'network.submit': '提交申请',
+  'network.approve': '审批通过',
+  'network.reject': '审批驳回',
+  'network.deploy': '下发',
+  'network.undo': '撤销'
+}
+
+function formatSystemLogAction(action: string): string {
+  return NETWORK_LOG_ACTION_LABELS[action] || normalizeSystemLogAction(action)
+}
+
 function formatSystemLogDetail(action: string, detail: any): string {
   if (detail === null || detail === undefined || detail === '') return '无'
   if (typeof detail !== 'object') return formatSystemLogValue(detail)
-  // 业务工单审计统一写入 { message }，直接展示后端生成的中文描述
+  // 业务工单审计统一写入 { message }，直接展示后端生成的中文描述；
+  // 历史日志中可能残留英文状态码，展示层统一转换为中文
   if (action.startsWith('network.')) {
-    return detail.message ? String(detail.message) : formatSystemLogValue(detail)
+    return detail.message
+      ? localizeNetworkLogText(String(detail.message))
+      : formatSystemLogValue(detail)
   }
   switch (normalizeSystemLogAction(action)) {
     case 'login':
@@ -525,7 +577,7 @@ onMounted(reloadActive)
               </el-table-column>
               <el-table-column prop="action" label="操作" min-width="150">
                 <template #default="{ row }">
-                  <el-tag size="small" effect="plain">{{ normalizeSystemLogAction(row.action) || '-' }}</el-tag>
+                  <el-tag size="small" effect="plain">{{ formatSystemLogAction(row.action) || '-' }}</el-tag>
                 </template>
               </el-table-column>
               <el-table-column label="对象类型" width="120">
@@ -573,7 +625,7 @@ onMounted(reloadActive)
                 <el-table-column prop="level" label="级别" width="85" align="center">
                   <template #default="{ row }">
                     <el-tag :type="businessLevelTagType(row.level)" size="small">
-                      {{ row.level || '-' }}
+                      {{ formatBusinessLevel(row.level) }}
                     </el-tag>
                   </template>
                 </el-table-column>
@@ -589,7 +641,7 @@ onMounted(reloadActive)
                 <el-table-column label="状态" width="90">
                   <template #default="{ row }">
                     <el-tag v-if="row.status" :type="businessStatusTagType(row.status)" size="small">
-                      {{ row.status }}
+                      {{ formatBusinessStatus(row.status, row.status_label) }}
                     </el-tag>
                     <span v-else>-</span>
                   </template>

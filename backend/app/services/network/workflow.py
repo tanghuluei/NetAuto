@@ -54,6 +54,11 @@ from app.services.network.deploy_task_service import (
     undo_target_specs,
 )
 from app.services.network.mac_utils import MAC_FORMAT_HINT, is_valid_mac, normalize_mac
+from app.services.network.status_labels import (
+    UNDO_STATUS_LABELS,
+    request_display_status,
+    request_status_label,
+)
 
 IP_PATTERN = re.compile(
     r"^((25[0-5]|2[0-4]\d|[01]?\d\d?)\.){3}(25[0-5]|2[0-4]\d|[01]?\d\d?)$"
@@ -182,6 +187,8 @@ def request_dict(item, module: str, db: Session | None = None) -> dict[str, Any]
         "id": item.id,
         "module": module,
         "status": item.status,
+        # 中文展示状态（独立撤销状态优先），前端直接用做标签兜底与日志展示
+        "status_label": request_display_status(item),
         "reason": item.reason or "",
         "applicant_id": item.applicant_id,
         "applicant_name": item.applicant_name or "",
@@ -193,6 +200,7 @@ def request_dict(item, module: str, db: Session | None = None) -> dict[str, Any]
         "deploy_log": item.deploy_log or [],
         # 独立撤销状态与删除/撤销操作提示，前端据此展示「已撤销」标签与禁用删除按钮
         "undo_status": undo_status,
+        "undo_status_label": UNDO_STATUS_LABELS.get(undo_status, ""),
         "undo_task_id": getattr(item, "undo_task_id", None),
         "undone_at": iso(getattr(item, "undone_at", None)),
         "needs_undo": needs_undo,
@@ -374,7 +382,7 @@ def create_request(db: Session, module: str, payload, user: User):
         if existing:
             raise HTTPException(
                 status_code=400,
-                detail=f"MAC地址 {mac} 已存在状态为 {existing.status} 的工单",
+                detail=f"MAC地址 {mac} 已存在状态为「{request_display_status(existing)}」的工单",
             )
         item = MacWhitelist(
             mac_address=mac,
@@ -421,7 +429,7 @@ def create_request(db: Session, module: str, payload, user: User):
         if ip_exists:
             raise HTTPException(
                 status_code=400,
-                detail=f"IP地址 {ip} 已被绑定（MAC: {ip_exists.mac_address}, 状态: {ip_exists.status}）",
+                detail=f"IP地址 {ip} 已被绑定（MAC: {ip_exists.mac_address}, 状态: {request_display_status(ip_exists)}）",
             )
         mac_exists = (
             db.query(IpBinding)
@@ -435,7 +443,7 @@ def create_request(db: Session, module: str, payload, user: User):
         if mac_exists:
             raise HTTPException(
                 status_code=400,
-                detail=f"MAC地址 {mac} 已绑定IP {mac_exists.ip_address}（状态: {mac_exists.status}）",
+                detail=f"MAC地址 {mac} 已绑定IP {mac_exists.ip_address}（状态: {request_display_status(mac_exists)}）",
             )
         item = IpBinding(
             ip_address=ip,
@@ -477,7 +485,7 @@ def create_request(db: Session, module: str, payload, user: User):
         user,
         "submit",
         module,
-        f"提交{label}申请: {summary}, 状态: {item.status}",
+        f"提交{label}申请: {summary}, 状态: {request_status_label(item.status)}",
     )
     return item
 
@@ -520,7 +528,7 @@ def update_request(db: Session, module: str, item, payload, user: User):
         if conflict:
             raise HTTPException(
                 status_code=400,
-                detail=f"MAC地址 {item.mac_address} 已存在状态为 {conflict.status} 的工单",
+                detail=f"MAC地址 {item.mac_address} 已存在状态为「{request_display_status(conflict)}」的工单",
             )
         summary = f"{item.mac_address} ({item.user_name})"
 
@@ -559,7 +567,7 @@ def update_request(db: Session, module: str, item, payload, user: User):
         if ip_conflict:
             raise HTTPException(
                 status_code=400,
-                detail=f"IP地址 {ip} 已被其他工单绑定（MAC: {ip_conflict.mac_address}, 状态: {ip_conflict.status}）",
+                detail=f"IP地址 {ip} 已被其他工单绑定（MAC: {ip_conflict.mac_address}, 状态: {request_display_status(ip_conflict)}）",
             )
         mac_conflict = (
             db.query(IpBinding)
@@ -574,7 +582,7 @@ def update_request(db: Session, module: str, item, payload, user: User):
         if mac_conflict:
             raise HTTPException(
                 status_code=400,
-                detail=f"MAC地址 {mac} 已绑定其他IP {mac_conflict.ip_address}（状态: {mac_conflict.status}）",
+                detail=f"MAC地址 {mac} 已绑定其他IP {mac_conflict.ip_address}（状态: {request_display_status(mac_conflict)}）",
             )
         item.ip_address = ip
         item.mac_address = mac
@@ -871,7 +879,7 @@ def do_deploy(
     if item.status not in DEPLOY_ALLOWED_STATUSES:
         raise HTTPException(
             status_code=400,
-            detail=f"当前状态 {item.status} 不允许下发（仅待下发或下发失败状态）",
+            detail=f"当前状态「{request_display_status(item)}」不允许下发（仅待下发或下发失败状态）",
         )
 
     retry_from = None

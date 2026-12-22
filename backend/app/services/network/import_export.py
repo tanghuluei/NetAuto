@@ -22,6 +22,7 @@ from app.models import (
     User,
 )
 from app.services.network.audit import audit
+from app.services.network.status_labels import request_display_status
 from app.services.network.workflow import IP_PATTERN
 
 SPLIT_PATTERN = re.compile(r"[,;；、]")
@@ -289,7 +290,8 @@ def export_mac_whitelist(
             ",".join(item.locations or []),
             item.wifi_name or "",
             item.reason or "",
-            item.status,
+            # 导出状态统一为中文（含已撤销 / 撤销失败等独立撤销状态）
+            request_display_status(item),
             item.applicant_name or "",
             format_local(item.created_at),
         ]
@@ -327,7 +329,7 @@ def export_ip_bindings(
             item.scope_id or "",
             item.dhcp_server.name if item.dhcp_server else "",
             item.reason or "",
-            item.status,
+            request_display_status(item),
             format_local(item.created_at),
         ]
         for item in items
@@ -360,7 +362,7 @@ def export_international(
             ",".join(item.locations or []),
             item.wifi_name or "",
             item.reason or "",
-            item.status,
+            request_display_status(item),
             item.applicant_name or "",
             format_local(item.created_at),
         ]

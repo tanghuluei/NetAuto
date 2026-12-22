@@ -51,6 +51,9 @@ def _list_filters(module: str, model, query, status: str, keyword: str, location
     if status == "undone":
         # 已撤销工单使用独立 undo_status 标记，状态筛选单独支持
         query = query.filter(model.undo_status == "undone")
+    elif status == "undo_failed":
+        # 撤销失败工单同样由独立 undo_status 标记，便于管理员筛选后重试撤销
+        query = query.filter(model.undo_status == "undo_failed")
     elif status:
         query = query.filter(model.status == status, model.undo_status != "undone")
     if keyword:

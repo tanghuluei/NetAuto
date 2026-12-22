@@ -11,7 +11,11 @@ import {
   type DashboardSummary,
   type NetworkTaskItem
 } from '../types'
-import { networkModuleRoute, networkStatusLabel, networkStatusType } from '../utils/network'
+import {
+  networkModuleRoute,
+  networkRowStatusLabel,
+  networkRowStatusType
+} from '../utils/network'
 
 const router = useRouter()
 
@@ -277,8 +281,8 @@ onMounted(() => {
             </el-table-column>
             <el-table-column label="状态" width="95">
               <template #default="{ row }">
-                <el-tag :type="networkStatusType(row.status || '')" size="small">
-                  {{ networkStatusLabel(row.status || '') }}
+                <el-tag :type="networkRowStatusType(row)" size="small">
+                  {{ networkRowStatusLabel(row) }}
                 </el-tag>
               </template>
             </el-table-column>

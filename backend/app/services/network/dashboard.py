@@ -41,6 +41,12 @@ def stats(db: Session, user: User) -> dict:
         counts = {
             status: query.filter(model.status == status).count() for status in STATUSES
         }
+        # 已撤销工单不再计入“已生效”，与列表状态展示保持一致
+        counts["deployed"] = (
+            query.filter(model.status == "deployed")
+            .filter(model.undo_status != "undone")
+            .count()
+        )
         counts["total"] = query.count()
         modules[module] = counts
 
@@ -73,6 +79,7 @@ def my_requests(db: Session, user: User, limit: int = 20) -> list[dict]:
                     "biz_type": row.biz_type,
                     "location": _location(row, module),
                     "status": row.status,
+                    "undo_status": row.undo_status or "",
                     "created_at": iso(row.created_at),
                 }
             )

@@ -467,7 +467,7 @@ onMounted(() => {
                 style="width: 100%"
               >
                 <el-option label="下发（关联申请单的申请下发）" value="deploy" />
-                <el-option label="撤销（关联申请单的删除）" value="undo" />
+                <el-option label="撤销（关联申请单的独立撤销）" value="undo" />
               </el-select>
             </el-form-item>
           </el-col>

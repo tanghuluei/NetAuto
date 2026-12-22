@@ -8,6 +8,7 @@ from pathlib import Path
 
 from app.core.config import get_settings
 from app.core.timeutil import now_local
+from app.services.network.status_labels import task_status_label
 
 # 业务模块中文名，和前端展示保持一致
 _DEPLOY_MODULE_LABELS = {
@@ -65,6 +66,7 @@ def _parse_deploy_log_line(line: str) -> dict[str, str]:
         "operator": "",
         "device": "",
         "status": "",
+        "status_label": "",
         "command": "",
         "message": "",
     }
@@ -88,6 +90,7 @@ def _parse_deploy_log_line(line: str) -> dict[str, str]:
             "operator": fields_match.group("operator").strip(),
             "device": _normalize_device_label(fields_match.group("device")),
             "status": fields_match.group("status").strip(),
+            "status_label": task_status_label(fields_match.group("status").strip()),
             "command": _parse_repr_text(fields_match.group("command")),
             "message": _parse_repr_text(fields_match.group("message")),
         }
@@ -154,6 +157,7 @@ def _deploy_log_matches_keyword(item: dict[str, str], raw: str, keyword: str) ->
             item.get("operator", ""),
             item.get("device", ""),
             item.get("status", ""),
+            item.get("status_label", ""),
             item.get("command", ""),
             item.get("message", ""),
         ]
