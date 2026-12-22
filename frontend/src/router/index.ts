@@ -164,8 +164,10 @@ const router = createRouter({
 
 // 刷新失败 / 闲置超时 / 其他标签页退出时，由 authSession 通知 store 并统一跳回登录页（保留当前地址便于登录后返回）
 setAuthExpiredNavigator(() => {
-  if (router.currentRoute.value.path === '/login') return
-  const redirect = router.currentRoute.value.fullPath
+  const current = router.currentRoute.value
+  // 按路由名称判断登录页，兼容 /login/ 等尾斜杠写法，避免已在登录页时重复跳转
+  if (current.name === 'login') return
+  const redirect = current.fullPath
   void router.replace({
     path: '/login',
     query: redirect && redirect !== '/' ? { redirect } : undefined
@@ -174,14 +176,17 @@ setAuthExpiredNavigator(() => {
 
 router.beforeEach(async (to) => {
   const auth = useAuthStore()
+  // 按路由名称判断登录页：兼容尾斜杠写法，保证未登录时除登录页外任意路径都先进入登录流程
+  const isLoginRoute = to.name === 'login'
   // 应用启动或首次导航时恢复本地 Access Token 的跨标签页同步与活跃保活
   auth.restoreSession()
 
   // 本地没有 Access Token（浏览器重开 / 仅保留 Cookie）时，尝试用 HttpOnly Refresh Cookie 静默恢复登录态
-  if (!auth.token && to.path !== '/login') {
+  if (!auth.token && !isLoginRoute) {
     await auth.restoreSessionFromCookie()
   }
 
+  // 认证校验：已有令牌但缺少用户信息时先向后端确认账号状态与角色
   if (auth.token && !auth.user) {
     try {
       await auth.fetchMe()
@@ -191,23 +196,21 @@ router.beforeEach(async (to) => {
     }
   }
 
-  if (to.path !== '/login' && !auth.token) {
+  // 第一优先级：未登录访问除登录页外的任意路径，统一重定向到登录页并保留原地址
+  if (!isLoginRoute && !auth.token) {
     return {
       path: '/login',
-      query: to.fullPath === '/' ? undefined : { redirect: to.fullPath }
+      query: to.fullPath === '/' ? undefined : { redirect: to.fullPath },
+      replace: true
     }
   }
 
-  if (to.path === '/login' && auth.token) {
-    return { path: auth.homePath }
+  // 已登录（且用户信息已确认）访问登录页时回到对应角色首页
+  if (isLoginRoute) {
+    return auth.token ? { path: auth.homePath, replace: true } : true
   }
 
-  // 已登录用户每次切换页面 / 刷新前同步全局默认布局；版本号更新时先强制覆盖本地记录再进入页面
-  if (auth.token) {
-    await syncServerLayoutDefaults()
-  }
-
-  // 三种角色只能访问各自菜单对应的页面，越权访问统一回到当前角色首页
+  // 第二优先级：登录确认后，再按角色判断目标页面是否允许访问
   const allowedRoles = to.meta.roles as Role[] | undefined
   const role = auth.user?.role
   if (allowedRoles && (!role || !allowedRoles.includes(role))) {
@@ -216,10 +219,21 @@ router.beforeEach(async (to) => {
     if (to.path === homePath) {
       ElMessage.error('当前账号角色无效，请联系管理员')
       await auth.logout()
-      return { path: '/login' }
+      return { path: '/login', replace: true }
     }
     ElMessage.error('当前账号无权访问该页面')
-    return { path: homePath }
+    return { path: homePath, replace: true }
+  }
+
+  // 通过认证与越权校验后才同步全局默认布局，避免无权页面触发额外加载逻辑
+  await syncServerLayoutDefaults()
+  // 布局同步期间会话可能因刷新失败被清理，此时仍要兜底回登录页
+  if (!auth.token) {
+    return {
+      path: '/login',
+      query: to.fullPath === '/' ? undefined : { redirect: to.fullPath },
+      replace: true
+    }
   }
 })
 

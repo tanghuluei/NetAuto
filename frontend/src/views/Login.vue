@@ -23,6 +23,25 @@ const rules: FormRules = {
   password: [{ required: true, message: '请输入密码', trigger: [] }]
 }
 
+/** 解析登录前记录的跳转地址：仅接受站内路径，避免跳回登录页或外链 */
+function resolveRedirectTarget(raw: unknown): string {
+  if (typeof raw !== 'string') return auth.homePath
+  const redirect = raw.trim()
+  if (
+    !redirect ||
+    redirect === '/' ||
+    !redirect.startsWith('/') ||
+    redirect.startsWith('//') ||
+    redirect.includes('\\')
+  ) {
+    return auth.homePath
+  }
+  const resolved = router.resolve(redirect)
+  // 目标仍是登录页时回到各角色首页；不存在的路径保留给路由守卫显示 404
+  if (resolved.name === 'login') return auth.homePath
+  return resolved.fullPath
+}
+
 async function submit() {
   if (!formRef.value || loading.value) return
   try {
@@ -35,9 +54,9 @@ async function submit() {
   try {
     await auth.login(form.username.trim(), form.password)
     ElMessage.success('登录成功')
-    // 审批用户 / 普通用户没有仪表盘，默认进入各自唯一的工单菜单
-    const redirect = typeof route.query.redirect === 'string' ? route.query.redirect : ''
-    router.replace(redirect && redirect !== '/' ? redirect : auth.homePath)
+    // 登录成功后由路由守卫再按角色判断目标路径是否可访问；这里先过滤外链、登录页自身与非法地址
+    const target = resolveRedirectTarget(route.query.redirect)
+    await router.replace(target)
   } catch (error) {
     ElMessage.error(getErrorMessage(error))
   } finally {
