@@ -650,7 +650,7 @@ _last_log_cleanup = 0.0
 
 
 def maybe_cleanup_logs() -> None:
-    """所有类型日志按「保留历史日志文件数」定期自动清理。"""
+    """所有类型日志按「保留日志天数」定期自动清理。"""
     global _last_log_cleanup
     with _cleanup_lock:
         now = time.monotonic()

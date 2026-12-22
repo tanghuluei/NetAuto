@@ -41,29 +41,12 @@ function applySettingsToForm(list: SystemSettingItem[]) {
   }
 }
 
-const rotationMode = computed(() => form['log.rotation'] || 'time')
-
-const SELECT_OPTION_LABELS: Record<string, string> = {
-  time: '时间',
-  size: '大小',
-  'time+size': '时间或大小',
-  daily: '每天',
-  weekly: '每周',
-  monthly: '每月'
-}
-
-function optionLabel(value: string): string {
-  return SELECT_OPTION_LABELS[value] || value
-}
-
-function visibleLogItems(items: SystemSettingItem[]): SystemSettingItem[] {
-  if (rotationMode.value === 'time') {
-    return items.filter((item) => item.key !== 'log.max_bytes')
-  }
-  if (rotationMode.value === 'size') {
-    return items.filter((item) => item.key !== 'log.when')
-  }
-  return items
+// 兼容旧链接中的分组参数：设备连接 / 安全 → 超时设置，日志轮转 / 备份保留 → 日志和备份
+const LEGACY_GROUP_TABS: Record<string, string> = {
+  device: 'timeout',
+  security: 'timeout',
+  log: 'log_backup',
+  backup: 'log_backup'
 }
 
 const groups = computed(() => {
@@ -77,7 +60,7 @@ const groups = computed(() => {
   return Array.from(map.entries()).map(([key, value]) => ({
     key,
     label: value.label,
-    items: key === 'log' ? visibleLogItems(value.items) : value.items
+    items: value.items
   }))
 })
 
@@ -95,7 +78,8 @@ async function load(showLoading = true) {
     systemInfo.value = info
     logInfo.value = log
     applySettingsToForm(settingResult.items)
-    const requested = typeof route.query.tab === 'string' ? route.query.tab : ''
+    const rawRequested = typeof route.query.tab === 'string' ? route.query.tab : ''
+    const requested = LEGACY_GROUP_TABS[rawRequested] || rawRequested
     if (groups.value.length) {
       activeTab.value = groups.value.some((group) => group.key === requested)
         ? requested
@@ -521,7 +505,7 @@ onMounted(() => {
                   <el-option
                     v-for="opt in item.options || []"
                     :key="opt"
-                    :label="optionLabel(opt)"
+                    :label="opt"
                     :value="opt"
                   />
                 </el-select>

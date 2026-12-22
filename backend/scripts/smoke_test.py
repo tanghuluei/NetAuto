@@ -480,10 +480,32 @@ def main() -> None:
         assert "collector.create" in actions, actions
         print("[ok] 系统日志条数:", audit["total"], "包含必要 action")
 
-        # ========== 设置：日志轮转 time+size ==========
+        # ========== 设置：分组与日志/超时配置 ==========
         settings = check(client.get("/api/system/settings", headers=headers), "读取设置")
-        log_items = [i for i in settings["items"] if i["group"] == "log"]
-        print("[ok] 日志设置项:", [i["key"] for i in log_items])
+        items_by_key = {item["key"]: item for item in settings["items"]}
+        for removed_key in (
+            "security.login_idle_hours",
+            "log.rotation",
+            "log.when",
+            "log.max_bytes",
+            "log.backup_count",
+        ):
+            assert removed_key not in items_by_key, removed_key
+        assert items_by_key["timeout.login_idle_hours"]["group"] == "timeout"
+        assert items_by_key["timeout.login_idle_hours"]["group_label"] == "超时设置"
+        log_backup_items = [
+            i for i in settings["items"] if i["group"] == "log_backup"
+        ]
+        retention = items_by_key["log.retention_days"]
+        assert retention["group_label"] == "日志和备份"
+        assert retention["label"] == "保留日志天数"
+        assert (retention["min"], retention["max"]) == (90, 720)
+        assert {i["key"] for i in log_backup_items} == {
+            "log.retention_days",
+            "backup.retention_days",
+            "backup.retention_count",
+        }, log_backup_items
+        print("[ok] 日志和备份设置项:", [i["key"] for i in log_backup_items])
 
         print("\n全部冒烟测试通过")
 

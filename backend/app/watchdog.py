@@ -652,7 +652,7 @@ def setup_logging(mode: str) -> logging.Logger:
     """配置同时输出到控制台与 logs/backend.log/watchdog/watchdog.log 的看门狗日志器。
 
     正常情况下复用 app.core.log_setup 的服务日志处理器与统一格式，使看门狗日志与
-    其余后端服务一样按系统日志轮转设置写入自己的服务日志；若导入失败（极端环境下
+    其余后端服务一样固定每天 00:00 按天轮转并共享保留日志天数策略；若导入失败（极端环境下
     缺少依赖）则退化为直接头插 watchdog.log，保证看门狗仍可独立运行。
     """
     logger = logging.getLogger(f"netauto.watchdog.{mode}")
@@ -879,8 +879,8 @@ class _FallbackPrependLogHandler(logging.Handler):
 def _log_writer_for(log_path: Path):
     """获取日志共享写入器。
 
-    各后端服务日志与前端 frontend.log 均遵循系统设置中的日志轮转策略，并动态跟随
-    API 发布的共享轮转策略文件。
+    各后端服务日志与前端 frontend.log 均固定每天 00:00 按天轮转，并动态跟随
+    API 发布的共享保留天数策略文件。
     """
     try:
         from app.core.log_setup import get_shared_log_writer, log_rotation_policy

@@ -68,7 +68,7 @@ def beat_heartbeat_task() -> None:
 
 @celery_app.task(name="logs.cleanup")
 def cleanup_logs_task() -> None:
-    """所有类型日志统一按「保留历史日志文件数」清理。"""
+    """所有类型日志统一按「保留日志天数」清理。"""
     cleanup_old_logs(runtime=True)
 
 

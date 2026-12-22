@@ -1,4 +1,4 @@
-"""业务日志：写入 logs/network/deploy.log，最新条目置顶，跟随共享日志轮转策略并支持筛选与分页读取。"""
+"""业务日志：写入 logs/network/deploy.log，最新条目置顶，固定每天 00:00 按天轮转并跟随共享日志保留天数策略，支持筛选与分页读取。"""
 
 from __future__ import annotations
 
@@ -102,8 +102,8 @@ def deploy_log_path() -> Path:
 
 
 def _deploy_log_rotation_policy():
-    """读取当前轮转策略：优先共享策略文件，缺失时回退运行期配置或默认大小轮转。"""
-    from app.core.log_setup import load_shared_rotation_policy, size_rotation_policy
+    """读取当前轮转策略：固定按天轮转，优先共享策略文件，缺失时回退运行期保留天数。"""
+    from app.core.log_setup import load_shared_rotation_policy, log_rotation_policy
 
     shared = load_shared_rotation_policy()
     if shared is not None:
@@ -111,12 +111,9 @@ def _deploy_log_rotation_policy():
     try:
         from app.services.settings_service import get_runtime_settings
 
-        runtime = get_runtime_settings()
-        max_bytes = max(int(runtime.log_max_bytes or 0), 1024)
-        backup_count = max(int(runtime.log_backup_count or 0), 0)
+        return log_rotation_policy(get_runtime_settings())
     except Exception:
-        max_bytes, backup_count = 1024 * 1024, 90
-    return size_rotation_policy(max_bytes, backup_count)
+        return log_rotation_policy()
 
 
 def write_deploy_log(

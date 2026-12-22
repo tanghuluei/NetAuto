@@ -795,7 +795,7 @@ def _migrate_setting_prefix(
 
 
 def _migrate_system_settings(connection) -> None:
-    """设置项随模块重命名：下发任务 -> 批量下发、服务器配置 -> 服务器管理；旧 SSH 兼容开关已内置，清理旧配置。"""
+    """设置项历史迁移：模块 / 分组更名、清理已下线配置；日志改为固定按天轮转后删除旧轮转配置，迁移保留日志天数与登录保持时长键并同步分组名。"""
     if "system_settings" not in _table_names(connection):
         return
     # 使用保存点隔离设置迁移，失败时只回滚本段并记录错误，不影响其余迁移且不再静默吞错
@@ -884,6 +884,98 @@ def _migrate_system_settings(connection) -> None:
             "file_server.",
             "server_manage.file_server.",
             "server_manage_file_server",
+        )
+        # 日志改为固定每天 00:00 按天轮转：删除轮转方式 / 周期 / 大小上限旧配置，
+        # 旧「保留历史日志文件数」键迁移为「保留日志天数」（键 log.retention_days，范围 90~720 天）
+        connection.execute(
+            text(
+                "DELETE FROM system_settings WHERE key IN ("
+                "'log.rotation', "
+                "'log.when', "
+                "'log.max_bytes'"
+                ")"
+            )
+        )
+        old_retention_row = connection.execute(
+            text("SELECT value FROM system_settings WHERE key = 'log.backup_count'")
+        ).first()
+        if old_retention_row is not None:
+            raw_value = old_retention_row[0]
+            if isinstance(raw_value, (bytes, bytearray)):
+                raw_value = raw_value.decode("utf-8", errors="ignore")
+            try:
+                parsed_value = (
+                    json.loads(raw_value) if isinstance(raw_value, str) else raw_value
+                )
+                retention_days = int(parsed_value)
+            except (TypeError, ValueError):
+                retention_days = 0
+            has_new_retention = connection.execute(
+                text(
+                    "SELECT 1 FROM system_settings "
+                    "WHERE key = 'log.retention_days'"
+                )
+            ).first()
+            if has_new_retention:
+                connection.execute(
+                    text(
+                        "DELETE FROM system_settings "
+                        "WHERE key = 'log.backup_count'"
+                    )
+                )
+            elif 90 <= retention_days <= 720:
+                connection.execute(
+                    text(
+                        "UPDATE system_settings SET key = 'log.retention_days', "
+                        "group_name = 'log_backup' WHERE key = 'log.backup_count'"
+                    )
+                )
+            else:
+                # 旧值超出新范围（如 0 表示不清理）时删除，回退新默认 90 天
+                connection.execute(
+                    text(
+                        "DELETE FROM system_settings "
+                        "WHERE key = 'log.backup_count'"
+                    )
+                )
+        # 「登录保持时长」从已删除的「安全」分组迁入「超时设置」分组（键同步改为 timeout 前缀）
+        has_new_login_idle = connection.execute(
+            text(
+                "SELECT 1 FROM system_settings "
+                "WHERE key = 'timeout.login_idle_hours'"
+            )
+        ).first()
+        if has_new_login_idle:
+            connection.execute(
+                text(
+                    "DELETE FROM system_settings "
+                    "WHERE key = 'security.login_idle_hours'"
+                )
+            )
+        else:
+            connection.execute(
+                text(
+                    "UPDATE system_settings SET key = 'timeout.login_idle_hours', "
+                    "group_name = 'timeout' "
+                    "WHERE key = 'security.login_idle_hours'"
+                )
+            )
+        # 分组更名：设备连接 / 安全 → 超时设置（timeout），备份保留 / 日志轮转 → 日志和备份（log_backup）
+        connection.execute(
+            text(
+                "UPDATE system_settings SET group_name = 'timeout' "
+                "WHERE group_name IN ('device', 'security') "
+                "OR key = 'timeout.login_idle_hours' "
+                "OR key LIKE 'device.%'"
+            )
+        )
+        connection.execute(
+            text(
+                "UPDATE system_settings SET group_name = 'log_backup' "
+                "WHERE group_name IN ('backup', 'log') "
+                "OR key = 'log.retention_days' "
+                "OR key LIKE 'backup.%'"
+            )
         )
         savepoint.commit()
     except Exception:

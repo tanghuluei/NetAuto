@@ -9,6 +9,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -100,21 +101,19 @@ class TestNewestFirstLogs(unittest.TestCase):
         self.assertTrue(lines[1].endswith("第一行"))
         self.assertTrue(lines[2].endswith("第二行"))
 
-    def test_size_rotation_creates_unique_backups_and_keeps_count(self) -> None:
+    def test_daily_rotation_creates_backups_and_prunes_by_retention_days(self) -> None:
         path = service_log_path()
-        policy = _RotationPolicy(
-            mode="size",
-            when="midnight",
-            monthly=False,
-            max_bytes=64,
-            backup_count=2,
+        writer = NewestFirstLogWriter(
+            path, rotation=_RotationPolicy(), flush_interval=10.0
         )
-        writer = NewestFirstLogWriter(path, rotation=policy, flush_interval=10.0)
-        for index in range(4):
+        yesterday = time.time() - 86400
+        for index in range(3):
             writer.write(f"line-{index}-" + "x" * 30 + "\n")
             writer.flush()
-        active = path.read_text(encoding="utf-8")
-        self.assertTrue(active.startswith("line-3-"))
+            if index < 2:
+                # 模拟日志文件为前一天写入，下一次写入跨天触发轮转
+                os.utime(path, (yesterday, yesterday))
+        self.assertTrue(path.read_text(encoding="utf-8").startswith("line-2-"))
         backups = sorted(
             item for item in path.parent.glob(f"{path.stem}_*{path.suffix}") if item.is_file()
         )
@@ -125,39 +124,59 @@ class TestNewestFirstLogs(unittest.TestCase):
                 backup.name,
                 r"^api_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}(?:_\d+)?\.log$",
             )
-        backup_texts = [item.read_text(encoding="utf-8") for item in backups]
-        joined = "".join(backup_texts)
-        self.assertIn("line-2-", joined)
+        joined = "".join(item.read_text(encoding="utf-8") for item in backups)
+        self.assertIn("line-0-", joined)
         self.assertIn("line-1-", joined)
-        self.assertNotIn("line-0-", joined)
-
-    def test_log_rotation_period_supports_daily(self) -> None:
-        # 设置页新增“每天”周期：daily 映射为按日期分桶（每天 00:00 轮转）
-        self.assertEqual(log_setup._resolve_when("daily"), ("midnight", False))
-        runtime = mock.Mock(
-            log_rotation="time",
-            log_when="daily",
-            log_max_bytes=1024 * 1024,
-            log_backup_count=7,
+        self.assertNotIn("line-2-", joined)
+        # 将历史备份改为超过 90 天，下一次跨天轮转时自动清理超期备份
+        old = time.time() - 100 * 86400
+        for backup in backups:
+            os.utime(backup, (old, old))
+        os.utime(path, (yesterday, yesterday))
+        writer.write("line-3-" + "x" * 30 + "\n")
+        writer.flush()
+        remaining = sorted(
+            item for item in path.parent.glob(f"{path.stem}_*{path.suffix}") if item.is_file()
         )
-        policy = log_setup._rotation_policy_from_settings(runtime)
-        self.assertEqual(policy.when, "midnight")
-        self.assertFalse(policy.monthly)
-        # 同一天内分桶相同，跨天分桶变化触发轮转
+        self.assertEqual(len(remaining), 1)
+        self.assertIn("line-2-", remaining[0].read_text(encoding="utf-8"))
+        self.assertTrue(path.read_text(encoding="utf-8").startswith("line-3-"))
+
+    def test_log_rotation_is_fixed_daily_and_retention_days_clamped(self) -> None:
+        # 固定每天 00:00 按本地日期轮转：同一天分桶相同，跨天分桶变化
         from datetime import datetime
 
         from app.core.timeutil import local_tz
 
-        same_day_a = datetime(2026, 12, 22, 0, 0, 1, tzinfo=local_tz()).timestamp()
-        same_day_b = datetime(2026, 12, 22, 23, 59, 59, tzinfo=local_tz()).timestamp()
-        next_day = datetime(2026, 12, 23, 0, 0, 1, tzinfo=local_tz()).timestamp()
+        tz = local_tz()
+        same_day_a = datetime(2026, 12, 22, 0, 0, 1, tzinfo=tz).timestamp()
+        same_day_b = datetime(2026, 12, 22, 23, 59, 59, tzinfo=tz).timestamp()
+        next_day = datetime(2026, 12, 23, 0, 0, 1, tzinfo=tz).timestamp()
         self.assertEqual(
-            log_setup._rotation_time_bucket(same_day_a, policy.when, policy.monthly),
-            log_setup._rotation_time_bucket(same_day_b, policy.when, policy.monthly),
+            log_setup._rotation_time_bucket(same_day_a),
+            log_setup._rotation_time_bucket(same_day_b),
         )
         self.assertNotEqual(
-            log_setup._rotation_time_bucket(same_day_b, policy.when, policy.monthly),
-            log_setup._rotation_time_bucket(next_day, policy.when, policy.monthly),
+            log_setup._rotation_time_bucket(same_day_b),
+            log_setup._rotation_time_bucket(next_day),
+        )
+        # 默认策略保留 90 天；保留天数统一收口到 90~720 天
+        self.assertEqual(log_setup._RotationPolicy().retention_days, 90)
+        runtime = mock.Mock(log_retention_days=365)
+        self.assertEqual(
+            log_setup._rotation_policy_from_settings(runtime).retention_days, 365
+        )
+        self.assertEqual(
+            log_setup._rotation_policy_from_settings(
+                mock.Mock(log_retention_days=0)
+            ).retention_days,
+            90,
+        )
+        self.assertEqual(
+            log_setup._rotation_policy_from_settings(
+                mock.Mock(log_retention_days=9999)
+            ).retention_days,
+            720,
         )
 
     def test_prepend_file_text_with_threads_keeps_all_lines(self) -> None:
@@ -249,7 +268,7 @@ class TestNewestFirstLogs(unittest.TestCase):
     def test_deploy_log_puts_newest_entry_on_top_and_reads_newest_first(self) -> None:
         from app.services.network import deploy_log
 
-        runtime = mock.Mock(log_max_bytes=1024 * 1024, log_backup_count=2)
+        runtime = mock.Mock(log_retention_days=90)
         with mock.patch(
             "app.services.settings_service.get_runtime_settings", return_value=runtime
         ):
@@ -264,102 +283,83 @@ class TestNewestFirstLogs(unittest.TestCase):
         self.assertIn("second", result["items"][0]["message"])
         self.assertIn("first", result["items"][1]["message"])
 
-    def test_deploy_log_rotation_keeps_backup_count(self) -> None:
+    def test_deploy_log_daily_rotation_creates_backup(self) -> None:
         from app.services.network import deploy_log
 
-        runtime = mock.Mock(log_max_bytes=1024, log_backup_count=2)
+        runtime = mock.Mock(log_retention_days=90)
         with mock.patch(
             "app.services.settings_service.get_runtime_settings", return_value=runtime
         ):
-            for index in range(5):
-                deploy_log.write_deploy_log(
-                    "mac_whitelist",
-                    "admin",
-                    "10.0.0.1",
-                    "success",
-                    "cmd",
-                    "x" * 400 + str(index),
-                )
-        path = deploy_log.deploy_log_path()
-        backups = sorted(
-            item for item in path.parent.glob(f"{path.stem}_*{path.suffix}") if item.is_file()
-        )
-        self.assertEqual(len(backups), 2)
-
-    def test_shared_rotation_policy_updates_existing_writer_without_restart(self) -> None:
-        path = service_log_path()
-        fallback = _RotationPolicy(
-            mode="size",
-            when="midnight",
-            monthly=False,
-            max_bytes=1024 * 1024,
-            backup_count=2,
-        )
-        writer = NewestFirstLogWriter(
-            path,
-            rotation=fallback,
-            follow_shared_policy=True,
-            flush_interval=10.0,
-        )
-        # 发布按大小 1024 字节轮转策略后，已创建的写入器无需重建即可应用
-        publish_rotation_policy(
-            _RotationPolicy(
-                mode="size",
-                when="midnight",
-                monthly=False,
-                max_bytes=1024,
-                backup_count=1,
+            deploy_log.write_deploy_log(
+                "mac_whitelist", "admin", "10.0.0.1", "success", "cmd", "first"
             )
-        )
-        for index in range(3):
-            writer.write(f"line-{index}-" + "x" * 600 + "\n")
-            writer.flush()
+            path = deploy_log.deploy_log_path()
+            yesterday = time.time() - 86400
+            os.utime(path, (yesterday, yesterday))
+            deploy_log.write_deploy_log(
+                "ip_binding", "admin", "10.0.0.1", "success", "cmd", "second"
+            )
         backups = sorted(
             item for item in path.parent.glob(f"{path.stem}_*{path.suffix}") if item.is_file()
         )
         self.assertEqual(len(backups), 1)
-        self.assertEqual(load_shared_rotation_policy().max_bytes, 1024)
-        # 再次放宽大小上限，后续刷新不再触发轮转（策略热更新）
-        publish_rotation_policy(
-            _RotationPolicy(
-                mode="size",
-                when="midnight",
-                monthly=False,
-                max_bytes=1024 * 1024,
-                backup_count=1,
-            )
+        self.assertIn("first", backups[0].read_text(encoding="utf-8"))
+        active = path.read_text(encoding="utf-8")
+        self.assertIn("second", active.splitlines()[0])
+
+    def test_shared_rotation_policy_updates_existing_writer_without_restart(self) -> None:
+        path = service_log_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("active\n", encoding="utf-8")
+        yesterday = time.time() - 86400
+        os.utime(path, (yesterday, yesterday))
+        old_backup = path.with_name(f"{path.stem}_2020-01-01_00-00-00{path.suffix}")
+        old_backup.write_text("old-backup\n", encoding="utf-8")
+        old_ts = time.time() - 100 * 86400
+        os.utime(old_backup, (old_ts, old_ts))
+        writer = NewestFirstLogWriter(
+            path,
+            rotation=_RotationPolicy(retention_days=90),
+            follow_shared_policy=True,
+            flush_interval=10.0,
         )
-        k = len(backups)
-        for index in range(3, 6):
-            writer.write(f"line-{index}-" + "x" * 600 + "\n")
-            writer.flush()
-        backups_after = sorted(
-            item for item in path.parent.glob(f"{path.stem}_*{path.suffix}") if item.is_file()
-        )
-        self.assertEqual(len(backups_after), k)
-        self.assertTrue(path.read_text(encoding="utf-8").startswith("line-5-"))
+        # 发布保留 90 天策略后，已创建的写入器无需重建即按新策略在轮转时清理 100 天前备份
+        publish_rotation_policy(_RotationPolicy(retention_days=90))
+        writer.write("line-0-" + "x" * 30 + "\n")
+        writer.flush()
+        self.assertFalse(old_backup.exists())
+        self.assertEqual(writer.rotation.retention_days, 90)
+        # 放宽到 720 天后，再次产生的 100 天前旧备份不再被清理（策略热更新）
+        old_backup.write_text("old-backup-2\n", encoding="utf-8")
+        os.utime(old_backup, (old_ts, old_ts))
+        os.utime(path, (yesterday, yesterday))
+        publish_rotation_policy(_RotationPolicy(retention_days=720))
+        self.assertEqual(load_shared_rotation_policy().retention_days, 720)
+        writer.write("line-1-" + "x" * 30 + "\n")
+        writer.flush()
+        self.assertTrue(old_backup.exists())
+        self.assertEqual(writer.rotation.retention_days, 720)
+        self.assertTrue(path.read_text(encoding="utf-8").startswith("line-1-"))
 
     def test_shared_rotation_policy_applies_in_other_process(self) -> None:
         path = service_log_path()
-        publish_rotation_policy(
-            _RotationPolicy(
-                mode="size",
-                when="midnight",
-                monthly=False,
-                max_bytes=1024,
-                backup_count=2,
-            )
-        )
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("parent\n", encoding="utf-8")
+        yesterday = time.time() - 86400
+        os.utime(path, (yesterday, yesterday))
+        old_backup = path.with_name(f"{path.stem}_2020-01-01_00-00-00{path.suffix}")
+        old_backup.write_text("old\n", encoding="utf-8")
+        old_ts = time.time() - 100 * 86400
+        os.utime(old_backup, (old_ts, old_ts))
+        publish_rotation_policy(_RotationPolicy(retention_days=720))
         script = (
             "import sys\n"
             "sys.path.insert(0, sys.argv[1])\n"
-            "from pathlib import Path\n"
             "from app.core.log_setup import NewestFirstLogWriter, _RotationPolicy, service_log_path\n"
-            "fallback = _RotationPolicy('size', 'midnight', False, 1024 * 1024, 2)\n"
-            "writer = NewestFirstLogWriter(service_log_path(), rotation=fallback, follow_shared_policy=True, flush_interval=10.0)\n"
-            "for i in range(4):\n"
-            "    writer.write(f'child-{i}-' + 'x' * 600 + '\\n')\n"
-            "    writer.flush()\n"
+            "writer = NewestFirstLogWriter(service_log_path(), rotation=_RotationPolicy(retention_days=90), follow_shared_policy=True, flush_interval=10.0)\n"
+            "assert writer.rotation.retention_days == 720, writer.rotation\n"
+            "writer.write('child-0\\n')\n"
+            "writer.flush()\n"
         )
         env = os.environ.copy()
         env["PYTHONPATH"] = str(BACKEND_DIR)
@@ -372,81 +372,86 @@ class TestNewestFirstLogs(unittest.TestCase):
             timeout=30,
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        backups = sorted(
-            item for item in path.parent.glob(f"{path.stem}_*{path.suffix}") if item.is_file()
-        )
-        self.assertEqual(len(backups), 2)
-        self.assertTrue(path.read_text(encoding="utf-8").startswith("child-3-"))
+        self.assertTrue(old_backup.exists())
+        self.assertTrue(path.read_text(encoding="utf-8").startswith("child-0"))
 
     def test_frontend_log_follows_shared_rotation_policy(self) -> None:
         from app.watchdog import frontend_log_path
 
-        publish_rotation_policy(
-            _RotationPolicy(
-                mode="size",
-                when="midnight",
-                monthly=False,
-                max_bytes=1024,
-                backup_count=2,
-            )
-        )
         path = frontend_log_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("active\n", encoding="utf-8")
+        yesterday = time.time() - 86400
+        os.utime(path, (yesterday, yesterday))
+        old_backup = path.with_name(f"{path.stem}_2020-01-01_00-00-00{path.suffix}")
+        old_backup.write_text("old\n", encoding="utf-8")
+        old_ts = time.time() - 100 * 86400
+        os.utime(old_backup, (old_ts, old_ts))
+        publish_rotation_policy(_RotationPolicy(retention_days=720))
         writer = log_setup.get_shared_log_writer(
             path,
-            rotation=_RotationPolicy("size", "midnight", False, 1024 * 1024, 2),
+            rotation=_RotationPolicy(retention_days=90),
             follow_shared_policy=True,
         )
-        for index in range(4):
-            writer.write(f"vite-{index}-" + "x" * 600 + "\n")
-            writer.flush()
+        writer.write("vite-0\n")
+        writer.flush()
         backups = sorted(
             item for item in path.parent.glob(f"{path.stem}_*{path.suffix}") if item.is_file()
         )
+        self.assertTrue(old_backup.exists())
         self.assertEqual(len(backups), 2)
-        self.assertTrue(path.read_text(encoding="utf-8").startswith("vite-3-"))
+        self.assertTrue(path.read_text(encoding="utf-8").startswith("vite-0"))
 
     def test_publish_policy_from_settings_and_cleanup_keeps_active_log(self) -> None:
-        runtime = mock.Mock(
-            log_rotation="size",
-            log_when="midnight",
-            log_max_bytes=2048,
-            log_backup_count=2,
-        )
+        runtime = mock.Mock(log_retention_days=180)
         published = publish_rotation_policy_from_settings(runtime)
-        self.assertEqual(published.mode, "size")
+        self.assertEqual(published.retention_days, 180)
         expected_policy = Path(self._tmp.name) / ".state" / ".log_rotation_policy.json"
         self.assertEqual(rotation_policy_file().resolve(), expected_policy.resolve())
         self.assertEqual(rotation_policy_file().exists(), True)
         loaded = load_shared_rotation_policy()
-        self.assertEqual(loaded.max_bytes, 2048)
-        self.assertEqual(loaded.backup_count, 2)
+        self.assertEqual(loaded.retention_days, 180)
 
-        # 清理只删除超过保留数的 frontend.log 历史备份，不删除活跃日志
+        # 清理按保留日志天数删除超期的 frontend.log 历史备份，不删除活跃日志与未超期备份
         from app.watchdog import frontend_log_path
 
         active = frontend_log_path()
         active.parent.mkdir(parents=True, exist_ok=True)
         active.write_text("active\n", encoding="utf-8")
-        backups = []
-        for index in range(4):
+        now = time.time()
+        recent_ts = now - 10 * 86400
+        old_ts = now - 100 * 86400
+        recent_backups = []
+        old_backups = []
+        for index in range(2):
             backup = active.with_name(
                 f"{active.stem}_2026-01-0{index + 1}_00-00-00{active.suffix}"
             )
+            backup.write_text(f"recent-{index}\n", encoding="utf-8")
+            os.utime(backup, (recent_ts, recent_ts))
+            recent_backups.append(backup)
+        for index in range(2):
+            backup = active.with_name(
+                f"{active.stem}_2025-01-0{index + 1}_00-00-00{active.suffix}"
+            )
             backup.write_text(f"old-{index}\n", encoding="utf-8")
-            old = 1700000000 + index
-            os.utime(backup, (old, old))
-            backups.append(backup)
+            os.utime(backup, (old_ts, old_ts))
+            old_backups.append(backup)
         # 旧版 日志名.log.时间戳 命名不再纳入轮转备份管理
         legacy_backup = active.with_name(f"{active.name}.2025-12-31_00-00-00")
         legacy_backup.write_text("legacy\n", encoding="utf-8")
         os.utime(legacy_backup, (1600000000, 1600000000))
-        fake_settings = mock.Mock(log_backup_count=2)
+        fake_settings = mock.Mock(log_retention_days=90)
         with mock.patch.object(
             log_setup, "_effective_settings", return_value=fake_settings
         ):
             removed = cleanup_old_logs(runtime=False)
         self.assertGreaterEqual(removed, 2)
         self.assertTrue(active.exists())
+        for item in recent_backups:
+            self.assertTrue(item.exists())
+        for item in old_backups:
+            self.assertFalse(item.exists())
         remaining = [
             item
             for item in active.parent.glob(f"{active.stem}_*{active.suffix}")
@@ -476,7 +481,7 @@ class TestNewestFirstLogs(unittest.TestCase):
         self.assertEqual(lock_dir.parent, state_dir)
 
         # 活跃日志对应的锁文件不清理
-        fake_settings = mock.Mock(log_backup_count=90)
+        fake_settings = mock.Mock(log_retention_days=90)
         with mock.patch.object(
             log_setup, "_effective_settings", return_value=fake_settings
         ):
@@ -521,7 +526,7 @@ class TestNewestFirstLogs(unittest.TestCase):
         self.assertFalse(other_lock.exists())
 
         # 摘要与目标路径不匹配的损坏锁文件（目标仍存在）不得保留
-        fake_settings = mock.Mock(log_backup_count=90)
+        fake_settings = mock.Mock(log_retention_days=90)
         mismatched = lock_dir / "00000000000000000000.lock"
         mismatched.write_bytes(
             b'\0{"kind":"abs","path":' + str(path.resolve(strict=False)).encode("utf-8") + b"}"

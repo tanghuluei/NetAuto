@@ -65,7 +65,7 @@ def _as_utc(value: datetime | None) -> datetime | None:
 
 
 def login_idle_hours(db: Session) -> int:
-    """登录保持时长（小时）：优先取系统设置 security.login_idle_hours。"""
+    """登录保持时长（小时）：优先取系统设置 timeout.login_idle_hours。"""
     try:
         raw = get_runtime_settings(db).refresh_token_expire_hours
         hours = 12 if raw is None else int(raw)

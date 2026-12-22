@@ -41,8 +41,6 @@ def log_info(_: User = Depends(require_admin)):
         "frontend_log_exists": frontend_exists,
         "frontend_log_size": frontend_log.stat().st_size if frontend_exists else 0,
         "service_logs": service_logs,
-        "rotation": runtime.log_rotation,
-        "when": runtime.log_when,
-        "max_bytes": runtime.log_max_bytes,
-        "backup_count": runtime.log_backup_count,
+        # 日志固定每天 00:00 轮转，仅返回当前保留日志天数供前端排查
+        "retention_days": runtime.log_retention_days,
     }

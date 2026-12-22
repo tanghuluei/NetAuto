@@ -138,7 +138,7 @@ const routes: RouteRecordRaw[] = [
         path: 'system/settings',
         name: 'settings',
         component: () => import('../views/Settings.vue'),
-        meta: { title: '系统设置', roles: ['admin'], description: '设备超时、日志轮转与备份保留配置；修改后无需重启服务' }
+        meta: { title: '系统设置', roles: ['admin'], description: '超时设置、日志和备份配置；修改后无需重启服务' }
       },
       // 隐藏的管理员布局保存地址：不加入菜单，访问一次自动把当前浏览器布局存为全局默认值
       {

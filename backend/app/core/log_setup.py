@@ -1,15 +1,15 @@
-"""日志配置：所有日志文件采用“最新条目在最上方”的写入方式，并支持轮转。
+"""日志配置：所有日志文件采用“最新条目在最上方”的写入方式，固定每天 00:00 按天轮转。
 
-- 后端运行日志：logs/backend.log/<服务名>/<服务名>.log，按 time / size / time+size 轮转；
+- 后端运行日志：logs/backend.log/<服务名>/<服务名>.log，固定按本地日期每天轮转；
   每个后端服务（api、file-server、radius-server、celery-worker、celery-beat、watchdog）
   写入各自的服务日志文件，不再写入统一的 app.log；前端 Vite 日志写入
   logs/frontend.log/frontend.log。
 - 多进程写入安全：所有日志写入均先获取进程间文件锁，再以“临时文件 + 原子替换”方式
   头插写入，不长期持有目标日志文件句柄，因此 Windows 下多进程轮转不会再因文件被
   其他进程打开而重命名失败；日志按批次刷新（默认 0.5 秒），避免每条日志重写整个文件。
-- 轮转策略热同步：API 启动及保存系统设置时把运行期轮转策略原子写入
-  logs/.state/.log_rotation_policy.json；各进程的共享写入器在刷新时按文件修改时间
-  检测并自动切换策略，watchdog、独立服务、Celery 与前端日志无需重启即可应用最新配置。
+- 保留天数热同步：API 启动及保存系统设置时把当前「保留日志天数」原子写入
+  logs/.state/.log_rotation_policy.json；各进程的共享写入器在轮转清理旧备份时读取该策略，
+  watchdog、独立服务、Celery 与前端日志无需重启即可应用最新保留天数。
 - 运行期状态统一收纳：日志轮转策略快照、进程间锁文件统一收进 logs/.state/
   （locks/、.log_rotation_policy.json），服务心跳与看门狗单实例锁也位于该隐藏目录。
 - 孤儿锁清理：日志清理任务会删除没有对应目标日志文件的进程间锁文件（跳过仍被
@@ -38,6 +38,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 from app.core.config import get_settings
 from app.core.runtime_status import STATE_DIR_NAME
@@ -205,57 +206,34 @@ def stdout_captured_to_log() -> bool:
 _stdout_captured = stdout_captured_to_log
 
 
-_LOG_ROTATION_MODES = ("time", "size", "time+size")
+# 日志保留天数范围：系统设置「保留日志天数」与共享轮转策略统一使用该范围
+LOG_RETENTION_MIN_DAYS = 90
+LOG_RETENTION_MAX_DAYS = 720
+DEFAULT_LOG_RETENTION_DAYS = 90
+
+
+def _normalize_retention_days(value: Any) -> int:
+    """把日志保留天数限制在 90~720 天，非法值回退默认 90 天。"""
+    try:
+        days = int(value)
+    except (TypeError, ValueError):
+        return DEFAULT_LOG_RETENTION_DAYS
+    return max(LOG_RETENTION_MIN_DAYS, min(days, LOG_RETENTION_MAX_DAYS))
 
 
 @dataclass(frozen=True)
 class _RotationPolicy:
-    """日志轮转策略快照。"""
+    """日志轮转策略快照：固定每天 00:00 按天轮转，仅携带保留日志天数。"""
 
-    mode: str
-    when: str
-    monthly: bool
-    max_bytes: int
-    backup_count: int
-
-
-def _resolve_when(raw) -> tuple[str, bool]:
-    """把界面上的 daily/weekly/monthly 映射为 handler 参数 (when, 是否按月)。"""
-    value = str(raw or "daily").strip()
-    lowered = value.lower()
-    if lowered in ("daily", "day"):
-        # 每天 00:00 轮转（按日期分桶）
-        return "midnight", False
-    if lowered in ("weekly", "week"):
-        return "W0", False
-    if lowered in ("monthly", "month"):
-        return "midnight", True
-    upper = value.upper()
-    if upper in ("S", "M", "H", "D", "MIDNIGHT"):
-        return upper, False
-    if len(upper) == 2 and upper[0] == "W" and upper[1].isdigit():
-        if 0 <= int(upper[1]) <= 6:
-            return upper, False
-    return "W0", False
+    retention_days: int = DEFAULT_LOG_RETENTION_DAYS
 
 
 def _rotation_policy_from_settings(settings) -> _RotationPolicy:
-    """从系统/环境配置生成轮转策略。"""
-    mode = str(getattr(settings, "log_rotation", "time") or "time").lower()
-    if mode not in _LOG_ROTATION_MODES:
-        mode = "time"
-    backup_count = int(getattr(settings, "log_backup_count", 90) or 0)
-    max_bytes = 0
-    if mode in ("size", "time+size"):
-        max_bytes = int(getattr(settings, "log_max_bytes", 1024 * 1024) or 0)
-        max_bytes = max(1024, max_bytes)
-    when, monthly = _resolve_when(getattr(settings, "log_when", "daily"))
+    """从运行期配置生成轮转策略（保留日志天数，默认 90 天）。"""
     return _RotationPolicy(
-        mode=mode,
-        when=when,
-        monthly=monthly,
-        max_bytes=max_bytes,
-        backup_count=backup_count,
+        retention_days=_normalize_retention_days(
+            getattr(settings, "log_retention_days", DEFAULT_LOG_RETENTION_DAYS)
+        )
     )
 
 
@@ -263,17 +241,6 @@ def log_rotation_policy(settings=None) -> _RotationPolicy:
     """返回当前运行日志轮转策略（供看门狗统一日志写入器复用）。"""
     return _rotation_policy_from_settings(
         settings if settings is not None else _effective_settings(runtime=False)
-    )
-
-
-def size_rotation_policy(max_bytes: int, backup_count: int) -> _RotationPolicy:
-    """构造仅按大小轮转的策略（供业务日志 deploy.log 等复用统一写入器）。"""
-    return _RotationPolicy(
-        mode="size",
-        when="midnight",
-        monthly=False,
-        max_bytes=max(1024, int(max_bytes or 0)),
-        backup_count=max(0, int(backup_count or 0)),
     )
 
 
@@ -435,13 +402,7 @@ def _release_cleanup_handle(handle) -> None:
 
 def _encode_rotation_policy(policy: _RotationPolicy) -> bytes:
     """把轮转策略序列化为 UTF-8 JSON，供各进程共享读取。"""
-    payload = {
-        "mode": policy.mode,
-        "when": policy.when,
-        "monthly": policy.monthly,
-        "max_bytes": policy.max_bytes,
-        "backup_count": policy.backup_count,
-    }
+    payload = {"retention_days": policy.retention_days}
     return json.dumps(payload, ensure_ascii=False).encode("utf-8")
 
 
@@ -451,27 +412,13 @@ def _decode_rotation_policy(raw: bytes) -> _RotationPolicy | None:
         data = json.loads(raw.decode("utf-8"))
         if not isinstance(data, dict):
             return None
-        mode = str(data.get("mode") or "").strip().lower()
-        if mode not in _LOG_ROTATION_MODES:
-            return None
-        monthly = bool(data.get("monthly", False))
-        when = str(data.get("when") or "W0").strip() or "W0"
-        if monthly:
-            when = "midnight"
-        backup_count = max(0, int(data.get("backup_count", 0) or 0))
-        raw_max = int(data.get("max_bytes", 0) or 0)
-        max_bytes = (
-            max(1024, raw_max) if mode in ("size", "time+size") else 0
+        # 兼容旧版共享策略文件：旧字段已废弃，缺失 retention_days 时回退默认 90 天
+        retention_days = _normalize_retention_days(
+            data.get("retention_days", DEFAULT_LOG_RETENTION_DAYS)
         )
     except (UnicodeDecodeError, ValueError, TypeError):
         return None
-    return _RotationPolicy(
-        mode=mode,
-        when=when,
-        monthly=monthly,
-        max_bytes=max_bytes,
-        backup_count=backup_count,
-    )
+    return _RotationPolicy(retention_days=retention_days)
 
 
 def publish_rotation_policy(policy: _RotationPolicy) -> None:
@@ -522,26 +469,9 @@ def load_shared_rotation_policy(
     return decoded if decoded is not None else fallback
 
 
-def _rotation_time_bucket(timestamp: float, when: str, monthly: bool):
-    """把时间戳映射到轮转周期桶，分桶变化即触发按时间轮转。"""
-    moment = datetime.fromtimestamp(timestamp, local_tz())
-    if monthly:
-        return (moment.year, moment.month)
-    value = when.upper()
-    if value == "S":
-        return moment.replace(microsecond=0)
-    if value == "M":
-        return moment.replace(second=0, microsecond=0)
-    if value == "H":
-        return moment.replace(minute=0, second=0, microsecond=0)
-    if value in ("D", "MIDNIGHT"):
-        return moment.date()
-    if len(value) == 2 and value[0] == "W" and value[1].isdigit():
-        # W0~W6 分别对应周一~周日，按目标星期几的零点划分周期
-        target = int(value[1])
-        days_since = (moment.weekday() - target) % 7
-        return (moment - timedelta(days=days_since)).date()
-    return moment.date()
+def _rotation_time_bucket(timestamp: float):
+    """把时间戳映射到本地日期桶：跨天（每天 00:00）即触发轮转。"""
+    return datetime.fromtimestamp(timestamp, local_tz()).date()
 
 
 @contextmanager
@@ -681,70 +611,32 @@ def _new_backup_pattern(base: Path) -> re.Pattern[str]:
     )
 
 
-def _log_backup_meta_key(base: Path, item: Path) -> tuple[int, object, int, str]:
-    """生成轮转备份的新旧排序键：按文件名内时间戳与同秒序号排序。
-
-    备份文件重命名不会刷新文件修改时间，同一秒内多次轮转的 mtime 可能相同；
-    按名称中的时间戳和序号排序可稳定区分新旧，避免清理时误删较新的备份。
-    """
-    new_match = _new_backup_pattern(base).match(item.name)
-    if new_match:
-        return (
-            1,
-            new_match.group(1),
-            int(new_match.group(2)) if new_match.group(2) else 0,
-            item.name,
-        )
-    return (0, 0, 0, item.name)
-
-
-def _sorted_log_backups(base: Path, backups: list[Path]) -> list[Path]:
-    """按新旧倒序排列轮转备份（最新的在最前）。"""
-    return sorted(
-        backups,
-        key=lambda item: _log_backup_meta_key(base, item),
-        reverse=True,
-    )
-
-
-def _prune_rotation_backups(path: Path, backup_count: int) -> None:
-    """轮转后仅保留最近 backup_count 个历史备份文件。"""
-    if backup_count <= 0:
-        return
-    backups = _sorted_log_backups(path, _log_backup_files(path))
-    for old in backups[backup_count:]:
+def _prune_rotation_backups(path: Path, retention_days: int) -> None:
+    """轮转后删除超过保留天数的历史备份文件（按文件修改时间判断）。"""
+    cutoff = time.time() - _normalize_retention_days(retention_days) * 86400
+    for old in _log_backup_files(path):
         try:
-            old.unlink()
+            if old.stat().st_mtime < cutoff:
+                old.unlink()
         except OSError:
             pass
 
 
-def _needs_rotation(
-    path: Path, policy: _RotationPolicy, incoming_bytes: int, now_ts: float | None = None
-) -> bool:
-    """判断写入前是否需要轮转：满足时间周期变化或超过大小上限任一条件。"""
+def _needs_rotation(path: Path, now_ts: float | None = None) -> bool:
+    """判断写入前是否需要轮转：日志固定按天轮转，跨本地日期即触发。"""
     try:
         stat = path.stat()
     except OSError:
         return False
     if not path.is_file() or stat.st_size <= 0:
         return False
-    if policy.mode in ("size", "time+size") and policy.max_bytes > 0:
-        if stat.st_size + incoming_bytes > policy.max_bytes:
-            return True
-    if policy.mode in ("time", "time+size"):
-        current = time.time() if now_ts is None else now_ts
-        return _rotation_time_bucket(
-            stat.st_mtime, policy.when, policy.monthly
-        ) != _rotation_time_bucket(current, policy.when, policy.monthly)
-    return False
+    current = time.time() if now_ts is None else now_ts
+    return _rotation_time_bucket(stat.st_mtime) != _rotation_time_bucket(current)
 
 
-def _rotate_if_needed_locked(
-    path: Path, policy: _RotationPolicy, incoming_bytes: int
-) -> bool:
-    """在已持有进程间锁的前提下按策略轮转；失败时跳过并等待下次重试。"""
-    if not _needs_rotation(path, policy, incoming_bytes):
+def _rotate_if_needed_locked(path: Path, policy: _RotationPolicy) -> bool:
+    """在已持有进程间锁的前提下按天轮转；失败时跳过并等待下次重试。"""
+    if not _needs_rotation(path):
         return False
     backup = _backup_path_for(path)
     try:
@@ -752,7 +644,7 @@ def _rotate_if_needed_locked(
     except OSError:
         # 文件被外部程序持续占用时跳过本次轮转，不丢失新日志，下一次刷新再尝试
         return False
-    _prune_rotation_backups(path, policy.backup_count)
+    _prune_rotation_backups(path, policy.retention_days)
     return True
 
 
@@ -766,7 +658,7 @@ def _prepend_text_locked(
     if path.exists():
         # 读取失败时直接抛出，避免把旧内容误判为空而覆盖丢失历史日志
         existing = path.read_bytes()
-    if rotation is not None and _rotate_if_needed_locked(path, rotation, len(data)):
+    if rotation is not None and _rotate_if_needed_locked(path, rotation):
         existing = b""
     payload = data + existing
     try:
@@ -1291,26 +1183,22 @@ def _iter_files(base: Path) -> list[Path]:
     return [path for path in base.rglob("*") if path.is_file()]
 
 
-def _prune_files(files: list[Path], keep: int) -> int:
-    """按修改时间保留最近 keep 个文件，其余删除。"""
-    if keep <= 0 or len(files) <= keep:
-        return 0
-    def _mtime(path: Path) -> float:
-        try:
-            return path.stat().st_mtime
-        except OSError:
-            return 0.0
-
-    files.sort(key=_mtime, reverse=True)
+def _prune_files_by_age(
+    files: list[Path], retention_days: int, protected: set[Path] | None = None
+) -> int:
+    """按修改时间删除超过保留天数的文件，受保护的活跃文件始终保留。"""
+    cutoff = time.time() - _normalize_retention_days(retention_days) * 86400
+    protected_keys = {
+        str(Path(item).resolve(strict=False)) for item in (protected or set())
+    }
     removed = 0
-    now = time.time()
-    for path in files[keep:]:
+    for path in files:
         try:
-            # 跳过 1 分钟内仍在写入的活跃日志，避免清理并发任务正在追加的文件
-            if now - _mtime(path) < 60:
+            if str(path.resolve(strict=False)) in protected_keys:
                 continue
-            path.unlink()
-            removed += 1
+            if path.stat().st_mtime < cutoff:
+                path.unlink()
+                removed += 1
         except OSError:
             pass
     return removed
@@ -1332,25 +1220,9 @@ def _log_backup_files(path: Path) -> list[Path]:
         return []
 
 
-def _prune_log_backups(path: Path, keep: int) -> int:
+def _prune_log_backups(path: Path, retention_days: int) -> int:
     """清理运行日志历史备份，始终保留活跃日志本身，返回删除的文件数。"""
-    if keep <= 0:
-        return 0
-    backups = _sorted_log_backups(path, _log_backup_files(path))
-    if len(backups) <= keep:
-        return 0
-    removed = 0
-    now = time.time()
-    for old in backups[keep:]:
-        try:
-            # 跳过 1 分钟内刚生成的备份，避免与并发轮转竞争
-            if now - old.stat().st_mtime < 60:
-                continue
-            old.unlink()
-            removed += 1
-        except OSError:
-            pass
-    return removed
+    return _prune_files_by_age(_log_backup_files(path), retention_days)
 
 
 def prune_empty_task_dirs(relpath: str) -> None:
@@ -1473,40 +1345,45 @@ def _remove_empty_dirs(base: Path) -> None:
 
 
 def cleanup_old_logs(runtime: bool = True) -> int:
-    """所有类型日志统一按「保留历史日志文件数」清理，并清理孤儿锁，返回删除的文件数。"""
+    """所有类型日志统一按「保留日志天数」清理，并清理孤儿锁，返回删除的文件数。"""
     settings = _effective_settings(runtime)
-    keep = int(getattr(settings, "log_backup_count", 90) or 0)
+    retention_days = _normalize_retention_days(
+        getattr(settings, "log_retention_days", DEFAULT_LOG_RETENTION_DAYS)
+    )
     root = _log_root()
     removed = 0
-    if keep > 0:
-        # 运行日志家族按“保留历史日志文件数”清理历史备份，活跃文件本身不参与删除；
-        # 覆盖各后端服务日志、前端 frontend.log、业务日志 network/deploy.log 的轮转备份
-        log_families = [
-            *(service_log_path(name) for name in BACKEND_LOG_SERVICES),
-            frontend_log_path(),
-            root / NETWORK_LOG_DIR_NAME / NETWORK_LOG_FILENAME,
-        ]
-        # 兼容清理历史目录：旧版 logs/backend/app_*.log 与旧版 logs/frontend/frontend_*.log
-        # 仍按保留历史文件数清理备份，避免升级后遗留文件永久占用磁盘
-        legacy_runtime_logs = (
-            root / "backend" / "app.log",
-            root / "frontend" / FRONTEND_LOG_FILENAME,
+    # 运行日志家族按“保留日志天数”清理超过天数的历史备份，活跃文件本身不参与删除；
+    # 覆盖各后端服务日志、前端 frontend.log、业务日志 network/deploy.log 的轮转备份
+    log_families = [
+        *(service_log_path(name) for name in BACKEND_LOG_SERVICES),
+        frontend_log_path(),
+        root / NETWORK_LOG_DIR_NAME / NETWORK_LOG_FILENAME,
+    ]
+    # 兼容清理历史目录：旧版 logs/backend/app_*.log 与旧版 logs/frontend/frontend_*.log
+    # 仍按保留日志天数清理备份，避免升级后遗留文件永久占用磁盘
+    legacy_runtime_logs = (
+        root / "backend" / "app.log",
+        root / "frontend" / FRONTEND_LOG_FILENAME,
+    )
+    for base_path in (*log_families, *legacy_runtime_logs):
+        removed += _prune_log_backups(base_path, retention_days)
+    # 清理空目录前稍微等待，避免与正在创建子目录的写入线程竞争
+    should_prune_dirs = (
+        time.time() - getattr(cleanup_old_logs, "_last_dir_prune", 0.0) > 300
+    )
+    # 系统操作日志活跃文件始终保留，其余历史日志按天数清理
+    active_system_log = root / SYSTEM_LOG_DIR_NAME / SYSTEM_LOG_FILENAME
+    # task：统一任务日志归档目录；tasks/collectors 为旧版本遗留目录，仅参与清理避免残留文件永久占用磁盘
+    for subdir in (TASK_LOG_ROOT, "tasks", "collectors", SYSTEM_LOG_DIR_NAME):
+        base = root / subdir
+        removed += _prune_files_by_age(
+            _iter_files(base), retention_days, protected={active_system_log}
         )
-        for base_path in (*log_families, *legacy_runtime_logs):
-            removed += _prune_log_backups(base_path, keep)
-        # 清理空目录前稍微等待，避免与正在创建子目录的写入线程竞争
-        should_prune_dirs = (
-            time.time() - getattr(cleanup_old_logs, "_last_dir_prune", 0.0) > 300
-        )
-        # task：统一任务日志归档目录；tasks/collectors 为旧版本遗留目录，仅参与清理避免残留文件永久占用磁盘
-        for subdir in (TASK_LOG_ROOT, "tasks", "collectors", SYSTEM_LOG_DIR_NAME):
-            base = root / subdir
-            removed += _prune_files(_iter_files(base), keep)
-            if should_prune_dirs:
-                _remove_empty_dirs(base)
         if should_prune_dirs:
-            cleanup_old_logs._last_dir_prune = time.time()
+            _remove_empty_dirs(base)
+    if should_prune_dirs:
+        cleanup_old_logs._last_dir_prune = time.time()
     # 孤儿锁清理放在日志删除之后，使本次清理删除任务日志后产生的锁也能同批回收；
-    # 该步骤与历史日志保留数无关，即使“保留历史日志文件数”为 0 也会执行
+    # 该步骤与保留日志天数无关，每次清理都会执行
     removed += _cleanup_orphan_lock_files(root)
     return removed

@@ -303,13 +303,15 @@ class TestLoginIdleHoursSetting(unittest.TestCase):
         definition = next(
             item
             for item in settings_service.SETTING_DEFINITIONS
-            if item["key"] == "security.login_idle_hours"
+            if item["key"] == "timeout.login_idle_hours"
         )
+        self.assertEqual(definition["group"], "timeout")
+        self.assertEqual(definition["group_label"], "超时设置")
         self.assertEqual(definition["label"], "登录保持时长（小时）")
         self.assertEqual(definition["default"], 12)
         self.assertEqual((definition["min"], definition["max"]), (1, 168))
         self.assertEqual(
-            settings_service._ATTR_MAP["security.login_idle_hours"],
+            settings_service._ATTR_MAP["timeout.login_idle_hours"],
             "refresh_token_expire_hours",
         )
 

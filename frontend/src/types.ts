@@ -775,10 +775,8 @@ export interface LogInfo {
   frontend_log_size: number
   /** 各后端服务的日志文件信息 */
   service_logs: ServiceLogInfo[]
-  rotation: string
-  when: string
-  max_bytes: number
-  backup_count: number
+  /** 日志固定每天 00:00 按天轮转，当前保留日志天数（90~720） */
+  retention_days: number
 }
 
 export interface DashboardSummary {

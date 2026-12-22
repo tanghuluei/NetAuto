@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 import tempfile
@@ -75,12 +76,17 @@ class TestSecuritySettingsRemoval(unittest.TestCase):
         get_settings.cache_clear()
         self._tmp.cleanup()
 
-    def test_removed_security_keys_are_gone(self) -> None:
+    def test_removed_security_and_log_rotation_configs_are_gone(self) -> None:
         keys = {item["key"] for item in settings_service.SETTING_DEFINITIONS}
         for removed in (
             "security.password_min_length",
             "security.force_change_on_first_login",
             "security.danger_check_enabled",
+            "security.login_idle_hours",
+            "log.rotation",
+            "log.when",
+            "log.max_bytes",
+            "log.backup_count",
         ):
             self.assertNotIn(removed, keys)
         security_keys = [
@@ -88,7 +94,126 @@ class TestSecuritySettingsRemoval(unittest.TestCase):
             for item in settings_service.SETTING_DEFINITIONS
             if item.get("group") == "security"
         ]
-        self.assertEqual(security_keys, ["security.login_idle_hours"])
+        self.assertEqual(security_keys, [])
+        group_labels = {
+            item["group"]: item["group_label"]
+            for item in settings_service.SETTING_DEFINITIONS
+        }
+        # 原「设备连接」「备份保留」更名，「安全」「日志轮转」分组删除
+        self.assertEqual(
+            group_labels,
+            {
+                "timeout": "超时设置",
+                "log_backup": "日志和备份",
+                "network": "业务工单",
+            },
+        )
+
+    def test_login_idle_hours_moved_to_timeout_group(self) -> None:
+        by_key = {
+            item["key"]: item for item in settings_service.SETTING_DEFINITIONS
+        }
+        login_item = by_key["timeout.login_idle_hours"]
+        self.assertEqual(login_item["group"], "timeout")
+        self.assertEqual(login_item["group_label"], "超时设置")
+        self.assertEqual(login_item["label"], "登录保持时长（小时）")
+        self.assertEqual((login_item["min"], login_item["max"]), (1, 168))
+        self.assertEqual(
+            settings_service._ATTR_MAP["timeout.login_idle_hours"],
+            "refresh_token_expire_hours",
+        )
+
+    def test_log_retention_days_in_log_backup_group_with_90_to_720_range(self) -> None:
+        by_key = {
+            item["key"]: item for item in settings_service.SETTING_DEFINITIONS
+        }
+        retention = by_key["log.retention_days"]
+        self.assertEqual(retention["group"], "log_backup")
+        self.assertEqual(retention["group_label"], "日志和备份")
+        self.assertEqual(retention["label"], "保留日志天数")
+        self.assertEqual(retention["default"], 90)
+        self.assertEqual((retention["min"], retention["max"]), (90, 720))
+        self.assertEqual(
+            settings_service._ATTR_MAP["log.retention_days"], "log_retention_days"
+        )
+        self.assertEqual(
+            settings_service._coerce_value(retention, 90), 90
+        )
+        self.assertEqual(
+            settings_service._coerce_value(retention, 720), 720
+        )
+        for invalid in (0, 89, 721, 3650):
+            with self.assertRaises(ValueError):
+                settings_service._coerce_value(retention, invalid)
+
+    def _migrate_legacy_rows(self, legacy_rows: list[tuple[str, str, str]]):
+        """在内存 SQLite 中构造旧版 system_settings 行并执行设置迁移。"""
+        from sqlalchemy import create_engine, text
+
+        from app.core.db import _migrate_system_settings
+
+        engine = create_engine("sqlite://")
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    "CREATE TABLE system_settings ("
+                    "key VARCHAR(96) PRIMARY KEY, value JSON, "
+                    "group_name VARCHAR(32), updated_by VARCHAR(64))"
+                )
+            )
+            for key, value, group_name in legacy_rows:
+                connection.execute(
+                    text(
+                        "INSERT INTO system_settings (key, value, group_name) "
+                        "VALUES (:key, :value, :group_name)"
+                    ),
+                    {"key": key, "value": value, "group_name": group_name},
+                )
+            _migrate_system_settings(connection)
+            rows = {
+                row[0]: (row[1], row[2])
+                for row in connection.execute(
+                    text("SELECT key, value, group_name FROM system_settings")
+                ).all()
+            }
+        engine.dispose()
+        return rows
+
+    @staticmethod
+    def _as_int(value) -> int:
+        parsed = json.loads(value) if isinstance(value, str) else value
+        return int(parsed)
+
+    def test_system_settings_migration_moves_legacy_keys_and_groups(self) -> None:
+        rows = self._migrate_legacy_rows(
+            [
+                ("log.rotation", '"time"', "log"),
+                ("log.when", '"daily"', "log"),
+                ("log.max_bytes", "1048576", "log"),
+                ("log.backup_count", "180", "log"),
+                ("backup.retention_days", "90", "backup"),
+                ("backup.retention_count", "20", "backup"),
+                ("security.login_idle_hours", "24", "security"),
+                ("device.ssh_connect_timeout", "16", "device"),
+            ]
+        )
+        for removed in ("log.rotation", "log.when", "log.max_bytes", "log.backup_count"):
+            self.assertNotIn(removed, rows)
+        self.assertNotIn("security.login_idle_hours", rows)
+        self.assertEqual(self._as_int(rows["log.retention_days"][0]), 180)
+        self.assertEqual(rows["log.retention_days"][1], "log_backup")
+        self.assertEqual(self._as_int(rows["timeout.login_idle_hours"][0]), 24)
+        self.assertEqual(rows["timeout.login_idle_hours"][1], "timeout")
+        self.assertEqual(rows["backup.retention_days"][1], "log_backup")
+        self.assertEqual(rows["backup.retention_count"][1], "log_backup")
+        self.assertEqual(rows["device.ssh_connect_timeout"][1], "timeout")
+
+    def test_system_settings_migration_drops_out_of_range_retention_days(self) -> None:
+        rows = self._migrate_legacy_rows(
+            [("log.backup_count", "3650", "log")]
+        )
+        self.assertNotIn("log.backup_count", rows)
+        self.assertNotIn("log.retention_days", rows)
 
     def test_public_settings_only_returns_network(self) -> None:
         with (

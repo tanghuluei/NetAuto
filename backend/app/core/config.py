@@ -54,14 +54,11 @@ def _resolve_project_path(value: str | Path) -> Path:
     return path.resolve()
 
 
-# 设备连接超时和日志轮转统一在系统设置页面维护，
+# 设备超时和日志保留天数统一在系统设置页面维护，
 # Settings 中只保留代码默认值，忽略环境变量 / .env 的同名项。
 _RUNTIME_MANAGED_FIELDS = frozenset(
     {
-        "log_rotation",
-        "log_when",
-        "log_max_bytes",
-        "log_backup_count",
+        "log_retention_days",
         "ssh_connect_timeout",
         "telnet_connect_timeout",
         "command_timeout",
@@ -122,7 +119,7 @@ class Settings(BaseSettings):
     # 短效 Access Token（分钟）：过期后由前端用 HttpOnly Refresh Cookie 自动换取新令牌
     access_token_expire_minutes: int = 15
     # Refresh Token 默认闲置超时（小时）：有活动则滑动顺延，连续无活动超过该时长才失效；
-    # 实际值可由系统设置 security.login_idle_hours 覆盖
+    # 实际值可由系统设置 timeout.login_idle_hours 覆盖
     refresh_token_expire_hours: int = 12
     # Refresh Cookie 的 Secure 策略：auto=按请求是否 HTTPS 自动决定，true=始终 Secure，false=关闭
     auth_cookie_secure: str = "auto"
@@ -143,11 +140,8 @@ class Settings(BaseSettings):
     # 日志文件目录：部署路径，可由环境变量覆盖（Docker 中为 /app/logs）
     log_dir: str = "./logs"
     # 以下为系统设置默认值，不读取环境变量；实际值由系统设置页面保存到数据库
-    # time = 按时间轮转，size = 按大小轮转，time+size = 时间或大小（任一先到即轮转）
-    log_rotation: str = "time"
-    log_when: str = "daily"
-    log_max_bytes: int = 1024 * 1024
-    log_backup_count: int = 90
+    # 所有日志固定每天 00:00 按天轮转，仅保留日志天数可配置（默认 90 天，范围 90~720）
+    log_retention_days: int = 90
 
     # 设备交互默认值，不读取环境变量；实际值由系统设置页面保存到数据库
     # SSH 与 Telnet 连接超时分开配置：SSH 默认 16 秒，Telnet 默认 2 秒
