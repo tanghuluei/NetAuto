@@ -53,7 +53,6 @@ const configForm = reactive({
   user_filter: '(&(objectCategory=person)(objectClass=user))',
   username_attribute: 'sAMAccountName',
   display_name_attribute: 'displayName',
-  email_attribute: 'mail',
   default_role: 'viewer' as Role,
   connect_timeout: 1,
   // 同步范围：多选 OU / 容器、AD 组与指定用户，全部为空表示同步 Base DN 下全部用户
@@ -77,7 +76,6 @@ const LDAP_DEFAULT_FORM = {
   user_filter: '(&(objectCategory=person)(objectClass=user))',
   username_attribute: 'sAMAccountName',
   display_name_attribute: 'displayName',
-  email_attribute: 'mail',
   default_role: 'viewer' as Role,
   connect_timeout: 1,
   sync_ous: [] as string[],
@@ -104,7 +102,7 @@ const scopeDraftUsers = ref<string[]>([])
 const scopeDraftDefaultRole = ref<Role>('viewer')
 const scopeDraftRoles = ref<Record<string, Role>>({})
 const scopeTreeProps = { label: 'name', children: 'children', isLeaf: 'is_leaf' }
-// 目录弹框关键词搜索（在整个 Base DN 下按名称 / 账号 / 邮箱只读搜索）
+// 目录弹框关键词搜索（在整个 Base DN 下按名称 / 账号只读搜索）
 const scopeKeyword = ref('')
 const scopeSearching = ref(false)
 const scopeSearchActive = ref(false)
@@ -166,7 +164,6 @@ function applyConfig(config: LdapConfig) {
   configForm.user_filter = config.user_filter || ''
   configForm.username_attribute = config.username_attribute || 'sAMAccountName'
   configForm.display_name_attribute = config.display_name_attribute || 'displayName'
-  configForm.email_attribute = config.email_attribute || 'mail'
   configForm.default_role = (config.default_role || 'viewer') as Role
   configForm.connect_timeout = config.connect_timeout || 1
   configForm.sync_ous = Array.isArray(config.sync_ous) ? [...config.sync_ous] : []
@@ -269,7 +266,6 @@ async function saveConfig() {
       user_filter: configForm.user_filter.trim(),
       username_attribute: configForm.username_attribute.trim(),
       display_name_attribute: configForm.display_name_attribute.trim(),
-      email_attribute: configForm.email_attribute.trim(),
       default_role: configForm.default_role,
       connect_timeout: configForm.connect_timeout,
       sync_ous: [...configForm.sync_ous],
@@ -678,7 +674,7 @@ onUnmounted(() => {
       <div v-if="activeTab === 'users'" class="header-filters">
         <el-input
           v-model="keyword"
-          placeholder="搜索用户名 / 姓名 / 邮箱"
+          placeholder="搜索用户名 / 姓名"
           clearable
           :prefix-icon="Search"
           @keyup.enter="search"
@@ -732,9 +728,6 @@ onUnmounted(() => {
               <el-table-column prop="username" label="用户名" min-width="140" show-overflow-tooltip />
               <el-table-column label="姓名" min-width="130" show-overflow-tooltip>
                 <template #default="{ row }">{{ row.full_name || '-' }}</template>
-              </el-table-column>
-              <el-table-column label="邮箱" min-width="190" show-overflow-tooltip>
-                <template #default="{ row }">{{ row.email || '-' }}</template>
               </el-table-column>
               <el-table-column label="角色" width="110">
                 <template #default="{ row }">
@@ -836,11 +829,6 @@ onUnmounted(() => {
                 <el-col :span="8">
                   <el-form-item label="显示名称属性">
                     <el-input v-model="configForm.display_name_attribute" placeholder="displayName" />
-                  </el-form-item>
-                </el-col>
-                <el-col :span="8">
-                  <el-form-item label="邮箱属性">
-                    <el-input v-model="configForm.email_attribute" placeholder="mail" />
                   </el-form-item>
                 </el-col>
               </el-row>
@@ -968,9 +956,6 @@ onUnmounted(() => {
       destroy-on-close
       :close-on-click-modal="false"
     >
-      <div class="scope-dialog-tip">
-        目录树从 AD 实时只读读取，列出 OU、容器、组与用户（账号 / 姓名 / 邮箱 / 状态），不读取密码等敏感属性；不会新增、修改或删除 AD 中的任何对象。勾选 OU / 容器同步该目录下用户，勾选组同步组成员（含嵌套子组），勾选用户仅同步该指定用户；关键词搜索可快速定位 OU / 容器 / 组 / 用户；勾选后可在条目旁为该范围单独指定同步用户的平台角色。下方已选范围的指定用户仅显示数量统计，不逐条展示具体用户。
-      </div>
       <div class="scope-default-role-bar">
         <span class="scope-default-role-label">新用户默认角色</span>
         <el-select v-model="scopeDraftDefaultRole" size="small" style="width: 140px">
@@ -1185,16 +1170,6 @@ onUnmounted(() => {
   flex-wrap: wrap;
   gap: 6px;
   margin-top: 8px;
-}
-
-.scope-dialog-tip {
-  margin-bottom: 10px;
-  padding: 8px 10px;
-  border-radius: 4px;
-  background: var(--el-color-primary-light-9);
-  color: var(--el-text-color-regular);
-  font-size: 12px;
-  line-height: 1.6;
 }
 
 .scope-default-role-bar {

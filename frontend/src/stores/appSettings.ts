@@ -3,9 +3,6 @@ import { getPublicSettings } from '../api'
 import type { NetworkModule, NetworkPublicSettings } from '../types'
 
 interface AppSettingsState {
-  passwordMinLength: number
-  forceChangeOnFirstLogin: boolean
-  dangerCheckEnabled: boolean
   /** 业务工单审批/下发确认开关与当前用户审批权限 */
   network: NetworkPublicSettings
   loaded: boolean
@@ -29,9 +26,6 @@ function defaultNetworkSettings(): NetworkPublicSettings {
 
 export const useAppSettingsStore = defineStore('appSettings', {
   state: (): AppSettingsState => ({
-    passwordMinLength: 6,
-    forceChangeOnFirstLogin: true,
-    dangerCheckEnabled: true,
     network: defaultNetworkSettings(),
     loaded: false
   }),
@@ -44,9 +38,6 @@ export const useAppSettingsStore = defineStore('appSettings', {
       if (this.loaded && !force) return
       try {
         const settings = await getPublicSettings()
-        this.passwordMinLength = Math.max(6, settings.password_min_length || 6)
-        this.forceChangeOnFirstLogin = !!settings.force_change_on_first_login
-        this.dangerCheckEnabled = settings.danger_check_enabled !== false
         if (settings.network) {
           this.network = settings.network
         }

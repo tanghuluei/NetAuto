@@ -1,6 +1,6 @@
 import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { useAuthStore } from '../stores/auth'
+import { setAuthExpiredNavigator, useAuthStore } from '../stores/auth'
 import { syncServerLayoutDefaults } from '../utils/uiLayoutDefaults'
 import type { Role } from '../types'
 
@@ -162,14 +162,27 @@ const router = createRouter({
   routes
 })
 
+// 刷新失败 / 闲置超时 / 其他标签页退出时，由 authSession 通知 store 并统一跳回登录页（保留当前地址便于登录后返回）
+setAuthExpiredNavigator(() => {
+  if (router.currentRoute.value.path === '/login') return
+  const redirect = router.currentRoute.value.fullPath
+  void router.replace({
+    path: '/login',
+    query: redirect && redirect !== '/' ? { redirect } : undefined
+  })
+})
+
 router.beforeEach(async (to) => {
   const auth = useAuthStore()
+  // 应用启动或首次导航时恢复本地 Access Token 的跨标签页同步与活跃保活
+  auth.restoreSession()
 
   if (auth.token && !auth.user) {
     try {
       await auth.fetchMe()
     } catch {
-      auth.logout()
+      // fetchMe 内部已尝试 401 自动刷新；仍失败则清理登录态并继续跳转登录页
+      auth.clearLocalSession()
     }
   }
 
@@ -197,7 +210,7 @@ router.beforeEach(async (to) => {
     // 角色无效（例如历史数据未迁移）且已经无法找到可访问首页时，退出登录避免死循环
     if (to.path === homePath) {
       ElMessage.error('当前账号角色无效，请联系管理员')
-      auth.logout()
+      await auth.logout()
       return { path: '/login' }
     }
     ElMessage.error('当前账号无权访问该页面')

@@ -11,7 +11,6 @@ import {
 } from '../api'
 import { formatTime, type Role, type User } from '../types'
 import { useAuthStore } from '../stores/auth'
-import { useAppSettingsStore } from '../stores/appSettings'
 import { PAGE_SIZE_OPTIONS, readPageSize, savePageSize } from '../utils/pageSize'
 import MaskedPasswordInput from '../components/MaskedPasswordInput.vue'
 import { validatePasswordPolicy } from '../utils/password'
@@ -19,7 +18,6 @@ import { validatePasswordPolicy } from '../utils/password'
 type TagType = 'primary' | 'success' | 'info' | 'warning' | 'danger'
 
 const auth = useAuthStore()
-const appSettings = useAppSettingsStore()
 
 const loading = ref(false)
 const users = ref<User[]>([])
@@ -37,9 +35,10 @@ const form = reactive({
   username: '',
   password: '',
   full_name: '',
-  email: '',
   role: 'viewer' as Role,
-  is_active: true
+  is_active: true,
+  // 首次登录改密开关：新增默认开启，编辑时回显用户当前待改密状态
+  must_change_password: true
 })
 
 const rules: FormRules = {
@@ -113,9 +112,9 @@ function openCreate() {
     username: '',
     password: '',
     full_name: '',
-    email: '',
     role: 'viewer' as Role,
-    is_active: true
+    is_active: true,
+    must_change_password: true
   })
   dialogVisible.value = true
   formRef.value?.clearValidate()
@@ -128,9 +127,9 @@ function openEdit(row: User) {
     username: row.username,
     password: '',
     full_name: row.full_name || '',
-    email: row.email || '',
     role: row.role,
-    is_active: row.is_active
+    is_active: row.is_active,
+    must_change_password: !!row.must_change_password
   })
   dialogVisible.value = true
   formRef.value?.clearValidate()
@@ -149,7 +148,7 @@ async function submitForm() {
     return
   }
   if (form.password) {
-    const passwordError = validatePasswordPolicy(form.password, appSettings.passwordMinLength)
+    const passwordError = validatePasswordPolicy(form.password)
     if (passwordError) {
       ElMessage.warning(passwordError)
       return
@@ -160,9 +159,9 @@ async function submitForm() {
   const payload: Record<string, any> = {
     username: form.username.trim(),
     full_name: form.full_name.trim(),
-    email: form.email.trim(),
     role: form.role,
-    is_active: form.is_active
+    is_active: form.is_active,
+    must_change_password: form.must_change_password
   }
   if (form.password) payload.password = form.password
 
@@ -208,7 +207,6 @@ async function handleDelete(row: User) {
 
 onMounted(() => {
   loadUsers()
-  appSettings.load()
 })
 </script>
 
@@ -254,9 +252,6 @@ onMounted(() => {
           </el-table-column>
           <el-table-column prop="full_name" label="姓名" min-width="130">
             <template #default="{ row }">{{ row.full_name || '-' }}</template>
-          </el-table-column>
-          <el-table-column prop="email" label="邮箱" min-width="190">
-            <template #default="{ row }">{{ row.email || '-' }}</template>
           </el-table-column>
           <el-table-column label="角色" width="110">
             <template #default="{ row }">
@@ -340,8 +335,8 @@ onMounted(() => {
             </el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="邮箱">
-              <el-input v-model="form.email" placeholder="name@example.com" />
+            <el-form-item label="首次登录改密">
+              <el-switch v-model="form.must_change_password" />
             </el-form-item>
           </el-col>
         </el-row>

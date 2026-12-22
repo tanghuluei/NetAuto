@@ -19,13 +19,11 @@ import {
   type DangerFinding
 } from '../types'
 import DevicePicker from '../components/DevicePicker.vue'
-import { useAppSettingsStore } from '../stores/appSettings'
 import { DIALOG_PAGE_SIZE_OPTIONS, PAGE_SIZE_OPTIONS, readPageSize, savePageSize } from '../utils/pageSize'
 import { useSingleExpand } from '../utils/singleExpand'
 
 type TagType = 'primary' | 'success' | 'info' | 'warning' | 'danger'
 
-const appSettings = useAppSettingsStore()
 
 const tasks = ref<BatchDeployTask[]>([])
 const total = ref(0)
@@ -227,18 +225,17 @@ async function submit() {
 
   submitting.value = true
   try {
-    if (appSettings.dangerCheckEnabled) {
-      const result = await checkBatchDeploy(checkPayload)
-      if (result.findings?.length) {
-        try {
-          await ElMessageBox.confirm(
-            `检测到以下高危命令：\n\n${dangerMessage(result.findings)}\n\n确认继续下发？`,
-            '高危命令确认',
-            { type: 'warning', confirmButtonText: '确认下发', cancelButtonText: '取消' }
-          )
-        } catch {
-          return
-        }
+    // 高危命令检查已内置为默认行为，批量下发提交前始终检查并二次确认
+    const result = await checkBatchDeploy(checkPayload)
+    if (result.findings?.length) {
+      try {
+        await ElMessageBox.confirm(
+          `检测到以下高危命令：\n\n${dangerMessage(result.findings)}\n\n确认继续下发？`,
+          '高危命令确认',
+          { type: 'warning', confirmButtonText: '确认下发', cancelButtonText: '取消' }
+        )
+      } catch {
+        return
       }
     }
 
@@ -343,8 +340,7 @@ async function downloadTargetLog(row: { id: number }) {
   }
 }
 
-onMounted(async () => {
-  await appSettings.load()
+onMounted(() => {
   resetForm()
   loadTasks()
 })

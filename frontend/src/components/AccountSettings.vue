@@ -2,7 +2,6 @@
 import { computed, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { getErrorMessage } from '../api'
-import { useAppSettingsStore } from '../stores/appSettings'
 import { useAuthStore } from '../stores/auth'
 import MaskedPasswordInput from './MaskedPasswordInput.vue'
 import { validatePasswordPolicy } from '../utils/password'
@@ -18,14 +17,12 @@ const emit = defineEmits<{
 }>()
 
 const auth = useAuthStore()
-const appSettings = useAppSettingsStore()
 const activeTab = ref('profile')
 const savingProfile = ref(false)
 const savingPassword = ref(false)
 
 const profileForm = reactive({
-  full_name: '',
-  email: ''
+  full_name: ''
 })
 
 const passwordForm = reactive({
@@ -48,9 +45,7 @@ const title = computed(() =>
 )
 
 function resetForms() {
-  void appSettings.load()
   profileForm.full_name = auth.user?.full_name || ''
-  profileForm.email = auth.user?.email || ''
   passwordForm.old_password = ''
   passwordForm.new_password = ''
   passwordForm.confirm_password = ''
@@ -77,8 +72,7 @@ async function saveProfile() {
   savingProfile.value = true
   try {
     await auth.updateProfile({
-      full_name: profileForm.full_name.trim(),
-      email: profileForm.email.trim()
+      full_name: profileForm.full_name.trim()
     })
     ElMessage.success('资料已更新')
     emit('saved')
@@ -99,10 +93,7 @@ async function savePassword() {
     ElMessage.warning('请输入原密码')
     return
   }
-  const passwordError = validatePasswordPolicy(
-    passwordForm.new_password,
-    appSettings.passwordMinLength
-  )
+  const passwordError = validatePasswordPolicy(passwordForm.new_password)
   if (passwordError) {
     ElMessage.warning(passwordError)
     return
@@ -145,7 +136,7 @@ async function savePassword() {
     />
     <el-alert
       v-else-if="isLdapUser"
-      title="当前为 AD 域同步账号，密码及姓名、邮箱等资料以 AD 域同步结果为准，仅支持查看，不允许在平台修改。"
+      title="当前为 AD 域同步账号，密码及姓名等资料以 AD 域同步结果为准，仅支持查看，不允许在平台修改。"
       type="info"
       :closable="false"
       class="mb-16"
@@ -165,14 +156,6 @@ async function savePassword() {
               disabled
             />
             <el-input v-else v-model="profileForm.full_name" placeholder="真实姓名" />
-          </el-form-item>
-          <el-form-item label="邮箱">
-            <el-input
-              v-if="isLdapUser"
-              :model-value="auth.user?.email || ''"
-              disabled
-            />
-            <el-input v-else v-model="profileForm.email" placeholder="name@example.com" />
           </el-form-item>
         </el-form>
         <div v-if="!isLdapUser" class="dialog-actions">
@@ -204,7 +187,7 @@ async function savePassword() {
           </el-form-item>
         </el-form>
         <div class="password-hint">
-          密码不少于 {{ appSettings.passwordMinLength }} 位，且至少包含大写字母、小写字母、数字、特殊符号中的 2 种类型。
+          密码不少于 8 位，且至少包含大写字母、小写字母、数字、特殊符号中的 3 种类型。
         </div>
         <div class="dialog-actions">
           <el-button type="primary" :loading="savingPassword" @click="savePassword">
@@ -234,7 +217,7 @@ async function savePassword() {
         />
       </el-form-item>
       <div class="password-hint">
-        密码不少于 {{ appSettings.passwordMinLength }} 位，且至少包含大写字母、小写字母、数字、特殊符号中的 2 种类型。
+        密码不少于 8 位，且至少包含大写字母、小写字母、数字、特殊符号中的 3 种类型。
       </div>
     </el-form>
 

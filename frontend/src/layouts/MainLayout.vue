@@ -211,12 +211,13 @@ const roleLabel = computed(() => {
   return auth.user?.role ? map[auth.user.role] || auth.user.role : ''
 })
 
-function handleCommand(command: string) {
+async function handleCommand(command: string) {
   if (command === 'account') {
     accountVisible.value = true
   }
   if (command === 'logout') {
-    auth.logout()
+    // 先撤销服务端 Refresh 会话并清理 HttpOnly Cookie，再回登录页
+    await auth.logout()
     router.replace('/login')
   }
 }

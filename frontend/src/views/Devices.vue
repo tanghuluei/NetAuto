@@ -43,7 +43,6 @@ import {
   type DeviceImportResult,
   type Vendor
 } from '../types'
-import { useAppSettingsStore } from '../stores/appSettings'
 import { usePageHeaderStore } from '../stores/pageHeader'
 
 interface DeviceForm {
@@ -96,7 +95,6 @@ const vendors = ref<Vendor[]>([])
 const deviceRegions = ref<string[]>([])
 const deviceTypes = ref<string[]>([])
 const metaLoading = ref(false)
-const appSettings = useAppSettingsStore()
 
 const exporting = ref(false)
 const importVisible = ref(false)
@@ -666,29 +664,28 @@ async function runCommands() {
   execOutputs.value = []
   try {
     let allowDangerous = false
-    if (appSettings.dangerCheckEnabled) {
-      const check = await checkDeviceCommands(commands)
-      if (check.findings?.length) {
-        const lines = check.findings
-          .slice(0, 10)
-          .map((item) => `第 ${item.line} 行 [${item.reason}] ${item.content}`)
-        if (check.findings.length > 10) {
-          lines.push(`... 共 ${check.findings.length} 处`)
-        }
-        try {
-          await ElMessageBox.confirm(
-            `检测到以下高危命令：\n\n${lines.join('\n')}\n\n确认继续执行？`,
-            '高危命令确认',
-            {
-              type: 'warning',
-              confirmButtonText: '确认执行',
-              cancelButtonText: '取消'
-            }
-          )
-          allowDangerous = true
-        } catch {
-          return
-        }
+    // 高危命令检查已内置为默认行为，设备执行命令提交前始终检查并二次确认
+    const check = await checkDeviceCommands(commands)
+    if (check.findings?.length) {
+      const lines = check.findings
+        .slice(0, 10)
+        .map((item) => `第 ${item.line} 行 [${item.reason}] ${item.content}`)
+      if (check.findings.length > 10) {
+        lines.push(`... 共 ${check.findings.length} 处`)
+      }
+      try {
+        await ElMessageBox.confirm(
+          `检测到以下高危命令：\n\n${lines.join('\n')}\n\n确认继续执行？`,
+          '高危命令确认',
+          {
+            type: 'warning',
+            confirmButtonText: '确认执行',
+            cancelButtonText: '取消'
+          }
+        )
+        allowDangerous = true
+      } catch {
+        return
       }
     }
     const result = await execDevice(execTarget.value.id, {
@@ -818,7 +815,6 @@ async function handleDelete(row: Device) {
 
 onMounted(async () => {
   loadMeta()
-  await appSettings.load()
   loadDevices()
   loadAllTotal()
 })

@@ -18,6 +18,7 @@ if str(BACKEND_DIR) not in sys.path:
 from fastapi import HTTPException  # noqa: E402
 from fastapi.security import OAuth2PasswordRequestForm  # noqa: E402
 from starlette.requests import Request  # noqa: E402
+from starlette.responses import Response  # noqa: E402
 
 from app.api import auth  # noqa: E402
 from app.core.config import get_settings  # noqa: E402
@@ -78,7 +79,7 @@ class TestWebLoginSystemLog(unittest.TestCase):
         db = self._fake_db(None)
         form = OAuth2PasswordRequestForm(username="ghost", password="bad")
         with self.assertRaises(HTTPException) as ctx:
-            auth.login(_make_request(forwarded="203.0.113.9"), form, db)
+            auth.login(_make_request(forwarded="203.0.113.9"), Response(), form, db)
         self.assertEqual(ctx.exception.status_code, 401)
         record = self._latest_record()
         self.assertEqual(record["action"], "login")
@@ -102,7 +103,7 @@ class TestWebLoginSystemLog(unittest.TestCase):
         form = OAuth2PasswordRequestForm(username="alice", password="bad")
         with mock.patch.object(auth, "verify_password", return_value=False):
             with self.assertRaises(HTTPException) as ctx:
-                auth.login(_make_request(), form, db)
+                auth.login(_make_request(), Response(), form, db)
         self.assertEqual(ctx.exception.status_code, 401)
         record = self._latest_record()
         self.assertEqual(record["username"], "alice")
@@ -122,7 +123,7 @@ class TestWebLoginSystemLog(unittest.TestCase):
         form = OAuth2PasswordRequestForm(username="disabled", password="ok")
         with mock.patch.object(auth, "verify_password", return_value=True):
             with self.assertRaises(HTTPException) as ctx:
-                auth.login(_make_request(), form, db)
+                auth.login(_make_request(), Response(), form, db)
         self.assertEqual(ctx.exception.status_code, 403)
         record = self._latest_record()
         self.assertEqual(record["username"], "disabled")
@@ -140,13 +141,23 @@ class TestWebLoginSystemLog(unittest.TestCase):
         )
         db = self._fake_db(user)
         form = OAuth2PasswordRequestForm(username="admin", password="ok")
+        response = Response()
         with (
             mock.patch.object(auth, "verify_password", return_value=True),
             mock.patch.object(auth, "create_access_token", return_value="token"),
             mock.patch.object(auth, "user_dict", return_value={"username": "admin"}),
+            mock.patch.object(
+                auth,
+                "issue_refresh_session",
+                return_value=("refresh-token", __import__("datetime").datetime.now(__import__("datetime").timezone.utc), 12),
+            ),
+            mock.patch.object(auth, "set_refresh_cookie") as set_cookie,
         ):
-            result = auth.login(_make_request(), form, db)
+            result = auth.login(_make_request(), response, form, db)
         self.assertEqual(result["access_token"], "token")
+        set_cookie.assert_called_once()
+        # Refresh Token 只下发到 HttpOnly Cookie，响应体不包含原始刷新令牌
+        self.assertNotIn("refresh_token", result)
         record = self._latest_record()
         self.assertEqual(record["action"], "login")
         self.assertEqual(record["username"], "admin")

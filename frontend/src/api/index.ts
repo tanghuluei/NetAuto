@@ -1,5 +1,11 @@
 import axios from 'axios'
 import { clearToken, getToken, TOKEN_KEY } from '../utils/tokenStorage'
+import {
+  clearAuthSession,
+  logoutRequest,
+  retryRequestAfterRefresh,
+  type AuthRetryConfig
+} from '../utils/authSession'
 import type {
   SystemLog,
   Backup,
@@ -67,7 +73,9 @@ export { TOKEN_KEY }
 
 const client = axios.create({
   baseURL: '/api',
-  timeout: 30000
+  timeout: 30000,
+  // 跨源部署（CORS 白名单）时也携带 HttpOnly Refresh Cookie 与 Authorization
+  withCredentials: true
 })
 
 client.interceptors.request.use((config) => {
@@ -80,10 +88,23 @@ client.interceptors.request.use((config) => {
 
 client.interceptors.response.use(
   (response) => response,
-  (error) => {
-    if (error?.response?.status === 401) {
+  async (error) => {
+    const status = error?.response?.status
+    const original = error?.config as AuthRetryConfig | undefined
+    const url = String(original?.url || '')
+    // 排除登录 / 刷新 / 登出接口与已重放过的请求，防止死循环
+    const isAuthCall =
+      url.includes('/auth/login') || url.includes('/auth/refresh') || url.includes('/auth/logout')
+    if (status === 401 && !isAuthCall && !original?._authRetried) {
+      // Access Token 过期：用 HttpOnly Refresh Cookie 单飞续期后重放原请求
+      const retried = await retryRequestAfterRefresh(error)
+      if (retried) return retried
+    }
+    if (status === 401 && !isAuthCall) {
       clearToken()
       if (window.location.pathname !== '/login') {
+        // 刷新失败 / 被禁用 / 闲置超时：通知同源其他标签页并回到登录页
+        clearAuthSession()
         window.location.href = '/login'
       }
     }
@@ -126,10 +147,17 @@ export function getErrorMessage(error: any): string {
 // ---------- 认证 ----------
 export async function login(username: string, password: string): Promise<LoginResponse> {
   const body = new URLSearchParams({ username, password })
+  // 登录需携带 HttpOnly Refresh Cookie，withCredentials 保证同源与跨源部署都接收 / 发送 Cookie
   const { data } = await client.post('/auth/login', body, {
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' }
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    withCredentials: true
   })
   return data
+}
+
+/** 退出登录：撤销服务端 Refresh 会话并清除 HttpOnly Cookie */
+export async function logout(): Promise<void> {
+  await logoutRequest()
 }
 
 export async function getMe(): Promise<User> {
@@ -139,7 +167,6 @@ export async function getMe(): Promise<User> {
 
 export async function updateProfile(payload: {
   full_name?: string
-  email?: string
 }): Promise<User> {
   const { data } = await client.put('/auth/profile', payload)
   return data
@@ -148,8 +175,10 @@ export async function updateProfile(payload: {
 export async function changePassword(payload: {
   old_password: string
   new_password: string
-}): Promise<{ access_token: string; user: User }> {
-  const { data } = await client.post('/auth/change-password', payload)
+}): Promise<LoginResponse> {
+  const { data } = await client.post('/auth/change-password', payload, {
+    withCredentials: true
+  })
   return data
 }
 

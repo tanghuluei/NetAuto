@@ -5,7 +5,6 @@ export interface User {
   id: number
   username: string
   full_name?: string
-  email?: string
   role: Role
   is_active: boolean
   /** 账号来源：local=本地账号，ldap=AD 域（LDAP）同步账号 */
@@ -26,7 +25,6 @@ export interface LdapConfig {
   user_filter: string
   username_attribute: string
   display_name_attribute: string
-  email_attribute: string
   default_role: Role
   connect_timeout: number
   sync_ous: string[]
@@ -42,10 +40,9 @@ export interface LdapBrowseNode {
   type: 'ou' | 'container' | 'group' | 'user' | 'root'
   is_leaf: boolean
   description?: string
-  /** 用户节点明细：登录账号 / 姓名 / 邮箱 / AD 账号状态 */
+  /** 用户节点明细：登录账号 / 姓名 / AD 账号状态 */
   username?: string
   full_name?: string
-  email?: string
   disabled?: boolean
 }
 
@@ -99,6 +96,10 @@ export interface LdapSyncRun {
 export interface LoginResponse {
   access_token: string
   token_type: string
+  /** Access Token 有效期（秒），用于前端提前续期 */
+  expires_in?: number
+  /** 当前 Refresh 会话滑动过期时间（ISO 时间字符串） */
+  refresh_expires_at?: string
   user: User
 }
 
@@ -615,9 +616,6 @@ export interface UiLayoutDefaultsPayload {
 }
 
 export interface PublicSettings {
-  password_min_length: number
-  force_change_on_first_login: boolean
-  danger_check_enabled: boolean
   /** 业务工单开关与当前用户审批权限 */
   network: NetworkPublicSettings
 }
@@ -629,7 +627,6 @@ export interface DangerFinding {
 }
 
 export interface DangerCheckResult {
-  enabled: boolean
   rendered?: string
   findings: DangerFinding[]
 }
