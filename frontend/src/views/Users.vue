@@ -330,7 +330,6 @@ onMounted(() => {
                 v-model="form.password"
                 :placeholder="dialogMode === 'edit' ? '留空表示不修改' : '请输入初始密码'"
               />
-              <div class="field-hint">至少 2 种字符类型（大写 / 小写 / 数字 / 特殊符号）</div>
             </el-form-item>
           </el-col>
         </el-row>
@@ -379,13 +378,5 @@ onMounted(() => {
 .self-tag,
 .ml-6 {
   margin-left: 6px;
-}
-
-.field-hint {
-  width: 100%;
-  margin-top: 2px;
-  color: var(--el-text-color-secondary);
-  font-size: 12px;
-  line-height: 1.4;
 }
 </style>

@@ -387,7 +387,6 @@ def config_check_branch_dict(branch) -> dict[str, Any]:
         "sort_order": branch.sort_order,
         "condition_content": branch.condition_content or "",
         "condition_mode": branch.condition_mode or "regex",
-        "remark": branch.remark or "",
         "expression": checks["expression"],
         "items": checks["items"],
     }

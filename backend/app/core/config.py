@@ -119,7 +119,13 @@ class Settings(BaseSettings):
     timezone: str = "Asia/Shanghai"
     debug: bool = False
     secret_key: str = "dev-secret-change-me-0123456789abcdef0123456789abcdef"
-    access_token_expire_minutes: int = 12 * 60
+    # 短效 Access Token（分钟）：过期后由前端用 HttpOnly Refresh Cookie 自动换取新令牌
+    access_token_expire_minutes: int = 15
+    # Refresh Token 默认闲置超时（小时）：有活动则滑动顺延，连续无活动超过该时长才失效；
+    # 实际值可由系统设置 security.login_idle_hours 覆盖
+    refresh_token_expire_hours: int = 12
+    # Refresh Cookie 的 Secure 策略：auto=按请求是否 HTTPS 自动决定，true=始终 Secure，false=关闭
+    auth_cookie_secure: str = "auto"
 
     database_url: str = f"sqlite:///{(PROJECT_ROOT / 'backend' / 'data' / 'netauto.db').as_posix()}"
     redis_url: str = "redis://localhost:6379/0"
@@ -133,8 +139,6 @@ class Settings(BaseSettings):
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
     # 受信任的反向代理地址（逗号分隔，支持 CIDR）；仅这些地址的 X-Forwarded-For 会被采信
     trusted_proxies: str = ""
-    # 首次初始化时创建管理员 admin 使用的密码，生产环境必须通过环境变量覆盖默认值
-    initial_admin_password: str = "admin123"
 
     # 日志文件目录：部署路径，可由环境变量覆盖（Docker 中为 /app/logs）
     log_dir: str = "./logs"
@@ -184,6 +188,14 @@ class Settings(BaseSettings):
     def _clamp_degrade_grace(cls, value: int) -> int:
         # 宽限期过长会让设备锁在 Redis 故障后长时间不可用，限制在 0~3600 秒
         return max(0, min(int(value), 3600))
+
+    @field_validator("auth_cookie_secure", mode="after")
+    @classmethod
+    def _normalize_cookie_secure(cls, value: str) -> str:
+        normalized = (value or "auto").strip().lower()
+        if normalized not in {"auto", "true", "false"}:
+            raise ValueError("AUTH_COOKIE_SECURE 只能是 auto、true 或 false")
+        return normalized
 
     @field_validator("database_url", mode="after")
     @classmethod

@@ -3,6 +3,7 @@ import binascii
 import hashlib
 import hmac
 import os
+import secrets
 from datetime import datetime, timedelta, timezone
 
 import jwt
@@ -76,6 +77,12 @@ def verify_password(password: str, hashed: str | None) -> bool:
         return False
 
 
+def access_token_expire_seconds() -> int:
+    """返回 Access Token 有效期（秒），用于登录 / 刷新接口下发给前端做提前续期。"""
+    settings = get_settings()
+    return max(1, int(settings.access_token_expire_minutes)) * 60
+
+
 def create_access_token(subject: str, role: str, token_version: int = 0) -> str:
     settings = get_settings()
     now = datetime.now(timezone.utc)
@@ -83,6 +90,8 @@ def create_access_token(subject: str, role: str, token_version: int = 0) -> str:
         "sub": subject,
         "role": role,
         "ver": token_version,
+        # 显式标记为访问令牌，避免与刷新凭证混用
+        "type": "access",
         "iat": now,
         "exp": now + timedelta(minutes=settings.access_token_expire_minutes),
     }
@@ -92,3 +101,13 @@ def create_access_token(subject: str, role: str, token_version: int = 0) -> str:
 def decode_token(token: str) -> dict:
     settings = get_settings()
     return jwt.decode(token, settings.secret_key, algorithms=[_ALGORITHM])
+
+
+def generate_refresh_token() -> str:
+    """生成不透明 Refresh Token（仅通过 HttpOnly Cookie 下发，不进入响应 JSON）。"""
+    return secrets.token_urlsafe(48)
+
+
+def hash_refresh_token(raw_token: str) -> str:
+    """数据库只保存 Refresh Token 的 SHA-256 哈希，降低拖库后被直接重放的风险。"""
+    return hashlib.sha256((raw_token or "").encode("utf-8")).hexdigest()

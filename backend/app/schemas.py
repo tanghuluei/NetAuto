@@ -341,7 +341,6 @@ class ConfigCheckBranchIn(BaseModel):
     condition_mode: Literal[
         "contains", "regex", "not_contains", "not_regex", "empty"
     ] = "regex"
-    remark: str = Field(default="", max_length=255)
     # 分支检查项组合表达式，留空时默认全部按「且」组合
     expression: str = Field(default="", max_length=2000)
     # 分支可不配置检查项，此时判断条件命中即视为该分支通过

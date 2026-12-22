@@ -479,6 +479,9 @@ def _ensure_columns() -> None:
                     "heartbeat_at",
                     f"heartbeat_at {heartbeat_type}",
                 )
+        # 分支说明字段已下线：旧库先清理该列，再执行旧配置块规则的分支迁移，避免新插入语句缺列
+        if "config_check_branches" in tables:
+            _drop_column(connection, "config_check_branches", "remark")
         _migrate_config_check_branches(connection)
         _migrate_config_check_unified(connection)
 
@@ -537,13 +540,12 @@ def _migrate_config_check_branches(connection) -> None:
         connection.execute(
             text(
                 "INSERT INTO config_check_branches "
-                "(rule_id, sort_order, condition_content, condition_mode, remark, "
+                "(rule_id, sort_order, condition_content, condition_mode, "
                 "created_at, updated_at) "
-                "VALUES (:rule_id, 0, '.*', 'regex', :remark, :created_at, :updated_at)"
+                "VALUES (:rule_id, 0, '.*', 'regex', :created_at, :updated_at)"
             ),
             {
                 "rule_id": rule_id,
-                "remark": "旧规则迁移：默认匹配所有配置块",
                 "created_at": now,
                 "updated_at": now,
             },
@@ -1368,6 +1370,9 @@ def _migrate_legacy_schema() -> None:
             if "config_check_rules" in tables:
                 # 检查规则不再保存说明字段，清理旧库列
                 _drop_column(connection, "config_check_rules", "description")
+            if "config_check_branches" in tables:
+                # 配置块分支不再保存分支说明，清理旧库列
+                _drop_column(connection, "config_check_branches", "remark")
             _migrate_system_settings(connection)
             _drop_legacy_scheduled_tasks(connection, is_sqlite)
             if is_sqlite:

@@ -44,7 +44,7 @@ from app.models.network_mgmt import (
     NetworkDevice,
 )
 from app.models.system import SystemSetting
-from app.models.user import ROLES, LdapSyncRun, User
+from app.models.user import ROLES, LdapSyncRun, RefreshToken, User
 
 __all__ = [
     "Backup",
@@ -81,6 +81,7 @@ __all__ = [
     "RadiusRuntimeState",
     "RadiusSession",
     "ReportRecord",
+    "RefreshToken",
     "ROLES",
     "ScheduledTask",
     "ScheduledTaskRun",

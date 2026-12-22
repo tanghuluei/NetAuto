@@ -53,7 +53,6 @@ interface BranchDraft {
   /** 分支判断条件：块内存在该配置时才检查本分支的检查项 */
   condition_content: string
   condition_mode: ConfigCheckConditionMode
-  remark: string
   /** 分支检查项组合表达式，留空时后端按全部检查项「且」组合 */
   expression: string
   items: ItemDraft[]
@@ -149,6 +148,16 @@ function ruleScopeLabel(row: ConfigCheckRule) {
   const hasBlocks = (row.branch_count || 0) > 0 || (row.branches?.length || 0) > 0
   if (hasSteps && hasBlocks) return '整份配置 + 配置块'
   return hasBlocks ? '配置块' : '整份配置'
+}
+
+/** 规则列表“检查内容”列的彩色标签：整份配置蓝色、配置块橙色，分别展示 */
+function ruleScopeTags(row: ConfigCheckRule) {
+  const hasSteps = (row.step_count || 0) > 0 || (row.steps?.length || 0) > 0
+  const hasBlocks = (row.branch_count || 0) > 0 || (row.branches?.length || 0) > 0
+  const tags: Array<{ label: string; type: TagType }> = []
+  if (hasSteps || !hasBlocks) tags.push({ label: '整份配置', type: 'primary' })
+  if (hasBlocks) tags.push({ label: '配置块', type: 'warning' })
+  return tags
 }
 
 function hasBlockDetail(detail?: {
@@ -312,7 +321,6 @@ function emptyBranch(): BranchDraft {
   return {
     condition_content: '',
     condition_mode: 'regex',
-    remark: '',
     expression: '',
     items: [{ content: '', mode: 'regex' }]
   }
@@ -367,7 +375,6 @@ function openEditRule(row: ConfigCheckRule) {
   let branches: BranchDraft[] = (row.branches || []).map((branch) => ({
     condition_content: branch.condition_content || '',
     condition_mode: (branch.condition_mode || 'regex') as ConfigCheckConditionMode,
-    remark: branch.remark || '',
     expression: branch.expression || '',
     items: mapItems(branch.items)
   }))
@@ -380,7 +387,6 @@ function openEditRule(row: ConfigCheckRule) {
       {
         condition_content: '.*',
         condition_mode: 'regex',
-        remark: '旧规则默认分支',
         expression: '',
         items: flatItems.length ? flatItems : [{ content: '', mode: 'regex' }]
       }
@@ -518,7 +524,6 @@ async function submitRule() {
       ? ruleForm.branches.map((branch) => ({
           condition_content: branch.condition_content,
           condition_mode: branch.condition_mode,
-          remark: branch.remark.trim(),
           expression: branch.expression.trim(),
           items: branch.items.map(itemPayload)
         }))
@@ -814,11 +819,20 @@ onMounted(() => {
               empty-text="暂无检查规则"
             >
               <el-table-column prop="name" label="规则名称" min-width="170" show-overflow-tooltip />
-              <el-table-column label="检查内容" width="150">
+              <el-table-column label="检查内容" width="170">
                 <template #default="{ row }">
-                  <el-tag size="small" :type="ruleScopeLabel(row) === '配置块' ? 'warning' : 'info'">
-                    {{ ruleScopeLabel(row) }}
-                  </el-tag>
+                  <span class="rule-scope-tags">
+                    <el-tag
+                      v-for="tag in ruleScopeTags(row)"
+                      :key="tag.label"
+                      size="small"
+                      effect="plain"
+                      :type="tag.type"
+                      class="rule-scope-tag"
+                    >
+                      {{ tag.label }}
+                    </el-tag>
+                  </span>
                 </template>
               </el-table-column>
               <el-table-column label="步骤 / 分支 / 检查项" width="200">
@@ -909,157 +923,53 @@ onMounted(() => {
       :close-on-click-modal="false"
     >
       <el-form label-width="90px">
-        <el-form-item label="规则名称">
-          <el-input v-model="ruleForm.name" placeholder="例如：核心交换机基线检查" maxlength="128" />
-        </el-form-item>
-        <el-form-item label="检查内容">
-          <div class="check-content-row">
-            <div class="scope-switches">
-              <el-checkbox v-model="ruleForm.use_steps">整份配置检查（未命中配置块的配置文本）</el-checkbox>
-              <el-checkbox v-model="ruleForm.use_blocks">配置块检查（按起止条件提取并逐块分支判断）</el-checkbox>
+        <!-- 规则名称输入框与查看规则说明同行，缩短输入框节省纵向空间 -->
+        <div class="rule-name-row">
+          <el-form-item label="规则名称" class="rule-name-item">
+            <el-input v-model="ruleForm.name" placeholder="例如：核心交换机基线检查" maxlength="128" />
+          </el-form-item>
+          <el-popover
+            placement="bottom-end"
+            :width="560"
+            trigger="hover"
+            :show-after="100"
+            :hide-after="150"
+          >
+            <template #reference>
+              <el-button link type="primary" :icon="QuestionFilled" class="rule-tip-trigger">
+                查看规则说明
+              </el-button>
+            </template>
+            <!-- 规则详细说明收纳到悬停浮层，避免长段文字占用弹窗上下空间 -->
+            <div class="rule-tip-popover">
+              <p v-if="ruleForm.use_blocks">
+                起始 / 结尾条件按行匹配（包含=该行包含文本，正则=该行正则搜索，默认为正则）；匹配到的每个配置块（内容包含起始行与结尾行）都按下方分支判断逐块执行。每个分支先判断块内是否存在判断条件，命中后再按组合表达式检查该分支的检查项；一个配置块命中任意一个分支即视为正常，未命中任何分支判断条件则视为未通过。块名优先取起始正则的第一个捕获组，否则取起始行原文。配置了整份配置步骤时，未命中任何配置块会忽略配置块部分；仅配置块规则时未匹配到任何配置块视为未通过。
+              </p>
+              <p v-if="ruleForm.use_steps">
+                整份配置步骤只检查未被任何配置块覆盖的配置文本（未启用配置块时检查完整配置）；步骤按顺序执行：前一步全部满足后才会继续检查下一步；每个步骤内的检查项用序号（1、2、3…）配合表达式自定义「且 / 或」组合，可为每项单独选择「包含」或「正则」，默认为正则。整份配置步骤与所有命中的配置块都通过时规则才通过。
+              </p>
+              <p class="step-expression-tip">
+                步骤表达式支持 <code>and</code> / <code>or</code> / <code>not</code> 与括号（也可写 且 / 或 / 非、&& / ||），例如 <code>1 and (2 or 3)</code> 表示第 1 项必须存在且第 2、3 项至少存在一项；留空默认全部检查项按「且」组合。
+              </p>
             </div>
-            <el-popover
-              placement="bottom-end"
-              :width="560"
-              trigger="hover"
-              :show-after="100"
-              :hide-after="150"
-            >
-              <template #reference>
-                <el-button link type="primary" :icon="QuestionFilled" class="rule-tip-trigger">
-                  查看规则说明
-                </el-button>
-              </template>
-              <!-- 规则详细说明收纳到悬停浮层，避免长段文字占用弹窗上下空间 -->
-              <div class="rule-tip-popover">
-                <p v-if="ruleForm.use_blocks">
-                  起始 / 结尾条件按行匹配（包含=该行包含文本，正则=该行正则搜索，默认为正则）；匹配到的每个配置块（内容包含起始行与结尾行）都按下方分支判断逐块执行。每个分支先判断块内是否存在判断条件，命中后再按组合表达式检查该分支的检查项；一个配置块命中任意一个分支即视为正常，未命中任何分支判断条件则视为未通过。块名优先取起始正则的第一个捕获组，否则取起始行原文。配置了整份配置步骤时，未命中任何配置块会忽略配置块部分；仅配置块规则时未匹配到任何配置块视为未通过。
-                </p>
-                <p v-if="ruleForm.use_steps">
-                  整份配置步骤只检查未被任何配置块覆盖的配置文本（未启用配置块时检查完整配置）；步骤按顺序执行：前一步全部满足后才会继续检查下一步；每个步骤内的检查项用序号（1、2、3…）配合表达式自定义「且 / 或」组合，可为每项单独选择「包含」或「正则」，默认为正则。整份配置步骤与所有命中的配置块都通过时规则才通过。
-                </p>
-                <p class="step-expression-tip">
-                  步骤表达式支持 <code>and</code> / <code>or</code> / <code>not</code> 与括号（也可写 且 / 或 / 非、&& / ||），例如 <code>1 and (2 or 3)</code> 表示第 1 项必须存在且第 2、3 项至少存在一项；留空默认全部检查项按「且」组合。
-                </p>
-              </div>
-            </el-popover>
+          </el-popover>
+        </div>
+        <el-form-item label="检查内容">
+          <div class="scope-switches">
+            <el-checkbox v-model="ruleForm.use_steps">整份配置检查（未命中配置块的配置文本）</el-checkbox>
+            <el-checkbox v-model="ruleForm.use_blocks">配置块检查（按起止条件提取并逐块分支判断）</el-checkbox>
           </div>
         </el-form-item>
       </el-form>
 
-      <el-card v-if="ruleForm.use_blocks" shadow="never" class="block-card">
+      <!-- 整份配置检查：与检查内容中的勾选项顺序一致，放在配置块检查前面 -->
+      <el-card v-if="ruleForm.use_steps" shadow="never" class="section-card">
         <template #header>
           <div class="step-header">
-            <span class="step-title">配置块起止条件</span>
+            <span class="step-title">整份配置检查</span>
+            <span class="muted section-hint">未命中配置块的配置文本；步骤按顺序执行</span>
           </div>
         </template>
-        <div class="block-row">
-          <span class="block-label">起始</span>
-          <el-input
-            v-model="ruleForm.block_start_content"
-            placeholder="例如：^interface\s+GigabitEthernet 或 interface GigabitEthernet"
-          />
-          <el-select v-model="ruleForm.block_start_mode" style="width: 110px">
-            <el-option label="包含" value="contains" />
-            <el-option label="正则" value="regex" />
-          </el-select>
-        </div>
-        <div class="block-row">
-          <span class="block-label">结尾</span>
-          <el-input
-            v-model="ruleForm.block_end_content"
-            placeholder="可选，留空到下一个起始块或配置末尾；建议华为结尾用正则 ^#$，思科用 ^!$"
-          />
-          <el-select v-model="ruleForm.block_end_mode" style="width: 110px">
-            <el-option label="包含" value="contains" />
-            <el-option label="正则" value="regex" />
-          </el-select>
-        </div>
-      </el-card>
-
-      <template v-if="ruleForm.use_blocks">
-        <div class="branch-list">
-          <el-card
-            v-for="(branch, branchIndex) in ruleForm.branches"
-            :key="branchIndex"
-            shadow="never"
-            class="branch-card"
-          >
-            <template #header>
-              <div class="step-header">
-                <span class="step-title">分支 {{ branchIndex + 1 }}</span>
-                <el-input
-                  v-model="branch.expression"
-                  size="small"
-                  clearable
-                  maxlength="2000"
-                  placeholder="组合表达式：如 1 and (2 or 3)，留空默认全部检查项「且」组合（支持 and / or / not、且 / 或 / 非、&& / || 与括号）"
-                  class="branch-expression"
-                />
-                <el-input
-                  v-model="branch.remark"
-                  size="small"
-                  placeholder="分支说明（可选）"
-                  maxlength="255"
-                  class="step-remark"
-                />
-                <el-button
-                  link
-                  type="danger"
-                  :icon="Delete"
-                  :disabled="ruleForm.branches.length <= 1"
-                  @click="removeBranch(branchIndex)"
-                >
-                  删除分支
-                </el-button>
-              </div>
-            </template>
-
-            <div class="branch-condition-row">
-              <span class="branch-label">判断条件</span>
-              <el-input
-                v-model="branch.condition_content"
-                :disabled="branch.condition_mode === 'empty'"
-                :placeholder="branch.condition_mode === 'empty' ? '块内没有任何子配置时命中（无需填写）' : BRANCH_CONDITION_TIP"
-                :title="branch.condition_mode === 'empty' ? '块内没有任何子配置时命中（无需填写）' : BRANCH_CONDITION_TIP + ' 示例：' + BRANCH_CONDITION_EXAMPLE"
-              />
-              <el-select v-model="branch.condition_mode" class="branch-condition-mode">
-                <el-option label="包含" value="contains" />
-                <el-option label="正则" value="regex" />
-                <el-option label="不包含（取反）" value="not_contains" />
-                <el-option label="不正则（取反）" value="not_regex" />
-                <el-option label="块内为空" value="empty" />
-              </el-select>
-            </div>
-            <div class="branch-items">
-              <div v-for="(item, itemIndex) in branch.items" :key="itemIndex" class="item-row">
-                <span class="item-index">{{ itemIndex + 1 }}</span>
-                <el-input
-                  v-model="item.content"
-                  placeholder="配置片段，例如：interface GigabitEthernet0/0/1（正则模式需转义特殊字符）"
-                />
-                <el-select v-model="item.mode" class="item-mode-select">
-                  <el-option label="包含" value="contains" />
-                  <el-option label="正则" value="regex" />
-                </el-select>
-                <el-button
-                  link
-                  type="danger"
-                  :icon="Delete"
-                  @click="removeItem(branch, itemIndex, true)"
-                />
-              </div>
-              <div v-if="!branch.items.length" class="muted branch-empty-tip">
-                未配置检查项，判断条件命中即视为该分支通过
-              </div>
-              <el-button link type="primary" :icon="Plus" @click="addItem(branch)">添加检查项</el-button>
-            </div>
-          </el-card>
-        </div>
-
-        <el-button type="primary" plain :icon="Plus" @click="addBranch">添加分支判断</el-button>
-      </template>
-      <template v-if="ruleForm.use_steps">
         <div class="step-list">
           <el-card
             v-for="(step, stepIndex) in ruleForm.steps"
@@ -1122,7 +1032,125 @@ onMounted(() => {
         <el-button type="primary" plain :icon="Plus" @click="addStep(ruleForm.steps)">
           添加检查步骤
         </el-button>
-      </template>
+      </el-card>
+
+      <!-- 配置块检查：起止条件与分支判断收进同一张大卡片，用内嵌区和左侧引导线体现从属关系 -->
+      <el-card v-if="ruleForm.use_blocks" shadow="never" class="section-card block-section-card">
+        <template #header>
+          <div class="step-header">
+            <span class="step-title">配置块检查</span>
+            <span class="muted section-hint">按起止条件提取配置块，块内命中任一分支即视为该块通过</span>
+          </div>
+        </template>
+
+        <div class="block-def-card">
+          <div class="block-def-title">配置块起止条件</div>
+          <div class="block-row">
+            <span class="block-label">起始</span>
+            <el-input
+              v-model="ruleForm.block_start_content"
+              placeholder="例如：^interface\s+GigabitEthernet 或 interface GigabitEthernet"
+            />
+            <el-select v-model="ruleForm.block_start_mode" style="width: 110px">
+              <el-option label="包含" value="contains" />
+              <el-option label="正则" value="regex" />
+            </el-select>
+          </div>
+          <div class="block-row block-row-last">
+            <span class="block-label">结尾</span>
+            <el-input
+              v-model="ruleForm.block_end_content"
+              placeholder="可选，留空到下一个起始块或配置末尾；建议华为结尾用正则 ^#$，思科用 ^!$"
+            />
+            <el-select v-model="ruleForm.block_end_mode" style="width: 110px">
+              <el-option label="包含" value="contains" />
+              <el-option label="正则" value="regex" />
+            </el-select>
+          </div>
+        </div>
+
+        <div class="branch-section">
+          <div class="branch-section-header">
+            <span class="branch-section-title">分支判断</span>
+            <span class="muted section-hint">
+              共 {{ ruleForm.branches.length }} 个分支，块内命中任意一个分支即视为该块通过
+            </span>
+          </div>
+          <div class="branch-list">
+            <el-card
+              v-for="(branch, branchIndex) in ruleForm.branches"
+              :key="branchIndex"
+              shadow="never"
+              class="branch-card"
+            >
+              <template #header>
+                <div class="step-header">
+                  <span class="step-title">分支 {{ branchIndex + 1 }}</span>
+                  <el-input
+                    v-model="branch.expression"
+                    size="small"
+                    clearable
+                    maxlength="2000"
+                    placeholder="组合表达式：如 1 and (2 or 3)，留空默认全部检查项「且」组合（支持 and / or / not、且 / 或 / 非、&& / || 与括号）"
+                    class="branch-expression"
+                  />
+                  <el-button
+                    link
+                    type="danger"
+                    :icon="Delete"
+                    :disabled="ruleForm.branches.length <= 1"
+                    @click="removeBranch(branchIndex)"
+                  >
+                    删除分支
+                  </el-button>
+                </div>
+              </template>
+
+              <div class="branch-condition-row">
+                <span class="branch-label">判断条件</span>
+                <el-input
+                  v-model="branch.condition_content"
+                  :disabled="branch.condition_mode === 'empty'"
+                  :placeholder="branch.condition_mode === 'empty' ? '块内没有任何子配置时命中（无需填写）' : BRANCH_CONDITION_TIP"
+                  :title="branch.condition_mode === 'empty' ? '块内没有任何子配置时命中（无需填写）' : BRANCH_CONDITION_TIP + ' 示例：' + BRANCH_CONDITION_EXAMPLE"
+                />
+                <el-select v-model="branch.condition_mode" class="branch-condition-mode">
+                  <el-option label="包含" value="contains" />
+                  <el-option label="正则" value="regex" />
+                  <el-option label="不包含（取反）" value="not_contains" />
+                  <el-option label="不正则（取反）" value="not_regex" />
+                  <el-option label="块内为空" value="empty" />
+                </el-select>
+              </div>
+              <div class="branch-items">
+                <div v-for="(item, itemIndex) in branch.items" :key="itemIndex" class="item-row">
+                  <span class="item-index">{{ itemIndex + 1 }}</span>
+                  <el-input
+                    v-model="item.content"
+                    placeholder="配置片段，例如：interface GigabitEthernet0/0/1（正则模式需转义特殊字符）"
+                  />
+                  <el-select v-model="item.mode" class="item-mode-select">
+                    <el-option label="包含" value="contains" />
+                    <el-option label="正则" value="regex" />
+                  </el-select>
+                  <el-button
+                    link
+                    type="danger"
+                    :icon="Delete"
+                    @click="removeItem(branch, itemIndex, true)"
+                  />
+                </div>
+                <div v-if="!branch.items.length" class="muted branch-empty-tip">
+                  未配置检查项，判断条件命中即视为该分支通过
+                </div>
+                <el-button link type="primary" :icon="Plus" @click="addItem(branch)">添加检查项</el-button>
+              </div>
+            </el-card>
+          </div>
+
+          <el-button type="primary" plain :icon="Plus" @click="addBranch">添加分支判断</el-button>
+        </div>
+      </el-card>
 
       <template #footer>
         <el-button @click="ruleVisible = false">取消</el-button>
@@ -1243,7 +1271,6 @@ onMounted(() => {
                             >
                               判断条件{{ branch.condition.matched ? '命中' : '未命中' }}
                             </el-tag>
-                            <span v-if="branch.remark" class="muted">{{ branch.remark }}</span>
                           </div>
                           <div class="branch-condition">
                             <span class="muted item-mode">
@@ -1462,23 +1489,47 @@ onMounted(() => {
   font-size: 12px;
 }
 
+/* 检查内容两个复选框横向排列：整份配置在前、配置块在后，窄屏自动折行 */
 .scope-switches {
   display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 2px;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 18px;
+  width: 100%;
 }
 
-.check-content-row {
+.scope-switches :deep(.el-checkbox) {
+  margin-right: 0;
+}
+
+/* 规则名称与查看规则说明同行：缩短名称输入框，节省弹窗纵向空间 */
+.rule-name-row {
   display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
+  align-items: center;
   gap: 12px;
-  width: 100%;
+}
+
+.rule-name-item {
+  flex: 1;
+  min-width: 0;
+  max-width: 520px;
+  margin-bottom: 10px;
 }
 
 .rule-tip-trigger {
   flex-shrink: 0;
+  margin-bottom: 10px;
+}
+
+/* 规则列表检查内容列的多枚标签：与配置生成变量标签风格一致 */
+.rule-scope-tags {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.rule-scope-tag {
+  margin-right: 0;
 }
 
 .rule-tip-popover {
@@ -1507,16 +1558,39 @@ onMounted(() => {
   border-radius: 3px;
 }
 
-.block-card {
+/* 检查内容大卡片：整份配置检查 / 配置块检查统一外框 */
+.section-card {
   margin-bottom: 12px;
 }
 
-.block-card :deep(.el-card__header) {
+.section-card :deep(.el-card__header) {
   padding: 10px 16px;
 }
 
-.block-card :deep(.el-card__body) {
+.section-card :deep(.el-card__body) {
   padding: 12px 16px;
+}
+
+.section-hint {
+  font-size: 12px;
+  line-height: 1.5;
+  word-break: break-word;
+}
+
+/* 配置块起止条件内嵌在配置块检查卡片顶部 */
+.block-def-card {
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  background: var(--el-fill-color-lighter);
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 6px;
+}
+
+.block-def-title {
+  margin-bottom: 8px;
+  color: var(--el-text-color-primary);
+  font-size: 13px;
+  font-weight: 600;
 }
 
 .block-row {
@@ -1525,6 +1599,10 @@ onMounted(() => {
   flex-wrap: nowrap;
   gap: 8px;
   margin-bottom: 8px;
+}
+
+.block-row-last {
+  margin-bottom: 0;
 }
 
 .block-label {
@@ -1544,16 +1622,37 @@ onMounted(() => {
   width: 110px;
 }
 
+/* 分支判断区域：左侧引导线 + 缩进，体现分支从属于当前配置块 */
+.branch-section {
+  padding-left: 14px;
+  border-left: 2px solid var(--el-color-primary-light-7);
+}
+
+.branch-section-header {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.branch-section-title {
+  color: var(--el-text-color-primary);
+  font-size: 13px;
+  font-weight: 600;
+}
+
 .branch-card {
-  margin-bottom: 12px;
+  margin-bottom: 10px;
 }
 
 .branch-card :deep(.el-card__header) {
-  padding: 10px 16px;
+  padding: 8px 12px;
+  background: var(--el-fill-color-light);
 }
 
 .branch-card :deep(.el-card__body) {
-  padding: 12px 16px;
+  padding: 10px 12px;
 }
 
 .branch-condition-row {
@@ -1581,11 +1680,11 @@ onMounted(() => {
   width: 140px;
 }
 
-/* 分支头部的组合表达式输入框：与分支说明、删除按钮同行，节省分支卡片纵向空间 */
+/* 分支头部的组合表达式输入框：与删除分支按钮同行，节省分支卡片纵向空间 */
 .branch-expression {
-  flex: 1 1 300px;
+  flex: 1 1 320px;
   min-width: 220px;
-  max-width: 420px;
+  max-width: 560px;
 }
 
 .branch-empty-tip {

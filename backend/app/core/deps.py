@@ -28,6 +28,9 @@ def get_current_user(
         payload = decode_token(token)
     except jwt.PyJWTError:
         raise _CREDENTIALS_EXC
+    # 历史 Access Token 未携带 type 字段，按兼容处理；仅拒绝明确非 access 的令牌
+    if payload.get("type", "access") != "access":
+        raise _CREDENTIALS_EXC
     username = payload.get("sub")
     if not username:
         raise _CREDENTIALS_EXC

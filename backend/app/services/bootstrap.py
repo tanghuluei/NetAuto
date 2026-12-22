@@ -10,9 +10,10 @@ from app.models import ScheduledTask, SystemSetting, User
 
 logger = logging.getLogger(__name__)
 
-# 初始管理员账号，仅首次初始化且账号不存在时创建；密码可通过 INITIAL_ADMIN_PASSWORD 覆盖
+# 初始管理员账号固定为 admin/admin，仅首次初始化且账号不存在时创建；
+# 首次使用默认密码登录必须强制改密（不区分运行环境）
 INITIAL_ADMIN_USERNAME = "admin"
-DEFAULT_INITIAL_ADMIN_PASSWORD = "admin123"
+DEFAULT_INITIAL_ADMIN_PASSWORD = "admin"
 
 _INSECURE_SECRETS = {
     "",
@@ -36,17 +37,8 @@ def validate_production_settings() -> None:
         problems.append("生产环境不能使用通配符 CORS_ORIGINS")
     if settings.enable_mock_driver:
         problems.append("生产环境不能启用 ENABLE_MOCK_DRIVER")
-    if (settings.initial_admin_password or "").strip() in {"", "admin123", "change-me", "password"}:
-        problems.append("生产环境必须通过 INITIAL_ADMIN_PASSWORD 设置强初始管理员密码，不能使用默认密码")
     if problems:
         raise RuntimeError("生产环境配置不安全：\n- " + "\n- ".join(problems))
-
-
-def _should_force_password_change(password: str) -> bool:
-    settings = get_settings()
-    if settings.app_env.lower() == "production":
-        return True
-    return password in {"", "admin123", "change-me", "password"}
 
 
 def _migrate_legacy_roles(db: Session) -> None:
@@ -126,23 +118,21 @@ def ensure_admin() -> None:
             .first()
         )
         if exists is None:
-            initial_password = get_settings().initial_admin_password or DEFAULT_INITIAL_ADMIN_PASSWORD
-            force_change = _should_force_password_change(initial_password)
+            # 初始管理员账号密码固定为 admin/admin，首次登录必须强制改密
             db.add(
                 User(
                     username=INITIAL_ADMIN_USERNAME,
                     full_name="系统管理员",
-                    hashed_password=hash_password(initial_password),
+                    hashed_password=hash_password(DEFAULT_INITIAL_ADMIN_PASSWORD),
                     role="admin",
                     is_active=True,
-                    must_change_password=force_change,
+                    must_change_password=True,
                 )
             )
             db.commit()
             logger.warning(
-                "已创建初始管理员 %s%s",
+                "已创建初始管理员 %s，首次登录后必须修改密码",
                 INITIAL_ADMIN_USERNAME,
-                "，首次登录后必须修改密码" if force_change else "",
             )
     finally:
         db.close()

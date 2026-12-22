@@ -394,7 +394,6 @@ def normalize_branches(branches: list[Any]) -> list[dict[str, Any]]:
             {
                 "condition_content": condition_content,
                 "condition_mode": condition_mode,
-                "remark": (branch.remark or "").strip(),
                 "expression": checks["expression"],
                 "items": checks["items"],
             }
@@ -408,7 +407,6 @@ def legacy_block_branch(steps: list[dict[str, Any]]) -> dict[str, Any]:
     return {
         "condition_content": ".*",
         "condition_mode": "regex",
-        "remark": "默认分支（兼容旧规则）",
         "expression": checks["expression"],
         "items": checks["items"],
     }
@@ -543,7 +541,6 @@ def rule_branches(rule: ConfigCheckRule) -> list[dict[str, Any]]:
                     "content": branch.condition_content or "",
                     "mode": branch.condition_mode or "regex",
                 },
-                "remark": branch.remark or "",
                 "expression": checks["expression"],
                 "items": checks["items"],
             }
@@ -812,7 +809,6 @@ def evaluate_branch(
         items = []
     return {
         "index": branch["index"],
-        "remark": branch.get("remark", ""),
         "condition": condition,
         "passed": bool(condition["matched"]) and passed,
         "expression": expression,

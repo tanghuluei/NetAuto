@@ -92,7 +92,6 @@ def _apply_rule_checks(
             sort_order=branch_index,
             condition_content=branch["condition_content"],
             condition_mode=branch["condition_mode"],
-            remark=branch["remark"],
         )
         db.add(branch_row)
         db.flush()
@@ -139,7 +138,6 @@ def _existing_branches(rule: ConfigCheckRule) -> list[dict]:
             {
                 "condition_content": branch["condition"]["content"],
                 "condition_mode": branch["condition"]["mode"],
-                "remark": branch["remark"],
                 "expression": branch["expression"],
                 "items": [
                     {"content": item["content"], "mode": item["mode"]}

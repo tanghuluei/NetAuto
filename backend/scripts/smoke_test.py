@@ -73,7 +73,7 @@ def main() -> None:
         login = check(
             client.post(
                 "/api/auth/login",
-                data={"username": "admin", "password": "admin123"},
+                data={"username": "admin", "password": "admin"},
             ),
             "登录",
         )

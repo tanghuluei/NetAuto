@@ -6,7 +6,7 @@
 # 前端：Vite     http://localhost:5173  （页面 + 热更新）
 #
 # 说明：
-# - 不再自动生成演示数据；首次启动会创建初始管理员 admin（初始密码取 INITIAL_ADMIN_PASSWORD，开发默认 admin123）。
+# - 不再自动生成演示数据；首次启动会创建初始管理员 admin/admin，首次使用默认密码登录强制改密。
 # - 修改端口：BACKEND_PORT=8001 FRONTEND_PORT=5174 ./start.sh
 # ============================================================
 
@@ -52,7 +52,7 @@ fi
 
 # 以下默认值仅在外部未设置且 .env 未配置时生效。
 # 注意：SECRET_KEY / CREDENTIAL_KEY 轮换后，已加密保存的设备密码将无法解密；
-# 管理员账号固定为 admin，初始密码由 INITIAL_ADMIN_PASSWORD 决定（开发默认 admin123，生产必须显式配置），重置密码请执行：
+# 管理员账号固定为 admin/admin，首次使用默认密码登录强制改密，重置密码请执行：
 #   python -m scripts.reset_admin_password --password <新密码>
 if [ -z "${SECRET_KEY:-}" ]; then
     export SECRET_KEY="cm4R7tuB4gc61Yn-EUPz4aBRDshpwQamenZK7Sb-p7Sikuywog8Lj4YAy8omyxXA"
@@ -152,7 +152,7 @@ echo "启动后端: http://localhost:$BACKEND_PORT"
 echo "启动前端: http://localhost:$VITE_PORT"
 echo "API 文档: http://localhost:$BACKEND_PORT/api/docs"
 echo "独立服务器: RADIUS 与文件服务器（FTP/TFTP）由看门狗在 API 健康后启动"
-echo "初始管理员: admin / ${INITIAL_ADMIN_PASSWORD:-admin123}（首次登录强制改密）"
+echo "初始管理员: admin / admin（首次使用默认密码登录强制改密）"
 echo "重置管理员密码: cd backend && ../.venv/bin/python -m scripts.reset_admin_password --password <新密码>"
 echo "业务日志: 后端服务日志 logs/backend.log/<服务名>/<服务名>.log（api / file-server / radius-server / celery-worker / celery-beat / watchdog），前端日志 logs/frontend.log/frontend.log"
 echo "按 Ctrl+C 正常停止全部业务；单个服务异常时看门狗只自动拉起该服务（每服务 1 小时最多 2 次，稳定运行 24 小时重置计数）。"

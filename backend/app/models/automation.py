@@ -477,7 +477,6 @@ class ConfigCheckBranch(Base, TimestampMixin):
     # condition_mode 支持 contains / regex / not_contains / not_regex / empty（块内为空）
     condition_content: Mapped[str] = mapped_column(Text, default="")
     condition_mode: Mapped[str] = mapped_column(String(12), default="regex")
-    remark: Mapped[str] = mapped_column(String(255), default="")
 
     rule: Mapped[ConfigCheckRule] = relationship(back_populates="branches")
     steps: Mapped[list["ConfigCheckStep"]] = relationship(

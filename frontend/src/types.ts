@@ -373,7 +373,6 @@ export interface ConfigCheckBranch {
   /** 分支判断条件：判断块内是否存在某段配置，命中后才检查本分支的检查项 */
   condition_content: string
   condition_mode: ConfigCheckConditionMode
-  remark?: string
   /** 分支检查项组合表达式，留空时默认全部检查项按「且」组合 */
   expression?: string
   /** 分支检查项可为空，此时判断条件命中即视为分支通过 */
@@ -420,7 +419,6 @@ export interface ConfigCheckStepResult {
 
 export interface ConfigCheckBranchResult {
   index: number
-  remark?: string
   /** 分支判断条件命中结果（判断条件不作为正常检查项展示） */
   condition: ConfigCheckItemResult
   passed: boolean

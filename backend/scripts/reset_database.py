@@ -4,7 +4,7 @@
     python -m scripts.reset_database --yes
 
 生产环境请先确认已备份需要保留的数据。该脚本会删除所有表后重建，
-只保留重新创建的初始管理员账号 admin（初始密码 admin123）。
+只保留重新创建的初始管理员账号 admin/admin（首次使用默认密码登录强制改密）。
 """
 
 import shutil
@@ -41,7 +41,7 @@ def main() -> None:
     db = SessionLocal()
     try:
         print("数据库已重置。")
-        print("已创建初始管理员账号 admin，初始密码 admin123（首次登录需修改）。")
+        print("已创建初始管理员账号 admin/admin（首次使用默认密码登录需修改密码）。")
     finally:
         db.close()
 
