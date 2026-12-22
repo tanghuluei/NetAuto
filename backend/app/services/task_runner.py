@@ -15,6 +15,7 @@ import socket
 import threading
 import time
 from datetime import datetime, timezone
+from typing import Any
 from urllib.parse import urlparse
 
 from app.core.celery_heartbeat_log import record_celery_heartbeat_result
@@ -513,6 +514,77 @@ def celery_beat_heartbeat_alive() -> bool:
         return bool(client.exists(_CELERY_BEAT_HEARTBEAT_KEY))
     except Exception:
         return False
+    finally:
+        if client is not None:
+            try:
+                client.close()
+            except Exception:
+                pass
+
+
+def celery_beat_heartbeat_info() -> dict[str, Any]:
+    """读取 Redis Beat 心跳键并返回状态与悬停提示详情。
+
+    现有链路由多个环节组成：Celery Beat 每 10 秒投递 beat.heartbeat → Celery Worker
+    消费并执行 record_celery_beat_heartbeat() → Redis 写入 netauto:celery:beat:heartbeat
+    （TTL 30 秒）→ API 查询键是否存在。任一环节异常（Beat 停止投递 / 调度卡死、
+    Worker 未运行或未消费任务、Redis 不可达或键被清理、超过 30 秒未刷新）都会使
+    alive=False；该心跳仅表示整条链路最近 30 秒内成功跑通，不能区分具体故障环节。
+    """
+    settings = get_settings()
+    chain = (
+        "链路：Celery Beat 每 10 秒投递 beat.heartbeat → Celery Worker 执行并写入 "
+        f"Redis 键 {_CELERY_BEAT_HEARTBEAT_KEY}（TTL {CELERY_BEAT_HEARTBEAT_TTL_SECONDS} 秒）→ "
+        "API 查询该键是否存在；Beat / Broker / Worker / Redis 任一环节异常或超过 30 秒"
+        "未刷新都会显示「未检测到心跳」"
+    )
+    if settings.task_mode != "celery":
+        return {
+            "alive": None,
+            "detail": f"当前任务模式为 {settings.task_mode}，未启用 Celery Beat，心跳检测不适用",
+        }
+    client = None
+    try:
+        import redis
+
+        client = redis.Redis.from_url(
+            settings.redis_url,
+            socket_connect_timeout=1,
+            socket_timeout=1,
+            decode_responses=True,
+        )
+        raw = client.get(_CELERY_BEAT_HEARTBEAT_KEY)
+        if raw is None:
+            return {
+                "alive": False,
+                "detail": (
+                    f"Redis 中不存在心跳键 {_CELERY_BEAT_HEARTBEAT_KEY}"
+                    f"（TTL {CELERY_BEAT_HEARTBEAT_TTL_SECONDS} 秒已过期或尚未写入）；{chain}"
+                ),
+            }
+        try:
+            heartbeat_ts = float(raw)
+        except (TypeError, ValueError):
+            fresh_text = f"心跳键当前值：{raw!r}"
+        else:
+            age = max(0.0, time.time() - heartbeat_ts)
+            when = datetime.fromtimestamp(heartbeat_ts).strftime("%Y-%m-%d %H:%M:%S")
+            fresh_text = f"最近心跳 {when}（{age:.0f} 秒前）"
+        ttl = client.ttl(_CELERY_BEAT_HEARTBEAT_KEY)
+        ttl_text = (
+            f"，TTL 剩余 {ttl} 秒"
+            if isinstance(ttl, int) and ttl >= 0
+            else ""
+        )
+        return {"alive": True, "detail": f"{fresh_text}{ttl_text}；{chain}"}
+    except Exception as exc:  # noqa: BLE001 - 探测失败统一显示未检测到心跳
+        return {
+            "alive": False,
+            "detail": (
+                f"读取 Redis 心跳键失败（{type(exc).__name__}），可能是 Redis 不可达或鉴权失败；"
+                f"{chain}"
+            ),
+        }
     finally:
         if client is not None:
             try:

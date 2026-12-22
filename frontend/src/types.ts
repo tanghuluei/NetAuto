@@ -39,7 +39,7 @@ export interface LdapConfig {
 export interface LdapBrowseNode {
   dn: string
   name: string
-  type: 'ou' | 'container' | 'group' | 'user' | 'root' | 'user_count'
+  type: 'ou' | 'container' | 'group' | 'user' | 'root'
   is_leaf: boolean
   description?: string
   /** 用户节点明细：登录账号 / 姓名 / 邮箱 / AD 账号状态 */
@@ -47,8 +47,6 @@ export interface LdapBrowseNode {
   full_name?: string
   email?: string
   disabled?: boolean
-  /** 用户数量统计节点：当前目录下直接包含的有效用户数 */
-  user_count?: number
 }
 
 export interface LdapBrowseResult {
@@ -729,6 +727,8 @@ export interface SystemInfo {
   local_scheduler_running?: boolean
   /** Celery Beat 心跳是否存活；eager 模式为 null 表示不适用 */
   beat_alive?: boolean | null
+  /** Celery Beat 心跳链路详情（心跳时间、TTL 与异常可能原因），用于标签悬停提示 */
+  beat_detail?: string | null
   /** Redis 端口是否可达；eager 模式为 null 表示不适用 */
   redis_reachable?: boolean | null
   /** Redis 地址（仅 host:port，不含账号密码） */

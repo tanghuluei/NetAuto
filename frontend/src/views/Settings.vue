@@ -370,7 +370,15 @@ onMounted(() => {
           <el-tag v-else :type="runtimeModeTagType" size="small">{{ runtimeModeText }}</el-tag>
         </el-descriptions-item>
         <el-descriptions-item label="Celery Beat">
-          <el-tag :type="beatTagType" size="small">{{ beatText }}</el-tag>
+          <el-tooltip
+            v-if="systemInfo.beat_detail"
+            :content="systemInfo.beat_detail"
+            placement="top"
+            popper-class="system-info-tooltip"
+          >
+            <el-tag :type="beatTagType" size="small">{{ beatText }}</el-tag>
+          </el-tooltip>
+          <el-tag v-else :type="beatTagType" size="small">{{ beatText }}</el-tag>
         </el-descriptions-item>
         <el-descriptions-item label="Redis">
           <el-tooltip

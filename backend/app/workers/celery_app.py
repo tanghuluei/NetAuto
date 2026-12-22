@@ -16,6 +16,7 @@ from app.core.log_setup import (
     setup_logging,
     stdout_captured_to_log,
 )
+from app.core.runtime_status import CELERY_HEARTBEAT_INTERVAL_SECONDS
 
 settings = get_settings()
 # Celery CLI 启动参数包含 worker / beat，可据此自动识别服务；显式注入 NETAUTO_LOG_SERVICE 优先
@@ -145,13 +146,21 @@ celery_app.conf.update(
     # 不设置任务级总超时（task_time_limit / task_soft_time_limit），
     # 长耗时批量任务允许跑完；单设备连接/命令超时由 device.*_timeout 配置兜底。
     worker_max_tasks_per_child=200,
+    # 本地主循环心跳：看门狗据 logs/.heartbeat/celery-worker.json 判断 Worker 主循环是否卡死；
+    # 自定义 Consumer 在 asynloop / synloop 主循环线程内按 5 秒刷新，不依赖后台线程或 Redis
+    worker_consumer="app.workers.celery_heartbeat:NetAutoConsumer",
     # 每个 worker 进程一次只预取一个任务，避免大量长任务堆积在同一进程内存中
     worker_prefetch_multiplier=1,
     # Redis 可见性超时放宽到 6 小时，长耗时批量任务不会因超时被重复投递
     broker_transport_options={"visibility_timeout": 6 * 3600},
     broker_connection_retry_on_startup=True,
+    # 本地主循环心跳：看门狗据 logs/.heartbeat/celery-beat.json 判断 Beat 调度循环是否卡死；
+    # 自定义 Scheduler 每次 tick 后刷新心跳，并保证主循环最长休眠 5 秒（空闲时也持续刷新）
+    beat_scheduler="app.workers.celery_heartbeat:NetAutoPersistentScheduler",
+    beat_max_loop_interval=CELERY_HEARTBEAT_INTERVAL_SECONDS,
     beat_schedule={
-        # Beat 心跳：每 10 秒投递一次，供后端监控线程判断 Beat 是否存活
+        # Redis Beat 心跳：每 10 秒投递一次 beat.heartbeat 任务，供系统信息页判断
+        # “Beat → Broker → Worker → Redis”整条链路是否存活（与本地主循环心跳相互独立）
         "beat-heartbeat": {
             "task": "beat.heartbeat",
             "schedule": timedelta(seconds=10),

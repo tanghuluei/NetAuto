@@ -32,7 +32,7 @@ from app.services.settings_service import (
     update_settings,
 )
 from app.services.task_runner import (
-    celery_beat_heartbeat_alive,
+    celery_beat_heartbeat_info,
     device_lock_policy,
     redis_status,
     runtime_status,
@@ -185,7 +185,17 @@ def system_info(
     celery_mode = settings.task_mode == "celery"
     # Redis 与 Beat 心跳仅 Celery 模式有意义，eager 模式不发起探测，返回 None 由前端显示「不适用」
     redis = redis_status() if celery_mode else {"reachable": None, "address": None}
-    beat_alive = celery_beat_heartbeat_alive() if celery_mode else None
+    # Beat 心跳状态连同链路诊断详情一起返回，前端鼠标悬停 Celery Beat 标签时展示
+    beat_info = (
+        celery_beat_heartbeat_info()
+        if celery_mode
+        else {
+            "alive": None,
+            "detail": f"当前任务模式为 {settings.task_mode}，未启用 Celery Beat，心跳检测不适用",
+        }
+    )
+    beat_alive = beat_info.get("alive")
+    beat_detail = beat_info.get("detail")
     # 启动时间与运行时长同一时刻计算，避免前端时钟偏差
     now = datetime.now(timezone.utc)
     disk_total, disk_free = _data_disk_usage()
@@ -208,8 +218,9 @@ def system_info(
         "runtime_grace_remaining_seconds": runtime["grace_remaining_seconds"],
         "fallback_pending": runtime["fallback_pending"],
         "local_scheduler_running": local_scheduler_running(),
-        # 运行健康：Celery Beat 心跳、Redis 可达性（仅地址不含密码）、设备锁后端
+        # 运行健康：Celery Beat 心跳（附链路详情供悬停展示）、Redis 可达性（仅地址不含密码）、设备锁后端
         "beat_alive": beat_alive,
+        "beat_detail": beat_detail,
         "redis_reachable": redis["reachable"],
         "redis_address": redis["address"],
         "lock_backend": lock_backend,

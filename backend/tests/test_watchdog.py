@@ -20,9 +20,13 @@ if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
 from app.core.runtime_status import (  # noqa: E402
+    INSTANCE_TOKEN_ENV,
     read_service_status,
     remove_service_status,
+    service_heartbeat_age,
     service_status_path,
+    status_matches_process,
+    write_service_heartbeat,
     write_service_status,
 )
 from app.watchdog import (  # noqa: E402
@@ -31,7 +35,9 @@ from app.watchdog import (  # noqa: E402
     SingleInstanceLock,
     WatchdogConfig,
     backend_service_log_path,
+    celery_loop_heartbeat_status,
     frontend_log_path,
+    probe_celery_loop_heartbeat,
     probe_file_server_health,
     probe_health,
     probe_port_listening,
@@ -83,6 +89,31 @@ class TestConfigAndGuard(unittest.TestCase):
             WatchdogConfig.from_env("http://127.0.0.1:8000/health", {}).poll_interval,
             3.0,
         )
+
+    def test_celery_heartbeat_timeout_config_default_and_override(self) -> None:
+        # Celery 主循环心跳默认超过 15 秒未刷新判定异常，并支持环境变量覆盖
+        self.assertEqual(
+            WatchdogConfig("http://127.0.0.1:8000/health").celery_heartbeat_timeout,
+            15.0,
+        )
+        cfg = WatchdogConfig.from_env(
+            "http://127.0.0.1:8000/health",
+            {"WATCHDOG_CELERY_HEARTBEAT_TIMEOUT": "12"},
+        )
+        self.assertEqual(cfg.celery_heartbeat_timeout, 12.0)
+        with self.assertRaises(ValueError):
+            WatchdogConfig.from_env(
+                "http://127.0.0.1:8000/health",
+                {"WATCHDOG_CELERY_HEARTBEAT_TIMEOUT": "0"},
+            )
+
+    def test_failure_threshold_override_triggers_on_first_failure(self) -> None:
+        # Celery 心跳超时本身已跨多个心跳周期：健康进入监控后首次失败即判异常
+        guard = ApiGuard(make_config(failure_threshold=3), failure_threshold=1)
+        self.assertTrue(guard.observe(True, now=1.0).just_became_healthy)
+        decision = guard.observe(False, now=2.0)
+        self.assertIsNotNone(decision.failure_reason)
+        self.assertIn("阈值 1", decision.failure_reason or "")
 
     def test_startup_grace_then_timeout(self) -> None:
         cfg = make_config(startup_grace=5.0)
@@ -236,6 +267,8 @@ class TestPortHealthProbes(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             with mock.patch.dict(os.environ, {"LOG_DIR": tmp}):
                 path = service_status_path("file-server")
+                # 运行时状态 / 心跳目录统一为 logs/.heartbeat
+                self.assertEqual(path, Path(tmp) / ".heartbeat" / "file-server.json")
                 write_service_status("file-server", {"value": 1})
                 self.assertTrue(path.exists())
                 data = read_service_status("file-server")
@@ -247,6 +280,133 @@ class TestPortHealthProbes(unittest.TestCase):
                 self.assertTrue(path.exists())
                 remove_service_status("file-server", pid=os.getpid())
                 self.assertFalse(path.exists())
+
+    def test_instance_token_matches_across_venv_launcher_pid_mismatch(self) -> None:
+        # Windows venv 启动器 / Celery spawn 下实际写入 PID 可与看门狗托管 PID 不同，
+        # 状态文件按实例令牌识别归属，避免把正常服务误判为异常
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.dict(
+                os.environ,
+                {"LOG_DIR": tmp, INSTANCE_TOKEN_ENV: "token-current"},
+            ):
+                write_service_status("file-server", {"value": 2})
+                status = read_service_status("file-server")
+                assert status is not None
+                self.assertEqual(status["instance_token"], "token-current")
+                self.assertTrue(
+                    status_matches_process(
+                        status, expected_pid=999999, expected_token="token-current"
+                    )
+                )
+                self.assertFalse(
+                    status_matches_process(
+                        status, expected_pid=os.getpid(), expected_token="token-old"
+                    )
+                )
+                # 未提供令牌时保持旧行为：按 pid 比对
+                self.assertTrue(
+                    status_matches_process(status, expected_pid=os.getpid())
+                )
+
+    def test_service_heartbeat_age_checks_token_and_freshness(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.dict(
+                os.environ,
+                {"LOG_DIR": tmp, INSTANCE_TOKEN_ENV: "token-a"},
+            ):
+                write_service_heartbeat("celery-worker", extra={"loop": "test"})
+                status = read_service_status("celery-worker")
+                assert status is not None
+                heartbeat_at = float(status["heartbeat_at"])
+                age = service_heartbeat_age(
+                    "celery-worker",
+                    12345,
+                    expected_token="token-a",
+                    now=heartbeat_at + 4.0,
+                )
+                self.assertAlmostEqual(age or 0.0, 4.0, places=3)
+                self.assertIsNone(
+                    service_heartbeat_age(
+                        "celery-worker",
+                        12345,
+                        expected_token="token-other",
+                        now=heartbeat_at + 4.0,
+                    )
+                )
+
+    def test_celery_loop_heartbeat_probe_timeout_and_token(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.dict(
+                os.environ,
+                {"LOG_DIR": tmp, INSTANCE_TOKEN_ENV: "token-celery"},
+            ):
+                # 尚未写入心跳：判为不健康，状态文件缺失
+                ok, reason = celery_loop_heartbeat_status(
+                    "celery-beat", 4321, instance_token="token-celery"
+                )
+                self.assertFalse(ok)
+                self.assertIn("心跳状态文件缺失", reason)
+
+                write_service_heartbeat("celery-beat", extra={"mode": "test"})
+                status = read_service_status("celery-beat")
+                assert status is not None
+                heartbeat_at = float(status["heartbeat_at"])
+
+                # 5 秒写入 + 15 秒阈值：14 秒内正常，超过 15 秒判定主循环心跳超时
+                self.assertTrue(
+                    probe_celery_loop_heartbeat(
+                        "celery-beat",
+                        4321,
+                        instance_token="token-celery",
+                        timeout=15.0,
+                        now=heartbeat_at + 14.0,
+                    )
+                )
+                ok, reason = celery_loop_heartbeat_status(
+                    "celery-beat",
+                    4321,
+                    instance_token="token-celery",
+                    timeout=15.0,
+                    now=heartbeat_at + 15.5,
+                )
+                self.assertFalse(ok)
+                self.assertIn("主循环心跳超时", reason)
+                self.assertIn("15.5 秒未刷新", reason)
+
+                # 实例令牌不一致（旧进程遗留心跳）不能算当前实例健康
+                self.assertFalse(
+                    probe_celery_loop_heartbeat(
+                        "celery-beat",
+                        4321,
+                        instance_token="token-old",
+                        timeout=15.0,
+                        now=heartbeat_at + 1.0,
+                    )
+                )
+
+    def test_file_and_radius_health_accept_token_despite_pid_mismatch(self) -> None:
+        file_status = {
+            "pid": 999,
+            "instance_token": "token-a",
+            "bind_host": "0.0.0.0",
+            "ftp": {"enabled": True, "running": True, "port": 2121},
+            "tftp": {"enabled": False, "running": False, "port": 6969},
+        }
+        radius_status = {
+            "pid": 888,
+            "instance_token": "token-a",
+            "bind_host": "0.0.0.0",
+            "auth_port": 11812,
+            "acct_port": 11813,
+        }
+        with mock.patch(
+            "app.watchdog.read_service_status",
+            side_effect=[file_status, file_status, radius_status, radius_status],
+        ), mock.patch("app.watchdog.probe_port_listening", return_value=True):
+            self.assertTrue(probe_file_server_health(123, "token-a"))
+            self.assertFalse(probe_file_server_health(123, "token-b"))
+            self.assertTrue(probe_radius_health(456, "token-a"))
+            self.assertFalse(probe_radius_health(456, "token-b"))
 
 
 class TestRunLocalSupervision(unittest.TestCase):

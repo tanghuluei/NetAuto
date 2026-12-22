@@ -348,6 +348,13 @@ select {
   word-break: break-all;
 }
 
+/* 系统信息标签悬停详情：心跳链路等长说明自动换行，避免提示框过宽超出视口 */
+.el-popper.system-info-tooltip {
+  max-width: 480px;
+  line-height: 1.6;
+  word-break: break-word;
+}
+
 .el-form-item {
   margin-bottom: 10px;
 }

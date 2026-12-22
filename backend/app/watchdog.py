@@ -5,6 +5,9 @@ API 健康后启动文件服务器、RADIUS、Celery Worker / Beat（TASK_MODE=c
 运行期间逐服务监控业务进程：进程退出或端口 / 健康检查失败时只自动拉起该服务，
 不影响其他服务；每个服务在 1 小时滑动窗口内最多自动拉起 2 次，超过后不再拉起并写入
 watchdog.log，自动拉起后连续稳定运行满 24 小时则清空该服务的拉起计数。
+Celery Worker / Beat 额外检查各自主循环写入的本地心跳文件（logs/.heartbeat/celery-*.json，
+每 5 秒刷新；看门狗每 3 秒检查一次，默认超过 15 秒未刷新判定主循环挂死），
+进程仍存活但事件循环 / 调度循环卡死时同样会触发单服务自动拉起。
 数据库和 Redis 不在看门狗监控与拉起范围内。
 
 看门狗核心逻辑只依赖 Python 标准库，便于在本地虚拟环境中直接运行；
@@ -34,13 +37,21 @@ import sys
 import threading
 import time
 import urllib.error
+import uuid
 import urllib.request
 from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
-from app.core.runtime_status import read_service_status, resolve_log_dir
+from app.core.runtime_status import (
+    INSTANCE_TOKEN_ENV,
+    read_service_status,
+    resolve_log_dir,
+    service_heartbeat_age,
+    service_status_path,
+    status_matches_process,
+)
 
 # app/watchdog.py -> backend -> 项目根目录
 BACKEND_DIR = Path(__file__).resolve().parents[1]
@@ -72,6 +83,9 @@ BACKEND_LOG_SERVICES = (
 )
 FRONTEND_LOG_DIR_NAME = "frontend.log"
 FRONTEND_LOG_FILENAME = "frontend.log"
+
+# 需要额外检查本地主循环心跳的 Celery 服务标识
+CELERY_SERVICE_KEYS: tuple[str, ...] = ("celery-worker", "celery-beat")
 
 
 def backend_service_log_path(service: str) -> Path:
@@ -141,6 +155,8 @@ class WatchdogConfig:
     poll_interval: float = 3.0
     http_timeout: float = 2.0
     failure_threshold: int = 3
+    # Celery Worker / Beat 主循环心跳超时判定：5 秒写一次，3 秒轮询，超过 15 秒未刷新即判定挂死
+    celery_heartbeat_timeout: float = 15.0
     startup_grace: float = 120.0
     stop_timeout: float = 20.0
     # 单服务自动拉起配额：滑动窗口内最多 2 次，稳定运行 24 小时清空计数
@@ -161,6 +177,7 @@ class WatchdogConfig:
             poll_interval=_env_float(env, "WATCHDOG_POLL_INTERVAL", 3.0),
             http_timeout=_env_float(env, "WATCHDOG_HTTP_TIMEOUT", 2.0),
             failure_threshold=_env_int(env, "WATCHDOG_FAILURE_THRESHOLD", 3, minimum=1),
+            celery_heartbeat_timeout=_env_float(env, "WATCHDOG_CELERY_HEARTBEAT_TIMEOUT", 15.0),
             startup_grace=_env_float(env, "WATCHDOG_STARTUP_GRACE", 120.0),
             stop_timeout=_env_float(env, "WATCHDOG_STOP_TIMEOUT", 20.0),
             restart_limit=_env_int(env, "WATCHDOG_RESTART_LIMIT", 2, minimum=1),
@@ -263,10 +280,18 @@ def _frontend_port() -> int:
         return 5173
 
 
-def probe_file_server_health(process_pid: int) -> bool:
-    """检查文件服务器运行时状态以及已启用的 FTP/TFTP 监听端口。"""
+def probe_file_server_health(
+    process_pid: int, instance_token: str | None = None
+) -> bool:
+    """检查文件服务器运行时状态以及已启用的 FTP/TFTP 监听端口。
+
+    instance_token 为看门狗当前启动实例令牌；提供时按令牌识别状态文件归属，
+    兼容 Windows venv 启动器 / 子进程导致实际写入 PID 与托管 PID 不一致。
+    """
     status = read_service_status("file-server")
-    if not status or status.get("pid") != process_pid:
+    if not status_matches_process(
+        status, expected_pid=process_pid, expected_token=instance_token
+    ):
         return False
     host = str(status.get("bind_host") or "0.0.0.0")
     for key, udp in (("ftp", False), ("tftp", True)):
@@ -286,10 +311,14 @@ def probe_file_server_health(process_pid: int) -> bool:
     return True
 
 
-def probe_radius_health(process_pid: int) -> bool:
+def probe_radius_health(
+    process_pid: int, instance_token: str | None = None
+) -> bool:
     """检查 RADIUS 运行时状态以及认证 / 计费 UDP 监听端口。"""
     status = read_service_status("radius-server")
-    if not status or status.get("pid") != process_pid:
+    if not status_matches_process(
+        status, expected_pid=process_pid, expected_token=instance_token
+    ):
         return False
     host = str(status.get("bind_host") or "0.0.0.0")
     for key in ("auth_port", "acct_port"):
@@ -300,6 +329,67 @@ def probe_radius_health(process_pid: int) -> bool:
         if not probe_port_listening(host, port, udp=True):
             return False
     return True
+
+
+def celery_loop_heartbeat_status(
+    key: str,
+    process_pid: int,
+    *,
+    instance_token: str | None = None,
+    timeout: float | None = None,
+    now: float | None = None,
+) -> tuple[bool, str]:
+    """检查 Celery Worker / Beat 本地主循环心跳，返回 (是否健康, 失败原因)。
+
+    状态文件位于 logs/.heartbeat/<服务>.json，由服务主循环每 5 秒刷新；
+    文件缺失、实例令牌不匹配或心跳超过阈值未刷新都判定主循环异常。
+    """
+    if key not in CELERY_SERVICE_KEYS:
+        raise ValueError(f"不是 Celery 心跳服务：{key}")
+    label = SERVICE_LABELS.get(key, key)
+    threshold = 15.0 if timeout is None else max(float(timeout), 0.1)
+    path = service_status_path(key)
+    status = read_service_status(key)
+    if not status_matches_process(
+        status, expected_pid=process_pid, expected_token=instance_token
+    ):
+        return (
+            False,
+            f"{label} 主循环心跳状态文件缺失、损坏或不属于当前托管实例（{path}）",
+        )
+    age = service_heartbeat_age(
+        key,
+        process_pid,
+        expected_token=instance_token,
+        now=now,
+    )
+    if age is None:
+        return False, f"{label} 主循环心跳时间无效（{path}）"
+    if age > threshold:
+        return (
+            False,
+            f"{label} 主循环心跳超时：已 {age:.1f} 秒未刷新"
+            f"（阈值 {threshold:g} 秒，{path}）",
+        )
+    return True, ""
+
+
+def probe_celery_loop_heartbeat(
+    key: str,
+    process_pid: int,
+    *,
+    instance_token: str | None = None,
+    timeout: float = 15.0,
+    now: float | None = None,
+) -> bool:
+    """Celery Worker / Beat 主循环心跳健康检查布尔封装。"""
+    return celery_loop_heartbeat_status(
+        key,
+        process_pid,
+        instance_token=instance_token,
+        timeout=timeout,
+        now=now,
+    )[0]
 
 
 @dataclass(frozen=True)
@@ -328,10 +418,16 @@ class ApiGuard:
         clock: Callable[[], float] = time.monotonic,
         *,
         service_name: str = "API",
+        failure_threshold: int | None = None,
     ):
         self._config = config
         self._clock = clock
         self._service_name = service_name
+        # 单服务可覆盖连续失败阈值：Celery 主循环心跳超时本身已跨多个心跳周期，达到阈值即判异常
+        self._failure_threshold = max(
+            1,
+            int(config.failure_threshold if failure_threshold is None else failure_threshold),
+        )
         self.phase = self.PHASE_STARTING
         self._first_observed_at: float | None = None
         self.consecutive_failures = 0
@@ -370,11 +466,11 @@ class ApiGuard:
             return GuardDecision()
 
         self.consecutive_failures += 1
-        if self.consecutive_failures >= self._config.failure_threshold:
+        if self.consecutive_failures >= self._failure_threshold:
             return GuardDecision(
                 failure_reason=(
                     f"{self._service_name} 连续 {self.consecutive_failures} 次健康检查失败"
-                    f"（阈值 {self._config.failure_threshold}）"
+                    f"（阈值 {self._failure_threshold}）"
                 )
             )
         return GuardDecision()
@@ -764,6 +860,7 @@ class ManagedProcess:
         pgid: int | None = None,
         job: Any = None,
         log_path: Path | None = None,
+        instance_token: str = "",
     ):
         self.name = name
         self.popen = popen
@@ -772,6 +869,8 @@ class ManagedProcess:
         self.pgid = pgid
         self.job = job
         self.log_path = log_path
+        # 本次启动实例令牌：写入子进程环境，用于状态文件 / 心跳归属校验
+        self.instance_token = instance_token
         self._closed = False
 
     @property
@@ -969,8 +1068,12 @@ class LocalStack:
         """
         log_path.parent.mkdir(parents=True, exist_ok=True)
         log_writer = _log_writer_for(log_path)
+        # 每次启动生成独立实例令牌：即便 venv 启动器 / Celery spawn 子进程实际 PID 与
+        # 看门狗托管 PID 不同，也能区分状态文件属于本次启动还是旧进程遗留
+        instance_token = uuid.uuid4().hex
 
         env = os.environ.copy()
+        env[INSTANCE_TOKEN_ENV] = instance_token
         # 让 Python 子进程日志立即刷新并按 UTF-8 输出，避免 Windows 管道乱码
         env.setdefault("PYTHONUNBUFFERED", "1")
         env.setdefault("PYTHONIOENCODING", "utf-8")
@@ -1013,6 +1116,7 @@ class LocalStack:
             pgid=pgid,
             job=job,
             log_path=log_path,
+            instance_token=instance_token,
         )
         reader = threading.Thread(
             target=_pump_process_output,
@@ -1238,6 +1342,8 @@ class _ServiceRuntime:
     activated: bool = True
     started_once: bool = False
     process: ManagedProcess | None = None
+    # Celery 心跳超时即代表主循环已超过多个心跳周期未响应，首轮失败直接判定异常
+    guard_failure_threshold: int | None = None
 
 
 def _probe_service_health(
@@ -1252,11 +1358,19 @@ def _probe_service_health(
         return api_probe(config.api_health_url, config.http_timeout)
     if key == "frontend":
         return probe_tcp_port("localhost", _frontend_port(), config.http_timeout)
+    instance_token = getattr(process, "instance_token", None)
     if key == "file-server":
-        return probe_file_server_health(process.pid)
+        return probe_file_server_health(process.pid, instance_token)
     if key == "radius-server":
-        return probe_radius_health(process.pid)
-    # Celery Worker / Beat 不监听本地业务端口，按进程存活监控
+        return probe_radius_health(process.pid, instance_token)
+    if key in CELERY_SERVICE_KEYS:
+        # Celery Worker / Beat 不监听业务端口，检查主循环每 5 秒刷新的本地心跳文件
+        return probe_celery_loop_heartbeat(
+            key,
+            process.pid,
+            instance_token=instance_token,
+            timeout=config.celery_heartbeat_timeout,
+        )
     return True
 
 
@@ -1300,6 +1414,7 @@ def run_local(
     runtimes: dict[str, _ServiceRuntime] = {}
     for key in service_keys:
         label = SERVICE_LABELS[key]
+        guard_failure_threshold = 1 if key in CELERY_SERVICE_KEYS else None
         runtimes[key] = _ServiceRuntime(
             key=key,
             label=label,
@@ -1308,8 +1423,13 @@ def run_local(
                 config.restart_window,
                 config.stable_reset,
             ),
-            guard=ApiGuard(config, service_name=label),
+            guard=ApiGuard(
+                config,
+                service_name=label,
+                failure_threshold=guard_failure_threshold,
+            ),
             activated=(key == "api"),
+            guard_failure_threshold=guard_failure_threshold,
         )
     dependents_activated = False
 
@@ -1349,7 +1469,11 @@ def run_local(
             except Exception:  # noqa: BLE001 - 清理旧进程失败仍需继续处理配额与日志
                 logger.exception("停止%s旧进程时发生错误", runtime.label)
         runtime.process = None
-        runtime.guard = ApiGuard(config, service_name=runtime.label)
+        runtime.guard = ApiGuard(
+            config,
+            service_name=runtime.label,
+            failure_threshold=runtime.guard_failure_threshold,
+        )
         allowed, used = runtime.budget.request_restart(now)
         if not allowed:
             logger.error(
@@ -1422,7 +1546,18 @@ def run_local(
                     runtime.budget.note_unhealthy()
                     decision = runtime.guard.observe(False, now=now)
                     if decision.failure_reason:
-                        handle_service_failure(runtime, decision.failure_reason, now)
+                        failure_reason = decision.failure_reason
+                        if key in CELERY_SERVICE_KEYS:
+                            # 补充主循环心跳超时原因，便于在 watchdog.log 直接定位
+                            _, heartbeat_detail = celery_loop_heartbeat_status(
+                                key,
+                                proc.pid,
+                                instance_token=getattr(proc, "instance_token", None),
+                                timeout=config.celery_heartbeat_timeout,
+                            )
+                            if heartbeat_detail:
+                                failure_reason = heartbeat_detail
+                        handle_service_failure(runtime, failure_reason, now)
             stop_event.wait(config.poll_interval)
 
         if stop_event.is_set():
@@ -1469,12 +1604,13 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     logger = setup_logging(args.mode)
     logger.info(
-        "启动参数：url=%s interval=%gs timeout=%gs threshold=%d startup_grace=%gs stop_timeout=%gs "
-        "restart_limit=%d restart_window=%gs stable_reset=%gs",
+        "启动参数：url=%s interval=%gs timeout=%gs threshold=%d celery_heartbeat_timeout=%gs "
+        "startup_grace=%gs stop_timeout=%gs restart_limit=%d restart_window=%gs stable_reset=%gs",
         config.api_health_url,
         config.poll_interval,
         config.http_timeout,
         config.failure_threshold,
+        config.celery_heartbeat_timeout,
         config.startup_grace,
         config.stop_timeout,
         config.restart_limit,
