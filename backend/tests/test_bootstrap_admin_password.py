@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest import mock
 
@@ -77,10 +78,25 @@ class TestBootstrapAdminPassword(unittest.TestCase):
             mock.patch.object(auth, "_write_web_login_log"),
             mock.patch.object(auth, "create_access_token", return_value="token"),
             mock.patch.object(auth, "user_dict", return_value={"username": "admin"}),
+            mock.patch.object(auth, "access_token_expire_seconds", return_value=900),
+            mock.patch.object(
+                auth,
+                "issue_refresh_session",
+                return_value=("raw-refresh", datetime.now(timezone.utc), 12),
+            ),
+            mock.patch.object(auth, "set_refresh_cookie") as set_cookie,
         ):
-            auth.login(mock.MagicMock(), form, db)
+            body = auth.login(
+                request=mock.MagicMock(), response=mock.MagicMock(), form=form, db=db
+            )
         self.assertTrue(user.must_change_password)
-        db.commit.assert_called_once()
+        self.assertGreaterEqual(db.commit.call_count, 1)
+        # 响应体只返回短效 Access Token 与 Refresh 过期时间，不返回 Refresh Token 原文
+        self.assertEqual(body["access_token"], "token")
+        self.assertNotIn("refresh_token", body)
+        self.assertIn("refresh_expires_at", body)
+        set_cookie.assert_called_once()
+        self.assertEqual(set_cookie.call_args.args[2], "raw-refresh")
 
 
 if __name__ == "__main__":

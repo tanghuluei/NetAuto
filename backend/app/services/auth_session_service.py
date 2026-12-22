@@ -59,7 +59,8 @@ def _as_utc(value: datetime | None) -> datetime | None:
 def login_idle_hours(db: Session) -> int:
     """登录保持时长（小时）：优先取系统设置 security.login_idle_hours。"""
     try:
-        hours = int(get_runtime_settings(db).refresh_token_expire_hours or 12)
+        raw = get_runtime_settings(db).refresh_token_expire_hours
+        hours = 12 if raw is None else int(raw)
     except (TypeError, ValueError):
         hours = 12
     return max(1, min(hours, 168))
@@ -115,13 +116,16 @@ def _purge_stale_tokens(db: Session, user_id: int, now: datetime) -> None:
     """清理该用户已过期或已撤销超过保留期的刷新记录，避免表无限增长。"""
     cutoff = now - _STALE_TOKEN_RETENTION
     db.execute(
-        delete(RefreshToken).where(
+        delete(RefreshToken)
+        .where(
             RefreshToken.user_id == user_id,
             (
                 (RefreshToken.expires_at < cutoff)
                 | (RefreshToken.revoked_at < cutoff)
             ),
         )
+        # SQLite 返回的时间无时区，关闭会话内评估同步，避免 Python 侧 naive/aware 比较异常
+        .execution_options(synchronize_session=False)
     )
 
 
@@ -233,6 +237,11 @@ def rotate_refresh_session(
 
     expires_at = _as_utc(record.expires_at)
     if expires_at is None or expires_at <= now:
+        # 已超过保持时长：撤销整组会话，防止旧令牌被反复尝试
+        family_id = record.family_id
+        db.rollback()
+        revoke_refresh_family(db, family_id)
+        db.commit()
         raise RefreshSessionError()
 
     # 超过闲置时长后访问：先撤销整组会话，防止旧令牌被反复尝试
@@ -246,7 +255,7 @@ def rotate_refresh_session(
         .limit(1)
         .scalar()
     )
-    if (latest_expires_at or expires_at) <= now:
+    if (_as_utc(latest_expires_at) or expires_at) <= now:
         family_id = record.family_id
         db.rollback()
         revoke_refresh_family(db, family_id)
@@ -254,9 +263,16 @@ def rotate_refresh_session(
         raise RefreshSessionError()
 
     user = db.get(User, record.user_id)
-    if user is None or not user.is_active:
-        raise RefreshSessionError()
-    if int(record.token_version or 0) != int(user.token_version or 0):
+    # 账号已删除 / 被禁用 / 改密后 token_version 变化：撤销整组会话，避免旧 Cookie 被反复尝试
+    if (
+        user is None
+        or not user.is_active
+        or int(record.token_version or 0) != int(user.token_version or 0)
+    ):
+        family_id = record.family_id
+        db.rollback()
+        revoke_refresh_family(db, family_id)
+        db.commit()
         raise RefreshSessionError()
 
     hours = login_idle_hours(db)

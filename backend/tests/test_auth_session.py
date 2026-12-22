@@ -6,6 +6,8 @@ import sys
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 if str(BACKEND_DIR) not in sys.path:
@@ -30,7 +32,6 @@ class TestAuthSessionService(unittest.TestCase):
         self.user = User(
             username="alice",
             full_name="Alice",
-            email="alice@example.com",
             hashed_password="hash",
             role="admin",
             is_active=True,
@@ -40,7 +41,7 @@ class TestAuthSessionService(unittest.TestCase):
         self.db.commit()
         self.db.refresh(self.user)
         # 本测试不依赖系统设置表数据，固定按 12 小时计算保持时长
-        self._hours_patch = unittest.mock.patch.object(
+        self._hours_patch = mock.patch.object(
             session_service, "login_idle_hours", return_value=12
         )
         self._hours_patch.start()
@@ -153,12 +154,20 @@ class TestAuthSessionService(unittest.TestCase):
         self.db.commit()
         with self.assertRaises(session_service.RefreshSessionError):
             session_service.rotate_refresh_session(self.db, raw)
+        # 版本不一致时同时撤销该会话族
+        self.assertEqual(
+            self.db.query(RefreshToken).filter(RefreshToken.revoked_at.is_(None)).count(), 0
+        )
 
         raw2, _ = self._issue()
         self.user.is_active = False
         self.db.commit()
         with self.assertRaises(session_service.RefreshSessionError):
             session_service.rotate_refresh_session(self.db, raw2)
+        # 账号被禁用时同样撤销会话族，旧 Cookie 不能继续重试
+        self.assertEqual(
+            self.db.query(RefreshToken).filter(RefreshToken.revoked_at.is_(None)).count(), 0
+        )
 
     def test_revoke_all_and_logout(self) -> None:
         raw, _ = self._issue()
@@ -187,6 +196,76 @@ class TestAuthSessionService(unittest.TestCase):
         self.assertIn("SameSite=lax", header)
         self.assertIn("Path=/api/auth", header)
         self.assertIn("Max-Age=3600", header)
+
+    def test_cookie_secure_auto_uses_request_scheme(self) -> None:
+        from starlette.responses import Response
+
+        https_request = SimpleNamespace(url=SimpleNamespace(scheme="https"))
+        http_request = SimpleNamespace(url=SimpleNamespace(scheme="http"))
+        settings = SimpleNamespace(api_prefix="/api", auth_cookie_secure="auto")
+        with mock.patch.object(session_service, "get_settings", return_value=settings):
+            response = Response()
+            session_service.set_refresh_cookie(response, https_request, "raw", 60)
+            self.assertIn("Secure", response.headers.get("set-cookie", ""))
+
+            response = Response()
+            session_service.set_refresh_cookie(response, http_request, "raw", 60)
+            self.assertNotIn("Secure", response.headers.get("set-cookie", ""))
+
+    def test_cookie_secure_true_false_override(self) -> None:
+        from starlette.responses import Response
+
+        https_request = SimpleNamespace(url=SimpleNamespace(scheme="https"))
+        http_request = SimpleNamespace(url=SimpleNamespace(scheme="http"))
+        settings = SimpleNamespace(api_prefix="/api", auth_cookie_secure="true")
+        with mock.patch.object(session_service, "get_settings", return_value=settings):
+            response = Response()
+            session_service.set_refresh_cookie(response, http_request, "raw", 60)
+            self.assertIn("Secure", response.headers.get("set-cookie", ""))
+
+        settings = SimpleNamespace(api_prefix="/api", auth_cookie_secure="false")
+        with mock.patch.object(session_service, "get_settings", return_value=settings):
+            response = Response()
+            session_service.set_refresh_cookie(response, https_request, "raw", 60)
+            self.assertNotIn("Secure", response.headers.get("set-cookie", ""))
+
+
+class TestLoginIdleHoursSetting(unittest.TestCase):
+    def test_setting_definition_and_attr_mapping(self) -> None:
+        from app.services import settings_service
+
+        definition = next(
+            item
+            for item in settings_service.SETTING_DEFINITIONS
+            if item["key"] == "security.login_idle_hours"
+        )
+        self.assertEqual(definition["label"], "登录保持时长（小时）")
+        self.assertEqual(definition["default"], 12)
+        self.assertEqual((definition["min"], definition["max"]), (1, 168))
+        self.assertEqual(
+            settings_service._ATTR_MAP["security.login_idle_hours"],
+            "refresh_token_expire_hours",
+        )
+
+    def test_login_idle_hours_reads_runtime_setting_and_clamps(self) -> None:
+        with mock.patch.object(
+            session_service,
+            "get_runtime_settings",
+            return_value=SimpleNamespace(refresh_token_expire_hours=24),
+        ):
+            self.assertEqual(session_service.login_idle_hours(None), 24)
+        with mock.patch.object(
+            session_service,
+            "get_runtime_settings",
+            return_value=SimpleNamespace(refresh_token_expire_hours=999),
+        ):
+            self.assertEqual(session_service.login_idle_hours(None), 168)
+        with mock.patch.object(
+            session_service,
+            "get_runtime_settings",
+            return_value=SimpleNamespace(refresh_token_expire_hours=0),
+        ):
+            self.assertEqual(session_service.login_idle_hours(None), 1)
 
 
 if __name__ == "__main__":

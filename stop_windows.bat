@@ -35,5 +35,4 @@ if not "%STOP_EXIT%"=="0" (
     echo [提示] 停止看门狗失败（退出码=%STOP_EXIT%），请查看 logs\backend.log\watchdog\watchdog.log。
 )
 echo.
-pause
 endlocal & exit /b %STOP_EXIT%

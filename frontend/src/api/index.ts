@@ -1,5 +1,5 @@
 import axios from 'axios'
-import { clearToken, getToken, TOKEN_KEY } from '../utils/tokenStorage'
+import { getToken, TOKEN_KEY } from '../utils/tokenStorage'
 import {
   clearAuthSession,
   logoutRequest,
@@ -97,16 +97,18 @@ client.interceptors.response.use(
       url.includes('/auth/login') || url.includes('/auth/refresh') || url.includes('/auth/logout')
     if (status === 401 && !isAuthCall && !original?._authRetried) {
       // Access Token 过期：用 HttpOnly Refresh Cookie 单飞续期后重放原请求
-      const retried = await retryRequestAfterRefresh(error)
-      if (retried) return retried
+      const result = await retryRequestAfterRefresh(error)
+      if (result.status === 'retried') return result.response
+      if (result.status === 'expired') {
+        // 会话已失效：refreshAccessToken 已清理登录态并通知路由跳转登录页
+        return Promise.reject(error)
+      }
+      // 临时网络错误：保留本地会话与令牌，交由调用方提示并允许稍后重试
+      return Promise.reject(result.error)
     }
     if (status === 401 && !isAuthCall) {
-      clearToken()
-      if (window.location.pathname !== '/login') {
-        // 刷新失败 / 被禁用 / 闲置超时：通知同源其他标签页并回到登录页
-        clearAuthSession()
-        window.location.href = '/login'
-      }
+      // 刷新后重放仍返回 401 等兜底：统一清理本地登录态并 SPA 跳转登录页（不做整页刷新）
+      clearAuthSession()
     }
     return Promise.reject(error)
   }

@@ -40,9 +40,10 @@ export interface LdapBrowseNode {
   type: 'ou' | 'container' | 'group' | 'user' | 'root'
   is_leaf: boolean
   description?: string
-  /** 用户节点明细：登录账号 / 姓名 / AD 账号状态 */
+  /** 用户节点明细：登录账号 / 姓名 / 邮箱 / AD 账号状态 */
   username?: string
   full_name?: string
+  email?: string
   disabled?: boolean
 }
 

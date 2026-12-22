@@ -177,6 +177,11 @@ router.beforeEach(async (to) => {
   // 应用启动或首次导航时恢复本地 Access Token 的跨标签页同步与活跃保活
   auth.restoreSession()
 
+  // 本地没有 Access Token（浏览器重开 / 仅保留 Cookie）时，尝试用 HttpOnly Refresh Cookie 静默恢复登录态
+  if (!auth.token && to.path !== '/login') {
+    await auth.restoreSessionFromCookie()
+  }
+
   if (auth.token && !auth.user) {
     try {
       await auth.fetchMe()

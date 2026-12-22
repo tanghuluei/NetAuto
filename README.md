@@ -152,7 +152,7 @@ cd backend
 
 ### 2.1 总体请求链路
 
-- 前端（Vue 3 + TypeScript + Element Plus + Pinia）通过 `/api` 调用 FastAPI；认证使用 JWT（默认 12 小时），密码 PBKDF2-SHA256 哈希存储。
+- 前端（Vue 3 + TypeScript + Element Plus + Pinia）通过 `/api` 调用 FastAPI；认证采用短效 JWT Access Token（默认 15 分钟）+ HttpOnly 可轮换 Refresh Token Cookie（登录保持时长默认 12 小时，可在「系统设置 → 安全」调整），密码 PBKDF2-SHA256 哈希存储。
 - API 路由层只负责参数校验、权限校验与写入审计/业务记录；设备连接、模板渲染、采集、检查、下发等核心逻辑集中在 `app/services`。
 - 耗时任务先落库生成业务记录（批量下发任务、采集运行、配置检查运行、定时任务运行、文件传输作业、通知发送记录、报表记录、AD 域手动同步记录等），再由 `app/services/task_runner.py` 派发到 Celery 或本地回退 runner 后台执行；执行线程每 60 秒刷新记录 `heartbeat_at`，调度检查会回收僵尸记录。
 - 设备访问统一经 `app/drivers` 的 Netmiko 驱动或业务工单 / 文件传输 / 自动发现中的 Paramiko / 原生 socket 实现；每台设备操作前获取设备级互斥锁。
@@ -399,7 +399,9 @@ NetAuto/
 | `TIMEZONE` | 后端时区（导出时间、日志时间、定时任务 cron）；数据库存 UTC | `Asia/Shanghai` |
 | `DEBUG` | 后端调试日志 | `false` |
 | `SECRET_KEY` | JWT 签名密钥 | 开发默认值不安全；**生产必填**，>=32 位随机 |
-| `ACCESS_TOKEN_EXPIRE_MINUTES` | 登录 Token 有效期（分钟） | `720` |
+| `ACCESS_TOKEN_EXPIRE_MINUTES` | Access Token（JWT）有效期（分钟）；短效令牌，过期后前端自动用 HttpOnly Refresh Cookie 续期 | `15` |
+| `REFRESH_TOKEN_EXPIRE_HOURS` | Refresh Token 默认登录保持时长（小时）；可在系统设置「登录保持时长（小时）」中覆盖（键 `security.login_idle_hours`，1~168） | `12` |
+| `AUTH_COOKIE_SECURE` | Refresh Cookie 的 `Secure` 属性：`auto` 按请求是否 HTTPS 自动决定（兼容当前纯 HTTP 与未来 HTTPS 反代），`true` 始终开启，`false` 关闭 | `auto` |
 | `DATABASE_URL` | 数据库连接串 | 本地 SQLite `backend/data/netauto.db`；Compose 覆盖为 PostgreSQL |
 | `REDIS_URL` | Celery 消息代理与设备锁 Redis 地址 | `redis://localhost:6379/0`；仅 `TASK_MODE=celery` 使用 |
 | `TASK_MODE` | 任务模式：`eager`（本地回退 runner：8 worker + 有界队列 128）/ `celery`（Worker + Beat，失联自动降级 `degraded_local`） | `eager`；Compose 用 `celery` |
@@ -457,6 +459,7 @@ NetAuto/
 | 日志轮转 | 保留历史日志文件数 | 90，0~3650；0 表示不清理 |
 | 备份保留 | 备份保留天数 | 90，0~3650；0 表示不按天数清理 |
 | 备份保留 | 每台设备保留份数 | 20，0~10000；0 表示不按份数清理 |
+| 安全 | 登录保持时长（小时） | 12，1~168；登录后在该时长内打开页面或有操作会自动顺延，连续超过该时长无活动则需重新登录（映射 `refresh_token_expire_hours`） |
 | 安全 | 密码最小长度 | 6，6~64（密码还需至少包含 2 种字符类型） |
 | 安全 | 新用户首次登录强制改密 | 开启（生产环境初始管理员始终强制改密） |
 | 安全 | 高危命令检查 | 开启 |
@@ -467,7 +470,7 @@ NetAuto/
 | 业务工单 | DHCP PowerShell 超时 | 60 秒，1~600 |
 
 - **页面交互**：页头只有“刷新”“保存设置”，没有全页“恢复默认”；每个设置项旁有“恢复默认”，点击后仅重置该表单项（含清空密钥类字段，保存时传 null 清除），需再点击“保存设置”才写入数据库。密码 / 密钥类字段留空保存表示保持原值。
-- **热生效**：运行参数修改后立即生效，无需重启；日志轮转参数写入 `logs/.state/.log_rotation_policy.json` 由所有进程热同步；自动发现最长时长对新执行任务生效。部分规则（如 AD 域绑定密码留空保持原值）按各配置接口定义。
+- **热生效**：运行参数修改后立即生效，无需重启；日志轮转参数写入 `logs/.state/.log_rotation_policy.json` 由所有进程热同步；自动发现最长时长对新执行任务生效；登录保持时长对后续登录 / 刷新签发的新会话生效。部分规则（如 AD 域绑定密码留空保持原值）按各配置接口定义。
 - **文件服务器配置**（「服务器配置 → 文件服务器」，键前缀 `server_config.file_server.*`，分组 `server_config_file_server`）：共享根目录 `file_server`（相对 `DATA_DIR`，也支持绝对路径，不存在自动创建）、启用 FTP（默认开，默认账号密码 `ftp/ftp`）、FTP 端口 21（1~65535）、FTP 账号 `ftp`、FTP 密码 `ftp`（加密保存，页面默认 `*` 掩码、按住眼睛查看明文，留空保持原密码，恢复默认并保存恢复为默认密码 `ftp`）、FTP 被动端口 `30000-30100`、启用 TFTP（默认开）、TFTP 端口 69（UDP）。旧版 `file_server.*` 键启动时自动迁移。页面按钮“刷新”“保存配置”及每项“恢复默认”；保存后由独立进程约 1 秒内检测应用。
 - **系统信息面板**（`GET /api/system/settings/system-info`，只读采集、不返回密钥 / 连接串）：分三组——**运行状态**（任务模式、运行模式、Celery Beat、Redis、设备锁、降级开始时间、设备锁宽限期、本地待处理任务、本地调度线程、进行中任务、启用定时任务、最近触发时间；eager 模式下 Beat / Redis 显示“不适用”；鼠标悬停 Celery Beat 状态标签时通过 `beat_detail` 查看整条 Redis 心跳链路详情：最近心跳时间、Redis 键 TTL 剩余秒数，或键缺失 / Redis 读取失败等异常原因与可能故障环节）、**数据规模**（设备数、备份数、用户数（启用 / 总数）、数据库类型与 SQLite 大小，PostgreSQL 不采集库大小）、**运行环境**（服务、版本、环境、Mock 驱动、主机名、PID、操作系统、Python、时区、已运行时长、服务器时间、启动时间、日志目录、服务日志（后端各服务与前端日志生成数量 / 总大小，悬停查看逐项路径与大小）、数据目录、数据盘可用）。不再展示单独“运行说明”行，统一运行模式说明在悬停运行模式标签时显示。
 - **通用交互**：所有菜单页提供手动刷新；仅仪表盘在用户停留且标签页可见时每 5 秒自动刷新，切后台或离开暂停，不提供轮询间隔配置。刷新保留已展开详情行，同一时间只展开一行；全局加载遮罩（`.el-loading-mask`）禁用文本选中，系统设置页刷新请求未完成前忽略重复调用，快速双击刷新不会重复请求也不会选中页面文字；详情抽屉 / 弹窗中的表格支持“条/页”与跳转分页。`GET /api/system/settings/public` 返回密码策略、高危命令检查与工单公开配置；`layout-defaults` 保存在 `DATA_DIR/ui_layout_defaults.json`（管理员访问 `/ui-save` 写入全局默认，版本号更新后所有浏览器下次刷新 / 切页强制覆盖本地记录）。
@@ -526,7 +529,8 @@ logs/
 ## 8. 安全与可靠性
 
 - **凭据加密**：设备账号 / 密码 / 特权密码、业务网络设备密码、文件传输密码、AD 绑定密码、FTP 密码、RADIUS 共享密钥、通知渠道密钥等均用 `CREDENTIAL_KEY` 做 Fernet 对称加密存储；接口不回显密码明文（仅文件服务器 FTP 密码（默认 `ftp`）与 AD 绑定密码按接口设计供管理员页面掩码 + 按住眼睛查看，编辑留空保持原值）。全站密码输入框统一 `*` 掩码且不显示查看按钮。
-- **密码与令牌**：密码 PBKDF2-SHA256（260,000 次迭代）哈希；校验历史哈希迭代次数限制在 10,000~2,000,000。密码需满足最小长度（默认 6，可在 6~64 调整）且至少 2 种字符类型。修改 / 管理员改密 / 脚本重置递增 `token_version`，旧 JWT 立即失效；JWT 默认 12 小时有效。账号禁用后旧 Token 失效。
+- **密码与令牌**：密码 PBKDF2-SHA256（260,000 次迭代）哈希；校验历史哈希迭代次数限制在 10,000~2,000,000。密码需满足最小长度（默认 6，可在 6~64 调整）且至少 2 种字符类型。修改 / 管理员改密 / 脚本重置递增 `token_version`，旧 Access Token 立即失效；账号禁用 / 删除后旧 Token 失效。
+- **登录保持与自动续期**：Access Token 为默认 15 分钟有效的短效 JWT（`type=access`，通过 `Authorization: Bearer` 携带）；Refresh Token 为不透明随机串，仅通过 `HttpOnly`、`SameSite=lax`、`Path=/api/auth` 的 Cookie `netauto_refresh_token` 下发（`Secure` 由 `AUTH_COOKIE_SECURE` 控制，默认 `auto`），响应 JSON 与 `localStorage` 均不保存 Refresh Token 原文，数据库仅存 SHA-256 哈希。每次刷新轮换令牌并滑动顺延「登录保持时长」（系统设置 `security.login_idle_hours`，默认 12 小时，范围 1~168；连续超过该时长无活动则失效）；同一会话族 `family_id` 在宽限窗口（30 秒）外的旧令牌重放会撤销整组会话并记录告警，窗口内并发刷新返回 409 由前端重试。改密 / 管理员重置密码 / 禁用或删除用户 / LDAP 同步禁用或删除时撤销该用户 Refresh 会话；改密后当前浏览器重新签发会话，其他设备需重新登录；退出登录撤销当前会话并清除 Cookie。前端在 401 时单飞刷新并重放原请求，支持多标签页同步（BroadcastChannel + localStorage）与页面活跃保活。
 - **强制改密**：初始管理员固定为 `admin/admin`，无论生产还是非生产环境，使用默认密码 `admin` 登录都强制改密（兼容历史遗留的默认弱密码账号）；管理员编辑本地用户并填写新密码设置 `must_change_password=True` 且递增 `token_version`；`reset_admin_password.py` 清除 `must_change_password` 并递增 `token_version`（登录后不再强制改密）。AD 同步用户不触发强制改密弹窗。新建用户是否强制改密由系统设置“新用户首次登录强制改密”控制（默认开启）。
 - **沙箱与模板**：Jinja2 使用 `SandboxedEnvironment` + `StrictUndefined`，避免任意代码执行和未定义变量静默错误。
 - **设备操作防护**：每台设备操作前获取设备级互斥锁（见 4.3），并发上限 1~32，单进程全局 64 并发槽位；批量下发可选下发前自动备份 + 失败即停，**平台不提供自动回滚**，需回滚时通过配置比对后重新下发。高危命令检查由后端扫描、前端二次确认，后端不强制拦截但会记录审计；可通过系统设置开关。
@@ -543,7 +547,7 @@ API 以 `/api` 为前缀，按菜单分组：设备管理 `/api/automation/*`，
 
 | 分组 | 代表接口 |
 | --- | --- |
-| 认证 | `POST /api/auth/login`、`GET /api/auth/me`、`PUT /api/auth/profile`、`POST /api/auth/change-password` |
+| 认证 | `POST /api/auth/login`（下发 HttpOnly Refresh Cookie）、`POST /api/auth/refresh`（轮换 Refresh Cookie 并换发 Access Token）、`POST /api/auth/logout`（撤销会话并清除 Cookie）、`GET /api/auth/me`、`PUT /api/auth/profile`、`POST /api/auth/change-password`（撤销全部会话并为当前浏览器重签） |
 | 设备管理 | `GET/POST /api/automation/devices`、`POST .../batch-update`、`POST .../batch-delete`、`GET .../options`、`GET .../ids`、`GET .../export?mode=merge|region`、`GET .../import-template`、`POST .../import`、`POST .../danger-check`、`POST .../{id}/exec`、`GET .../{id}/config`、`POST .../{id}/backup`；备份 `GET /api/automation/backups`、`GET /api/automation/backups/diff`、`GET /api/automation/backups/{id}/download` |
 | 配置生成 | `GET/POST /api/config/templates`、`PUT .../{id}`、`POST .../{id}/render` |
 | 批量下发 | `POST /api/config/batch-deploy`、`POST .../check`、`GET /api/config/batch-deploy`、`GET/PUT/DELETE .../{id}`、`GET .../{id}/targets/{target_id}/log` |
@@ -605,11 +609,13 @@ API 以 `/api` 为前缀，按菜单分组：设备管理 `/api/automation/*`，
 - **Q12：为什么审批人配置看不到管理员？**
   审批人下拉仅列出 `approver` 账号，`admin` 不显示但始终可审批；留空表示全部 `approver` 可审批。
 - **Q13：修改密码后其他页面提示登录失效？**
-  安全设计：改密后 `token_version` 递增，旧 JWT 立即失效，需要重新登录。
+  安全设计：改密后 `token_version` 递增使旧 Access Token 立即失效，并撤销该账号所有 Refresh 会话，其他设备需重新登录；当前浏览器会重新签发新的 Access Token 与 Refresh Cookie，无需重新登录。
 - **Q14：为什么同步用户无法修改密码或资料？**
   AD 同步账号的资料与密码以 AD 域为准，平台只读，需在 AD 域修改；平台不允许其改密且不触发强制改密弹窗。
 - **Q15：初始管理员登录后为什么被要求改密？**
   无论生产还是非生产环境，使用默认密码 `admin` 登录都强制改密；通过 `reset_admin_password.py` 重置后会清除待改密标记。AD 同步用户不受影响。
+- **Q16：登录保持时长如何计算，为什么一段时间没操作又要重新登录？**
+  在「系统设置 → 安全 → 登录保持时长（小时）」配置（键 `security.login_idle_hours`，默认 12，范围 1~168）。登录后在时长内打开页面、切回标签页或有操作，前端会通过 `/api/auth/refresh` 轮换 Refresh Cookie 并重新顺延；连续超过该时长无任何活动则 Refresh Cookie 过期，需要重新登录。多标签页并发刷新由后端 30 秒轮换宽限窗口与前端 409 重试 / 标签页同步兜底，不会误退出。
 
 ---
 

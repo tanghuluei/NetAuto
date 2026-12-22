@@ -9,7 +9,7 @@ import type { LoginResponse } from '../types'
  * - 短效 Access Token 由业务请求 Authorization 携带，过期（401）时调用 /auth/refresh；
  * - Refresh Token 仅存在服务端下发的 HttpOnly Cookie 中，JS 不读取；每次刷新后端轮换并滑动顺延；
  * - 同一页面内并发 401 只发一次 /auth/refresh（single-flight），其余请求等待同一结果；
- * - 多标签页并发刷新由后端轮换宽限窗口兜底，冲突标签页通过 BroadcastChannel / storage 同步新令牌；
+ * - 多标签页并发刷新由后端轮换宽限窗口兜底，冲突标签页通过 BroadcastChannel / localStorage 同步新令牌；
  * - 只有页面打开或发生用户操作/业务请求时才视为活跃，并提前刷新 Access Token 顺延 12 小时；
  *   连续 12 小时无活动（页面未操作、业务请求）Refresh Cookie 过期，需要重新登录。
  */
@@ -31,7 +31,8 @@ const ACTIVE_WINDOW_MS = 5 * 60_000
 const MAX_REFRESH_RETRY = 2
 const RETRY_DELAY_MS = 600
 
-// 跨标签页同步新 Access Token 的 BroadcastChannel
+// 跨标签页同步新 Access Token / 退出事件的广播频道与 localStorage 兜底键
+// （storage 事件只在同源其他标签页触发，sessionStorage 变更不会跨标签页通知，因此使用 localStorage）
 const TOKEN_SYNC_CHANNEL = 'netauto_auth_token_sync'
 
 type RefreshListener = (accessToken: string | null, user?: LoginResponse['user']) => void
@@ -85,15 +86,6 @@ function notifyToken(token: string | null, user?: LoginResponse['user']) {
   }
 }
 
-function notifyExpired() {
-  stopProactiveRefresh()
-  clearToken()
-  markTokenChanged()
-  notifyToken(null)
-  const onExpired = sessionExpiredHandler
-  if (onExpired) onExpired()
-}
-
 function broadcastToken(token: string, user?: LoginResponse['user']) {
   if (tokenSync) {
     try {
@@ -102,9 +94,9 @@ function broadcastToken(token: string, user?: LoginResponse['user']) {
       /* ignore */
     }
   }
-  // 写入 sessionStorage 触发同源其他标签页的 storage 事件（BroadcastChannel 不可用时兜底）
+  // 写入 localStorage 触发同源其他标签页的 storage 事件（BroadcastChannel 不可用时兜底）
   try {
-    window.sessionStorage.setItem(
+    window.localStorage.setItem(
       TOKEN_SYNC_CHANNEL,
       JSON.stringify({ type: 'token', token, user, at: Date.now() })
     )
@@ -122,12 +114,41 @@ function applyToken(token: string, user?: LoginResponse['user']) {
 
 function applyTokenFromPeer(token: string, user?: LoginResponse['user']) {
   // 其他标签页已刷新出新令牌：同步本页存储与 store，不重复广播
-  if (!token || token === getToken()) return
-  setToken(token)
+  if (!token) return
+  if (token !== getToken()) {
+    setToken(token)
+  }
   markTokenChanged()
   notifyToken(token, user)
   ensureTokenSyncChannel()
   scheduleHeartbeat()
+}
+
+/**
+ * 结束当前标签页登录态：
+ * - 清理本地 Access Token、停止心跳并通知 Pinia store；
+ * - 广播给其他标签页（避免旧令牌在已撤销 / 已禁用后继续被使用）；
+ * - navigate=false 用于路由守卫内部清理，由守卫自行跳转登录页，避免重复 router.replace。
+ */
+function endAuthSession(options: { broadcast?: boolean; navigate?: boolean } = {}) {
+  const { broadcast = true, navigate = true } = options
+  const hadToken = Boolean(getToken())
+  stopProactiveRefresh()
+  clearToken()
+  markTokenChanged()
+  notifyToken(null)
+  if (!hadToken) return
+  if (broadcast) broadcastLogout()
+  if (navigate && sessionExpiredHandler) sessionExpiredHandler()
+}
+
+function handlePeerLogout() {
+  const hadToken = Boolean(getToken())
+  stopProactiveRefresh()
+  clearToken()
+  markTokenChanged()
+  notifyToken(null)
+  if (hadToken && sessionExpiredHandler) sessionExpiredHandler()
 }
 
 export function setAuthSessionListeners(options: {
@@ -147,15 +168,14 @@ export function activateAuthSession(token: string, user?: LoginResponse['user'])
   scheduleHeartbeat()
 }
 
-/** 主动退出或会话失效：清空登录态并停止保活。 */
+/** 主动退出或会话失效：清空登录态、通知其他标签页并停止保活。 */
 export function expireAuthSession() {
-  notifyExpired()
+  endAuthSession()
 }
 
-/** 本地退出（不发请求）：清空令牌、通知其他标签页并停止保活。 */
-export function clearAuthSession() {
-  notifyExpired()
-  broadcastLogout()
+/** 本地退出（不发请求）：清空令牌、通知其他标签页并停止保活；默认回到登录页。 */
+export function clearAuthSession(options: { navigate?: boolean } = {}) {
+  endAuthSession({ broadcast: true, navigate: options.navigate !== false })
 }
 
 export function broadcastLogout() {
@@ -167,20 +187,13 @@ export function broadcastLogout() {
     }
   }
   try {
-    window.sessionStorage.setItem(
+    window.localStorage.setItem(
       TOKEN_SYNC_CHANNEL,
       JSON.stringify({ type: 'logout', at: Date.now() })
     )
   } catch {
     /* ignore */
   }
-}
-
-function handlePeerLogout() {
-  stopProactiveRefresh()
-  clearToken()
-  markTokenChanged()
-  notifyToken(null)
 }
 
 function ensureTokenSyncChannel() {
@@ -203,18 +216,21 @@ function ensureTokenSyncChannel() {
 }
 
 function onStorageTokenSync(event: StorageEvent) {
-  if (event.key === TOKEN_KEY && event.newValue && event.newValue !== getToken()) {
-    // 其他标签页写入了新的 Access Token
-    markTokenChanged()
-    scheduleHeartbeat()
+  if (event.key === TOKEN_KEY) {
+    // 其他标签页写入 / 清除了 Access Token：同步更新本页 Pinia store、保活心跳与路由
+    if (event.newValue) {
+      applyTokenFromPeer(event.newValue)
+    } else {
+      handlePeerLogout()
+    }
     return
   }
   if (event.key !== TOKEN_SYNC_CHANNEL || !event.newValue) return
   try {
     const data = JSON.parse(event.newValue)
-    if (data.type === 'token' && data.token) {
+    if (data?.type === 'token' && typeof data.token === 'string' && data.token) {
       applyTokenFromPeer(data.token, data.user)
-    } else if (data.type === 'logout') {
+    } else if (data?.type === 'logout') {
       handlePeerLogout()
     }
   } catch {
@@ -222,9 +238,14 @@ function onStorageTokenSync(event: StorageEvent) {
   }
 }
 
-/** 单飞刷新：并发调用共用同一个 Promise，返回新的 Access Token。 */
-export async function refreshAccessToken(): Promise<string> {
+/**
+ * 单飞刷新：并发调用共用同一个 Promise，返回新的 Access Token。
+ * silent=true 用于应用启动且本地无 Access Token 时探测 HttpOnly Refresh Cookie：
+ * 探测失败不广播退出、不主动跳转，由路由守卫继续走未登录流程。
+ */
+export async function refreshAccessToken(options: { silent?: boolean } = {}): Promise<string> {
   if (refreshPromise) return refreshPromise
+  const silent = options.silent === true && !getToken()
   const beforeToken = getToken()
   const beforeChangedAt = tokenChangedAt
   refreshPromise = (async () => {
@@ -253,8 +274,15 @@ export async function refreshAccessToken(): Promise<string> {
         }
         if (status === 401 || status === 403) {
           // 会话真正失效（闲置超时 / 已撤销 / 账号禁用）：清理登录态并回到登录页
-          notifyExpired()
-          throw error
+          // 标记为认证失败，供 401 重放逻辑与临时网络错误区分
+          if (!silent) endAuthSession()
+          const authError = new Error('登录状态已失效') as Error & {
+            isAuthFailure?: boolean
+            status?: number
+          }
+          authError.isAuthFailure = true
+          authError.status = status
+          throw authError
         }
         lastError = error
         if (attempt < MAX_REFRESH_RETRY) {
@@ -269,6 +297,24 @@ export async function refreshAccessToken(): Promise<string> {
     return await refreshPromise
   } finally {
     refreshPromise = null
+  }
+}
+
+/**
+ * 应用启动 / 页面刷新时本地没有 Access Token，但浏览器可能仍持有有效的 HttpOnly Refresh Cookie：
+ * 尝试静默换发 Access Token 并恢复登录态；失败返回 null（不视为会话异常）。
+ */
+export async function restoreAccessTokenFromCookie(): Promise<string | null> {
+  if (getToken()) return getToken()
+  ensureTokenSyncChannel()
+  bindActivityListeners()
+  try {
+    const token = await refreshAccessToken({ silent: true })
+    markActivity()
+    scheduleHeartbeat()
+    return token
+  } catch {
+    return null
   }
 }
 
@@ -381,6 +427,11 @@ export interface AuthRetryConfig extends InternalAxiosRequestConfig {
   _authRetried?: boolean
 }
 
+export type AuthRetryResult =
+  | { status: 'retried'; response: AxiosResponse }
+  | { status: 'expired' }
+  | { status: 'transient'; error: unknown }
+
 function isAuthEndpoint(url: string): boolean {
   return (
     url.includes('/auth/login') ||
@@ -389,31 +440,69 @@ function isAuthEndpoint(url: string): boolean {
   )
 }
 
+function readAuthorization(headers: any): string {
+  if (!headers) return ''
+  if (typeof headers.get === 'function') {
+    const value = headers.get('Authorization') ?? headers.get('authorization')
+    return typeof value === 'string' ? value : ''
+  }
+  return String(headers.Authorization ?? headers.authorization ?? '')
+}
+
+function setAuthorizationHeader(config: AuthRetryConfig, value: string) {
+  const headers = (config.headers || (config.headers = {} as any)) as any
+  if (typeof headers.set === 'function') {
+    headers.set('Authorization', value)
+  } else {
+    headers.Authorization = value
+  }
+}
+
+function isAuthFailureError(error: unknown): boolean {
+  return Boolean(error && (error as { isAuthFailure?: boolean }).isAuthFailure)
+}
+
 /**
- * 401 时尝试刷新并重放原请求。
- * 成功返回重放后的 AxiosResponse；无法或不需要重试时返回 null。
+ * 401 时尝试刷新并重放原请求：
+ * - 若本地令牌已被其他请求 / 标签页更新，直接用新令牌重放，避免重复刷新；
+ * - 刷新得到 401/403（会话失效）返回 expired，由 refreshAccessToken 统一清理并跳转；
+ * - 刷新遇到超时 / 断网等临时错误返回 transient，保留本地登录态，不误清会话。
  */
-export async function retryRequestAfterRefresh(
-  error: AxiosError
-): Promise<AxiosResponse | null> {
+export async function retryRequestAfterRefresh(error: AxiosError): Promise<AuthRetryResult> {
   const original = error.config as AuthRetryConfig | undefined
-  if (!original || original._authRetried) return null
+  if (!original || original._authRetried) {
+    return { status: 'transient', error }
+  }
   const url = original.url || ''
-  if (isAuthEndpoint(url)) return null
+  if (isAuthEndpoint(url)) return { status: 'transient', error }
   try {
-    const token = await refreshAccessToken()
-    original._authRetried = true
-    original.headers = original.headers || ({} as any)
-    ;(original.headers as any).Authorization = `Bearer ${token}`
-    const response = await axios.request(original)
-    return response
-  } catch (retryError) {
-    const status = (retryError as AxiosError)?.response?.status
-    if (status === 401) {
-      // 新令牌仍被拒绝（账号被禁用 / token_version 变化）：结束本次会话
-      notifyExpired()
+    const originalAuth = readAuthorization(original.headers)
+    const currentToken = getToken()
+    let token: string
+    if (currentToken && originalAuth !== `Bearer ${currentToken}`) {
+      // 该请求发出的旧令牌已被其他并发请求 / 标签页刷新替换，直接复用当前新令牌
+      token = currentToken
+    } else {
+      token = await refreshAccessToken()
     }
-    return null
+    original._authRetried = true
+    setAuthorizationHeader(original, `Bearer ${token}`)
+    // 使用无拦截器的认证客户端重放，避免再次进入 401 拦截器形成循环
+    const response = await authClient.request(original)
+    return { status: 'retried', response }
+  } catch (retryError) {
+    if (isAuthFailureError(retryError)) {
+      // refreshAccessToken 已结束会话并导航
+      return { status: 'expired' }
+    }
+    const retryStatus = (retryError as AxiosError)?.response?.status
+    if (retryStatus === 401 || retryStatus === 403) {
+      // 新令牌仍被拒绝（账号被禁用 / token_version 变化）：结束本次会话
+      endAuthSession()
+      return { status: 'expired' }
+    }
+    // 刷新 / 重放临时失败：保留登录态，交由调用方提示并允许稍后重试
+    return { status: 'transient', error: retryError }
   }
 }
 

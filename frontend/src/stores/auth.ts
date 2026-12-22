@@ -6,12 +6,12 @@ import {
   logout as logoutApi,
   updateProfile as updateProfileApi
 } from '../api'
-import { clearToken, getToken, setToken } from '../utils/tokenStorage'
+import { getToken } from '../utils/tokenStorage'
 import {
   activateAuthSession,
   clearAuthSession,
-  expireAuthSession,
   logoutRequest,
+  restoreAccessTokenFromCookie,
   resumeAuthSession,
   setAuthSessionListeners
 } from '../utils/authSession'
@@ -76,6 +76,18 @@ export const useAuthStore = defineStore('auth', {
       this.token = token
       if (token) resumeAuthSession()
     },
+    /**
+     * 本地没有 Access Token 时尝试用 HttpOnly Refresh Cookie 静默恢复登录态
+     * （浏览器关闭重开或仅保留 Cookie 的场景），失败返回 false 由路由守卫走登录页。
+     */
+    async restoreSessionFromCookie(): Promise<boolean> {
+      this.ensureSessionListeners()
+      if (this.token) return true
+      const token = await restoreAccessTokenFromCookie()
+      if (!token) return false
+      this.token = getToken() || token
+      return true
+    },
     async login(username: string, password: string) {
       this.ensureSessionListeners()
       const result = await loginApi(username, password)
@@ -100,7 +112,6 @@ export const useAuthStore = defineStore('auth', {
       this.token = result.access_token
       this.user = result.user
       // 改密后后端已轮换 Refresh Cookie，前端同步新 Access Token 并恢复保活
-      setToken(result.access_token)
       activateAuthSession(result.access_token, result.user)
       return result
     },
@@ -109,14 +120,14 @@ export const useAuthStore = defineStore('auth', {
       await logoutApi()
       this.token = ''
       this.user = null
-      clearAuthSession()
+      // 由调用方（菜单退出 / 路由守卫）决定跳转，避免与 sessionExpiredHandler 重复 router.replace
+      clearAuthSession({ navigate: false })
     },
-    /** 无需请求后端的本地清理（如路由守卫发现 token 失效时） */
+    /** 无需请求后端的本地清理（如路由守卫发现 token 失效时）：不主动跳转，由当前守卫决定去向 */
     clearLocalSession() {
       this.token = ''
       this.user = null
-      clearToken()
-      expireAuthSession()
+      clearAuthSession({ navigate: false })
     }
   }
 })
