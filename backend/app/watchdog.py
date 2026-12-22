@@ -1,8 +1,11 @@
-"""NetAuto 本地 API 看门狗。
+"""NetAuto 本地看门狗。
 
-仅用于本地部署（Docker 部署不使用本模块）：由本地启动脚本拉起，与 API 一起启动；
-API 卡死或异常退出后停止前端、RADIUS、FTP/TFTP、Celery Worker / Beat 以及 API 本身，
-看门狗随后退出，不自动重启业务，也不触碰数据库和 Redis。
+仅用于本地部署（Docker 部署不使用本模块）：由本地启动脚本拉起，先启动 API，
+API 健康后启动文件服务器、RADIUS、Celery Worker / Beat（TASK_MODE=celery 时）与前端 Vite。
+运行期间逐服务监控业务进程：进程退出或端口 / 健康检查失败时只自动拉起该服务，
+不影响其他服务；每个服务在 1 小时滑动窗口内最多自动拉起 2 次，超过后不再拉起并写入
+watchdog.log，自动拉起后连续稳定运行满 24 小时则清空该服务的拉起计数。
+数据库和 Redis 不在看门狗监控与拉起范围内。
 
 看门狗核心逻辑只依赖 Python 标准库，便于在本地虚拟环境中直接运行；
 日志配置优先复用 app.core.log_setup 的轮转设置写入 logs/backend.log/watchdog/watchdog.log，
@@ -18,44 +21,41 @@ from __future__ import annotations
 
 import argparse
 import ctypes
+import errno
 import json
 import logging
 import os
 import re
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import threading
 import time
 import urllib.error
 import urllib.request
+from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
+
+from app.core.runtime_status import read_service_status, resolve_log_dir
 
 # app/watchdog.py -> backend -> 项目根目录
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 ROOT_DIR = BACKEND_DIR.parent
 
 # 退出码约定：
-# 0：正常停止（用户按 Ctrl+C 或终端关闭）
-# 1：本地模式检测到 API 异常并完成业务进程清理
-# 2：看门狗自身配置或启动错误
+# 0：正常停止（用户按 Ctrl+C 或终端关闭，或正常清理后退出）
+# 2：看门狗自身配置或运行错误（异常退出）
 EXIT_OK = 0
-EXIT_API_FAILURE = 1
 EXIT_WATCHDOG_ERROR = 2
 
 
 def get_log_dir() -> Path:
     """返回日志目录：优先使用 LOG_DIR，本地默认项目根目录 logs。"""
-    configured = os.environ.get("LOG_DIR", "").strip()
-    if configured:
-        return Path(configured)
-    # 与项目根目录脱节时（例如只拷贝了 backend 运行）回退到 backend/logs
-    if (ROOT_DIR / "frontend").exists() or (ROOT_DIR / ".venv").exists():
-        return ROOT_DIR / "logs"
-    return BACKEND_DIR / "logs"
+    return resolve_log_dir()
 
 
 # 后端服务运行日志：logs/backend.log/<服务名>/<服务名>.log（与 app.core.log_setup 保持一致），
@@ -143,6 +143,10 @@ class WatchdogConfig:
     failure_threshold: int = 3
     startup_grace: float = 120.0
     stop_timeout: float = 20.0
+    # 单服务自动拉起配额：滑动窗口内最多 2 次，稳定运行 24 小时清空计数
+    restart_limit: int = 2
+    restart_window: float = 3600.0
+    stable_reset: float = 86400.0
 
     @classmethod
     def from_env(
@@ -159,11 +163,14 @@ class WatchdogConfig:
             failure_threshold=_env_int(env, "WATCHDOG_FAILURE_THRESHOLD", 3, minimum=1),
             startup_grace=_env_float(env, "WATCHDOG_STARTUP_GRACE", 120.0),
             stop_timeout=_env_float(env, "WATCHDOG_STOP_TIMEOUT", 20.0),
+            restart_limit=_env_int(env, "WATCHDOG_RESTART_LIMIT", 2, minimum=1),
+            restart_window=_env_float(env, "WATCHDOG_RESTART_WINDOW", 3600.0),
+            stable_reset=_env_float(env, "WATCHDOG_STABLE_RESET", 86400.0),
         )
 
 
 # ---------------------------------------------------------------------------
-# API 健康状态机
+# 健康探测与状态机
 # ---------------------------------------------------------------------------
 
 
@@ -192,6 +199,109 @@ def probe_health(url: str, timeout: float) -> bool:
         return False
 
 
+def probe_tcp_port(host: str, port: int, timeout: float) -> bool:
+    """通过实际 TCP 连接检查端口是否可连接（用于前端 Vite 开发服务器）。"""
+    if port <= 0 or port > 65535:
+        return False
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def _probe_host_and_family(host: str) -> tuple[str, int]:
+    """把服务监听地址转换为本地探活绑定地址与地址族。"""
+    value = str(host or "").strip()
+    if value in ("", "0.0.0.0", "*"):
+        return "0.0.0.0", socket.AF_INET
+    if value in ("::", "[::]"):
+        return "::", socket.AF_INET6
+    if value.lower() == "localhost":
+        return "127.0.0.1", socket.AF_INET
+    value = value.strip("[]")
+    return value, socket.AF_INET6 if ":" in value else socket.AF_INET
+
+
+def probe_port_listening(host: str, port: int, *, udp: bool = False) -> bool:
+    """不向业务端口发起连接或发送数据，通过端口占用判断服务是否已监听。
+
+    先尝试绑定与业务服务相同的地址 / 端口：绑定成功说明端口空闲（未监听）；
+    收到 EADDRINUSE 说明已有服务占用（已监听）。TCP 在权限不足时退化为实际连接探测，
+    UDP 无法做无副作用连接探测时认为进程存活即端口正常。
+    """
+    if not isinstance(port, int) or port <= 0 or port > 65535:
+        return False
+    bind_host, family = _probe_host_and_family(host)
+    sock_type = socket.SOCK_DGRAM if udp else socket.SOCK_STREAM
+    sock = socket.socket(family, sock_type)
+    try:
+        sock.bind((bind_host, port))
+        return False
+    except OSError as exc:
+        code = getattr(exc, "winerror", None) or exc.errno
+        if code in (errno.EADDRINUSE, 10048):
+            return True
+        if code in (errno.EACCES, 13, 10013):
+            if not udp:
+                return probe_tcp_port(bind_host, port, 1.0)
+            return True
+        return False
+    finally:
+        try:
+            sock.close()
+        except OSError:
+            pass
+
+
+def _frontend_port() -> int:
+    """返回本地 Vite 开发服务器监听端口，与启动脚本保持同一优先级。"""
+    raw = os.environ.get("VITE_PORT") or os.environ.get("FRONTEND_PORT") or "5173"
+    try:
+        return int(str(raw).strip())
+    except ValueError:
+        return 5173
+
+
+def probe_file_server_health(process_pid: int) -> bool:
+    """检查文件服务器运行时状态以及已启用的 FTP/TFTP 监听端口。"""
+    status = read_service_status("file-server")
+    if not status or status.get("pid") != process_pid:
+        return False
+    host = str(status.get("bind_host") or "0.0.0.0")
+    for key, udp in (("ftp", False), ("tftp", True)):
+        item = status.get(key)
+        if not isinstance(item, dict):
+            return False
+        if not bool(item.get("enabled")):
+            continue
+        if not bool(item.get("running")):
+            return False
+        try:
+            port = int(item.get("port") or 0)
+        except (TypeError, ValueError):
+            return False
+        if not probe_port_listening(host, port, udp=udp):
+            return False
+    return True
+
+
+def probe_radius_health(process_pid: int) -> bool:
+    """检查 RADIUS 运行时状态以及认证 / 计费 UDP 监听端口。"""
+    status = read_service_status("radius-server")
+    if not status or status.get("pid") != process_pid:
+        return False
+    host = str(status.get("bind_host") or "0.0.0.0")
+    for key in ("auth_port", "acct_port"):
+        try:
+            port = int(status.get(key) or 0)
+        except (TypeError, ValueError):
+            return False
+        if not probe_port_listening(host, port, udp=True):
+            return False
+    return True
+
+
 @dataclass(frozen=True)
 class GuardDecision:
     """一次健康探测后的状态机决策。"""
@@ -201,20 +311,27 @@ class GuardDecision:
 
 
 class ApiGuard:
-    """API 健康判定状态机。
+    """通用服务健康判定状态机（名称保留 ApiGuard 以兼容已有调用与测试）。
 
-    STARTING：启动宽限期内只等待，不因偶发探测失败触发清理；但 API 进程/容器
-    已经退出时立即判定失败。首次健康后进入 MONITORING 并通知调用方启动依赖服务。
-    MONITORING：连续失败达到阈值，或进程/容器退出时判定失败；任一次成功都会
+    STARTING：启动宽限期内只等待，不因偶发探测失败触发清理；但服务进程
+    已经退出时立即判定失败。首次健康后进入 MONITORING。
+    MONITORING：连续失败达到阈值，或进程退出时判定失败；任一次成功都会
     清零连续失败计数。
     """
 
     PHASE_STARTING = "starting"
     PHASE_MONITORING = "monitoring"
 
-    def __init__(self, config: WatchdogConfig, clock: Callable[[], float] = time.monotonic):
+    def __init__(
+        self,
+        config: WatchdogConfig,
+        clock: Callable[[], float] = time.monotonic,
+        *,
+        service_name: str = "API",
+    ):
         self._config = config
         self._clock = clock
+        self._service_name = service_name
         self.phase = self.PHASE_STARTING
         self._first_observed_at: float | None = None
         self.consecutive_failures = 0
@@ -230,9 +347,9 @@ class ApiGuard:
         if self._first_observed_at is None:
             self._first_observed_at = current
 
-        # 进程/容器明确退出时无需等待连续失败阈值，直接按异常处理
+        # 进程明确退出时无需等待连续失败阈值，直接按异常处理
         if process_exited:
-            return GuardDecision(failure_reason="API 进程/容器已退出")
+            return GuardDecision(failure_reason=f"{self._service_name} 进程已退出")
 
         if self.phase == self.PHASE_STARTING:
             if healthy:
@@ -243,7 +360,7 @@ class ApiGuard:
             if elapsed >= self._config.startup_grace:
                 return GuardDecision(
                     failure_reason=(
-                        f"API 在启动宽限期 {self._config.startup_grace:g} 秒内未通过健康检查"
+                        f"{self._service_name} 在启动宽限期 {self._config.startup_grace:g} 秒内未通过健康检查"
                     )
                 )
             return GuardDecision()
@@ -256,11 +373,77 @@ class ApiGuard:
         if self.consecutive_failures >= self._config.failure_threshold:
             return GuardDecision(
                 failure_reason=(
-                    f"API 连续 {self.consecutive_failures} 次健康检查失败"
+                    f"{self._service_name} 连续 {self.consecutive_failures} 次健康检查失败"
                     f"（阈值 {self._config.failure_threshold}）"
                 )
             )
         return GuardDecision()
+
+
+class RestartBudget:
+    """单个服务的自动拉起配额状态。
+
+    - 按服务独立统计，任意滑动窗口（默认 1 小时）内最多自动拉起 N 次（默认 2 次）；
+    - 超过上限时永久标记 exhausted，不再自动拉起；
+    - 自动拉起后连续健康运行达到稳定时长（默认 24 小时）时清空窗口计数。
+    """
+
+    def __init__(
+        self,
+        limit: int,
+        window: float,
+        stable_reset: float,
+        *,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self.limit = max(1, int(limit))
+        self.window = max(float(window), 0.0)
+        self.stable_reset = max(float(stable_reset), 0.0)
+        self._clock = clock
+        self._restarts: deque[float] = deque()
+        self.exhausted = False
+        self.stable_since: float | None = None
+
+    def _prune(self, now: float) -> None:
+        cutoff = now - self.window
+        while self._restarts and self._restarts[0] <= cutoff:
+            self._restarts.popleft()
+
+    @property
+    def restart_count(self) -> int:
+        return len(self._restarts)
+
+    def request_restart(self, now: float | None = None) -> tuple[bool, int]:
+        """尝试占用一次自动拉起额度，返回 (是否允许, 当前窗口已使用次数)。
+
+        已耗尽时返回 (False, limit)；窗口内次数达到上限时本次不拉起并永久标记耗尽。
+        """
+        current = self._clock() if now is None else now
+        if self.exhausted:
+            return False, self.limit
+        self._prune(current)
+        if len(self._restarts) >= self.limit:
+            self.exhausted = True
+            return False, self.limit
+        self._restarts.append(current)
+        self.stable_since = None
+        return True, len(self._restarts)
+
+    def note_healthy(self, now: float | None = None) -> bool:
+        """记录服务处于健康状态；连续稳定达到重置时长时清空计数并返回 True。"""
+        current = self._clock() if now is None else now
+        if self.stable_since is None:
+            self.stable_since = current
+            return False
+        if self._restarts and current - self.stable_since >= self.stable_reset:
+            self._restarts.clear()
+            self.stable_since = current
+            return True
+        return False
+
+    def note_unhealthy(self) -> None:
+        """健康检查失败时中断稳定运行计时，重新健康后需重新累计。"""
+        self.stable_since = None
 
 
 # ---------------------------------------------------------------------------
@@ -739,14 +922,33 @@ def stop_managed_processes(
         proc.close()
 
 
+SERVICE_LABELS: dict[str, str] = {
+    "api": "API",
+    "file-server": "文件服务器",
+    "radius-server": "RADIUS 服务",
+    "celery-worker": "Celery Worker",
+    "celery-beat": "Celery Beat",
+    "frontend": "前端 Vite",
+}
+
+
+def available_service_keys() -> tuple[str, ...]:
+    """返回当前本地部署实际启用的业务服务标识（不含数据库和 Redis）。"""
+    keys = ["api", "file-server", "radius-server"]
+    if os.environ.get("TASK_MODE", "").strip().lower() == "celery":
+        keys.extend(["celery-worker", "celery-beat"])
+    keys.append("frontend")
+    return tuple(keys)
+
+
 class LocalStack:
-    """本地业务进程集合：负责启动 API、依赖服务及统一清理。"""
+    """本地业务进程集合：负责按服务启动 / 单独重启进程及统一清理。"""
 
     def __init__(self, logger: logging.Logger):
         self.logger = logger
         self.api: ManagedProcess | None = None
         self.dependents: list[ManagedProcess] = []
-        self._dependents_started = False
+        self.processes: dict[str, ManagedProcess] = {}
         self._all_processes: list[ManagedProcess] = []
 
     def _start(
@@ -824,112 +1026,130 @@ class LocalStack:
         self.logger.info("已启动%s（PID=%s，日志=%s）", name, proc.pid, log_path)
         return proc
 
-    def start_api(self) -> None:
-        """按原开发脚本参数启动 API（保留 --reload 热更新）。"""
-        host = os.environ.get("BACKEND_HOST", "0.0.0.0")
-        port = os.environ.get("BACKEND_PORT", "8000")
-        self.api = self._start(
-            "API",
-            [
-                sys.executable,
-                "-m",
-                "uvicorn",
-                "app.main:app",
-                "--reload",
-                "--reload-dir",
-                "app",
-                "--host",
-                host,
-                "--port",
-                port,
-                "--timeout-graceful-shutdown",
-                "5",
-                # Uvicorn 日志统一带本地时间戳，--reload 父进程启动日志也带时间
-                "--log-config",
-                "uvicorn_log_config.json",
-            ],
-            BACKEND_DIR,
-            backend_service_log_path("api"),
-            service="api",
-        )
+    def start_service(self, key: str) -> ManagedProcess:
+        """启动指定业务服务并登记到进程集合，供首次启动与异常后单独重新拉起复用。"""
+        label = SERVICE_LABELS.get(key)
+        if label is None:
+            raise ValueError(f"未知的本地服务：{key}")
 
-    def start_dependents(self) -> None:
-        """在 API 第一次健康后启动独立服务器、可选 Celery 进程和前端开发服务器。"""
-        if self._dependents_started:
-            return
-        self._dependents_started = True
-
-        # 后端服务按服务名写入 logs/backend.log/<服务名>/<服务名>.log，
-        # 前端 Vite 日志单独写入 logs/frontend.log/frontend.log
-        specs: list[tuple[str, Sequence[str], Path, Path, str | None]] = [
-            (
-                "文件服务器",
+        if key == "api":
+            host = os.environ.get("BACKEND_HOST", "0.0.0.0")
+            port = os.environ.get("BACKEND_PORT", "8000")
+            proc = self._start(
+                label,
+                [
+                    sys.executable,
+                    "-m",
+                    "uvicorn",
+                    "app.main:app",
+                    "--reload",
+                    "--reload-dir",
+                    "app",
+                    "--host",
+                    host,
+                    "--port",
+                    port,
+                    "--timeout-graceful-shutdown",
+                    "5",
+                    # Uvicorn 日志统一带本地时间戳，--reload 父进程启动日志也带时间
+                    "--log-config",
+                    "uvicorn_log_config.json",
+                ],
+                BACKEND_DIR,
+                backend_service_log_path("api"),
+                service="api",
+            )
+            self.api = proc
+        elif key == "file-server":
+            proc = self._start(
+                label,
                 [sys.executable, "-m", "app.servers.file_server"],
                 BACKEND_DIR,
                 backend_service_log_path("file-server"),
-                "file-server",
-            ),
-            (
-                "RADIUS 服务",
+                service="file-server",
+            )
+        elif key == "radius-server":
+            proc = self._start(
+                label,
                 [sys.executable, "-m", "app.servers.radius_server"],
                 BACKEND_DIR,
                 backend_service_log_path("radius-server"),
-                "radius-server",
-            ),
-        ]
-        if os.environ.get("TASK_MODE", "").strip().lower() == "celery":
-            specs.extend(
+                service="radius-server",
+            )
+        elif key == "celery-worker":
+            proc = self._start(
+                label,
                 [
-                    (
-                        "Celery Worker",
-                        [
-                            sys.executable,
-                            "-m",
-                            "celery",
-                            "-A",
-                            "app.workers.celery_app.celery_app",
-                            "worker",
-                            "--pool=threads",
-                            "--concurrency=4",
-                            "-l",
-                            "info",
-                        ],
-                        BACKEND_DIR,
-                        backend_service_log_path("celery-worker"),
-                        "celery-worker",
-                    ),
-                    (
-                        "Celery Beat",
-                        [
-                            sys.executable,
-                            "-m",
-                            "celery",
-                            "-A",
-                            "app.workers.celery_app.celery_app",
-                            "beat",
-                            "-l",
-                            "info",
-                            "--schedule",
-                            "data/celerybeat-schedule",
-                        ],
-                        BACKEND_DIR,
-                        backend_service_log_path("celery-beat"),
-                        "celery-beat",
-                    ),
-                ]
+                    sys.executable,
+                    "-m",
+                    "celery",
+                    "-A",
+                    "app.workers.celery_app.celery_app",
+                    "worker",
+                    "--pool=threads",
+                    "--concurrency=4",
+                    "-l",
+                    "info",
+                ],
+                BACKEND_DIR,
+                backend_service_log_path("celery-worker"),
+                service="celery-worker",
+            )
+        elif key == "celery-beat":
+            proc = self._start(
+                label,
+                [
+                    sys.executable,
+                    "-m",
+                    "celery",
+                    "-A",
+                    "app.workers.celery_app.celery_app",
+                    "beat",
+                    "-l",
+                    "info",
+                    "--schedule",
+                    "data/celerybeat-schedule",
+                ],
+                BACKEND_DIR,
+                backend_service_log_path("celery-beat"),
+                service="celery-beat",
+            )
+        else:
+            npm = shutil.which("npm.cmd" if os.name == "nt" else "npm") or shutil.which("npm")
+            if not npm:
+                raise RuntimeError("未找到 npm，无法启动前端开发服务器")
+            proc = self._start(
+                label,
+                [npm, "run", "dev"],
+                ROOT_DIR / "frontend",
+                frontend_log_path(),
+                service=None,
             )
 
-        npm = shutil.which("npm.cmd" if os.name == "nt" else "npm") or shutil.which("npm")
-        if not npm:
-            raise RuntimeError("未找到 npm，无法启动前端开发服务器")
-        specs.append(
-            ("前端 Vite", [npm, "run", "dev"], ROOT_DIR / "frontend", frontend_log_path(), None)
-        )
+        self.processes[key] = proc
+        if key != "api":
+            self.dependents.append(proc)
+        return proc
 
-        for name, command, cwd, log_path, service in specs:
-            self.dependents.append(
-                self._start(name, command, cwd, log_path, service=service)
-            )
+    def detach_service(self, key: str) -> ManagedProcess | None:
+        """从托管集合中移除指定服务（停止与重启前调用），保留已关闭进程记录。"""
+        proc = self.processes.pop(key, None)
+        if key == "api":
+            if self.api is proc:
+                self.api = None
+        elif proc is not None:
+            self.dependents = [item for item in self.dependents if item is not proc]
+        return proc
+
+    def start_api(self) -> ManagedProcess:
+        """按原开发脚本参数启动 API（保留 --reload 热更新）。"""
+        return self.start_service("api")
+
+    def start_dependents(self) -> None:
+        """在 API 第一次健康后启动独立服务器、可选 Celery 进程和前端开发服务器。"""
+        for key in available_service_keys():
+            if key != "api":
+                self.start_service(key)
 
     def stop_all(self, timeout: float) -> None:
         """统一清理：先停依赖服务（倒序），最后停止 API。"""
@@ -1007,17 +1227,53 @@ class SingleInstanceLock:
 # ---------------------------------------------------------------------------
 
 
+@dataclass
+class _ServiceRuntime:
+    """单个受监控服务的运行时状态（隔离各服务的健康状态与自动拉起配额）。"""
+
+    key: str
+    label: str
+    budget: RestartBudget
+    guard: ApiGuard
+    activated: bool = True
+    started_once: bool = False
+    process: ManagedProcess | None = None
+
+
+def _probe_service_health(
+    key: str,
+    process: ManagedProcess,
+    config: WatchdogConfig,
+    *,
+    api_probe: Callable[[str, float], bool] = probe_health,
+) -> bool:
+    """按服务类型执行健康检查：API 检查 /health，其余检查端口或进程存活。"""
+    if key == "api":
+        return api_probe(config.api_health_url, config.http_timeout)
+    if key == "frontend":
+        return probe_tcp_port("localhost", _frontend_port(), config.http_timeout)
+    if key == "file-server":
+        return probe_file_server_health(process.pid)
+    if key == "radius-server":
+        return probe_radius_health(process.pid)
+    # Celery Worker / Beat 不监听本地业务端口，按进程存活监控
+    return True
+
+
 def _log_local_commands(logger: logging.Logger) -> None:
     """输出本地模式启动摘要，提示日志位置与停止行为。"""
     port = os.environ.get("BACKEND_PORT", "8000")
-    vite_port = os.environ.get("VITE_PORT") or os.environ.get("FRONTEND_PORT") or "5173"
+    vite_port = _frontend_port()
     logger.info("本地 API 地址：http://localhost:%s ，前端地址：http://localhost:%s", port, vite_port)
     logger.info(
         "后端服务日志按服务写入 %s/<服务名>/<服务名>.log，前端日志写入 %s",
         get_log_dir() / BACKEND_LOG_DIR_NAME,
         frontend_log_path(),
     )
-    logger.info("按 Ctrl+C 正常停止全部服务；API 异常时看门狗会自动清理并退出，不保留")
+    logger.info(
+        "按 Ctrl+C 正常停止全部服务；各服务异常时由看门狗单独自动拉起（每服务默认 1 小时内最多 2 次，"
+        "稳定运行满 24 小时重置计数；超过上限不再拉起并写入 watchdog.log）"
+    )
 
 
 def run_local(
@@ -1026,7 +1282,7 @@ def run_local(
     *,
     probe: Callable[[str, float], bool] = probe_health,
 ) -> int:
-    """本地部署模式：异常停机后看门狗退出，不自动重启业务。"""
+    """本地部署主循环：逐服务监控，异常时按配额独立拉起，直到收到停止信号或自身异常。"""
     lock = SingleInstanceLock(get_log_dir() / "watchdog.lock")
     try:
         lock.acquire()
@@ -1037,34 +1293,136 @@ def run_local(
     stop_event = threading.Event()
     install_stop_handlers(stop_event)
     stack = LocalStack(logger)
-    guard = ApiGuard(config)
     exit_code = EXIT_OK
     _log_local_commands(logger)
 
+    service_keys = available_service_keys()
+    runtimes: dict[str, _ServiceRuntime] = {}
+    for key in service_keys:
+        label = SERVICE_LABELS[key]
+        runtimes[key] = _ServiceRuntime(
+            key=key,
+            label=label,
+            budget=RestartBudget(
+                config.restart_limit,
+                config.restart_window,
+                config.stable_reset,
+            ),
+            guard=ApiGuard(config, service_name=label),
+            activated=(key == "api"),
+        )
+    dependents_activated = False
+
+    def activate_dependents() -> None:
+        """API 首次健康后启动全部依赖服务；失败由后续监控循环按配额自动重试。"""
+        nonlocal dependents_activated
+        if dependents_activated:
+            return
+        dependents_activated = True
+        logger.info("API 健康检查通过，开始启动依赖服务（独立服务器、Celery、前端）")
+        for key in service_keys:
+            if key == "api":
+                continue
+            runtime = runtimes[key]
+            runtime.activated = True
+            runtime.started_once = True
+            try:
+                runtime.process = stack.start_service(key)
+            except Exception as exc:  # noqa: BLE001 - 单个依赖启动失败不影响其他服务启动
+                logger.exception("启动%s失败：%s", runtime.label, exc)
+                runtime.process = None
+
+    def handle_service_failure(runtime: _ServiceRuntime, reason: str, now: float) -> None:
+        """停止异常服务并按配额尝试重新拉起；超限后永久停止该服务自动拉起。"""
+        # 用户已按 Ctrl+C / 关闭终端时只交给 finally 统一停止，绝不再触发自动拉起
+        if stop_event.is_set():
+            return
+        proc = stack.detach_service(runtime.key)
+        if proc is not None:
+            try:
+                stop_managed_processes(
+                    [proc],
+                    config.stop_timeout,
+                    logger,
+                    label=f"{runtime.label}旧进程",
+                )
+            except Exception:  # noqa: BLE001 - 清理旧进程失败仍需继续处理配额与日志
+                logger.exception("停止%s旧进程时发生错误", runtime.label)
+        runtime.process = None
+        runtime.guard = ApiGuard(config, service_name=runtime.label)
+        allowed, used = runtime.budget.request_restart(now)
+        if not allowed:
+            logger.error(
+                "%s 在 %.0f 秒滑动窗口内自动拉起次数已达上限 %d 次，不再自动拉起（原因：%s）；"
+                "看门狗继续监控其他服务，数据库和 Redis 不受影响；请人工排查后重新运行本地启动脚本",
+                runtime.label,
+                config.restart_window,
+                config.restart_limit,
+                reason,
+            )
+            return
+        logger.warning(
+            "%s 异常：%s；开始第 %d/%d 次自动拉起（窗口 %.0f 秒）",
+            runtime.label,
+            reason,
+            used,
+            config.restart_limit,
+            config.restart_window,
+        )
+        try:
+            runtime.process = stack.start_service(runtime.key)
+        except Exception as exc:  # noqa: BLE001 - 拉起失败下次监控循环继续按配额处理
+            logger.exception("%s 第 %d 次自动拉起失败：%s", runtime.label, used, exc)
+            runtime.process = None
+
     try:
-        stack.start_api()
+        api_runtime = runtimes["api"]
+        api_runtime.started_once = True
+        try:
+            api_runtime.process = stack.start_service("api")
+        except Exception as exc:  # noqa: BLE001 - 初始启动失败由监控循环按配额处理
+            logger.exception("初始启动 API 失败：%s", exc)
+            api_runtime.process = None
+
         while not stop_event.is_set():
             now = time.monotonic()
-            api_exited = stack.api is None or stack.api.poll() is not None
-            healthy = False
-            if not api_exited:
-                healthy = probe(config.api_health_url, config.http_timeout)
-            decision = guard.observe(healthy, api_exited, now)
-
-            if decision.just_became_healthy and not stop_event.is_set():
-                logger.info("API 健康检查通过，开始启动依赖服务（独立服务器、Celery、前端）")
-                try:
-                    stack.start_dependents()
-                except Exception as exc:  # noqa: BLE001 - 启动失败也要走统一清理
-                    logger.exception("启动依赖服务失败：%s", exc)
-                    exit_code = EXIT_WATCHDOG_ERROR
+            for key in service_keys:
+                if stop_event.is_set():
                     break
-
-            if decision.failure_reason:
-                logger.error("检测到 API 异常：%s", decision.failure_reason)
-                exit_code = EXIT_API_FAILURE
-                break
-
+                runtime = runtimes[key]
+                if not runtime.activated or runtime.budget.exhausted:
+                    continue
+                proc = runtime.process
+                if proc is None:
+                    if runtime.started_once:
+                        handle_service_failure(runtime, f"{runtime.label} 未在运行", now)
+                    continue
+                exit_code = proc.poll()
+                if exit_code is not None:
+                    handle_service_failure(
+                        runtime,
+                        f"{runtime.label} 进程已退出（退出码={exit_code}）",
+                        now,
+                    )
+                    continue
+                healthy = _probe_service_health(key, proc, config, api_probe=probe)
+                if healthy:
+                    decision = runtime.guard.observe(True, now=now)
+                    if decision.just_became_healthy:
+                        logger.info("%s 健康检查通过", runtime.label)
+                        if key == "api" and not dependents_activated:
+                            activate_dependents()
+                    if runtime.budget.note_healthy(now):
+                        logger.info(
+                            "%s 已连续稳定运行满 %.0f 秒，自动拉起计数已重置",
+                            runtime.label,
+                            config.stable_reset,
+                        )
+                else:
+                    runtime.budget.note_unhealthy()
+                    decision = runtime.guard.observe(False, now=now)
+                    if decision.failure_reason:
+                        handle_service_failure(runtime, decision.failure_reason, now)
             stop_event.wait(config.poll_interval)
 
         if stop_event.is_set():
@@ -1080,12 +1438,7 @@ def run_local(
             logger.exception("清理本地业务进程时发生错误")
         lock.release()
 
-    if exit_code == EXIT_API_FAILURE:
-        logger.error(
-            "全部业务进程已停止（数据库和 Redis 不受看门狗管理），看门狗退出且不保留；"
-            "请排查后重新运行启动脚本"
-        )
-    elif exit_code == EXIT_OK:
+    if exit_code == EXIT_OK:
         logger.info("本地业务进程已全部停止，看门狗退出")
     else:
         logger.error("本地看门狗异常退出（退出码=%d）", exit_code)
@@ -1094,7 +1447,7 @@ def run_local(
 
 def main(argv: Sequence[str] | None = None) -> int:
     """命令行入口：python -m app.watchdog local（仅支持本地部署模式）。"""
-    parser = argparse.ArgumentParser(description="NetAuto 本地 API 看门狗")
+    parser = argparse.ArgumentParser(description="NetAuto 本地看门狗")
     parser.add_argument(
         "mode",
         nargs="?",
@@ -1116,13 +1469,17 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     logger = setup_logging(args.mode)
     logger.info(
-        "启动参数：url=%s interval=%gs timeout=%gs threshold=%d startup_grace=%gs stop_timeout=%gs",
+        "启动参数：url=%s interval=%gs timeout=%gs threshold=%d startup_grace=%gs stop_timeout=%gs "
+        "restart_limit=%d restart_window=%gs stable_reset=%gs",
         config.api_health_url,
         config.poll_interval,
         config.http_timeout,
         config.failure_threshold,
         config.startup_grace,
         config.stop_timeout,
+        config.restart_limit,
+        config.restart_window,
+        config.stable_reset,
     )
     return run_local(config, logger)
 

@@ -129,14 +129,16 @@ if not exist "frontend\node_modules" (
 
 echo ---------- 5. 通过看门狗启动整套本地业务 ----------
 echo 本地模式：看门狗先拉起 API，健康后拉起文件服务器、RADIUS、Celery（可选）与前端；
-echo API 卡死或异常退出时停止全部业务进程并退出，看门狗不保留，数据库与 Redis 不受管理。
-echo [4/4] 正在启动本地 API 看门狗...
+echo 运行中逐服务监控，单个服务异常时只自动拉起该服务（每服务 1 小时最多 2 次，稳定 24 小时重置），
+echo 超限后停止自动拉起该服务；按 Ctrl+C 停止全部业务进程并退出，数据库与 Redis 不受管理。
+echo [4/4] 正在启动本地服务看门狗...
 echo.
 echo 前端地址: http://localhost:%VITE_PORT%
 echo API 文档: http://localhost:%BACKEND_PORT%/api/docs
 echo 初始管理员: admin   %INITIAL_ADMIN_PASSWORD%（未配置时开发环境默认 admin123，首次登录强制改密）。
 echo 重置管理员密码: 进入 backend 目录后执行 ..\.venv\Scripts\python.exe -m scripts.reset_admin_password --password ^<新密码^>
-echo 按 Ctrl+C 正常停止全部业务；API 异常时看门狗会停止全部业务进程并退出且不保留。
+echo 按 Ctrl+C 正常停止全部业务；单个服务异常时看门狗只自动拉起该服务（每服务 1 小时最多 2 次，稳定运行 24 小时重置计数）。
+echo 超过自动拉起上限的服务不再重启，请查看 logs\backend.log\watchdog\watchdog.log 并人工排查后重新运行本脚本。
 echo.
 
 pushd "%~dp0backend"
@@ -145,7 +147,7 @@ set "WATCHDOG_EXIT=%ERRORLEVEL%"
 popd
 if not "%WATCHDOG_EXIT%"=="0" (
     echo.
-    echo [提示] 看门狗已退出（退出码=%WATCHDOG_EXIT%）。若为 API 异常，全部业务进程已停止，请查看 logs\backend.log\watchdog\watchdog.log 与 logs\backend.log\api\api.log 后重新运行本脚本。
+    echo [提示] 看门狗异常退出（退出码=%WATCHDOG_EXIT%）。全部业务进程已停止，请查看 logs\backend.log\watchdog\watchdog.log 与对应服务日志后重新运行本脚本。
     pause
 )
 endlocal & exit /b %WATCHDOG_EXIT%

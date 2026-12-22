@@ -22,6 +22,7 @@ from typing import Any
 from app.core.config import get_settings
 from app.core.db import SessionLocal, init_db
 from app.core.log_setup import setup_logging
+from app.core.runtime_status import remove_service_status, write_service_status
 from app.models.base import utcnow
 from app.services.radius_service import (
     get_radius_builtin_config_dict,
@@ -406,6 +407,18 @@ def run_server() -> None:
         acct_thread.start()
         heartbeat_thread.start()
         probe_thread.start()
+        try:
+            # 记录实际监听端口，供本地看门狗在不访问数据库的前提下做端口健康检查
+            write_service_status(
+                "radius-server",
+                {
+                    "bind_host": host,
+                    "auth_port": auth_port,
+                    "acct_port": acct_port,
+                },
+            )
+        except Exception:  # noqa: BLE001 - 状态文件写入失败不影响 RADIUS 服务运行
+            logger.debug("写入 RADIUS 本地运行时状态失败", exc_info=True)
         logger.info(
             "RADIUS 服务已启动：认证 UDP %s:%s，计费 UDP %s:%s",
             host,
@@ -436,6 +449,7 @@ def run_server() -> None:
             started_at=started_at,
             stats=stats,
         )
+        remove_service_status("radius-server", pid=os.getpid())
         db = SessionLocal()
         try:
             mark_radius_runtime_stopped(db, instance_id)

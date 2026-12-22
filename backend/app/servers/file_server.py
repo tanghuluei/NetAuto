@@ -32,6 +32,7 @@ from app.core.config import get_settings
 from app.core.crypto import decrypt_value
 from app.core.db import SessionLocal, init_db
 from app.core.log_setup import setup_logging
+from app.core.runtime_status import remove_service_status, write_service_status
 from app.models import FileServerRuntimeState, SystemSetting
 from app.models.base import utcnow
 
@@ -1257,6 +1258,31 @@ def _write_heartbeat(
         db.close()
 
 
+def _publish_runtime_status(status: dict[str, Any], bind_host: str) -> None:
+    """把实际监听端口写入本地状态文件，供本地看门狗做端口健康检查（不依赖数据库）。"""
+    try:
+        ftp = status.get("ftp") or {}
+        tftp = status.get("tftp") or {}
+        write_service_status(
+            "file-server",
+            {
+                "bind_host": bind_host,
+                "ftp": {
+                    "enabled": bool(ftp.get("enabled")),
+                    "running": bool(ftp.get("running")),
+                    "port": int(ftp.get("port") or 0),
+                },
+                "tftp": {
+                    "enabled": bool(tftp.get("enabled")),
+                    "running": bool(tftp.get("running")),
+                    "port": int(tftp.get("port") or 0),
+                },
+            },
+        )
+    except Exception:  # noqa: BLE001 - 状态文件写入失败不影响文件服务器运行
+        logger.debug("写入文件服务器本地运行时状态失败", exc_info=True)
+
+
 def run_server() -> None:
     """独立文件服务器主循环：轮询配置、管理 FTP/TFTP 并写入心跳。"""
     settings = get_settings()
@@ -1270,6 +1296,7 @@ def run_server() -> None:
     manager = FileServerManager()
     last_config_hash = ""
     last_heartbeat = 0.0
+    current_bind_host = "0.0.0.0"
     failure_count = 0
 
     def _handle_signal(signum, _frame):
@@ -1294,6 +1321,8 @@ def run_server() -> None:
                     effective_config = apply_file_server_env_overrides(config)
                     status = manager.apply(effective_config)
                     last_config_hash = config_hash
+                    current_bind_host = effective_config.bind_host
+                    _publish_runtime_status(status, current_bind_host)
                     _write_heartbeat(
                         instance_id=instance_id,
                         started_at=started_at,
@@ -1307,11 +1336,13 @@ def run_server() -> None:
                         "运行" if status["tftp"].get("running") else (status["tftp"].get("error") or "关闭"),
                     )
                 elif now - last_heartbeat >= HEARTBEAT_INTERVAL_SECONDS:
+                    status = manager.get_status()
+                    _publish_runtime_status(status, current_bind_host)
                     _write_heartbeat(
                         instance_id=instance_id,
                         started_at=started_at,
                         config_hash=last_config_hash,
-                        status=manager.get_status(),
+                        status=status,
                     )
                     last_heartbeat = now
                 failure_count = 0
@@ -1327,6 +1358,7 @@ def run_server() -> None:
     finally:
         stop_event.set()
         manager.stop_all()
+        remove_service_status("file-server", pid=os.getpid())
         _write_heartbeat(
             instance_id=instance_id,
             started_at=started_at,
