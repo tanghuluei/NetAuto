@@ -545,7 +545,9 @@ onMounted(() => {
             v-model="form.reason"
             type="textarea"
             :rows="3"
-            placeholder="请简要说明申请原因（选填）"
+            maxlength="512"
+            show-word-limit
+            placeholder="请简要说明申请原因（选填，不支持换行及 ; | 等特殊字符）"
           />
         </el-form-item>
       </el-form>

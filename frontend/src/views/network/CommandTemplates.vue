@@ -42,6 +42,27 @@ const BIZ_LABELS: Record<NetworkModule, string> = {
 
 const NETWORK_MAC_FORMATS = ['xxxx.xxxx.xxxx', 'xxxx-xxxx-xxxx']
 
+// 与后端 template_dsl.MODULE_VARIABLES 保持一致的 DSL 变量清单（用于编辑提示与前端预校验）
+const TEMPLATE_VARIABLES: Record<NetworkModule, string[]> = {
+  mac_whitelist: ['MAC', 'IP', '申请人', '事由', 'WIFI'],
+  ip_binding: ['SERVER', 'SCOPE_ID', 'IP', 'MAC', '申请人', '事由'],
+  international: ['MAC', '申请人', '事由', 'WIFI']
+}
+const CLI_FREE_TEXT_VARIABLES = ['申请人', '事由', 'WIFI']
+const LEGACY_PLACEHOLDER_NAMES = ['MAC', 'IP', 'SERVER', 'SCOPE_ID', '申请人', '事由', 'WIFI']
+
+// 检测旧版单花括号占位符（避免使用正则后行断言以兼容旧浏览器）
+function hasLegacyPlaceholder(content: string): boolean {
+  const regex = new RegExp(`\\{(?:${LEGACY_PLACEHOLDER_NAMES.join('|')})\\}`, 'g')
+  let match: RegExpExecArray | null
+  while ((match = regex.exec(content)) !== null) {
+    const before = match.index > 0 ? content[match.index - 1] : ''
+    const after = content[match.index + match[0].length] || ''
+    if (before !== '{' && after !== '}') return true
+  }
+  return false
+}
+
 const form = reactive<TemplateForm>(emptyForm())
 
 // IP-MAC绑定匹配 DHCP 服务器型号；MAC白名单/国际网匹配网络设备品牌型号
@@ -58,6 +79,135 @@ const macFormatOptions = computed(() =>
         { label: 'xxxx-xxxx-xxxx（如 AABB-CCDD-EEFF）', value: 'xxxx-xxxx-xxxx' }
       ]
 )
+
+// 当前申请类型的 DSL 变量与模板内容输入提示
+const templateVariableTokens = computed(() =>
+  form.business_type
+    ? TEMPLATE_VARIABLES[form.business_type].map((name) => `{{${name}}}`)
+    : []
+)
+
+const templatePlaceholder = computed(() => {
+  if (!form.business_type) return '请先选择申请类型，再按双花括号语法编写模板'
+  const variableText = TEMPLATE_VARIABLES[form.business_type]
+    .map((name) => `{{${name}}}`)
+    .join(' / ')
+  let example = 'dot1x mac-auth whitelist add mac {{MAC}} ssid {{WIFI}} vlan 100\nremark {{申请人}}-{{事由}}'
+  if (form.business_type === 'international') {
+    example = 'ip access-list extended INTL_{{申请人}}\npermit ip host {{MAC}} any\nremark "国际网-{{WIFI}}-{{事由}}"'
+  } else if (form.business_type === 'ip_binding') {
+    example =
+      'Add-DhcpServerv4Reservation -ComputerName {{SERVER}} -ScopeId {{SCOPE_ID}} -IPAddress {{IP}} -ClientId {{MAC}} -Name "{{申请人}}" -Description "{{申请人}}-{{事由}}"'
+  }
+  return `使用双花括号占位符，例如:\n${example}\n可用变量：${variableText}`
+})
+
+// 粗略扫描 PowerShell 单引号字符串区间（处理 '' 转义），与后端校验规则保持一致
+function findSingleQuotedRanges(content: string): Array<[number, number]> {
+  const ranges: Array<[number, number]> = []
+  let index = 0
+  while (index < content.length) {
+    const char = content[index]
+    if (char === '#') {
+      const newline = content.indexOf('\n', index)
+      if (newline === -1) break
+      index = newline + 1
+      continue
+    }
+    if (char === "'") {
+      const start = index
+      index += 1
+      while (index < content.length) {
+        if (content[index] === "'") {
+          if (content[index + 1] === "'") {
+            index += 2
+            continue
+          }
+          index += 1
+          ranges.push([start, index])
+          break
+        }
+        index += 1
+      }
+      if (ranges.length === 0 || ranges[ranges.length - 1][0] !== start) {
+        ranges.push([start, content.length])
+      }
+      continue
+    }
+    if (char === '"') {
+      index += 1
+      while (index < content.length) {
+        if (content[index] === '`' && index + 1 < content.length) {
+          index += 2
+          continue
+        }
+        if (content[index] === '"') {
+          index += 1
+          if (content[index] === '"') {
+            index += 1
+            continue
+          }
+          break
+        }
+        index += 1
+      }
+      continue
+    }
+    index += 1
+  }
+  return ranges
+}
+
+// 前端预校验模板 DSL（最终以后端保存接口校验为准）
+function validateTemplateDsl(content: string, bizType: NetworkModule | ''): string {
+  if (!content.trim()) return '模板内容不能为空'
+  if (!bizType) return '请选择申请类型'
+  if (hasLegacyPlaceholder(content)) {
+    return '检测到旧版单花括号占位符，请改为 DSL 双花括号语法，如 {{MAC}}'
+  }
+  const allowed = TEMPLATE_VARIABLES[bizType]
+  const tokens: Array<{ name: string; start: number }> = []
+  let index = 0
+  while (index < content.length) {
+    if (content.startsWith('{{', index)) {
+      const close = content.indexOf('}}', index + 2)
+      if (close === -1) return '存在未闭合的 {{ 占位符，请使用 {{变量名}} 形式'
+      const rawName = content.slice(index + 2, close)
+      const name = rawName.trim()
+      if (!name || /[{}]/.test(rawName) || /[\r\n]/.test(rawName)) {
+        return '占位符格式错误，请使用 {{变量名}} 形式'
+      }
+      if (!allowed.includes(name)) {
+        return `当前申请类型不支持变量 {{${name}}}，可用变量：${allowed
+          .map((item) => `{{${item}}}`)
+          .join(' / ')}`
+      }
+      tokens.push({ name, start: index })
+      index = close + 2
+      continue
+    }
+    index += 1
+  }
+  if (bizType === 'ip_binding') {
+    const singleRanges = findSingleQuotedRanges(content)
+    for (const token of tokens) {
+      if (singleRanges.some(([start, end]) => start <= token.start && token.start < end)) {
+        return `PowerShell 模板占位符 {{${token.name}}} 不能放在单引号字符串内，请改用双引号或不加引号`
+      }
+    }
+  } else {
+    for (const token of tokens) {
+      if (!CLI_FREE_TEXT_VARIABLES.includes(token.name)) continue
+      const lineStart =
+        Math.max(content.lastIndexOf('\n', token.start - 1), content.lastIndexOf('\r', token.start - 1)) + 1
+      if (!content.slice(lineStart, token.start).trim()) {
+        const line = content.slice(0, token.start).split(/\r\n|\r|\n/).length
+        return `模板第 ${line} 行自由文本占位符 {{${token.name}}} 前必须有命令关键字（不能位于行首）`
+      }
+    }
+  }
+  return ''
+}
 
 function emptyForm(): TemplateForm {
   return {
@@ -156,6 +306,11 @@ async function saveTemplate() {
   }
   if (!form.mac_format) {
     ElMessage.warning('MAC格式为必填项')
+    return
+  }
+  const dslError = validateTemplateDsl(form.template_content, form.business_type)
+  if (dslError) {
+    ElMessage.warning(dslError)
     return
   }
   saving.value = true
@@ -343,7 +498,7 @@ onMounted(() => {
             <el-form-item label="MAC格式" required>
               <el-select
                 v-model="form.mac_format"
-                placeholder="申请单中的 MAC 将按此格式自动转换后渲染到命令变量 {MAC}"
+                placeholder="申请单中的 MAC 将按此格式自动转换后渲染到命令变量 {{MAC}}"
                 style="width: 100%"
               >
                 <el-option
@@ -371,9 +526,21 @@ onMounted(() => {
                 v-model="form.template_content"
                 type="textarea"
                 :rows="12"
-                placeholder="用花括号引用变量，如: dot1x mac-auth whitelist add mac {MAC} ssid {WIFI}
-{MAC} 按 MAC格式自动转换；变量：MAC白名单 {MAC}/{IP}/{申请人}/{事由}/{WIFI}；国际网权限 {MAC}/{申请人}/{事由}/{WIFI}；IP-MAC绑定 {SERVER}/{SCOPE_ID}/{IP}/{MAC}/{申请人}/{事由}"
+                :placeholder="templatePlaceholder"
               />
+              <div class="request-field-tip dsl-hint">
+                <div>占位符必须使用双花括号语法，保存时会校验语法、变量范围与引号规则。</div>
+                <div class="dsl-vars">
+                  <span>当前申请类型可用变量：</span>
+                  <code v-for="item in templateVariableTokens" :key="item">{{ item }}</code>
+                </div>
+                <div v-if="form.business_type === 'ip_binding'">
+                  PowerShell 模板中占位符请放在双引号内或不加引号，禁止放在单引号字符串内；变量值通过参数安全传入，不会拼接进脚本。
+                </div>
+                <div v-else>
+                  自由文本变量不能位于命令行首；变量值仅允许单行中英文、数字与常见安全符号，禁止换行与 CLI 元字符。
+                </div>
+              </div>
             </el-form-item>
           </el-col>
         </el-row>
@@ -395,5 +562,26 @@ onMounted(() => {
 .template-content {
   font-size: 12px;
   color: var(--el-text-color-regular);
+}
+
+.dsl-hint {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.dsl-vars {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.dsl-vars code {
+  padding: 0 4px;
+  border-radius: 4px;
+  background: var(--el-fill-color-light);
+  color: var(--el-color-primary);
+  font-size: 12px;
 }
 </style>

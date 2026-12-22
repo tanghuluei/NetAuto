@@ -1681,6 +1681,45 @@ def _migrate_device_wifi_names(connection) -> None:
     _drop_column(connection, "network_devices", "wifi_name")
 
 
+def _migrate_command_template_dsl(connection) -> None:
+    """将业务工单命令模板旧版单花括号 {VAR} 占位符迁移为 DSL 双花括号 {{VAR}}。
+
+    只转换已知模板变量名，PowerShell 脚本块花括号保持不变；重复执行幂等。
+    """
+    if "command_templates" not in _table_names(connection):
+        return
+    from app.services.network.template_dsl import migrate_legacy_placeholders
+
+    rows = connection.execute(
+        text("SELECT id, template_content, description FROM command_templates")
+    ).fetchall()
+    migrated = 0
+    for row in rows:
+        template_id = row[0]
+        old_content = row[1] or ""
+        old_description = row[2] or ""
+        new_content = migrate_legacy_placeholders(old_content)
+        new_description = migrate_legacy_placeholders(old_description)
+        if new_content == old_content and new_description == old_description:
+            continue
+        connection.execute(
+            text(
+                "UPDATE command_templates SET template_content = :content, "
+                "description = :description WHERE id = :id"
+            ),
+            {
+                "content": new_content,
+                "description": new_description,
+                "id": template_id,
+            },
+        )
+        migrated += 1
+    if migrated:
+        logger.warning(
+            "已将 %s 个业务工单命令模板迁移为 DSL 双花括号占位符语法", migrated
+        )
+
+
 def _migrate_legacy_schema() -> None:
     """把旧版凭据/分组/采集器/定时任务数据结构迁移到新模型。"""
     dialect = engine.dialect.name
@@ -1737,6 +1776,8 @@ def _migrate_legacy_schema() -> None:
             _migrate_discover_policies(connection)
             # 设备 WiFi 名称由单值列迁移为多值列表列，随后删除旧列
             _migrate_device_wifi_names(connection)
+            # 业务工单命令模板占位符迁移为 DSL 双花括号语法
+            _migrate_command_template_dsl(connection)
             _ensure_foreign_keys(connection, is_sqlite)
             _drop_table(connection, "credentials", cascade=not is_sqlite)
             _drop_table(connection, "device_groups", cascade=not is_sqlite)

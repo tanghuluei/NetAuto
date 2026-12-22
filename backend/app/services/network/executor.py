@@ -27,15 +27,16 @@ from app.drivers.registry import get_brand_netmiko_type
 from app.drivers.ssh_compat import enable_legacy_ssh_algorithms
 from app.services.locks import endpoint_lock
 from app.services.network import config as network_config
+from app.services.network import template_dsl
 from app.services.network.deploy_log import write_deploy_log
 from app.services.network.mac_utils import format_mac
 from app.services.settings_service import get_runtime_settings
 
-# 命令模板支持的变量（用于模板编辑提示）
+# 命令模板支持的 DSL 变量（双花括号语法，用于模板编辑提示）
 TEMPLATE_VARIABLES = {
-    "mac_whitelist": "{MAC} {IP} {申请人} {事由} {WIFI}",
-    "ip_binding": "{SCOPE_ID} {IP} {MAC} {申请人} {事由}",
-    "international": "{MAC} {申请人} {事由} {WIFI}",
+    "mac_whitelist": "{{MAC}} {{IP}} {{申请人}} {{事由}} {{WIFI}}",
+    "ip_binding": "{{SERVER}} {{SCOPE_ID}} {{IP}} {{MAC}} {{申请人}} {{事由}}",
+    "international": "{{MAC}} {{申请人}} {{事由}} {{WIFI}}",
 }
 
 MODULE_NAMES = {
@@ -43,13 +44,6 @@ MODULE_NAMES = {
     "ip_binding": "IP-MAC绑定",
     "international": "国际网权限",
 }
-
-
-def render_template(template_content: str, variables: dict[str, Any]) -> str:
-    result = template_content or ""
-    for key, value in variables.items():
-        result = result.replace("{" + key + "}", str(value if value is not None else ""))
-    return result
 
 
 def _clean_rendered(rendered: str) -> str:
@@ -85,8 +79,10 @@ def _applicant_name(item) -> str:
     )
 
 
-def _device_commands_for(item, device, templates, extra_vars: dict | None = None) -> list[dict]:
-    """对单台设备渲染所有型号匹配的模板命令（模板 model 为空表示通用）。"""
+def _device_commands_for(
+    item, module: str, device, templates, extra_vars: dict | None = None
+) -> list[dict]:
+    """对单台设备按命令模板 DSL 渲染所有型号匹配的模板命令（模板 model 为空表示通用）。"""
     brand = (getattr(device, "brand_model", "") or "").strip()
     matched = [
         tpl
@@ -102,7 +98,10 @@ def _device_commands_for(item, device, templates, extra_vars: dict | None = None
             "事由": getattr(item, "reason", "") or "",
         }
         variables.update(extra_vars or {})
-        rendered = _clean_rendered(render_template(tpl.template_content, variables))
+        # 变量已通过 DSL 单行安全字符 / 结构化格式校验，字面替换不会引入额外 CLI 行
+        rendered = _clean_rendered(
+            template_dsl.render_cli_template(tpl.template_content, module, variables)
+        )
         commands.append({"template_name": tpl.name, "command": rendered})
     return commands
 
@@ -114,7 +113,7 @@ def _render_network_commands(item, module: str, target_devices, db: Session, com
     extra_vars = {"WIFI": getattr(item, "wifi_name", "") or ""}
     result: list[dict] = []
     for device in target_devices:
-        device_commands = _device_commands_for(item, device, templates, extra_vars)
+        device_commands = _device_commands_for(item, module, device, templates, extra_vars)
         if device_commands:
             result.append(
                 {
@@ -151,9 +150,15 @@ def _ps_escape(value: str) -> str:
 
 
 def render_dhcp_commands(item, dhcp_server, template) -> list[dict]:
-    """按单个命令模板渲染 DHCP 命令（模板 model 与服务器 model 的匹配由调用方完成）。"""
+    """按单个命令模板安全渲染 DHCP 命令（模板 model 与服务器 model 的匹配由调用方完成）。
+
+    DSL 占位符编译为 PowerShell 变量引用 ${__netauto_XXX}，变量值编码为 Base64 JSON
+    通过参数传入脚本，不再拼接到 -Command 脚本文本中；command 字段仅用于预览 / 日志展示。
+    """
     server_ip = dhcp_server.ip_address if dhcp_server else "0.0.0.0"
     scope_id = getattr(item, "scope_id", None) or "0.0.0.0"
+    # 服务器地址始终进入 -ComputerName / PSSession，无论模板是否引用都先严格校验为 IP
+    server_safe = template_dsl.validate_structured_value("SERVER", server_ip)
     variables = {
         "SERVER": server_ip,
         "SCOPE_ID": scope_id,
@@ -162,29 +167,57 @@ def render_dhcp_commands(item, dhcp_server, template) -> list[dict]:
         "申请人": _applicant_name(item),
         "事由": item.reason or "",
     }
-    rendered = _clean_rendered(render_template(template.template_content, variables))
+    preview_body = _clean_rendered(
+        template_dsl.render_powershell_preview(template.template_content or "", variables)
+    )
+    compiled_body, used_vars = template_dsl.compile_powershell_template(
+        template.template_content or ""
+    )
+    compiled_body = _clean_rendered(compiled_body)
+    payload_b64 = template_dsl.encode_powershell_payload(variables, used_vars)
+    assignments = template_dsl.powershell_assignments(used_vars)
 
     password = _dhcp_password(dhcp_server) if dhcp_server else ""
     has_cred = bool(getattr(dhcp_server, "login_user", "") and password)
     if has_cred:
-        cred_template = (
-            "$pwd = ConvertTo-SecureString '{password}' -AsPlainText -Force; "
-            "$cred = New-Object System.Management.Automation.PSCredential('{user}', $pwd); "
-            "$s = New-PSSession -ComputerName {server} -Credential $cred; "
-            "Invoke-Command -Session $s -ScriptBlock {{ {cmd} }}; "
+        safe_user = _ps_escape(dhcp_server.login_user)
+        safe_password = _ps_escape(password)
+        remote_block = (
+            "param([string]$__netauto_payload)\n"
+            "$__netauto_data = [Text.Encoding]::UTF8.GetString("
+            "[Convert]::FromBase64String($__netauto_payload)) | ConvertFrom-Json;\n"
+            + assignments
+            + "\n"
+            + compiled_body
+        )
+        real_command = (
+            "$pwd = ConvertTo-SecureString '"
+            + safe_password
+            + "' -AsPlainText -Force; "
+            "$cred = New-Object System.Management.Automation.PSCredential('"
+            + safe_user
+            + "', $pwd); "
+            "$s = New-PSSession -ComputerName "
+            + server_safe
+            + " -Credential $cred; "
+            "Invoke-Command -Session $s -ScriptBlock { "
+            + remote_block
+            + " } -ArgumentList '"
+            + payload_b64
+            + "'; "
             "Remove-PSSession $s"
         )
-        real_command = cred_template.format(
-            password=_ps_escape(password),
-            user=_ps_escape(dhcp_server.login_user),
-            server=server_ip,
-            cmd=rendered,
-        )
-        display_command = cred_template.format(
-            password="******",
-            user=dhcp_server.login_user,
-            server=server_ip,
-            cmd=rendered,
+        display_command = (
+            "$pwd = ConvertTo-SecureString '******' -AsPlainText -Force; "
+            "$cred = New-Object System.Management.Automation.PSCredential('"
+            + dhcp_server.login_user
+            + "', $pwd); "
+            "$s = New-PSSession -ComputerName "
+            + server_safe
+            + " -Credential $cred; "
+            "Invoke-Command -Session $s -ScriptBlock { "
+            + preview_body
+            + " }; Remove-PSSession $s"
         )
         return [
             {
@@ -194,11 +227,20 @@ def render_dhcp_commands(item, dhcp_server, template) -> list[dict]:
             }
         ]
 
+    real_command = (
+        "$__netauto_data = [Text.Encoding]::UTF8.GetString("
+        "[Convert]::FromBase64String('"
+        + payload_b64
+        + "')) | ConvertFrom-Json;\n"
+        + assignments
+        + "\n"
+        + compiled_body
+    )
     return [
         {
             "template_name": template.name,
-            "command": rendered,
-            "exec_command": rendered,
+            "command": preview_body,
+            "exec_command": real_command,
         }
     ]
 
@@ -503,7 +545,16 @@ def execute_network_target(
         return base_result
 
     extra_vars = {"WIFI": getattr(item, "wifi_name", "") or ""}
-    device_commands = _device_commands_for(item, device, templates, extra_vars)
+    try:
+        device_commands = _device_commands_for(
+            item, module, device, templates, extra_vars
+        )
+    except template_dsl.TemplateDslError as exc:
+        msg = f"命令模板渲染失败（安全校验未通过）：{exc}"
+        write_deploy_log(module, operator, device_label, "failed", "", msg)
+        _target_log(log_path, f"执行失败：{msg}")
+        base_result["message"] = msg[:4000]
+        return base_result
     if not device_commands:
         model_set = sorted({t.model for t in templates if (t.model or "").strip()})
         brand = (getattr(device, "brand_model", "") or "").strip() or "-"
@@ -644,8 +695,15 @@ def execute_dhcp_target(
     timeouts = get_deploy_timeouts(db)
     ps_timeout = timeouts["ps_timeout"]
     cmds: list[dict] = []
-    for tpl in matched:
-        cmds.extend(render_dhcp_commands(item, server, tpl))
+    try:
+        for tpl in matched:
+            cmds.extend(render_dhcp_commands(item, server, tpl))
+    except template_dsl.TemplateDslError as exc:
+        msg = f"命令模板渲染失败（安全校验未通过）：{exc}"
+        write_deploy_log("ip_binding", operator, server_log_label, "failed", "", msg)
+        _target_log(log_path, f"执行失败：{msg}")
+        base_result["message"] = msg[:4000]
+        return base_result
 
     details: list[dict[str, Any]] = []
     lock_error = ""

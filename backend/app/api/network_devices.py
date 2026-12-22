@@ -17,6 +17,7 @@ from app.schemas_network import (
     NetworkDevicePayload,
     NetworkDeviceUpdate,
 )
+from app.services.network import template_dsl
 from app.services.network.audit import audit
 from app.services.network.workflow import (
     device_dict,
@@ -39,6 +40,10 @@ def _clean_wifi_names(value: list[str] | None) -> list[str]:
             continue
         if len(text) > 128:
             raise HTTPException(status_code=400, detail="WiFi名称长度不能超过 128 个字符")
+        try:
+            template_dsl.validate_user_text(text, engine="cli", label="WiFi名称")
+        except template_dsl.TemplateDslError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         seen.add(text)
         names.append(text)
     return names
@@ -434,6 +439,16 @@ VALID_BUSINESS_TYPES = {"mac_whitelist", "ip_binding", "international"}
 NETWORK_MAC_FORMATS = {"xxxx.xxxx.xxxx", "xxxx-xxxx-xxxx"}
 
 
+def _validate_template_content(content: str | None, business_type: str) -> str:
+    """保存命令模板前执行 DSL 语法与变量范围校验，拒绝旧版单花括号和非法占位符。"""
+    text = content or ""
+    try:
+        template_dsl.validate_command_template(text, business_type)
+    except template_dsl.TemplateDslError as exc:
+        raise HTTPException(status_code=400, detail=f"模板内容校验失败：{exc}") from exc
+    return text
+
+
 def _normalize_mac_format(business_type: str, mac_format: str) -> str:
     # IP-MAC 绑定（DHCP）固定使用 12 位无分隔格式；网络设备仅支持思科/华为两种格式
     if business_type == "ip_binding":
@@ -484,11 +499,14 @@ def create_command_template(
     if not model:
         raise HTTPException(status_code=400, detail="设备型号为必填项(需与设备清单的品牌型号/DHCP服务器型号一致)")
     mac_format = _normalize_mac_format(payload.business_type, payload.mac_format or "")
+    template_content = _validate_template_content(
+        payload.template_content, payload.business_type
+    )
     template = CommandTemplate(
         name=payload.name.strip(),
         device_type=payload.device_type,
         business_type=payload.business_type,
-        template_content=payload.template_content or "",
+        template_content=template_content,
         model=model,
         mac_format=mac_format,
         description=payload.description or "",
@@ -524,6 +542,11 @@ def update_command_template(
         effective_biz = data.get("business_type", template.business_type)
         effective_fmt = data.get("mac_format", template.mac_format or "")
         data["mac_format"] = _normalize_mac_format(effective_biz, effective_fmt)
+    effective_biz = data.get("business_type", template.business_type)
+    effective_content = data.get("template_content", template.template_content)
+    data["template_content"] = _validate_template_content(
+        effective_content, effective_biz
+    )
 
     for key, value in data.items():
         setattr(template, key, value)

@@ -29,7 +29,7 @@ from app.models import (
     NetworkDevice,
     User,
 )
-from app.services.network import executor
+from app.services.network import executor, template_dsl
 from app.services.network.audit import audit
 from app.services.network.config import can_view_all, deploy_confirm_enabled, initial_status
 from app.services.network.deploy_task_service import (
@@ -188,6 +188,18 @@ def validate_required(value: str | None, label: str) -> str:
     return text
 
 
+def validate_request_text(module: str, value: str | None, label: str) -> str:
+    """按目标模板引擎校验用户输入文本，拒绝换行 / 控制符与 CLI 元字符等注入载荷。"""
+    try:
+        return template_dsl.validate_user_text(
+            value,
+            engine=template_dsl.engine_for_business_type(module),
+            label=label,
+        )
+    except template_dsl.TemplateDslError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 def validate_locations(db: Session, locations: list[str] | None) -> list[str]:
     items = [str(loc).strip() for loc in (locations or []) if str(loc).strip()]
     if not items:
@@ -214,6 +226,8 @@ def validate_wifi_name(
     后续调整 WiFi 名称而无法再次提交。
     """
     value = validate_required(wifi_name, "WiFi名称")
+    # WiFi 名称会渲染进设备 CLI 模板，提前按 CLI 安全字符集校验，避免历史脏数据到下发阶段才失败
+    value = validate_request_text("mac_whitelist", value, "WiFi名称")
     if current and value == (current or "").strip():
         return value
     valid_names: set[str] = set()
@@ -269,14 +283,18 @@ def get_request_or_404(db: Session, module: str, item_id: int):
 def create_request(db: Session, module: str, payload, user: User):
     label = MODULE_LABELS[module]
     status = initial_status(db, module)
-    applicant = display_name(user)
+    # 申请人姓名作为模板变量渲染，按目标引擎提前校验（渲染阶段仍会再次兜底）
+    applicant = validate_request_text(module, display_name(user), "申请人")
 
     if module == "mac_whitelist":
         mac = validate_mac(payload.mac_address)
-        user_name = validate_required(payload.user_name, "使用人")
+        user_name = validate_request_text(
+            module, validate_required(payload.user_name, "使用人"), "使用人"
+        )
         biz_type = validate_required(payload.biz_type, "业务类型")
         wifi_name = validate_wifi_name(db, payload.wifi_name)
         locations = validate_locations(db, payload.locations)
+        reason = validate_request_text(module, payload.reason or "", "事由")
         existing = (
             db.query(MacWhitelist)
             .filter(
@@ -296,7 +314,7 @@ def create_request(db: Session, module: str, payload, user: User):
             biz_type=biz_type,
             locations=locations,
             wifi_name=wifi_name,
-            reason=payload.reason or "",
+            reason=reason,
             applicant_id=user.id,
             applicant_name=applicant,
             status=status,
@@ -310,7 +328,10 @@ def create_request(db: Session, module: str, payload, user: User):
         campus = validate_required(payload.campus, "所属园区")
         biz_type = validate_required(payload.biz_type, "业务类型")
         mac = validate_mac(payload.mac_address)
-        user_name = validate_required(payload.user_name, "使用人")
+        user_name = validate_request_text(
+            module, validate_required(payload.user_name, "使用人"), "使用人"
+        )
+        reason = validate_request_text(module, payload.reason or "", "事由")
         server, scope_id = resolve_scope(db, ip, campus, biz_type)
         if server is None:
             raise HTTPException(
@@ -348,7 +369,7 @@ def create_request(db: Session, module: str, payload, user: User):
             campus=campus,
             scope_id=scope_id or "",
             dhcp_server_id=server.id,
-            reason=payload.reason or "",
+            reason=reason,
             applicant_id=user.id,
             applicant_name=applicant,
             status=status,
@@ -360,12 +381,13 @@ def create_request(db: Session, module: str, payload, user: User):
         biz_type = validate_required(payload.biz_type, "业务类型")
         wifi_name = validate_wifi_name(db, payload.wifi_name)
         locations = validate_locations(db, payload.locations)
+        reason = validate_request_text(module, payload.reason or "", "事由")
         item = InternationalRequest(
             mac_address=mac,
             biz_type=biz_type,
             locations=locations,
             wifi_name=wifi_name,
-            reason=payload.reason or "",
+            reason=reason,
             applicant_id=user.id,
             applicant_name=applicant,
             status=status,
@@ -398,7 +420,9 @@ def update_request(db: Session, module: str, item, payload, user: User):
         if "mac_address" in data:
             item.mac_address = validate_mac(data["mac_address"])
         if "user_name" in data:
-            item.user_name = validate_required(data["user_name"], "使用人")
+            item.user_name = validate_request_text(
+                module, validate_required(data["user_name"], "使用人"), "使用人"
+            )
         if "biz_type" in data:
             item.biz_type = validate_required(data["biz_type"], "业务类型")
         if "locations" in data:
@@ -406,7 +430,7 @@ def update_request(db: Session, module: str, item, payload, user: User):
         if "wifi_name" in data:
             item.wifi_name = validate_wifi_name(db, data["wifi_name"], item.wifi_name)
         if "reason" in data:
-            item.reason = data["reason"] or ""
+            item.reason = validate_request_text(module, data["reason"] or "", "事由")
         conflict = (
             db.query(MacWhitelist)
             .filter(
@@ -480,9 +504,11 @@ def update_request(db: Session, module: str, item, payload, user: User):
         item.scope_id = scope_id or ""
         item.dhcp_server_id = server.id
         if "user_name" in data:
-            item.user_name = validate_required(data["user_name"], "使用人")
+            item.user_name = validate_request_text(
+                module, validate_required(data["user_name"], "使用人"), "使用人"
+            )
         if "reason" in data:
-            item.reason = data["reason"] or ""
+            item.reason = validate_request_text(module, data["reason"] or "", "事由")
         summary = f"{ip} <-> {mac}"
 
     else:
@@ -495,7 +521,7 @@ def update_request(db: Session, module: str, item, payload, user: User):
         if "wifi_name" in data:
             item.wifi_name = validate_wifi_name(db, data["wifi_name"], item.wifi_name)
         if "reason" in data:
-            item.reason = data["reason"] or ""
+            item.reason = validate_request_text(module, data["reason"] or "", "事由")
         summary = f"{item.mac_address}"
 
     item.status = initial_status(db, module)
@@ -589,7 +615,14 @@ def preview_request(db: Session, module: str, item_id: int) -> dict[str, Any]:
             commands = []
             for tpl in matched:
                 # 预览只返回脱敏后的 command，绝不暴露含密码的 exec_command
-                for rendered in executor.render_dhcp_commands(item, server, tpl):
+                try:
+                    rendered_list = executor.render_dhcp_commands(item, server, tpl)
+                except template_dsl.TemplateDslError as exc:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"命令模板渲染失败（安全校验未通过）：{exc}",
+                    ) from exc
+                for rendered in rendered_list:
                     commands.append(
                         {
                             "template_name": rendered["template_name"],
@@ -630,12 +663,18 @@ def preview_request(db: Session, module: str, item_id: int) -> dict[str, Any]:
             status_code=400,
             detail=f"{target_hint(item, module)} 未匹配到任何设备, 请检查设备清单的楼栋标签与业务类型配置",
         )
-    if module == "mac_whitelist":
-        commands = executor.render_commands_for_mac(item, target_devices, db)
-        model_label = "MAC白名单"
-    else:
-        commands = executor.render_commands_for_intl(item, target_devices, db)
-        model_label = "国际网权限"
+    try:
+        if module == "mac_whitelist":
+            commands = executor.render_commands_for_mac(item, target_devices, db)
+            model_label = "MAC白名单"
+        else:
+            commands = executor.render_commands_for_intl(item, target_devices, db)
+            model_label = "国际网权限"
+    except template_dsl.TemplateDslError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail=f"命令模板渲染失败（安全校验未通过）：{exc}",
+        ) from exc
 
     if not commands or all(not item_commands["commands"] for item_commands in commands):
         templates = executor.match_templates(db, module, "deploy")
