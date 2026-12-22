@@ -159,7 +159,8 @@ class WatchdogConfig:
     failure_threshold: int = 3
     # Celery Worker / Beat 主循环心跳超时判定：5 秒写一次，3 秒轮询，超过 15 秒未刷新即判定挂死
     celery_heartbeat_timeout: float = 15.0
-    startup_grace: float = 120.0
+    # 启动宽限期：单服务启动后最多等待 20 秒健康检查通过，超时判定启动失败并拉起/报错
+    startup_grace: float = 20.0
     stop_timeout: float = 20.0
     # 单服务自动拉起配额：滑动窗口内最多 2 次，稳定运行 24 小时清空计数
     restart_limit: int = 2
@@ -180,7 +181,7 @@ class WatchdogConfig:
             http_timeout=_env_float(env, "WATCHDOG_HTTP_TIMEOUT", 2.0),
             failure_threshold=_env_int(env, "WATCHDOG_FAILURE_THRESHOLD", 3, minimum=1),
             celery_heartbeat_timeout=_env_float(env, "WATCHDOG_CELERY_HEARTBEAT_TIMEOUT", 15.0),
-            startup_grace=_env_float(env, "WATCHDOG_STARTUP_GRACE", 120.0),
+            startup_grace=_env_float(env, "WATCHDOG_STARTUP_GRACE", 20.0),
             stop_timeout=_env_float(env, "WATCHDOG_STOP_TIMEOUT", 20.0),
             restart_limit=_env_int(env, "WATCHDOG_RESTART_LIMIT", 2, minimum=1),
             restart_window=_env_float(env, "WATCHDOG_RESTART_WINDOW", 3600.0),

@@ -354,7 +354,7 @@ NetAuto/
   - 前端 Vite：对 `VITE_PORT` / `FRONTEND_PORT`（默认 `5173`）做本地 TCP 连接检查；
   - Celery Worker / Beat：不监听业务端口，除托管进程存活外，还读取 `logs/.state/heartbeat/celery-worker.json` / `celery-beat.json` 中由主循环每 5 秒刷新的 `heartbeat_at`；看门狗每 3 秒检查一次，超过 `WATCHDOG_CELERY_HEARTBEAT_TIMEOUT`（默认 15 秒）未刷新即判定主循环挂死并只拉起该服务（进程仍存活但事件循环 / 调度循环卡死同样触发）。
   - **实例归属校验**：看门狗每次启动服务都生成独立 `NETAUTO_INSTANCE_TOKEN` 注入子进程环境，服务写入状态 / 心跳文件时自动带入 `instance_token`，看门狗按令牌判断文件是否属于当前托管实例（未提供令牌时兼容按 `pid` 校验）。这修复了 Windows 虚拟环境启动器 / Celery `spawn` 子进程实际代码 PID 与看门狗托管 PID 不同时，旧实例遗留或正常状态文件被误判的问题。
-  - 启动宽限期（默认 120 秒）内不因偶发探测失败触发故障，首次健康后进入运行监控；运行中连续失败达到阈值（默认 3 次）判定异常，任一次成功清零计数；进程退出立即判定异常；Celery Worker / Beat 主循环心跳超时本身已跨多个心跳周期，首次判定即触发异常。独立服务器启动并成功监听后把实际端口原子写入 `logs/.state/heartbeat/<服务名>.json`，停止时删除。
+  - 启动宽限期（默认 20 秒）内不因偶发探测失败触发故障，首次健康后进入运行监控；运行中连续失败达到阈值（默认 3 次）判定异常，任一次成功清零计数；进程退出立即判定异常；Celery Worker / Beat 主循环心跳超时本身已跨多个心跳周期，首次判定即触发异常。独立服务器启动并成功监听后把实际端口原子写入 `logs/.state/heartbeat/<服务名>.json`，停止时删除。
 - **本地模式 `local`**：先拉起 API，健康后拉起文件服务器、RADIUS、Celery（`TASK_MODE=celery` 时）与 Vite。看门狗作为父进程精确托管子进程树（Windows Job Object + 针对托管根 PID 的 `taskkill /T` 兜底；Linux / macOS 独立会话 / 进程组），不按进程名误杀。运行中单个服务异常（进程退出或健康检查未通过）时，只停止并自动拉起该服务，其他服务继续运行；**API 异常时也只重启 API，文件服务器、RADIUS、Celery 与前端保持运行**。
 - **自动拉起配额**：按服务独立统计，初始启动与手动 `Ctrl+C` 停止不计入次数；每个服务在 1 小时滑动窗口内最多自动拉起 2 次（`WATCHDOG_RESTART_LIMIT` / `WATCHDOG_RESTART_WINDOW`）。窗口内次数已满时再发生故障，不再自动拉起该服务（标记为已停止 / 配额耗尽并记录错误日志），看门狗继续监控其他服务；该服务不会自动恢复，需人工排查后重新运行本地启动脚本。自动拉起后的服务连续稳定运行满 24 小时（`WATCHDOG_STABLE_RESET`）时清空该服务的拉起计数，恢复完整额度；被配额耗尽停止的服务因未运行不会自动重置。手动 `Ctrl+C` / 关闭终端会停止全部业务进程并干净退出，不触发自动重启。`logs/.state/watchdog.lock` 防止本地重复启动。
 - **监控范围**：只监控看门狗托管的本地业务进程（API、文件服务器、RADIUS、Celery Worker / Beat、前端 Vite），不监控也不管理数据库与 Redis。
@@ -369,7 +369,7 @@ NetAuto/
 | `WATCHDOG_HTTP_TIMEOUT` | 单次 `/health` 请求及本地 TCP 探测超时（秒，> 0） | `2` |
 | `WATCHDOG_FAILURE_THRESHOLD` | 运行监控中单服务判定异常所需连续失败次数 | `3` |
 | `WATCHDOG_CELERY_HEARTBEAT_TIMEOUT` | Celery Worker / Beat 本地主循环心跳超过多少秒未刷新判定挂死（秒，> 0） | `15` |
-| `WATCHDOG_STARTUP_GRACE` | 单服务启动宽限期（秒，> 0） | `120` |
+| `WATCHDOG_STARTUP_GRACE` | 单服务启动宽限期（秒，> 0） | `20` |
 | `WATCHDOG_STOP_TIMEOUT` | 停止单个业务进程组的优雅等待秒数（> 0），超时强制结束 | `20` |
 | `WATCHDOG_RESTART_LIMIT` | 单服务滑动窗口内最多自动拉起次数（整数，>= 1） | `2` |
 | `WATCHDOG_RESTART_WINDOW` | 自动拉起次数滑动窗口（秒，> 0） | `3600` |
