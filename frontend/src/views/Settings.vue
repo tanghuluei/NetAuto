@@ -169,9 +169,14 @@ function formToSettingValue(item: SystemSettingItem, value: unknown): unknown {
 
 function resetItem(item: SystemSettingItem) {
   if (item.type === 'password') {
-    // 密码默认值为空，点击恢复默认后保存会清空已配置密码
-    form[item.key] = ''
-    clearedSecrets[item.key] = true
+    // 非空默认密码直接回填默认值，保存后写入数据库；默认值为空时按清空处理
+    if (item.default) {
+      form[item.key] = String(item.default)
+      clearedSecrets[item.key] = false
+    } else {
+      form[item.key] = ''
+      clearedSecrets[item.key] = true
+    }
     return
   }
   form[item.key] = settingToFormValue(item, item.default)
@@ -539,7 +544,7 @@ onMounted(() => {
                 </el-button>
                 <span class="setting-tip" :title="item.description">
                   {{ item.description }}
-                  <span v-if="item.type !== 'password'" class="muted">
+                  <span v-if="item.type !== 'password' || item.default" class="muted">
                     （默认 {{ item.default }}）
                   </span>
                   <span v-else class="muted">（默认未设置）</span>

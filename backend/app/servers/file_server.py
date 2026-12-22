@@ -55,6 +55,9 @@ CONFIG_POLL_INTERVAL_SECONDS = 1.0
 CONFIG_APPLY_WAIT_SECONDS = 3.5
 
 FTP_DEFAULT_PASSIVE_PORTS = "30000-30100"
+# FTP 默认账号密码为 ftp/ftp（与 settings_service 中的配置定义保持一致）
+FTP_DEFAULT_USERNAME = "ftp"
+FTP_DEFAULT_PASSWORD = "ftp"
 TFTP_DEFAULT_BLKSIZE = 512
 TFTP_MIN_BLKSIZE = 8
 TFTP_MAX_BLKSIZE = 65464
@@ -193,12 +196,15 @@ def load_file_server_config(db: Session | None = None) -> FileServerConfig:
         except Exception:
             # 密钥变更或历史脏数据时不让整个配置读取失败，状态接口提示重新填写密码
             ftp_password_error = "FTP 密码解密失败，请在「服务器配置 → 文件服务器」中重新填写 FTP 密码"
+    else:
+        # 未单独保存密码时使用默认密码 ftp，保证首次启用即可用 ftp/ftp 登录
+        ftp_password = str(_setting_default(FTP_PASSWORD_KEY, FTP_DEFAULT_PASSWORD) or FTP_DEFAULT_PASSWORD)
 
     return FileServerConfig(
         root_dir=str(value(ROOT_DIR_KEY, "file_server")),
         ftp_enabled=_as_bool(value(FTP_ENABLED_KEY, True)),
         ftp_port=_as_int(value(FTP_PORT_KEY, 21), 21),
-        ftp_username=str(value(FTP_USERNAME_KEY, "netauto")),
+        ftp_username=str(value(FTP_USERNAME_KEY, FTP_DEFAULT_USERNAME)),
         ftp_password=ftp_password,
         ftp_password_error=ftp_password_error,
         ftp_passive_ports=str(

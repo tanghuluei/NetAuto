@@ -265,7 +265,7 @@ FILE_SERVER_SETTING_DEFINITIONS: list[dict[str, Any]] = [
         "label": "启用 FTP 服务器",
         "type": "bool",
         "default": True,
-        "description": "独立文件服务器进程中的 FTP 服务，默认开启，强制账号密码登录，禁止匿名访问；首次使用需先设置 FTP 密码；保存后由进程自动检测并重启。",
+        "description": "独立文件服务器进程中的 FTP 服务，默认开启，强制账号密码登录，禁止匿名访问；默认账号密码 ftp/ftp，建议首次使用后修改；保存后由进程自动检测并重启。",
     },
     {
         "key": "server_config.file_server.ftp_port",
@@ -284,8 +284,8 @@ FILE_SERVER_SETTING_DEFINITIONS: list[dict[str, Any]] = [
         "group_label": "文件服务器",
         "label": "FTP 账号",
         "type": "str",
-        "default": "netauto",
-        "description": "FTP 登录账号；启用 FTP 时不能为空。",
+        "default": "ftp",
+        "description": "FTP 登录账号，默认 ftp；启用 FTP 时不能为空。",
     },
     {
         "key": "server_config.file_server.ftp_password",
@@ -293,8 +293,8 @@ FILE_SERVER_SETTING_DEFINITIONS: list[dict[str, Any]] = [
         "group_label": "文件服务器",
         "label": "FTP 密码",
         "type": "password",
-        "default": "",
-        "description": "启用 FTP 前必须设置；恢复默认并保存表示清空密码。",
+        "default": "ftp",
+        "description": "FTP 登录密码，默认 ftp；启用 FTP 前不能为空，恢复默认并保存会恢复为默认密码 ftp。",
     },
     {
         "key": "server_config.file_server.ftp_passive_ports",
@@ -400,6 +400,11 @@ def _build_setting_items(
                     item["value"] = decrypt_value(str(raw_value))
                 except Exception:
                     logger.exception("解密系统设置密码失败: %s", definition["key"])
+            else:
+                # 未保存过密码时回退配置定义中的默认密码（如 FTP 默认 ftp），与文件服务器读取逻辑保持一致
+                default_password = str(definition.get("default") or "")
+                item["has_value"] = bool(default_password)
+                item["value"] = default_password
             items.append(item)
             continue
         options = definition.get("options") or []

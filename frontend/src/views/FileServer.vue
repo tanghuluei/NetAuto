@@ -125,9 +125,14 @@ function onPasswordModelUpdate(item: SystemSettingItem, value: string) {
 
 function resetItem(item: SystemSettingItem) {
   if (item.type === 'password') {
-    // 密码默认值为空，点击恢复默认后保存会清空已配置密码
-    form[item.key] = ''
-    clearedSecrets[item.key] = true
+    // 非空默认密码（如 FTP 默认 ftp）直接回填默认值，保存后写入数据库；默认值为空时按清空处理
+    if (item.default) {
+      form[item.key] = String(item.default)
+      clearedSecrets[item.key] = false
+    } else {
+      form[item.key] = ''
+      clearedSecrets[item.key] = true
+    }
     return
   }
   form[item.key] = item.default
@@ -150,7 +155,7 @@ onMounted(() => {
       </div>
     </div>
 
-    <el-card shadow="never" class="mb-16">
+    <el-card shadow="never" class="mb-16 file-server-status-card">
       <template #header>
         <span class="card-header">服务运行状态</span>
       </template>
@@ -233,7 +238,7 @@ onMounted(() => {
             <el-button link type="primary" @click="resetItem(item)">恢复默认</el-button>
             <span class="setting-tip" :title="item.description">
               {{ item.description }}
-              <span v-if="item.type !== 'password'" class="muted">
+              <span v-if="item.type !== 'password' || item.default" class="muted">
                 （默认 {{ item.default }}）
               </span>
               <span v-else class="muted">（默认未设置）</span>
@@ -246,6 +251,11 @@ onMounted(() => {
 </template>
 
 <style scoped>
+/* 服务运行状态卡片按内容自适应高度，不参与 .page-fill 下卡片的 flex: 1 均分，避免状态表格下方出现大片空白 */
+.page.page-fill > .el-card.file-server-status-card {
+  flex: 0 0 auto;
+}
+
 .server-status-row {
   display: flex;
   align-items: center;
