@@ -118,12 +118,12 @@ const menuGroups: MenuGroup[] = [
     ]
   },
   {
-    title: '服务器配置',
+    title: '服务器管理',
     icon: Lock,
     roles: ['admin'],
     items: [
-      { path: '/server-config/radius', title: 'RADIUS 服务器', icon: Lock },
-      { path: '/server-config/file-server', title: '文件服务器', icon: Files }
+      { path: '/server-manage/radius', title: 'RADIUS 服务器', icon: Lock },
+      { path: '/server-manage/file-server', title: '文件服务器', icon: Files }
     ]
   },
   {

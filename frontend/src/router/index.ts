@@ -110,13 +110,13 @@ const routes: RouteRecordRaw[] = [
         }
       },
       {
-        path: 'server-config/radius',
+        path: 'server-manage/radius',
         name: 'radius-server',
-        component: () => import('../views/ServerConfigRadius.vue'),
+        component: () => import('../views/ServerManageRadius.vue'),
         meta: { title: 'RADIUS 服务器', roles: ['admin'], description: '管理 RADIUS 服务器、认证分权策略与认证 / 计费审计' }
       },
       {
-        path: 'server-config/file-server',
+        path: 'server-manage/file-server',
         name: 'file-server',
         component: () => import('../views/FileServer.vue'),
         meta: { title: '文件服务器', roles: ['admin'], description: '配置 FTP / TFTP 文件服务器并查看独立进程运行状态与共享根目录' }

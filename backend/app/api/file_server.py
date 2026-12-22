@@ -1,4 +1,4 @@
-"""服务器配置 - 文件服务器（独立 FTP / TFTP 进程）接口。"""
+"""服务器管理 - 文件服务器（独立 FTP / TFTP 进程）接口。"""
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.orm import Session
@@ -19,7 +19,7 @@ from app.services.settings_service import (
     update_file_server_settings,
 )
 
-router = APIRouter(prefix="/file-server", tags=["服务器配置-文件服务器"])
+router = APIRouter(prefix="/file-server", tags=["服务器管理-文件服务器"])
 
 
 @router.get("/config")

@@ -711,23 +711,23 @@ export async function saveSystemSettings(
   return data
 }
 
-// ---------- 服务器配置 - 文件服务器 ----------
+// ---------- 服务器管理 - 文件服务器 ----------
 export async function getFileServerConfig(): Promise<{
   items: SystemSettingItem[]
 }> {
-  const { data } = await client.get('/server-config/file-server/config')
+  const { data } = await client.get('/server-manage/file-server/config')
   return data
 }
 
 export async function saveFileServerConfig(
   values: Record<string, any>
 ): Promise<{ items: SystemSettingItem[]; status: FileServerStatus }> {
-  const { data } = await client.put('/server-config/file-server/config', { values })
+  const { data } = await client.put('/server-manage/file-server/config', { values })
   return data
 }
 
 export async function getFileServerStatus(): Promise<FileServerStatus> {
-  const { data } = await client.get('/server-config/file-server/status')
+  const { data } = await client.get('/server-manage/file-server/status')
   return data
 }
 
@@ -1227,68 +1227,68 @@ export async function updateConfigCheckRun(
 }
 
 
-// ---------- 服务器配置 - 内置 RADIUS 与外部 RADIUS 对接 ----------
+// ---------- 服务器管理 - 内置 RADIUS 与外部 RADIUS 对接 ----------
 export async function getRadiusBuiltinConfig(): Promise<RadiusBuiltinConfig> {
-  const { data } = await client.get('/server-config/radius/builtin-config')
+  const { data } = await client.get('/server-manage/radius/builtin-config')
   return data
 }
 
 export async function updateRadiusBuiltinConfig(payload: Record<string, any>): Promise<RadiusBuiltinConfig> {
-  const { data } = await client.put('/server-config/radius/builtin-config', payload)
+  const { data } = await client.put('/server-manage/radius/builtin-config', payload)
   return data
 }
 
 export async function getRadiusFailoverConfig(): Promise<RadiusFailoverConfig> {
-  const { data } = await client.get('/server-config/radius/failover-config')
+  const { data } = await client.get('/server-manage/radius/failover-config')
   return data
 }
 
 export async function updateRadiusFailoverConfig(payload: Record<string, any>): Promise<RadiusFailoverConfig> {
-  const { data } = await client.put('/server-config/radius/failover-config', payload)
+  const { data } = await client.put('/server-manage/radius/failover-config', payload)
   return data
 }
 
 export async function getRadiusExternalServers(): Promise<{ items: RadiusExternalServer[] }> {
-  const { data } = await client.get('/server-config/radius/external-servers')
+  const { data } = await client.get('/server-manage/radius/external-servers')
   return data
 }
 
 export async function createRadiusExternalServer(payload: Record<string, any>): Promise<RadiusExternalServer> {
-  const { data } = await client.post('/server-config/radius/external-servers', payload)
+  const { data } = await client.post('/server-manage/radius/external-servers', payload)
   return data
 }
 
 export async function updateRadiusExternalServer(id: number, payload: Record<string, any>): Promise<RadiusExternalServer> {
-  const { data } = await client.put('/server-config/radius/external-servers/' + id, payload)
+  const { data } = await client.put('/server-manage/radius/external-servers/' + id, payload)
   return data
 }
 
 export async function deleteRadiusExternalServer(id: number): Promise<void> {
-  await client.delete('/server-config/radius/external-servers/' + id)
+  await client.delete('/server-manage/radius/external-servers/' + id)
 }
 
 export async function probeRadiusExternalServer(id: number): Promise<{ ok: boolean; pending: boolean; message: string }> {
-  const { data } = await client.post('/server-config/radius/external-servers/' + id + '/probe')
+  const { data } = await client.post('/server-manage/radius/external-servers/' + id + '/probe')
   return data
 }
 
 export async function getRadiusNasClients(): Promise<{ items: RadiusNasClient[] }> {
-  const { data } = await client.get('/server-config/radius/nas-clients')
+  const { data } = await client.get('/server-manage/radius/nas-clients')
   return data
 }
 
 export async function createRadiusNasClient(payload: Record<string, any>): Promise<RadiusNasClient> {
-  const { data } = await client.post('/server-config/radius/nas-clients', payload)
+  const { data } = await client.post('/server-manage/radius/nas-clients', payload)
   return data
 }
 
 export async function updateRadiusNasClient(id: number, payload: Record<string, any>): Promise<RadiusNasClient> {
-  const { data } = await client.put(`/server-config/radius/nas-clients/${id}`, payload)
+  const { data } = await client.put(`/server-manage/radius/nas-clients/${id}`, payload)
   return data
 }
 
 export async function deleteRadiusNasClient(id: number): Promise<void> {
-  await client.delete(`/server-config/radius/nas-clients/${id}`)
+  await client.delete(`/server-manage/radius/nas-clients/${id}`)
 }
 
 export async function testRadiusAuth(payload: {
@@ -1301,27 +1301,27 @@ export async function testRadiusAuth(payload: {
   called_station_id?: string
   groups?: string
 }): Promise<{ ok: boolean; pending: boolean; log_id: number; message: string }> {
-  const { data } = await client.post('/server-config/radius/auth-test', payload)
+  const { data } = await client.post('/server-manage/radius/auth-test', payload)
   return data
 }
 
 export async function getRadiusPolicies(): Promise<{ items: RadiusPolicy[] }> {
-  const { data } = await client.get('/server-config/radius/policies')
+  const { data } = await client.get('/server-manage/radius/policies')
   return data
 }
 
 export async function createRadiusPolicy(payload: Record<string, any>): Promise<RadiusPolicy> {
-  const { data } = await client.post('/server-config/radius/policies', payload)
+  const { data } = await client.post('/server-manage/radius/policies', payload)
   return data
 }
 
 export async function updateRadiusPolicy(id: number, payload: Record<string, any>): Promise<RadiusPolicy> {
-  const { data } = await client.put(`/server-config/radius/policies/${id}`, payload)
+  const { data } = await client.put(`/server-manage/radius/policies/${id}`, payload)
   return data
 }
 
 export async function deleteRadiusPolicy(id: number): Promise<void> {
-  await client.delete(`/server-config/radius/policies/${id}`)
+  await client.delete(`/server-manage/radius/policies/${id}`)
 }
 
 export async function getRadiusSessions(params: {
@@ -1330,7 +1330,7 @@ export async function getRadiusSessions(params: {
   q?: string
   status?: string
 } = {}): Promise<Paginated<RadiusSession>> {
-  const { data } = await client.get('/server-config/radius/sessions', { params })
+  const { data } = await client.get('/server-manage/radius/sessions', { params })
   return toPage<RadiusSession>(data)
 }
 
@@ -1341,7 +1341,7 @@ export async function getRadiusAuditLogs(params: {
   event_type?: string
   status?: string
 } = {}): Promise<Paginated<RadiusAuditLog>> {
-  const { data } = await client.get('/server-config/radius/audit-logs', { params })
+  const { data } = await client.get('/server-manage/radius/audit-logs', { params })
   return toPage<RadiusAuditLog>(data)
 }
 

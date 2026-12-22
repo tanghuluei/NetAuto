@@ -100,11 +100,11 @@ services:
       DATA_DIR: /app/data
       LOG_DIR: /app/logs
       ENABLE_MOCK_DRIVER: "false"
-      # RADIUS 监听容器内 0.0.0.0，端口需与「服务器配置 → RADIUS 服务器 → 内置 RADIUS」一致
+      # RADIUS 监听容器内 0.0.0.0，端口需与「服务器管理 → RADIUS 服务器 → 内置 RADIUS」一致
       RADIUS_BIND_HOST: "0.0.0.0"
       RADIUS_AUTH_PORT: ${RADIUS_AUTH_CONTAINER_PORT:-1812}
       RADIUS_ACCT_PORT: ${RADIUS_ACCT_CONTAINER_PORT:-1813}
-      # 文件服务器监听容器内 0.0.0.0，端口需与「服务器配置 → 文件服务器」一致
+      # 文件服务器监听容器内 0.0.0.0，端口需与「服务器管理 → 文件服务器」一致
       FILE_SERVER_BIND_HOST: "0.0.0.0"
       FTP_PORT: ${FTP_CONTAINER_PORT:-21}
       FTP_PASSIVE_PORTS: ${FTP_PASSIVE_PORTS:-30000-30100}

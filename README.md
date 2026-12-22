@@ -1,6 +1,6 @@
 # NetAuto 网络自动化平台
 
-面向企业网络运维团队的 Web 自动化平台：覆盖**设备资产与自动发现、配置生成、批量下发、文件传输、信息采集、配置检查、配置备份与对比、定时任务、业务工单、服务器配置（RADIUS / FTP / TFTP）、外部通知、报表中心以及系统日志 / RBAC**。
+面向企业网络运维团队的 Web 自动化平台：覆盖**设备资产与自动发现、配置生成、批量下发、文件传输、信息采集、配置检查、配置备份与对比、定时任务、业务工单、服务器管理（RADIUS / FTP / TFTP）、外部通知、报表中心以及系统日志 / RBAC**。
 
 当前采用**前后端分离**架构：
 
@@ -171,7 +171,7 @@ cd backend
 | 定时任务 | 类型：`backup`、`inspect`、`save`、`transfer_cleanup`、`history_cleanup`、`discover`、`ldap_sync`；统一 cron 表达式；调度检查仅创建运行记录并派发后台任务，不阻塞其他到期任务；并发字段 `max_concurrency` 1~32、默认 20（不适用于清理与 AD 同步）；`ldap_sync` 与页面手动同步共用全局互斥锁，两者不会并发执行 |
 | 业务工单 | 独立于自动化设备的网络设备 / DHCP 台账与命令模板；MAC 白名单 / IP-MAC 绑定 / 国际网权限三类工单，支持按模块审批开关、下发前确认、SSH/Telnet/PowerShell 后台下发（`deploying` 下发中状态 + 任务/目标表 + 幂等键 + 物理端点锁 + 全局并发槽位）、失败后仅重试失败目标、删除已生效工单后台提交撤销任务、僵尸任务回收与历史清理、台账 Excel 导入与工单导出、下发日志与具体失败原因展示 |
 | 用户管理 | 本地用户：新增 / 编辑（无邮箱字段，弹窗“首次登录改密”开关逐用户控制是否强制改密，新增默认开启、编辑回显当前状态；可修改密码，填写密码后会按开关设置待改密并递增 `token_version`）/ 启用停用 / 删除，无独立“重置密码”按钮；同步用户：AD 域（LDAP）只读绑定查询与同步，支持同步范围与范围角色策略、目录树浏览（目录树展示 OU / 容器 / 组 / 用户明细，仅展示账号与状态，不展示邮箱；已选范围区域指定用户仅显示数量统计）、批量修改平台角色 / 启用状态 / 删除平台记录，AD 登录由 AD 校验密码 |
-| 服务器配置 | 文件服务器：独立进程提供 FTP / TFTP 共享目录，FTP 强制账号密码（默认 `ftp/ftp`）且密码加密保存，TFTP 无认证但限制在根目录内；RADIUS 服务器：独立进程作为内置 RADIUS 服务端，支持外部 RADIUS 主备回退、NAS 客户端独立密钥、本地 / AD 认证源、授权策略、计费会话与审计日志（不含 TACACS+ 逐命令审计） |
+| 服务器管理 | 文件服务器：独立进程提供 FTP / TFTP 共享目录，FTP 强制账号密码（默认 `ftp/ftp`）且密码加密保存，TFTP 无认证但限制在根目录内；RADIUS 服务器：独立进程作为内置 RADIUS 服务端，支持外部 RADIUS 主备回退、NAS 客户端独立密钥、本地 / AD 认证源、授权策略、计费会话与审计日志（不含 TACACS+ 逐命令审计） |
 | 外部通知 | 邮件 SMTP / Webhook / 企业微信 / 钉钉 / 飞书渠道，敏感字段加密且编辑留空保持原值；测试/发送异步执行并记录状态、响应与错误 |
 | 报表中心 | 配置 / 合规 / 审计 / 巡检报表后台生成，列表查看摘要与明细分表、导出 Excel；生成任务派发到后台执行 |
 | 系统设置与日志 | 运行期配置存数据库 `system_settings`，保存后无需重启（日志轮转热同步到所有进程）；系统日志包含 Web 登录成功 / 失败审计，业务日志写入 `logs/network/deploy.log`；日志文件统一最新条目置顶、跨进程锁与原子替换、保留文件数清理 |
@@ -238,7 +238,7 @@ cd backend
 NetAuto/
 ├── backend/
 │   ├── app/
-│   │   ├── api/                 # REST 接口：auth、automation、config、users、system、network、server-config、notifications、reports、dashboard
+│   │   ├── api/                 # REST 接口：auth、automation、config、users、system、network、server-manage、notifications、reports、dashboard
 │   │   ├── core/                # 配置、数据库、JWT、密码哈希、凭据加密、日志设置与轮转、系统日志、依赖
 │   │   ├── drivers/             # 设备驱动抽象、Netmiko 驱动、厂商注册表、SSH 旧算法兼容
 │   │   ├── models/              # SQLAlchemy 数据模型（自动化设备、业务工单、系统设置等）
@@ -473,7 +473,7 @@ NetAuto/
 
 - **页面交互**：页头只有“刷新”“保存设置”，没有全页“恢复默认”；每个设置项旁有“恢复默认”，点击后仅重置该表单项（含清空密钥类字段，保存时传 null 清除），需再点击“保存设置”才写入数据库。密码 / 密钥类字段留空保存表示保持原值。
 - **热生效**：运行参数修改后立即生效，无需重启；日志轮转参数写入 `logs/.state/.log_rotation_policy.json` 由所有进程热同步；自动发现最长时长对新执行任务生效；登录保持时长对后续登录 / 刷新签发的新会话生效。部分规则（如 AD 域绑定密码留空保持原值）按各配置接口定义。
-- **文件服务器配置**（「服务器配置 → 文件服务器」，键前缀 `server_config.file_server.*`，分组 `server_config_file_server`）：共享根目录 `file_server`（相对 `DATA_DIR`，也支持绝对路径，不存在自动创建）、启用 FTP（默认开，默认账号密码 `ftp/ftp`）、FTP 端口 21（1~65535）、FTP 账号 `ftp`、FTP 密码 `ftp`（加密保存，页面默认 `*` 掩码、按住眼睛查看明文，留空保持原密码，恢复默认并保存恢复为默认密码 `ftp`）、FTP 被动端口 `30000-30100`、启用 TFTP（默认开）、TFTP 端口 69（UDP）。旧版 `file_server.*` 键启动时自动迁移。页面按钮“刷新”“保存配置”及每项“恢复默认”；保存后由独立进程约 1 秒内检测应用。
+- **文件服务器配置**（「服务器管理 → 文件服务器」，键前缀 `server_manage.file_server.*`，分组 `server_manage_file_server`）：共享根目录 `file_server`（相对 `DATA_DIR`，也支持绝对路径，不存在自动创建）、启用 FTP（默认开，默认账号密码 `ftp/ftp`）、FTP 端口 21（1~65535）、FTP 账号 `ftp`、FTP 密码 `ftp`（加密保存，页面默认 `*` 掩码、按住眼睛查看明文，留空保持原密码，恢复默认并保存恢复为默认密码 `ftp`）、FTP 被动端口 `30000-30100`、启用 TFTP（默认开）、TFTP 端口 69（UDP）。旧版 `server_config.file_server.*` 与 `file_server.*` 键启动时自动迁移为当前键并删除旧键。页面按钮“刷新”“保存配置”及每项“恢复默认”；保存后由独立进程约 1 秒内检测应用。
 - **系统信息面板**（`GET /api/system/settings/system-info`，只读采集、不返回密钥 / 连接串）：分三组——**运行状态**（任务模式、运行模式、Celery Beat、Redis、设备锁、降级开始时间、设备锁宽限期、本地待处理任务、本地调度线程、进行中任务、启用定时任务、最近触发时间；eager 模式下 Beat / Redis 显示“不适用”；鼠标悬停 Celery Beat 状态标签时通过 `beat_detail` 查看整条 Redis 心跳链路详情：最近心跳时间、Redis 键 TTL 剩余秒数，或键缺失 / Redis 读取失败等异常原因与可能故障环节）、**数据规模**（设备数、备份数、用户数（启用 / 总数）、数据库类型与 SQLite 大小，PostgreSQL 不采集库大小）、**运行环境**（服务、版本、环境、Mock 驱动、主机名、PID、操作系统、Python、时区、已运行时长、服务器时间、启动时间、日志目录、服务日志（后端各服务与前端日志生成数量 / 总大小，悬停查看逐项路径与大小）、数据目录、数据盘可用）。不再展示单独“运行说明”行，统一运行模式说明在悬停运行模式标签时显示。
 - **通用交互**：所有菜单页提供手动刷新；仅仪表盘在用户停留且标签页可见时每 5 秒自动刷新，切后台或离开暂停，不提供轮询间隔配置。刷新保留已展开详情行，同一时间只展开一行；全局加载遮罩（`.el-loading-mask`）禁用文本选中，系统设置页刷新请求未完成前忽略重复调用，快速双击刷新不会重复请求也不会选中页面文字；详情抽屉 / 弹窗中的表格支持“条/页”与跳转分页。`GET /api/system/settings/public` 仅返回工单公开配置（`network`，含业务工单开关与当前用户审批权限）；`layout-defaults` 保存在 `DATA_DIR/ui_layout_defaults.json`（管理员访问 `/ui-save` 写入全局默认，版本号更新后所有浏览器下次刷新 / 切页强制覆盖本地记录）。
 
@@ -546,7 +546,7 @@ logs/
 
 ## 9. 主要 API
 
-API 以 `/api` 为前缀，按菜单分组：设备管理 `/api/automation/*`，配置管理 `/api/config/*`，用户管理 `/api/users/*`，系统管理 `/api/system/*`，业务工单 `/api/network/*`，服务器配置 `/api/server-config/*`，外部通知 `/api/notifications/*`，报表中心 `/api/reports/*`，认证与仪表盘 `/api/auth/*`、`/api/dashboard/*`。旧版路径（如 `/api/aaa/*`）已移除并返回 404。完整 OpenAPI 见 `/api/docs`，主要接口如下：
+API 以 `/api` 为前缀，按菜单分组：设备管理 `/api/automation/*`，配置管理 `/api/config/*`，用户管理 `/api/users/*`，系统管理 `/api/system/*`，业务工单 `/api/network/*`，服务器管理 `/api/server-manage/*`，外部通知 `/api/notifications/*`，报表中心 `/api/reports/*`，认证与仪表盘 `/api/auth/*`、`/api/dashboard/*`。旧版路径（如 `/api/aaa/*`、`/api/server-config/*`）已移除并返回 404。完整 OpenAPI 见 `/api/docs`，主要接口如下：
 
 | 分组 | 代表接口 |
 | --- | --- |
@@ -559,7 +559,7 @@ API 以 `/api` 为前缀，按菜单分组：设备管理 `/api/automation/*`，
 | 配置检查 | `GET/POST /api/config/config-check/rules`、`GET/PUT/DELETE .../rules/{id}`、`POST/GET .../runs`、`GET/PUT/DELETE .../runs/{id}` |
 | 用户管理 | `GET/POST /api/users/local`、`PUT/DELETE .../local/{id}`、`GET /api/users/sync`、`GET/PUT .../sync/config`、`GET .../sync/browse`、`POST .../sync/run`、`POST .../sync/batch-update`、`POST .../sync/batch-delete` |
 | 系统管理 | `GET/POST /api/system/scheduled-tasks`、`PUT/DELETE .../{id}`、`POST .../{id}/run`、`GET .../{id}/runs`；`GET/PUT /api/system/settings`、`GET .../public`、`GET .../system-info`、`GET/PUT .../layout-defaults`、`GET /api/system/log-files/info`、`GET /api/system/logs` |
-| 文件服务器 | `GET/PUT /api/server-config/file-server/config`、`GET .../status` |
+| 文件服务器 | `GET/PUT /api/server-manage/file-server/config`、`GET .../status` |
 | RADIUS | `GET/PUT .../radius/builtin-config`、`GET/PUT .../radius/failover-config`、`GET/POST .../radius/external-servers`、`PUT/DELETE .../external-servers/{id}`、`POST .../external-servers/{id}/probe`、`GET/POST .../radius/nas-clients`、`PUT/DELETE .../nas-clients/{id}`、`POST .../radius/auth-test`、`GET/POST .../radius/policies`、`PUT/DELETE .../policies/{id}`、`GET .../radius/sessions`、`GET .../radius/audit-logs` |
 | 业务工单 | `GET/POST /api/network/devices`（及 `{id}` 更新删除、`locations`、`business-types`）、`GET/POST .../dhcp-servers`（及 `campuses`、`business-types`）、`GET/POST .../command-templates`、`GET/POST .../mac-whitelist|ip-binding|international`、`GET .../{module}/pending-approval`、`POST .../{module}/{id}/approve`、`GET .../{module}/deploy-preview/{id}`、`POST .../deploy|retry/{id}`（提交后台任务并返回 `task_id` / 任务快照）、`PUT/DELETE .../{module}/{id}`、`POST .../batch-delete`、`POST .../ip-binding/resolve-scope`、`GET .../stats|my-requests|pending-tasks|business-logs`、`GET /api/network/deploy-tasks/{task_id}`（轮询下发任务 / 目标结果）、`POST .../import/{kind}`、`GET .../export/{kind}` |
 | 通知与报表 | `GET/POST /api/notifications/channels`、`PUT/DELETE .../{id}`、`POST .../{id}/send`、`GET .../logs`；`GET/POST /api/reports`、`GET/DELETE /api/reports/{id}`、`GET /api/reports/{id}/export` |

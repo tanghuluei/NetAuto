@@ -750,8 +750,52 @@ def _migrate_batch_deploy(connection, is_sqlite: bool) -> None:
     _drop_column(connection, "batch_deploy_targets", "rendered_config")
 
 
+def _migrate_setting_prefix(
+    connection, old_prefix: str, new_prefix: str, group_name: str
+) -> None:
+    """把指定前缀的系统设置键迁移到新前缀并同步分组名。
+
+    新键已存在时保留新值并删除旧键，避免主键冲突；同时校正新前缀配置的分组名，
+    兼容新键已存在但 group_name 仍为旧分组名的历史数据。
+    """
+    rows = connection.execute(
+        text("SELECT key FROM system_settings ORDER BY key")
+    ).fetchall()
+    for (old_key,) in rows:
+        if not old_key or not old_key.startswith(old_prefix):
+            continue
+        new_key = new_prefix + old_key[len(old_prefix) :]
+        has_new_key = connection.execute(
+            text("SELECT 1 FROM system_settings WHERE key = :key"),
+            {"key": new_key},
+        ).first()
+        if has_new_key:
+            connection.execute(
+                text("DELETE FROM system_settings WHERE key = :key"),
+                {"key": old_key},
+            )
+        else:
+            connection.execute(
+                text(
+                    "UPDATE system_settings SET key = :new_key, "
+                    "group_name = :group_name WHERE key = :old_key"
+                ),
+                {"new_key": new_key, "old_key": old_key, "group_name": group_name},
+            )
+    for (key,) in rows:
+        if not key or not key.startswith(new_prefix):
+            continue
+        connection.execute(
+            text(
+                "UPDATE system_settings SET group_name = :group_name "
+                "WHERE key = :key AND (group_name IS NULL OR group_name != :group_name)"
+            ),
+            {"key": key, "group_name": group_name},
+        )
+
+
 def _migrate_system_settings(connection) -> None:
-    """设置项随模块重命名：下发任务 -> 批量下发；旧 SSH 兼容开关已内置，清理旧配置。"""
+    """设置项随模块重命名：下发任务 -> 批量下发、服务器配置 -> 服务器管理；旧 SSH 兼容开关已内置，清理旧配置。"""
     if "system_settings" not in _table_names(connection):
         return
     # 使用保存点隔离设置迁移，失败时只回滚本段并记录错误，不影响其余迁移且不再静默吞错
@@ -826,34 +870,21 @@ def _migrate_system_settings(connection) -> None:
                     "WHERE key = 'device.connect_timeout'"
                 )
             )
-        # 文件服务器配置迁入「服务器配置 → 文件服务器」：file_server.* -> server_config.file_server.*
-        # 新键已存在时保留新值并删除旧键，避免主键冲突；group_name 同步为新的分组名
-        legacy_file_server_rows = connection.execute(
-            text(
-                "SELECT key FROM system_settings "
-                "WHERE key LIKE 'file_server.%' "
-                "ORDER BY key"
-            )
-        ).fetchall()
-        for (old_key,) in legacy_file_server_rows:
-            new_key = "server_config." + old_key
-            has_new_key = connection.execute(
-                text("SELECT 1 FROM system_settings WHERE key = :key"),
-                {"key": new_key},
-            ).first()
-            if has_new_key:
-                connection.execute(
-                    text("DELETE FROM system_settings WHERE key = :key"),
-                    {"key": old_key},
-                )
-            else:
-                connection.execute(
-                    text(
-                        "UPDATE system_settings SET key = :new_key, "
-                        "group_name = 'server_config_file_server' WHERE key = :old_key"
-                    ),
-                    {"new_key": new_key, "old_key": old_key},
-                )
+        # 「服务器配置」更名为「服务器管理」：文件服务器配置键统一迁入「服务器管理 → 文件服务器」
+        # 先迁移较新的 server_config.file_server.*，再迁移最早的 file_server.*，保证同名键冲突时优先保留新键值；
+        # 新键已存在时删除旧键避免主键冲突，group_name 统一改为 server_manage_file_server
+        _migrate_setting_prefix(
+            connection,
+            "server_config.file_server.",
+            "server_manage.file_server.",
+            "server_manage_file_server",
+        )
+        _migrate_setting_prefix(
+            connection,
+            "file_server.",
+            "server_manage.file_server.",
+            "server_manage_file_server",
+        )
         savepoint.commit()
     except Exception:
         savepoint.rollback()

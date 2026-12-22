@@ -89,7 +89,7 @@ def backup_device_task(device_id: int, source: str = "scheduled") -> None:
         db.close()
 
 
-@celery_app.task(name="server_config.radius.auth_test")
+@celery_app.task(name="server_manage.radius.auth_test")
 def run_radius_auth_test_task(
     log_id: int, payload: dict, created_by: str = ""
 ) -> None:
@@ -99,7 +99,7 @@ def run_radius_auth_test_task(
     run_radius_auth_test(log_id, payload, created_by)
 
 
-@celery_app.task(name="server_config.radius.external_probe")
+@celery_app.task(name="server_manage.radius.external_probe")
 def run_radius_external_probe_task(server_id: int) -> None:
     """后台主动探测单台外部 RADIUS，结果写回在线状态与心跳字段。"""
     from app.services.radius_service import run_radius_external_probe_task as probe

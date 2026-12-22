@@ -16,8 +16,8 @@ from app.models import SystemSetting, User
 
 logger = logging.getLogger(__name__)
 CACHE_TTL_SECONDS = 3.0
-# 文件服务器配置由「服务器配置 → 文件服务器」独立接口维护，不再出现在系统设置接口中
-FILE_SERVER_GROUP = "server_config_file_server"
+# 文件服务器配置由「服务器管理 → 文件服务器」独立接口维护，不再出现在系统设置接口中
+FILE_SERVER_GROUP = "server_manage_file_server"
 
 SETTING_DEFINITIONS: list[dict[str, Any]] = [
     {
@@ -247,10 +247,10 @@ SETTING_DEFINITIONS: list[dict[str, Any]] = [
     },
 ]
 
-# 文件服务器（独立 FTP / TFTP 进程）配置项：由「服务器配置 → 文件服务器」独立接口维护
+# 文件服务器（独立 FTP / TFTP 进程）配置项：由「服务器管理 → 文件服务器」独立接口维护
 FILE_SERVER_SETTING_DEFINITIONS: list[dict[str, Any]] = [
     {
-        "key": "server_config.file_server.root_dir",
+        "key": "server_manage.file_server.root_dir",
         "group": FILE_SERVER_GROUP,
         "group_label": "文件服务器",
         "label": "共享根目录",
@@ -259,7 +259,7 @@ FILE_SERVER_SETTING_DEFINITIONS: list[dict[str, Any]] = [
         "description": "FTP 与 TFTP 共用目录，支持上传 / 下载 / 覆盖；相对路径基于 DATA_DIR，也可填写绝对路径；保存后自动创建。",
     },
     {
-        "key": "server_config.file_server.ftp_enabled",
+        "key": "server_manage.file_server.ftp_enabled",
         "group": FILE_SERVER_GROUP,
         "group_label": "文件服务器",
         "label": "启用 FTP 服务器",
@@ -268,7 +268,7 @@ FILE_SERVER_SETTING_DEFINITIONS: list[dict[str, Any]] = [
         "description": "独立文件服务器进程中的 FTP 服务，默认开启，强制账号密码登录，禁止匿名访问；默认账号密码 ftp/ftp，建议首次使用后修改；保存后由进程自动检测并重启。",
     },
     {
-        "key": "server_config.file_server.ftp_port",
+        "key": "server_manage.file_server.ftp_port",
         "group": FILE_SERVER_GROUP,
         "group_label": "文件服务器",
         "label": "FTP 端口",
@@ -279,7 +279,7 @@ FILE_SERVER_SETTING_DEFINITIONS: list[dict[str, Any]] = [
         "description": "FTP 控制连接监听端口（TCP）；修改后文件服务器进程自动重启 FTP 服务，Docker 部署需同步调整端口映射。",
     },
     {
-        "key": "server_config.file_server.ftp_username",
+        "key": "server_manage.file_server.ftp_username",
         "group": FILE_SERVER_GROUP,
         "group_label": "文件服务器",
         "label": "FTP 账号",
@@ -288,7 +288,7 @@ FILE_SERVER_SETTING_DEFINITIONS: list[dict[str, Any]] = [
         "description": "FTP 登录账号，默认 ftp；启用 FTP 时不能为空。",
     },
     {
-        "key": "server_config.file_server.ftp_password",
+        "key": "server_manage.file_server.ftp_password",
         "group": FILE_SERVER_GROUP,
         "group_label": "文件服务器",
         "label": "FTP 密码",
@@ -297,7 +297,7 @@ FILE_SERVER_SETTING_DEFINITIONS: list[dict[str, Any]] = [
         "description": "FTP 登录密码，默认 ftp；启用 FTP 前不能为空，恢复默认并保存会恢复为默认密码 ftp。",
     },
     {
-        "key": "server_config.file_server.ftp_passive_ports",
+        "key": "server_manage.file_server.ftp_passive_ports",
         "group": FILE_SERVER_GROUP,
         "group_label": "文件服务器",
         "label": "FTP 被动端口范围",
@@ -306,7 +306,7 @@ FILE_SERVER_SETTING_DEFINITIONS: list[dict[str, Any]] = [
         "description": "被动模式数据端口，格式 起始-结束 或单个端口；防火墙 / Docker 部署需放行相同范围。",
     },
     {
-        "key": "server_config.file_server.tftp_enabled",
+        "key": "server_manage.file_server.tftp_enabled",
         "group": FILE_SERVER_GROUP,
         "group_label": "文件服务器",
         "label": "启用 TFTP 服务器",
@@ -315,7 +315,7 @@ FILE_SERVER_SETTING_DEFINITIONS: list[dict[str, Any]] = [
         "description": "独立文件服务器进程中的 TFTP 服务（UDP，协议本身无认证），默认开启，文件访问范围限制在共享根目录内；保存后由进程自动检测并重启。",
     },
     {
-        "key": "server_config.file_server.tftp_port",
+        "key": "server_manage.file_server.tftp_port",
         "group": FILE_SERVER_GROUP,
         "group_label": "文件服务器",
         "label": "TFTP 端口（UDP）",
@@ -430,7 +430,7 @@ def get_settings_items(db: Session) -> list[dict[str, Any]]:
 
 
 def get_file_server_items(db: Session) -> list[dict[str, Any]]:
-    """「服务器配置 → 文件服务器」页面配置项。"""
+    """「服务器管理 → 文件服务器」页面配置项。"""
     return _build_setting_items(db, FILE_SERVER_SETTING_DEFINITIONS)
 
 

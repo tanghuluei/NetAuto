@@ -381,7 +381,7 @@ class ConfigCheckRunIn(BaseModel):
     max_concurrency: int = Field(default=20, ge=1, le=32)
 
 
-# ---------- 服务器配置（内置 RADIUS 与外部 RADIUS 对接） ----------
+# ---------- 服务器管理（内置 RADIUS 与外部 RADIUS 对接） ----------
 class RadiusBuiltinConfigIn(BaseModel):
     enabled: bool = True
     bind_host: str = Field(default="0.0.0.0", max_length=64)

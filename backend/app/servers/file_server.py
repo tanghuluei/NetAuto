@@ -2,7 +2,7 @@
 
 - FTP 使用 pyftpdlib，强制账号密码登录，禁止匿名访问；
 - TFTP 使用自研 UDP 实现（RFC 1350，兼容 blksize / timeout / tsize 选项）；
-- FTP 与 TFTP 共用「服务器配置 → 文件服务器」中的共享根目录，支持上传、下载与覆盖；
+- FTP 与 TFTP 共用「服务器管理 → 文件服务器」中的共享根目录，支持上传、下载与覆盖；
 - 作为独立进程运行，每秒轮询数据库配置并按变化自动重启对应服务，定期写入运行心跳；
 - 监听地址 / 端口可由环境变量覆盖（FILE_SERVER_BIND_HOST / FTP_PORT /
   FTP_PASSIVE_PORTS / TFTP_PORT），便于容器端口映射。
@@ -38,14 +38,14 @@ from app.models.base import utcnow
 
 logger = logging.getLogger(__name__)
 
-ROOT_DIR_KEY = "server_config.file_server.root_dir"
-FTP_ENABLED_KEY = "server_config.file_server.ftp_enabled"
-FTP_PORT_KEY = "server_config.file_server.ftp_port"
-FTP_USERNAME_KEY = "server_config.file_server.ftp_username"
-FTP_PASSWORD_KEY = "server_config.file_server.ftp_password"
-FTP_PASSIVE_PORTS_KEY = "server_config.file_server.ftp_passive_ports"
-TFTP_ENABLED_KEY = "server_config.file_server.tftp_enabled"
-TFTP_PORT_KEY = "server_config.file_server.tftp_port"
+ROOT_DIR_KEY = "server_manage.file_server.root_dir"
+FTP_ENABLED_KEY = "server_manage.file_server.ftp_enabled"
+FTP_PORT_KEY = "server_manage.file_server.ftp_port"
+FTP_USERNAME_KEY = "server_manage.file_server.ftp_username"
+FTP_PASSWORD_KEY = "server_manage.file_server.ftp_password"
+FTP_PASSIVE_PORTS_KEY = "server_manage.file_server.ftp_passive_ports"
+TFTP_ENABLED_KEY = "server_manage.file_server.tftp_enabled"
+TFTP_PORT_KEY = "server_manage.file_server.tftp_port"
 
 # 心跳刷新间隔（秒），管理页面超过 RUNTIME_ONLINE_SECONDS 未收到心跳视为离线
 HEARTBEAT_INTERVAL_SECONDS = 10
@@ -92,7 +92,7 @@ _FTP_PERMISSIONS = "elrw"
 
 @dataclass
 class FileServerConfig:
-    """从「服务器配置 → 文件服务器」读取后的 FTP/TFTP 运行配置。"""
+    """从「服务器管理 → 文件服务器」读取后的 FTP/TFTP 运行配置。"""
 
     root_dir: str
     ftp_enabled: bool
@@ -195,7 +195,7 @@ def load_file_server_config(db: Session | None = None) -> FileServerConfig:
             ftp_password = decrypt_value(str(encrypted_password))
         except Exception:
             # 密钥变更或历史脏数据时不让整个配置读取失败，状态接口提示重新填写密码
-            ftp_password_error = "FTP 密码解密失败，请在「服务器配置 → 文件服务器」中重新填写 FTP 密码"
+            ftp_password_error = "FTP 密码解密失败，请在「服务器管理 → 文件服务器」中重新填写 FTP 密码"
     else:
         # 未单独保存密码时使用默认密码 ftp，保证首次启用即可用 ftp/ftp 登录
         ftp_password = str(_setting_default(FTP_PASSWORD_KEY, FTP_DEFAULT_PASSWORD) or FTP_DEFAULT_PASSWORD)

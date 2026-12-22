@@ -44,7 +44,7 @@ from app.services.task_runner import (
     dispatch_radius_external_probe,
 )
 
-router = APIRouter(prefix="/radius", tags=["服务器配置-内置 RADIUS / 外部 RADIUS"])
+router = APIRouter(prefix="/radius", tags=["服务器管理-内置 RADIUS / 外部 RADIUS"])
 
 
 # ---------- 内置 RADIUS 配置 ----------
@@ -69,7 +69,7 @@ def update_radius_builtin_config(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     write_system_log(
         admin,
-        "server_config.radius.builtin.update",
+        "server_manage.radius.builtin.update",
         "radius_builtin_config",
         {
             "enabled": payload.enabled,
@@ -109,7 +109,7 @@ def update_radius_failover_config(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     write_system_log(
         admin,
-        "server_config.radius.failover.update",
+        "server_manage.radius.failover.update",
         "radius_routing_config",
         {
             "primary_source": payload.primary_source,
@@ -149,7 +149,7 @@ def create_radius_external_server(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     write_system_log(
         admin,
-        "server_config.radius.external_server.create",
+        "server_manage.radius.external_server.create",
         "radius_external_server",
         {
             "id": server.id,
@@ -182,7 +182,7 @@ def update_radius_external_server(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     write_system_log(
         admin,
-        "server_config.radius.external_server.update",
+        "server_manage.radius.external_server.update",
         "radius_external_server",
         {
             "id": server.id,
@@ -212,7 +212,7 @@ def delete_radius_external_server(
     db.commit()
     write_system_log(
         admin,
-        "server_config.radius.external_server.delete",
+        "server_manage.radius.external_server.delete",
         "radius_external_server",
         {"id": server_id, "name": name},
         request,
@@ -234,7 +234,7 @@ def probe_radius_external_server_api(
     dispatch_radius_external_probe(server.id)
     write_system_log(
         admin,
-        "server_config.radius.external_server.probe",
+        "server_manage.radius.external_server.probe",
         "radius_external_server",
         {"id": server.id, "name": server.name, "host": server.host},
         request,
@@ -272,7 +272,7 @@ def create_radius_nas_client(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     write_system_log(
         admin,
-        "server_config.radius.nas_client.create",
+        "server_manage.radius.nas_client.create",
         "radius_nas_client",
         {
             "id": client.id,
@@ -303,7 +303,7 @@ def update_radius_nas_client(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     write_system_log(
         admin,
-        "server_config.radius.nas_client.update",
+        "server_manage.radius.nas_client.update",
         "radius_nas_client",
         {
             "id": client.id,
@@ -331,7 +331,7 @@ def delete_radius_nas_client(
     db.commit()
     write_system_log(
         admin,
-        "server_config.radius.nas_client.delete",
+        "server_manage.radius.nas_client.delete",
         "radius_nas_client",
         {"id": client_id, "name": name},
         request,
@@ -372,7 +372,7 @@ def create_radius_auth_test(
     dispatch_radius_auth_test(pending.id, data, admin.username)
     write_system_log(
         admin,
-        "server_config.radius.auth_test",
+        "server_manage.radius.auth_test",
         "radius_builtin_config",
         {
             "log_id": pending.id,
@@ -411,7 +411,7 @@ def create_radius_policy(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     write_system_log(
         admin,
-        "server_config.radius.policy.create",
+        "server_manage.radius.policy.create",
         "radius_policy",
         {"id": policy.id, "name": policy.name},
         request,
@@ -437,7 +437,7 @@ def update_radius_policy(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     write_system_log(
         admin,
-        "server_config.radius.policy.update",
+        "server_manage.radius.policy.update",
         "radius_policy",
         {"id": policy.id, "name": policy.name},
         request,
@@ -460,7 +460,7 @@ def delete_radius_policy(
     db.commit()
     write_system_log(
         admin,
-        "server_config.radius.policy.delete",
+        "server_manage.radius.policy.delete",
         "radius_policy",
         {"id": policy_id, "name": name},
         request,

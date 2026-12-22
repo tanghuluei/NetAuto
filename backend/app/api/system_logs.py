@@ -162,22 +162,36 @@ _SYSTEM_LOG_ACTION_LABELS = {
     "ldap.batch_delete": "批量删除同步用户",
     "settings.update": "更新设置",
     "ldap.sync_auto": "AD 域自动同步",
-    "server_config.radius.update": "更新 RADIUS 服务器配置",
-    "server_config.radius.builtin.update": "更新内置 RADIUS 配置",
-    "server_config.radius.failover.update": "更新 RADIUS 主备与回退配置",
-    "server_config.radius.external_server.create": "创建外部 RADIUS 服务器",
-    "server_config.radius.external_server.update": "更新外部 RADIUS 服务器",
-    "server_config.radius.external_server.delete": "删除外部 RADIUS 服务器",
-    "server_config.radius.external_server.probe": "发起外部 RADIUS 心跳探测",
-    "server_config.radius.nas_client.create": "创建 RADIUS NAS 客户端",
-    "server_config.radius.nas_client.update": "更新 RADIUS NAS 客户端",
-    "server_config.radius.nas_client.delete": "删除 RADIUS NAS 客户端",
-    "server_config.radius.auth_test": "发起 RADIUS 认证测试",
-    "server_config.radius.policy.create": "创建 RADIUS 授权策略",
-    "server_config.radius.policy.update": "更新 RADIUS 授权策略",
-    "server_config.radius.policy.delete": "删除 RADIUS 授权策略",
+    "server_manage.radius.update": "更新 RADIUS 服务器配置",
+    "server_manage.radius.builtin.update": "更新内置 RADIUS 配置",
+    "server_manage.radius.failover.update": "更新 RADIUS 主备与回退配置",
+    "server_manage.radius.external_server.create": "创建外部 RADIUS 服务器",
+    "server_manage.radius.external_server.update": "更新外部 RADIUS 服务器",
+    "server_manage.radius.external_server.delete": "删除外部 RADIUS 服务器",
+    "server_manage.radius.external_server.probe": "发起外部 RADIUS 心跳探测",
+    "server_manage.radius.nas_client.create": "创建 RADIUS NAS 客户端",
+    "server_manage.radius.nas_client.update": "更新 RADIUS NAS 客户端",
+    "server_manage.radius.nas_client.delete": "删除 RADIUS NAS 客户端",
+    "server_manage.radius.auth_test": "发起 RADIUS 认证测试",
+    "server_manage.radius.policy.create": "创建 RADIUS 授权策略",
+    "server_manage.radius.policy.update": "更新 RADIUS 授权策略",
+    "server_manage.radius.policy.delete": "删除 RADIUS 授权策略",
     "file_server.config_update": "更新文件服务器配置",
 }
+
+
+# 兼容历史系统日志：旧动作码按新动作码映射中文说明与搜索词，原始动作码仍保留展示
+_LEGACY_SYSTEM_LOG_ACTION_PREFIXES = {
+    "server_config.radius.": "server_manage.radius.",
+}
+
+
+def _normalize_system_log_action(action: str) -> str:
+    """将历史系统日志动作码映射为当前动作码，便于统一展示与搜索。"""
+    for old_prefix, new_prefix in _LEGACY_SYSTEM_LOG_ACTION_PREFIXES.items():
+        if action.startswith(old_prefix):
+            return new_prefix + action[len(old_prefix) :]
+    return action
 
 
 def _system_log_search_text(log: dict[str, Any]) -> str:
@@ -191,10 +205,12 @@ def _system_log_search_text(log: dict[str, Any]) -> str:
         detail_text = str(detail or "")
     target_type = str(log.get("target_type") or "")
     action = str(log.get("action") or "")
+    normalized_action = _normalize_system_log_action(action)
     return " ".join(
         [
             action,
-            _SYSTEM_LOG_ACTION_LABELS.get(action, ""),
+            normalized_action,
+            _SYSTEM_LOG_ACTION_LABELS.get(normalized_action, ""),
             str(log.get("username") or ""),
             target_type,
             _SYSTEM_LOG_TARGET_LABELS.get(target_type, ""),

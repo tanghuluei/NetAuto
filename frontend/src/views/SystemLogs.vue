@@ -34,6 +34,24 @@ const searchPlaceholder = computed(() =>
     : '搜索操作 / 用户 / 对象类型 / 详情 / IP'
 )
 
+// 服务器管理 RADIUS 动作码；旧 server_config.radius.* 历史日志通过映射兼容展示
+const SERVER_MANAGE_LOG_ACTIONS = [
+  'server_manage.radius.update',
+  'server_manage.radius.builtin.update',
+  'server_manage.radius.failover.update',
+  'server_manage.radius.external_server.create',
+  'server_manage.radius.external_server.update',
+  'server_manage.radius.external_server.delete',
+  'server_manage.radius.external_server.probe',
+  'server_manage.radius.nas_client.create',
+  'server_manage.radius.nas_client.update',
+  'server_manage.radius.nas_client.delete',
+  'server_manage.radius.auth_test',
+  'server_manage.radius.policy.create',
+  'server_manage.radius.policy.update',
+  'server_manage.radius.policy.delete'
+]
+
 // 白名单内的操作才会展示；template.generate、collector.run 等内部步骤不显示
 const SYSTEM_LOG_WHITELIST = [
   'login',
@@ -83,21 +101,10 @@ const SYSTEM_LOG_WHITELIST = [
   'ldap.batch_delete',
   'settings.update',
   'ldap.sync_auto',
-  // 服务器配置：RADIUS 服务器与文件服务器
-  'server_config.radius.update',
-  'server_config.radius.builtin.update',
-  'server_config.radius.failover.update',
-  'server_config.radius.external_server.create',
-  'server_config.radius.external_server.update',
-  'server_config.radius.external_server.delete',
-  'server_config.radius.external_server.probe',
-  'server_config.radius.nas_client.create',
-  'server_config.radius.nas_client.update',
-  'server_config.radius.nas_client.delete',
-  'server_config.radius.auth_test',
-  'server_config.radius.policy.create',
-  'server_config.radius.policy.update',
-  'server_config.radius.policy.delete',
+  // 服务器管理：RADIUS 服务器与文件服务器（新动作码）
+  ...SERVER_MANAGE_LOG_ACTIONS,
+  // 兼容历史系统日志中的旧 server_config.radius.* 动作码
+  ...SERVER_MANAGE_LOG_ACTIONS.map((action) => action.replace('server_manage.', 'server_config.')),
   'file_server.config_update',
   // 业务工单审计（写入 network.<action>）
   'network.create',
@@ -252,6 +259,13 @@ function businessStatusTagType(status?: string): 'danger' | 'warning' | 'info' |
   return 'info'
 }
 
+// 兼容历史系统日志：旧 server_config.radius.* 动作码按新 server_manage.radius.* 展示
+function normalizeSystemLogAction(action: string): string {
+  return action.startsWith('server_config.')
+    ? 'server_manage.' + action.slice('server_config.'.length)
+    : action
+}
+
 function formatSystemLogDetail(action: string, detail: any): string {
   if (detail === null || detail === undefined || detail === '') return '无'
   if (typeof detail !== 'object') return formatSystemLogValue(detail)
@@ -259,7 +273,7 @@ function formatSystemLogDetail(action: string, detail: any): string {
   if (action.startsWith('network.')) {
     return detail.message ? String(detail.message) : formatSystemLogValue(detail)
   }
-  switch (action) {
+  switch (normalizeSystemLogAction(action)) {
     case 'login':
       if (detail.success === false) {
         return detail.message ? `登录失败：${detail.message}` : '登录失败'
@@ -375,33 +389,33 @@ function formatSystemLogDetail(action: string, detail: any): string {
       return '批量删除同步用户（' + (detail.count ?? 0) + ' 个，仅平台记录）'
     case 'settings.update':
       return '更新设置'
-    case 'server_config.radius.update':
+    case 'server_manage.radius.update':
       return '更新 RADIUS 服务器配置'
-    case 'server_config.radius.builtin.update':
+    case 'server_manage.radius.builtin.update':
       return '更新内置 RADIUS 配置'
-    case 'server_config.radius.failover.update':
+    case 'server_manage.radius.failover.update':
       return detail.primary_source === 'external' ? '更新 RADIUS 主备配置：主用外部 RADIUS' : '更新 RADIUS 主备配置：主用内置 RADIUS'
-    case 'server_config.radius.external_server.create':
+    case 'server_manage.radius.external_server.create':
       return detail.name ? `创建外部 RADIUS 服务器 ${detail.name}` : '创建外部 RADIUS 服务器'
-    case 'server_config.radius.external_server.update':
+    case 'server_manage.radius.external_server.update':
       return detail.name ? `更新外部 RADIUS 服务器 ${detail.name}` : '更新外部 RADIUS 服务器'
-    case 'server_config.radius.external_server.delete':
+    case 'server_manage.radius.external_server.delete':
       return detail.name ? `删除外部 RADIUS 服务器 ${detail.name}` : '删除外部 RADIUS 服务器'
-    case 'server_config.radius.external_server.probe':
+    case 'server_manage.radius.external_server.probe':
       return detail.name ? `发起外部 RADIUS 心跳探测 ${detail.name}` : '发起外部 RADIUS 心跳探测'
-    case 'server_config.radius.nas_client.create':
+    case 'server_manage.radius.nas_client.create':
       return detail.name ? `创建 RADIUS NAS 客户端 ${detail.name}` : '创建 RADIUS NAS 客户端'
-    case 'server_config.radius.nas_client.update':
+    case 'server_manage.radius.nas_client.update':
       return detail.name ? `更新 RADIUS NAS 客户端 ${detail.name}` : '更新 RADIUS NAS 客户端'
-    case 'server_config.radius.nas_client.delete':
+    case 'server_manage.radius.nas_client.delete':
       return detail.name ? `删除 RADIUS NAS 客户端 ${detail.name}` : '删除 RADIUS NAS 客户端'
-    case 'server_config.radius.auth_test':
+    case 'server_manage.radius.auth_test':
       return detail.username ? `发起 RADIUS 认证测试 ${detail.username}` : '发起 RADIUS 认证测试'
-    case 'server_config.radius.policy.create':
+    case 'server_manage.radius.policy.create':
       return detail.name ? `创建 RADIUS 授权策略 ${detail.name}` : '创建 RADIUS 授权策略'
-    case 'server_config.radius.policy.update':
+    case 'server_manage.radius.policy.update':
       return detail.name ? `更新 RADIUS 授权策略 ${detail.name}` : '更新 RADIUS 授权策略'
-    case 'server_config.radius.policy.delete':
+    case 'server_manage.radius.policy.delete':
       return detail.name ? `删除 RADIUS 授权策略 ${detail.name}` : '删除 RADIUS 授权策略'
     case 'file_server.config_update':
       return '更新文件服务器配置'
@@ -507,7 +521,7 @@ onMounted(reloadActive)
               </el-table-column>
               <el-table-column prop="action" label="操作" min-width="150">
                 <template #default="{ row }">
-                  <el-tag size="small" effect="plain">{{ row.action || '-' }}</el-tag>
+                  <el-tag size="small" effect="plain">{{ normalizeSystemLogAction(row.action) || '-' }}</el-tag>
                 </template>
               </el-table-column>
               <el-table-column label="对象类型" width="120">

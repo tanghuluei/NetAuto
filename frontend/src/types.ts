@@ -1072,7 +1072,7 @@ export function formatJson(value: any): string {
 }
 
 
-// ---------- 服务器配置 - 内置 RADIUS 与外部 RADIUS 对接 ----------
+// ---------- 服务器管理 - 内置 RADIUS 与外部 RADIUS 对接 ----------
 export type RadiusVendor = 'cisco' | 'huawei' | 'h3c' | 'ruijie' | 'generic'
 export type RadiusPrimarySource = 'builtin' | 'external'
 
