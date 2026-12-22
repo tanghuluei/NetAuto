@@ -214,7 +214,7 @@ cd backend
 
 ### 2.7 文件传输与文件服务器
 
-- 文件传输支持 FTP / SCP / SFTP / TFTP 上传下载；SFTP / SCP 使用独立 Paramiko SSH 客户端（不占用 Netmiko shell 连接），连接前启用旧算法兼容。切换协议自动填入默认端口（FTP 21 / SCP、SFTP 22 / TFTP 69）。
+- 文件传输支持 FTP / SCP / SFTP / TFTP 上传下载；SFTP / SCP 使用独立 Paramiko SSH 客户端（不占用 Netmiko shell 连接），连接前启用旧算法兼容。切换协议自动填入默认端口（FTP 21 / SCP、SFTP 22 / TFTP 69）。传输列表列顺序为：名称、协议、方向、远程路径、文件数、总大小、状态、进度、创建时间、创建人、操作，状态位于进度之前以优先展示传输结果。
 - 远端路径原样透传，仅锐捷 RGOS 的 `flash:/` 路径自动转换为设备真实文件系统路径（依次尝试 `/data/flash/...`、`/data/...`、`flash/...`、相对路径和原始路径）；其他厂商不改写。
 - SFTP / SCP 通道设置空闲超时（默认 10 秒，可在系统设置调整）；登录账号密码可留空沿用设备凭据，填写时加密保存且不回显。
 - 完成后校验实际文件大小（SFTP / FTP SIZE / SCP / TFTP 各自校验），不一致标记 `incomplete`（前端“文件不完整”）并记录实际与预期字节数。

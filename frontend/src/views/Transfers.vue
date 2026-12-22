@@ -579,6 +579,14 @@ onMounted(() => {
           <el-table-column label="总大小" width="110">
             <template #default="{ row }">{{ formatBytes(row.total_bytes) }}</template>
           </el-table-column>
+          <!-- 列表列顺序固定为状态在进度前：优先展示传输结果状态，再展示进度明细 -->
+          <el-table-column label="状态" width="100">
+            <template #default="{ row }">
+              <el-tag :type="statusInfo(row.status).type" size="small">
+                {{ statusInfo(row.status).label }}
+              </el-tag>
+            </template>
+          </el-table-column>
           <el-table-column label="进度" width="190">
             <template #default="{ row }">
               <el-progress
@@ -597,13 +605,6 @@ onMounted(() => {
               <div class="muted progress-text">
                 {{ formatBytes(row.transferred_bytes) }} / {{ formatBytes(row.total_bytes) }}
               </div>
-            </template>
-          </el-table-column>
-          <el-table-column label="状态" width="100">
-            <template #default="{ row }">
-              <el-tag :type="statusInfo(row.status).type" size="small">
-                {{ statusInfo(row.status).label }}
-              </el-tag>
             </template>
           </el-table-column>
           <el-table-column label="创建时间" min-width="165">
