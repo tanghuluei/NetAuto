@@ -210,6 +210,12 @@ router.beforeEach(async (to) => {
     return auth.token ? { path: auth.homePath, replace: true } : true
   }
 
+  // 已登录访问不存在的路径时回到当前角色首页，避免登录后停留在失效地址的 404 页面
+  if (to.name === 'not-found') {
+    ElMessage.error('页面不存在或访问路径已失效')
+    return { path: auth.homePath, replace: true }
+  }
+
   // 第二优先级：登录确认后，再按角色判断目标页面是否允许访问
   const allowedRoles = to.meta.roles as Role[] | undefined
   const role = auth.user?.role

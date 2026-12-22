@@ -37,8 +37,8 @@ function resolveRedirectTarget(raw: unknown): string {
     return auth.homePath
   }
   const resolved = router.resolve(redirect)
-  // 目标仍是登录页时回到各角色首页；不存在的路径保留给路由守卫显示 404
-  if (resolved.name === 'login') return auth.homePath
+  // 目标仍是登录页或不存在路径时，登录后直接回到当前角色首页
+  if (resolved.name === 'login' || resolved.name === 'not-found') return auth.homePath
   return resolved.fullPath
 }
 
