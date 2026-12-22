@@ -285,6 +285,7 @@ def _execute_scheduled_task_body(
             ("transfer_targets", "文件传输目标"),
             ("notification_logs", "外部通知记录"),
             ("report_records", "报表记录"),
+            ("ldap_sync_runs", "AD 域同步记录"),
         )
         parts = [
             f"{label} {stats[key]} 条" for key, label in labels if stats.get(key)
@@ -300,7 +301,8 @@ def _execute_scheduled_task_body(
         trigger = "cron" if run.trigger == "cron" else "manual"
         run_id = run.id
         try:
-            # AD 域同步单次执行，不参与并发控制（不占用全局并发槽位）
+            # AD 域同步单次执行，不占用设备并发槽位；sync_ldap_users 内部持有
+            # 全局命名互斥锁，与页面手动同步互斥，抢锁失败按本次运行失败记录
             stats = sync_ldap_users(db)
         except Exception as exc:
             db.rollback()

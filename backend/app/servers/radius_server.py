@@ -308,7 +308,8 @@ def _external_probe_loop(stop_event: threading.Event) -> None:
 
 def run_server() -> None:
     settings = get_settings()
-    setup_logging()
+    # 独立 RADIUS 服务写入 logs/backend.log/radius-server/radius-server.log
+    setup_logging(service="radius-server")
     if settings.auto_create_tables:
         init_db()
     host, auth_port, acct_port = _read_listen_config()

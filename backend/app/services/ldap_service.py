@@ -17,9 +17,13 @@ from urllib.parse import urlparse
 from sqlalchemy.orm import Session
 
 from app.core.crypto import decrypt_value, encrypt_value
-from app.models import SystemSetting, User
+from app.core.db import SessionLocal
+from app.core.system_log import write_system_log
+from app.models import LdapSyncRun, SystemSetting, User
 from app.models.base import utcnow
+from app.services.locks import LockBusyError, named_lock
 from app.services.settings_service import invalidate_runtime_cache
+from app.services.task_heartbeat import TaskHeartbeat
 
 logger = logging.getLogger(__name__)
 
@@ -866,13 +870,39 @@ def _collect_scoped_entries(
     return [(item["entry"], item["role"]) for item in collected.values()]
 
 
+# 全局 AD 域同步互斥锁名称：手动同步与定时任务 ldap_sync 共用，避免并发写 users 表
+LDAP_SYNC_LOCK_NAME = "ldap-sync"
+
+
 def sync_ldap_users(db: Session) -> dict[str, int]:
-    """从 AD 域同步用户：新增/更新同步账号；缩小范围时直接删除范围外的平台同步账号。"""
+    """从 AD 域同步用户：新增/更新同步账号；缩小范围时直接删除范围外的平台同步账号。
+
+    整个同步过程持有全局命名互斥锁（手动同步与定时任务 ldap_sync 共用），同时触发时
+    只有一个执行，另一个直接返回“任务正在执行中”错误，避免并发写 users 表导致
+    重复创建同名账号或误删除范围外同步账号。
+    """
     ldap3, escape_filter_chars = _import_ldap3()
     config = get_ldap_config(db, include_password=True)
     if not config.get("enabled"):
         raise LdapSyncError("请先启用 AD 域同步并保存配置")
     validate_ldap_config(config)
+    try:
+        lock_handle = named_lock(LDAP_SYNC_LOCK_NAME, timeout=0)
+    except LockBusyError as exc:
+        raise LdapSyncError(str(exc)) from exc
+    with lock_handle:
+        return _sync_ldap_users_locked(
+            db, ldap3, escape_filter_chars, config
+        )
+
+
+def _sync_ldap_users_locked(
+    db: Session,
+    ldap3,
+    escape_filter_chars,
+    config: dict[str, Any],
+) -> dict[str, int]:
+    """在已持有 AD 域同步互斥锁的前提下执行实际同步逻辑。"""
     # 存在任一同步范围时，未在当前范围内的历史同步账号直接删除；未配置范围时保持原停用逻辑
     has_scope = bool(
         _dedupe_dns(config.get("sync_ous") or [])
@@ -1015,6 +1045,154 @@ def sync_ldap_users(db: Session) -> dict[str, int]:
         "skipped": skipped,
         "synced": len(discovered),
     }
+
+
+def validate_ldap_sync_ready(db: Session) -> None:
+    """提交后台同步前的配置预校验：未启用或配置不合法时立即返回 400 提示。
+
+    真正的执行仍会在后台任务中再次读取最新配置并校验，避免提交后配置被修改。
+    """
+    config = get_ldap_config(db, include_password=True)
+    if not config.get("enabled"):
+        raise LdapSyncError("请先启用 AD 域同步并保存配置")
+    validate_ldap_config(config)
+
+
+def serialize_ldap_sync_run(run: LdapSyncRun) -> dict[str, Any]:
+    """序列化 AD 域手动同步后台运行记录，供接口轮询状态。"""
+    from app.api.serializers import iso
+
+    return {
+        "id": run.id,
+        "status": run.status,
+        "trigger": run.trigger,
+        "stats": run.stats or {},
+        "error": run.error or "",
+        "created_by": run.created_by or "",
+        "created_at": iso(run.created_at),
+        "started_at": iso(run.started_at),
+        "finished_at": iso(run.finished_at),
+        "heartbeat_at": iso(run.heartbeat_at),
+    }
+
+
+def create_ldap_sync_run(db: Session, created_by: str = "") -> LdapSyncRun:
+    """创建待后台执行的 AD 域手动同步记录。"""
+    run = LdapSyncRun(
+        status="pending",
+        trigger="manual",
+        stats={},
+        error="",
+        created_by=created_by or "",
+    )
+    db.add(run)
+    db.commit()
+    db.refresh(run)
+    return run
+
+
+def execute_ldap_sync_run(run_id: int) -> None:
+    """后台执行 AD 域手动同步并回写运行记录与系统日志（Celery 或本地线程均可调用）。
+
+    原子抢占 pending/queued -> running，重复派发时只执行一次；执行期间刷新心跳，
+    异常时先回滚事务再用独立更新落库失败状态，避免记录长期停留在执行中。
+    """
+    db = SessionLocal()
+    heartbeat: TaskHeartbeat | None = None
+    try:
+        run = db.get(LdapSyncRun, run_id)
+        if run is None:
+            logger.warning("AD 域同步运行记录不存在或已删除: run=%s", run_id)
+            return
+        claimed = (
+            db.query(LdapSyncRun)
+            .filter(
+                LdapSyncRun.id == run_id,
+                LdapSyncRun.status.in_(("pending", "queued")),
+            )
+            .update(
+                {
+                    LdapSyncRun.status: "running",
+                    LdapSyncRun.started_at: utcnow(),
+                    LdapSyncRun.error: "",
+                },
+                synchronize_session=False,
+            )
+            == 1
+        )
+        db.commit()
+        if not claimed:
+            return
+        db.refresh(run)
+        heartbeat = TaskHeartbeat(LdapSyncRun, run_id)
+        heartbeat.start()
+        username = run.created_by or ""
+        try:
+            stats = sync_ldap_users(db)
+        except Exception as exc:
+            logger.exception("后台执行 AD 域同步失败: run=%s", run_id)
+            db.rollback()
+            error = str(exc) or "AD 域同步失败"
+            db.query(LdapSyncRun).filter(
+                LdapSyncRun.id == run_id, LdapSyncRun.status == "running"
+            ).update(
+                {
+                    LdapSyncRun.status: "failed",
+                    LdapSyncRun.error: error[:4000],
+                    LdapSyncRun.finished_at: utcnow(),
+                },
+                synchronize_session=False,
+            )
+            db.commit()
+            # 后台执行无法直接弹窗，失败结果写入系统日志供管理员排查
+            write_system_log(
+                None,
+                "ldap.sync",
+                "user",
+                {"ok": False, "error": error, "run_id": run_id, "trigger": "manual"},
+                username=username,
+            )
+            return
+        db.query(LdapSyncRun).filter(
+            LdapSyncRun.id == run_id, LdapSyncRun.status == "running"
+        ).update(
+            {
+                LdapSyncRun.status: "success",
+                LdapSyncRun.stats: stats,
+                LdapSyncRun.error: "",
+                LdapSyncRun.finished_at: utcnow(),
+            },
+            synchronize_session=False,
+        )
+        db.commit()
+        write_system_log(
+            None,
+            "ldap.sync",
+            "user",
+            {**stats, "ok": True, "run_id": run_id, "trigger": "manual"},
+            username=username,
+        )
+    except Exception as exc:
+        logger.exception("处理 AD 域同步运行记录失败: run=%s", run_id)
+        try:
+            db.rollback()
+            db.query(LdapSyncRun).filter(
+                LdapSyncRun.id == run_id, LdapSyncRun.status == "running"
+            ).update(
+                {
+                    LdapSyncRun.status: "failed",
+                    LdapSyncRun.error: str(exc)[:4000],
+                    LdapSyncRun.finished_at: utcnow(),
+                },
+                synchronize_session=False,
+            )
+            db.commit()
+        except Exception:
+            db.rollback()
+    finally:
+        if heartbeat is not None:
+            heartbeat.stop()
+        db.close()
 
 
 # AD 认证失败时扩展错误诊断码（data xxx）对应的提示，便于区分密码错误、锁定、过期等情况

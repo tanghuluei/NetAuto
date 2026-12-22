@@ -13,7 +13,7 @@ from app.core.health_access_log import (
     install_health_access_summary,
     shutdown_health_access_summary,
 )
-from app.core.log_setup import cleanup_old_logs, setup_logging
+from app.core.log_setup import cleanup_old_logs, resolve_log_service, setup_logging
 from app.drivers.ssh_compat import enable_legacy_ssh_algorithms
 from app.services.bootstrap import ensure_admin, validate_production_settings
 from app.services.network.seed import ensure_network_seed
@@ -37,7 +37,9 @@ logger = logging.getLogger(__name__)
 init(autoreset=True)
 
 settings = get_settings()
-setup_logging()
+# API 进程固定写入 logs/backend.log/api/api.log（NETAUTO_LOG_SERVICE 显式注入优先）
+API_LOG_SERVICE = resolve_log_service()
+setup_logging(service=API_LOG_SERVICE)
 
 
 @asynccontextmanager
@@ -47,7 +49,7 @@ async def lifespan(_: FastAPI):
         init_db()
         ensure_admin()
         ensure_network_seed()
-    setup_logging(runtime=True)
+    setup_logging(runtime=True, service=API_LOG_SERVICE)
     # 过滤 Uvicorn 对 /health 的逐条访问日志，改由后台线程每小时输出一条汇总，避免刷屏
     install_health_access_summary()
     cleanup_old_logs(runtime=True)

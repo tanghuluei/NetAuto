@@ -51,6 +51,8 @@ services:
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:8080}
       DATA_DIR: /app/data
       LOG_DIR: /app/logs
+      # 服务日志标识：API 写入 logs/backend.log/api/api.log
+      NETAUTO_LOG_SERVICE: api
       ENABLE_MOCK_DRIVER: "false"
     volumes:
       # 绑定映射：应用数据、日志映射到宿主机
@@ -88,8 +90,10 @@ services:
       dockerfile: Dockerfile
     command: ["python", "-m", "app.watchdog", "docker"]
     environment:
-      # 看门狗容器日志目录（挂载到宿主机 ./logs，看门狗日志写入 backend/app.log）
+      # 看门狗容器日志目录（挂载到宿主机 ./logs，看门狗日志写入 logs/backend.log/watchdog/watchdog.log）
       LOG_DIR: /app/logs
+      # 服务日志标识：看门狗写入 logs/backend.log/watchdog/watchdog.log
+      NETAUTO_LOG_SERVICE: watchdog
       # 直接通过 Compose 网络探测 API 健康检查，不依赖容器 healthcheck 刷新周期
       WATCHDOG_API_URL: http://api:8000/health
       # 以下参数均可通过根目录 .env 覆盖，含义见 README「API 看门狗」章节
@@ -216,6 +220,8 @@ services:
       CREDENTIAL_KEY: ${CREDENTIAL_KEY:?请在项目根目录 .env 中设置 CREDENTIAL_KEY}
       DATA_DIR: /app/data
       LOG_DIR: /app/logs
+      # 服务日志标识：Worker 写入 logs/backend.log/celery-worker/celery-worker.log
+      NETAUTO_LOG_SERVICE: celery-worker
       ENABLE_MOCK_DRIVER: "false"
     volumes:
       # 与 api 共用同一组宿主机目录，保证任务读写同一份数据和日志
@@ -251,6 +257,8 @@ services:
       CREDENTIAL_KEY: ${CREDENTIAL_KEY:?请在项目根目录 .env 中设置 CREDENTIAL_KEY}
       DATA_DIR: /app/data
       LOG_DIR: /app/logs
+      # 服务日志标识：Beat 写入 logs/backend.log/celery-beat/celery-beat.log
+      NETAUTO_LOG_SERVICE: celery-beat
       ENABLE_MOCK_DRIVER: "false"
     volumes:
       # beat 调度文件也落在 /app/data，因此同样映射到 ./data/app

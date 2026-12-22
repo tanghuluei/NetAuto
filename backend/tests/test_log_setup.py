@@ -23,9 +23,8 @@ from app.core.log_setup import (  # noqa: E402
     NewestFirstLogWriter,
     _RotationPolicy,
     append_log,
-    app_log_path,
-    build_app_file_handler,
-    build_app_formatter,
+    build_log_formatter,
+    build_service_file_handler,
     cleanup_old_logs,
     close_shared_log_writers,
     load_shared_rotation_policy,
@@ -34,6 +33,8 @@ from app.core.log_setup import (  # noqa: E402
     publish_rotation_policy_from_settings,
     read_log,
     rotation_policy_file,
+    service_log_path,
+    setup_logging,
     write_log,
 )
 
@@ -55,8 +56,8 @@ class TestNewestFirstLogs(unittest.TestCase):
         self._tmp.cleanup()
 
     def test_logging_handler_puts_newest_record_at_top(self) -> None:
-        handler = build_app_file_handler()
-        handler.setFormatter(build_app_formatter())
+        handler = build_service_file_handler()
+        handler.setFormatter(build_log_formatter())
         logger = logging.getLogger("netauto.test.newest_first")
         previous_handlers = list(logger.handlers)
         previous_propagate = logger.propagate
@@ -72,14 +73,14 @@ class TestNewestFirstLogs(unittest.TestCase):
             logger.propagate = previous_propagate
             handler.close()
 
-        text = app_log_path().read_text(encoding="utf-8")
+        text = service_log_path().read_text(encoding="utf-8")
         lines = [line for line in text.splitlines() if line.strip()]
         self.assertEqual(len(lines), 2)
         self.assertIn("第二条日志", lines[0])
         self.assertIn("第一条日志", lines[1])
 
     def test_writer_reverses_batch_but_keeps_multiline_record_order(self) -> None:
-        path = app_log_path()
+        path = service_log_path()
         writer = NewestFirstLogWriter(path, flush_interval=10.0)
         writer.write("记录A\n堆栈A1\n堆栈A2\n")
         writer.write("记录B\n")
@@ -100,7 +101,7 @@ class TestNewestFirstLogs(unittest.TestCase):
         self.assertTrue(lines[2].endswith("第二行"))
 
     def test_size_rotation_creates_unique_backups_and_keeps_count(self) -> None:
-        path = app_log_path()
+        path = service_log_path()
         policy = _RotationPolicy(
             mode="size",
             when="midnight",
@@ -119,10 +120,10 @@ class TestNewestFirstLogs(unittest.TestCase):
         )
         self.assertEqual(len(backups), 2)
         for backup in backups:
-            # 轮转备份使用“源日志名_时间戳.log”，不再使用 app.log.时间戳
+            # 轮转备份使用“源日志名_时间戳.log”，如 api_2026-12-22_00-15-47.log
             self.assertRegex(
                 backup.name,
-                r"^app_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}(?:_\d+)?\.log$",
+                r"^api_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}(?:_\d+)?\.log$",
             )
         backup_texts = [item.read_text(encoding="utf-8") for item in backups]
         joined = "".join(backup_texts)
@@ -162,7 +163,7 @@ class TestNewestFirstLogs(unittest.TestCase):
     def test_prepend_file_text_with_threads_keeps_all_lines(self) -> None:
         import threading
 
-        path = app_log_path()
+        path = service_log_path()
         errors: list[Exception] = []
 
         def worker(prefix: str) -> None:
@@ -189,11 +190,12 @@ class TestNewestFirstLogs(unittest.TestCase):
             self.assertLess(positions[29], positions[0])
 
     def test_watchdog_pipe_capture_writes_newest_output_on_top(self) -> None:
-        from app.watchdog import LocalStack, backend_app_log_path
+        from app.watchdog import LocalStack, backend_service_log_path
 
         logger = logging.getLogger("netauto.test.local_stack_capture")
         logger.handlers = [logging.NullHandler()]
         logger.propagate = False
+        test_log = backend_service_log_path("api")
         stack = LocalStack(logger)
         proc = stack._start(
             "测试进程",
@@ -203,20 +205,21 @@ class TestNewestFirstLogs(unittest.TestCase):
                 "print('first-line'); print('second-line')",
             ],
             BACKEND_DIR,
-            backend_app_log_path(),
-            stdout_captured_to_app=True,
+            test_log,
+            service="api",
         )
         proc.close()
-        text = backend_app_log_path().read_text(encoding="utf-8")
+        text = test_log.read_text(encoding="utf-8")
         lines = [line for line in text.splitlines() if line.strip()]
         self.assertEqual(lines[:2], ["second-line", "first-line"])
 
     def test_watchdog_pipe_groups_multiline_log_record(self) -> None:
-        from app.watchdog import LocalStack, backend_app_log_path
+        from app.watchdog import LocalStack, backend_service_log_path
 
         logger = logging.getLogger("netauto.test.local_stack_multiline")
         logger.handlers = [logging.NullHandler()]
         logger.propagate = False
+        test_log = backend_service_log_path("api")
         script = (
             "import logging\n"
             "logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s')\n"
@@ -228,13 +231,13 @@ class TestNewestFirstLogs(unittest.TestCase):
             "多行日志进程",
             [sys.executable, "-c", script],
             BACKEND_DIR,
-            backend_app_log_path(),
-            stdout_captured_to_app=True,
+            test_log,
+            service="api",
         )
         proc.close()
         lines = [
             line
-            for line in backend_app_log_path().read_text(encoding="utf-8").splitlines()
+            for line in test_log.read_text(encoding="utf-8").splitlines()
             if line.strip()
         ]
         # 最新记录在最上方，且多行记录内部行序保持不变
@@ -284,7 +287,7 @@ class TestNewestFirstLogs(unittest.TestCase):
         self.assertEqual(len(backups), 2)
 
     def test_shared_rotation_policy_updates_existing_writer_without_restart(self) -> None:
-        path = app_log_path()
+        path = service_log_path()
         fallback = _RotationPolicy(
             mode="size",
             when="midnight",
@@ -337,7 +340,7 @@ class TestNewestFirstLogs(unittest.TestCase):
         self.assertTrue(path.read_text(encoding="utf-8").startswith("line-5-"))
 
     def test_shared_rotation_policy_applies_in_other_process(self) -> None:
-        path = app_log_path()
+        path = service_log_path()
         publish_rotation_policy(
             _RotationPolicy(
                 mode="size",
@@ -351,9 +354,9 @@ class TestNewestFirstLogs(unittest.TestCase):
             "import sys\n"
             "sys.path.insert(0, sys.argv[1])\n"
             "from pathlib import Path\n"
-            "from app.core.log_setup import NewestFirstLogWriter, _RotationPolicy, app_log_path\n"
+            "from app.core.log_setup import NewestFirstLogWriter, _RotationPolicy, service_log_path\n"
             "fallback = _RotationPolicy('size', 'midnight', False, 1024 * 1024, 2)\n"
-            "writer = NewestFirstLogWriter(app_log_path(), rotation=fallback, follow_shared_policy=True, flush_interval=10.0)\n"
+            "writer = NewestFirstLogWriter(service_log_path(), rotation=fallback, follow_shared_policy=True, flush_interval=10.0)\n"
             "for i in range(4):\n"
             "    writer.write(f'child-{i}-' + 'x' * 600 + '\\n')\n"
             "    writer.flush()\n"
@@ -452,7 +455,7 @@ class TestNewestFirstLogs(unittest.TestCase):
         self.assertTrue(legacy_backup.exists())
 
     def test_cross_process_writes_share_log_without_corruption(self) -> None:
-        path = app_log_path()
+        path = service_log_path()
         script = (
             "import sys\n"
             "sys.path.insert(0, sys.argv[1])\n"

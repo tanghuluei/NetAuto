@@ -26,6 +26,7 @@ from app.models import (
     CollectorRun,
     ConfigCheckResult,
     ConfigCheckRun,
+    LdapSyncRun,
     NotificationLog,
     ReportRecord,
     ScheduledTaskRun,
@@ -57,6 +58,7 @@ CONFIG_CHECK_RESULT_FINISHED_STATUSES = ("passed", "failed", "error")
 TRANSFER_TARGET_FINISHED_STATUSES = ("success", "failed", "incomplete", "skipped")
 NOTIFICATION_FINISHED_STATUSES = ("success", "failed")
 REPORT_FINISHED_STATUSES = ("success", "failed")
+LDAP_SYNC_FINISHED_STATUSES = ("success", "failed")
 
 
 def _as_utc(value: datetime) -> datetime:
@@ -140,7 +142,7 @@ def _cleanup_simple_table(
     key: str,
     stats: dict[str, int],
 ) -> None:
-    """清理无子表的任务历史记录（定时任务运行 / 通知 / 报表）。"""
+    """清理无子表的任务历史记录（定时任务运行 / 通知 / 报表 / AD 域同步运行）。"""
     while True:
         ids = _old_ids(db, model, statuses, cutoff, batch_size)
         if not ids:
@@ -390,6 +392,7 @@ def cleanup_task_history(
         "transfer_targets": 0,
         "notification_logs": 0,
         "report_records": 0,
+        "ldap_sync_runs": 0,
         "files": 0,
     }
 
@@ -422,6 +425,15 @@ def cleanup_task_history(
         cutoff,
         batch,
         "report_records",
+        stats,
+    )
+    _cleanup_simple_table(
+        db,
+        LdapSyncRun,
+        LDAP_SYNC_FINISHED_STATUSES,
+        cutoff,
+        batch,
+        "ldap_sync_runs",
         stats,
     )
     stats["total"] = sum(

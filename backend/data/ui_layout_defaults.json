@@ -1,29 +1,22 @@
 {
-  "version": 1797696702538,
+  "version": 1797901594229,
   "page_sizes": {
     "collectors.mapping": 200,
-    "collectors.tasks": 200,
     "templates": 200,
     "devices": 100,
     "scheduled-tasks.runs": 200,
     "config_check_runs": 200,
     "transfers": 200,
     "business-logs": 500,
-    "system-logs": 500,
     "batch-deploy": 200,
-    "batch-deploy-target": 100,
     "scheduled-tasks": 200,
-    "users.sync": 200
+    "users.sync": 200,
+    "collectors.tasks": 200,
+    "system-logs": 500,
+    "devices.backups": 100,
+    "batch-deploy-target": 100
   },
   "table_widths": {
-    "transfers::default:设备|default:file_name|default:状态|default:文件大小 / 已传输 / 速度|default:message|default:操作": {
-      "default:设备": 128,
-      "default:file_name": 170,
-      "default:状态": 100,
-      "default:文件大小 / 已传输 / 速度": 300,
-      "default:message": 204,
-      "default:操作": 66
-    },
     "network-templates::default:name|default:device_type|default:business_type|default:model|default:mac_format|default:template_content|default:description|default:操作": {
       "default:name": 239,
       "default:device_type": 90,
@@ -42,18 +35,6 @@
       "default:更新时间": 174,
       "default:创建人": 136,
       "default:操作": 190
-    },
-    "devices::default:name|default:地址|default:vendor|default:设备区域|default:设备类型|default:protocol|default:型号|default:账号|default:操作": {
-      "selection:column": 46,
-      "default:name": 267,
-      "default:地址": 185,
-      "default:vendor": 125,
-      "default:设备区域": 110,
-      "default:设备类型": 101,
-      "default:protocol": 90,
-      "default:型号": 196,
-      "default:账号": 130,
-      "default:操作": 380
     },
     "batch-deploy::default:name|default:状态|default:进度|default:created_by|default:创建时间|default:操作": {
       "default:name": 480,
@@ -82,6 +63,74 @@
       "default:创建时间": 212,
       "default:创建人": 131,
       "default:操作": 161
+    },
+    "collectors::mapping-grid": {
+      "field_1": 138,
+      "cn_1": 158,
+      "field_2": 172,
+      "cn_2": 172,
+      "field_3": 165,
+      "cn_3": 185,
+      "field_4": 165,
+      "cn_4": 177,
+      "field_5": 215,
+      "cn_5": 177
+    },
+    "transfers::default:name|default:协议|default:方向|default:remote_path|default:文件数|default:总大小|default:进度|default:状态|default:创建时间|default:创建人|default:操作": {
+      "default:name": 227,
+      "default:协议": 72,
+      "default:方向": 58,
+      "default:remote_path": 294,
+      "default:文件数": 70,
+      "default:总大小": 73,
+      "default:进度": 330,
+      "default:状态": 79,
+      "default:创建时间": 177,
+      "default:创建人": 140,
+      "default:操作": 190
+    },
+    "collectors::default:name|default:支持厂商|default:description|default:创建时间|default:操作": {
+      "default:name": 498,
+      "default:支持厂商": 472,
+      "default:description": 384,
+      "default:创建时间": 176,
+      "default:操作": 140
+    },
+    "sync-users::default:username|default:姓名|default:邮箱|default:角色|default:状态|default:ldap_dn|default:创建时间": {
+      "selection:column": 46,
+      "default:username": 183,
+      "default:姓名": 274,
+      "default:邮箱": 280,
+      "default:角色": 119,
+      "default:状态": 79,
+      "default:ldap_dn": 545,
+      "default:创建时间": 184
+    },
+    "transfers::default:设备|default:file_name|default:状态|default:文件大小 / 已传输 / 速度|default:message|default:操作": {
+      "default:设备": 128,
+      "default:file_name": 170,
+      "default:状态": 100,
+      "default:文件大小 / 已传输 / 速度": 300,
+      "default:message": 204,
+      "default:操作": 66
+    },
+    "templates::default:name|default:变量|default:更新时间|default:操作": {
+      "default:name": 309,
+      "default:变量": 950,
+      "default:更新时间": 247,
+      "default:操作": 220
+    },
+    "devices::default:name|default:地址|default:vendor|default:设备区域|default:设备类型|default:protocol|default:型号|default:账号|default:操作": {
+      "selection:column": 46,
+      "default:name": 267,
+      "default:地址": 185,
+      "default:vendor": 125,
+      "default:设备区域": 110,
+      "default:设备类型": 101,
+      "default:protocol": 90,
+      "default:型号": 196,
+      "default:账号": 130,
+      "default:操作": 380
     },
     "scheduled-tasks::default:id|default:触发方式|default:创建人|default:状态|default:结果|default:message|default:开始时间|default:结束时间": {
       "expand:column": 48,
@@ -115,26 +164,6 @@
       "default:客户端 IP": 105,
       "default:时间": 190
     },
-    "transfers::default:name|default:协议|default:方向|default:remote_path|default:文件数|default:总大小|default:进度|default:状态|default:创建时间|default:创建人|default:操作": {
-      "default:name": 227,
-      "default:协议": 72,
-      "default:方向": 58,
-      "default:remote_path": 294,
-      "default:文件数": 70,
-      "default:总大小": 73,
-      "default:进度": 330,
-      "default:状态": 79,
-      "default:创建时间": 177,
-      "default:创建人": 140,
-      "default:操作": 190
-    },
-    "collectors::default:name|default:支持厂商|default:description|default:创建时间|default:操作": {
-      "default:name": 498,
-      "default:支持厂商": 472,
-      "default:description": 384,
-      "default:创建时间": 176,
-      "default:操作": 140
-    },
     "collectors::default:name|default:采集模板|default:状态|default:进度|default:创建时间|default:创建人|default:操作": {
       "default:name": 220,
       "default:采集模板": 505,
@@ -143,18 +172,8 @@
       "default:创建时间": 177,
       "default:创建人": 152,
       "default:操作": 220
-    },
-    "sync-users::default:username|default:姓名|default:邮箱|default:角色|default:状态|default:ldap_dn|default:创建时间": {
-      "selection:column": 46,
-      "default:username": 183,
-      "default:姓名": 274,
-      "default:邮箱": 280,
-      "default:角色": 119,
-      "default:状态": 79,
-      "default:ldap_dn": 545,
-      "default:创建时间": 184
     }
   },
   "updated_by": "admin",
-  "updated_at": "2026-12-19T16:11:42.538883+00:00"
+  "updated_at": "2026-12-22T01:06:34.229822+00:00"
 }

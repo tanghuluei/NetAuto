@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Connection, FolderOpened, Refresh, Search } from '@element-plus/icons-vue'
 import {
@@ -8,6 +8,7 @@ import {
   browseLdapDirectory,
   getErrorMessage,
   getLdapConfig,
+  getLdapSyncRun,
   getSyncUsers,
   runLdapSync,
   saveLdapConfig
@@ -16,6 +17,7 @@ import {
   formatTime,
   type LdapBrowseNode,
   type LdapConfig,
+  type LdapSyncRun,
   type Role,
   type User
 } from '../types'
@@ -33,7 +35,12 @@ const page = ref(1)
 const pageSize = ref(readPageSize('users.sync', 30, PAGE_SIZE_OPTIONS))
 const keyword = ref('')
 
+// 手动同步改为后台任务：提交后轮询运行记录状态，期间按钮显示“同步中”
 const syncing = ref(false)
+let syncPollTimer: number | undefined
+let syncPollStopped = false
+const SYNC_POLL_INTERVAL_MS = 1500
+const SYNC_POLL_MAX_ATTEMPTS = 160
 const configLoading = ref(false)
 const savingConfig = ref(false)
 const hasBindPassword = ref(false)
@@ -287,22 +294,86 @@ async function saveConfig() {
   }
 }
 
-async function handleSync() {
-  if (syncing.value) return
-  syncing.value = true
-  try {
-    const result = await runLdapSync()
-    const stats = result.stats
+function stopSyncPolling() {
+  syncPollStopped = true
+  if (syncPollTimer !== undefined) {
+    window.clearTimeout(syncPollTimer)
+    syncPollTimer = undefined
+  }
+}
+
+// 根据终态运行记录提示同步结果并刷新同步用户列表
+async function finishSyncRun(run: LdapSyncRun) {
+  syncing.value = false
+  if (run.status === 'success') {
+    const stats = (run.stats || {}) as Record<string, any>
     ElMessage.success(
-      `同步完成：新增 ${stats.created} 个，更新 ${stats.updated} 个，删除范围外 ${stats.deleted} 个，停用 ${stats.disabled} 个，跳过同名本地账号 ${stats.conflicts} 个`
+      `同步完成：新增 ${stats.created ?? 0} 个，更新 ${stats.updated ?? 0} 个，删除范围外 ${stats.deleted ?? 0} 个，停用 ${stats.disabled ?? 0} 个，跳过同名本地账号 ${stats.conflicts ?? 0} 个`
     )
     activeTab.value = 'users'
     page.value = 1
     await loadUsers()
+  } else {
+    ElMessage.error(run.error || 'AD 域同步失败')
+  }
+}
+
+// 轮询后台同步运行状态，直到进入终态或达到最大等待次数
+async function pollSyncRun(runId: number, attempts = 0) {
+  if (syncPollStopped || attempts >= SYNC_POLL_MAX_ATTEMPTS) {
+    if (!syncPollStopped) {
+      syncing.value = false
+      ElMessage.warning('同步仍在后台执行，请稍后点击「刷新」查看结果')
+    }
+    return
+  }
+  try {
+    const run = await getLdapSyncRun(runId)
+    if (syncPollStopped) return
+    if (run.status === 'success' || run.status === 'failed') {
+      await finishSyncRun(run)
+      return
+    }
   } catch (error) {
-    ElMessage.error(getErrorMessage(error))
-  } finally {
+    if (syncPollStopped) return
+    // 查询失败时继续重试，网络恢复后可拿回结果
+    if (attempts >= 5) {
+      syncing.value = false
+      ElMessage.error(getErrorMessage(error))
+      return
+    }
+  }
+  syncPollTimer = window.setTimeout(() => {
+    pollSyncRun(runId, attempts + 1)
+  }, SYNC_POLL_INTERVAL_MS)
+}
+
+async function handleSync() {
+  if (syncing.value) return
+  syncing.value = true
+  stopSyncPolling()
+  syncPollStopped = false
+  try {
+    const result = await runLdapSync()
+    if (!result.run_id) {
+      // 兼容旧版同步返回结构
+      syncing.value = false
+      if (result.stats) {
+        const stats = result.stats
+        ElMessage.success(
+          `同步完成：新增 ${stats.created} 个，更新 ${stats.updated} 个，删除范围外 ${stats.deleted} 个，停用 ${stats.disabled} 个，跳过同名本地账号 ${stats.conflicts} 个`
+        )
+        activeTab.value = 'users'
+        page.value = 1
+        await loadUsers()
+      }
+      return
+    }
+    ElMessage.success(result.message || '同步已提交后台执行')
+    pollSyncRun(result.run_id)
+  } catch (error) {
     syncing.value = false
+    ElMessage.error(getErrorMessage(error))
   }
 }
 
@@ -586,6 +657,10 @@ function clearScopes() {
 onMounted(async () => {
   await Promise.all([loadUsers(), loadConfig()])
 })
+
+onUnmounted(() => {
+  stopSyncPolling()
+})
 </script>
 
 <template>
@@ -626,7 +701,7 @@ onMounted(async () => {
           批量删除（{{ selectedUsers.length }}）
         </el-button>
         <el-button type="primary" :icon="Connection" :loading="syncing" @click="handleSync">
-          立即同步
+          {{ syncing ? '同步中…' : '立即同步' }}
         </el-button>
       </div>
     </div>

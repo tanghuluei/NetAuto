@@ -22,6 +22,7 @@ import type {
   FileServerStatus,
   LdapBrowseResult,
   LdapConfig,
+  LdapSyncRun,
   LdapSyncRunResult,
   LoginResponse,
   LogInfo,
@@ -781,7 +782,13 @@ export async function saveLdapConfig(payload: Record<string, any>): Promise<Ldap
 }
 
 export async function runLdapSync(): Promise<LdapSyncRunResult> {
+  // 手动同步已改为后台执行：接口立即返回 run_id，页面轮询 getLdapSyncRun 获取结果
   const { data } = await client.post('/users/sync/run')
+  return data
+}
+
+export async function getLdapSyncRun(runId: number): Promise<LdapSyncRun> {
+  const { data } = await client.get(`/users/sync/runs/${runId}`)
   return data
 }
 

@@ -464,6 +464,7 @@ def _ensure_columns() -> None:
             "collector_runs",
             "config_check_results",
             "config_check_runs",
+            "ldap_sync_runs",
             "notification_logs",
             "radius_audit_logs",
             "report_records",

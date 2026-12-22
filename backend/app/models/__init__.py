@@ -44,7 +44,7 @@ from app.models.network_mgmt import (
     NetworkDevice,
 )
 from app.models.system import SystemSetting
-from app.models.user import ROLES, User
+from app.models.user import ROLES, LdapSyncRun, User
 
 __all__ = [
     "Backup",
@@ -69,6 +69,7 @@ __all__ = [
     "DhcpServer",
     "InternationalRequest",
     "IpBinding",
+    "LdapSyncRun",
     "MacWhitelist",
     "NetworkDevice",
     "RadiusAuditLog",

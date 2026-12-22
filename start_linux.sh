@@ -153,7 +153,7 @@ echo "API 文档: http://localhost:$BACKEND_PORT/api/docs"
 echo "独立服务器: RADIUS 与文件服务器（FTP/TFTP）由看门狗在 API 健康后启动"
 echo "初始管理员: admin / ${INITIAL_ADMIN_PASSWORD:-admin123}（首次登录强制改密）"
 echo "重置管理员密码: cd backend && ../.venv/bin/python -m scripts.reset_admin_password --password <新密码>"
-echo "业务日志: 后端统一日志 logs/backend/app.log（api / file-server / radius-server / celery-worker / celery-beat / watchdog），前端日志 logs/frontend/frontend.log"
+echo "业务日志: 后端服务日志 logs/backend.log/<服务名>/<服务名>.log（api / file-server / radius-server / celery-worker / celery-beat / watchdog），前端日志 logs/frontend.log/frontend.log"
 echo "按 Ctrl+C 正常停止全部业务；API 异常时看门狗会停止全部业务进程并退出且不保留。"
 echo ""
 

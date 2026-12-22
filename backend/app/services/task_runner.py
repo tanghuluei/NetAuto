@@ -654,3 +654,13 @@ def dispatch_report_generation(report_id: int) -> str:
 
     _run_in_thread(execute_report, report_id)
     return "eager"
+
+
+def dispatch_ldap_sync(run_id: int) -> str:
+    """派发 AD 域手动同步运行记录到后台执行（Celery 或本地线程）。"""
+    if _dispatch_via_celery("run_ldap_sync_task", run_id):
+        return "celery"
+    from app.services.ldap_service import execute_ldap_sync_run
+
+    _run_in_thread(execute_ldap_sync_run, run_id)
+    return "eager"

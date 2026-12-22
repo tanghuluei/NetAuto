@@ -132,6 +132,10 @@ def _release_local_lock(key: str, lock: threading.Lock) -> None:
                     _local_locks.pop(key, None)
 
 
+class LockBusyError(RuntimeError):
+    """命名互斥锁被其他任务占用，或锁服务暂不可用。"""
+
+
 class _LockHandle:
     def __init__(self, release) -> None:
         self._release = release
@@ -156,7 +160,7 @@ class _RedisLockHandle(_LockHandle):
         # 续期发现锁已不属于当前任务时置位，便于排查锁过期后的并发执行
         self.lost = threading.Event()
         self._renew_thread = threading.Thread(
-            target=self._renew_loop, name=f"device-lock-renew:{key}", daemon=True
+            target=self._renew_loop, name=f"task-lock-renew:{key}", daemon=True
         )
         super().__init__(self._release)
         self._renew_thread.start()
@@ -172,7 +176,7 @@ class _RedisLockHandle(_LockHandle):
                 if not renewed:
                     # 锁已不属于自己（过期后被其他任务抢占），停止续期并标记失效
                     self.lost.set()
-                    logger.error("设备锁续期失败，锁已失效（可能被其他任务抢占）: %s", self._key)
+                    logger.error("任务互斥锁续期失败，锁已失效（可能被其他任务抢占）: %s", self._key)
                     return
             except Exception:
                 logger.warning("设备锁续期异常: %s", self._key, exc_info=True)
@@ -197,6 +201,39 @@ def _acquire_redis_lock(client, key: str, ttl: int, wait_timeout: float) -> str 
         if remaining <= 0:
             return None
         time.sleep(min(_REDIS_LOCK_POLL_INTERVAL, remaining))
+
+
+def named_lock(
+    name: str,
+    *,
+    timeout: float = 0.0,
+    ttl: int = _DEFAULT_LOCK_TTL,
+) -> _LockHandle:
+    """获取通用命名互斥锁，用于设备以外的跨进程/跨入口互斥场景（如 AD 域同步）。
+
+    与设备锁共用同一套锁策略：celery / Redis 可达时使用 Redis 锁保证多进程互斥，
+    本地单进程模式使用进程内锁；timeout=0（默认）时不等待，抢不到立即抛出
+    LockBusyError，由调用方转换为明确的“任务正在执行中”提示，避免后台线程长时间阻塞。
+    """
+    key = f"netauto:lock:{name}"
+    policy, policy_reason = device_lock_policy()
+    if policy == "blocked":
+        raise LockBusyError(f"任务锁暂不可用：{policy_reason}")
+    if policy == "redis":
+        try:
+            client = _get_redis_client()
+            token = _acquire_redis_lock(client, key, ttl, timeout)
+        except Exception as exc:
+            logger.error("Redis 命名锁操作失败: %s", key, exc_info=True)
+            raise LockBusyError("任务锁服务（Redis）不可用，请稍后重试") from exc
+        if not token:
+            raise LockBusyError("任务正在执行中，请稍后重试")
+        return _RedisLockHandle(client, key, token, ttl)
+    # 降级 / eager 模式使用进程内锁；多实例部署仍需恢复 Redis 才能跨实例互斥
+    lock = _acquire_local_lock(name, timeout)
+    if lock is None:
+        raise LockBusyError("任务正在执行中，请稍后重试")
+    return _LockHandle(lambda k=name, l=lock: _release_local_lock(k, l))
 
 
 def device_lock(

@@ -29,7 +29,7 @@ from app.watchdog import (  # noqa: E402
     RecoveryOutcome,
     SingleInstanceLock,
     WatchdogConfig,
-    backend_app_log_path,
+    backend_service_log_path,
     frontend_log_path,
     probe_health,
     recover_docker_stack,
@@ -181,18 +181,27 @@ class _HealthHandler(BaseHTTPRequestHandler):
 
 
 class TestServiceLogLayout(unittest.TestCase):
-    def test_backend_logs_share_app_log_and_frontend_has_own_file(self) -> None:
+    def test_each_backend_service_has_own_log_and_frontend_has_own_file(self) -> None:
         import unittest.mock
 
         with tempfile.TemporaryDirectory() as tmp:
             with unittest.mock.patch.dict(os.environ, {"LOG_DIR": tmp}):
-                # 后端服务（API/文件服务器/RADIUS/Celery/看门狗）统一写入 logs/backend/app.log
+                # 每个后端服务写入 logs/backend.log/<服务名>/<服务名>.log
+                for service in (
+                    "api",
+                    "file-server",
+                    "radius-server",
+                    "celery-worker",
+                    "celery-beat",
+                    "watchdog",
+                ):
+                    self.assertEqual(
+                        backend_service_log_path(service),
+                        Path(tmp) / "backend.log" / service / f"{service}.log",
+                    )
+                # 前端 Vite 日志单独写入 logs/frontend.log/frontend.log
                 self.assertEqual(
-                    backend_app_log_path(), Path(tmp) / "backend" / "app.log"
-                )
-                # 前端 Vite 日志单独写入 logs/frontend/frontend.log
-                self.assertEqual(
-                    frontend_log_path(), Path(tmp) / "frontend" / "frontend.log"
+                    frontend_log_path(), Path(tmp) / "frontend.log" / "frontend.log"
                 )
 
 

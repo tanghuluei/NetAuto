@@ -1,7 +1,9 @@
 """日志配置：所有日志文件采用“最新条目在最上方”的写入方式，并支持轮转。
 
-- 后端运行日志：logs/backend/app.log，按 time / size / time+size 轮转；API、独立服务器、
-  Celery、看门狗等后端服务均写入该文件（前端 Vite 日志写入 logs/frontend/frontend.log）。
+- 后端运行日志：logs/backend.log/<服务名>/<服务名>.log，按 time / size / time+size 轮转；
+  每个后端服务（api、file-server、radius-server、celery-worker、celery-beat、watchdog）
+  写入各自的服务日志文件，不再写入统一的 app.log；前端 Vite 日志写入
+  logs/frontend.log/frontend.log。
 - 多进程写入安全：所有日志写入均先获取进程间文件锁，再以“临时文件 + 原子替换”方式
   头插写入，不长期持有目标日志文件句柄，因此 Windows 下多进程轮转不会再因文件被
   其他进程打开而重命名失败；日志按批次刷新（默认 0.5 秒），避免每条日志重写整个文件。
@@ -24,6 +26,7 @@ import json
 import logging
 import os
 import re
+import sys
 import threading
 import time
 from contextlib import contextmanager
@@ -34,17 +37,29 @@ from pathlib import Path
 from app.core.config import get_settings
 from app.core.timeutil import format_local, local_tz, now_local
 
-# 后端统一运行日志目录与文件名：logs/backend/app.log
-BACKEND_LOG_DIR_NAME = "backend"
-APP_LOG_FILENAME = "app.log"
-FRONTEND_LOG_DIR_NAME = "frontend"
+# 后端服务运行日志目录与文件名：logs/backend.log/<服务名>/<服务名>.log
+BACKEND_LOG_DIR_NAME = "backend.log"
+# 后端服务名称列表，与 watchdog / docker-compose / start_servers.sh 中的服务标识保持一致
+BACKEND_LOG_SERVICES = (
+    "api",
+    "file-server",
+    "radius-server",
+    "celery-worker",
+    "celery-beat",
+    "watchdog",
+)
+DEFAULT_BACKEND_LOG_SERVICE = "api"
+# 环境变量：指定当前进程所属后端服务，用于选择 logs/backend.log/<服务名>/<服务名>.log
+LOG_SERVICE_ENV = "NETAUTO_LOG_SERVICE"
+# 前端运行日志目录与文件名：logs/frontend.log/frontend.log
+FRONTEND_LOG_DIR_NAME = "frontend.log"
 FRONTEND_LOG_FILENAME = "frontend.log"
 NETWORK_LOG_DIR_NAME = "network"
 NETWORK_LOG_FILENAME = "deploy.log"
 # 跨进程共享的轮转策略快照文件名（位于 logs 根目录，由 API 进程发布）
 SHARED_ROTATION_POLICY_FILENAME = ".log_rotation_policy.json"
-# 环境变量：子进程输出已由看门狗通过管道统一写入 app.log 时置为 1；
-# 此时子进程只把日志写到控制台流（stdout/stderr），不再自行打开 app.log，避免多进程持有同一文件句柄
+# 环境变量：子进程输出已由看门狗通过管道统一写入对应服务日志时置为 1；
+# 此时子进程只把日志写到控制台流（stdout/stderr），不再自行打开服务日志文件，避免多进程持有同一文件句柄
 STDOUT_CAPTURED_ENV = "NETAUTO_LOG_STDOUT_CAPTURED"
 # 需要直接挂载应用文件处理器的 Uvicorn 日志器（uvicorn.error 会向 uvicorn 传播，无需重复挂载）
 _UVICORN_FILE_HANDLER_LOGGERS = ("uvicorn", "uvicorn.access")
@@ -53,7 +68,7 @@ TASK_LOG_ROOT = "task"
 # 当前已接入任务日志归档的任务类型目录名
 TASK_LOG_TYPE_BATCH_DEPLOY = "batch_deploy"
 TASK_LOG_TYPE_COLLECTOR = "collector"
-_APP_HANDLER_FLAG = "_netauto_app_file_handler"
+_SERVICE_HANDLER_FLAG = "_netauto_service_file_handler"
 _CONSOLE_FLAG = "_netauto_console_handler"
 _LOCK = threading.Lock()
 # 日志文件写入锁：同一进程内多线程串行访问，避免内容交错；
@@ -99,15 +114,71 @@ def _log_root() -> Path:
     return root
 
 
-def _app_log_dir() -> Path:
-    """返回后端统一日志目录 logs/backend 并确保目录存在。"""
-    path = _log_root() / BACKEND_LOG_DIR_NAME
-    path.mkdir(parents=True, exist_ok=True)
-    return path
+def backend_log_dir() -> Path:
+    """返回后端服务日志总目录 logs/backend.log。"""
+    return _log_root() / BACKEND_LOG_DIR_NAME
+
+
+def _normalize_log_service(value: str | None) -> str:
+    """规范化服务名；无法识别的服务名返回空字符串，避免创建任意目录。"""
+    text = str(value or "").strip().lower()
+    return text if text in BACKEND_LOG_SERVICES else ""
+
+
+def detect_log_service(argv: list[str] | None = None) -> str:
+    """判断当前进程所属后端服务。
+
+    优先读取 NETAUTO_LOG_SERVICE（watchdog / Docker Compose / start_servers.sh 注入），
+    未设置时按启动参数自动识别独立服务与 Celery Worker/Beat，其余默认按 API 处理。
+    """
+    configured = _normalize_log_service(os.environ.get(LOG_SERVICE_ENV))
+    if configured:
+        return configured
+    joined = " ".join(str(item).lower() for item in (argv if argv is not None else sys.argv))
+    if "app.servers.file_server" in joined:
+        return "file-server"
+    if "app.servers.radius_server" in joined:
+        return "radius-server"
+    if "app.watchdog" in joined:
+        return "watchdog"
+    if "celery" in joined and "beat" in joined:
+        return "celery-beat"
+    if "celery" in joined and "worker" in joined:
+        return "celery-worker"
+    return DEFAULT_BACKEND_LOG_SERVICE
+
+
+def resolve_log_service() -> str:
+    """返回当前进程应写入的服务日志名称。"""
+    return detect_log_service()
+
+
+def service_log_dir(service: str) -> Path:
+    """返回单个后端服务日志目录 logs/backend.log/<服务名>。"""
+    normalized = _normalize_log_service(service)
+    if not normalized:
+        raise ValueError(f"未知的后端日志服务：{service}")
+    return backend_log_dir() / normalized
+
+
+def service_log_path(service: str | None = None) -> Path:
+    """返回单个后端服务日志文件 logs/backend.log/<服务名>/<服务名>.log。
+
+    service 为空时按 NETAUTO_LOG_SERVICE / 启动参数自动识别当前进程所属服务。
+    """
+    resolved = _normalize_log_service(service) if service else ""
+    if not resolved:
+        resolved = resolve_log_service()
+    return service_log_dir(resolved) / f"{resolved}.log"
+
+
+def frontend_log_path() -> Path:
+    """返回前端日志文件 logs/frontend.log/frontend.log。"""
+    return _log_root() / FRONTEND_LOG_DIR_NAME / FRONTEND_LOG_FILENAME
 
 
 def stdout_captured_to_log() -> bool:
-    """判断当前进程输出是否已由看门狗捕获并统一写入 app.log。"""
+    """判断当前进程输出是否已由看门狗捕获并统一写入对应服务日志。"""
     return os.environ.get(STDOUT_CAPTURED_ENV, "").strip().lower() in (
         "1",
         "true",
@@ -174,8 +245,8 @@ def _rotation_policy_from_settings(settings) -> _RotationPolicy:
     )
 
 
-def app_log_rotation_policy(settings=None) -> _RotationPolicy:
-    """返回 app.log 当前轮转策略（供看门狗统一日志写入器复用）。"""
+def log_rotation_policy(settings=None) -> _RotationPolicy:
+    """返回当前运行日志轮转策略（供看门狗统一日志写入器复用）。"""
     return _rotation_policy_from_settings(
         settings if settings is not None else _effective_settings(runtime=False)
     )
@@ -400,7 +471,7 @@ def _write_bytes_atomic(path: Path, data: bytes) -> None:
 def _backup_path_for(path: Path) -> Path:
     """生成唯一的轮转备份文件名：<源日志名>_<YYYY-MM-DD_HH-MM-SS>.log。
 
-    例如 app.log 轮转后生成 app_2026-12-22_00-15-47.log；同一秒内多次轮转时
+    例如 api.log 轮转后生成 api_2026-12-22_00-15-47.log；同一秒内多次轮转时
     追加 _1、_2 等序号避免覆盖已有备份。
     """
     stamp = now_local().strftime("%Y-%m-%d_%H-%M-%S")
@@ -759,9 +830,9 @@ def close_shared_log_writers() -> None:
 atexit.register(flush_shared_log_writers)
 
 
-def _build_file_handler(settings) -> logging.Handler:
-    """构造写入 logs/backend/app.log 的最新日志置顶文件处理器（跟随共享轮转策略）。"""
-    log_file = app_log_path()
+def _build_file_handler(settings, service: str | None = None) -> logging.Handler:
+    """构造写入 logs/backend.log/<服务名>/<服务名>.log 的最新日志置顶文件处理器（跟随共享轮转策略）。"""
+    log_file = service_log_path(service)
     policy = _rotation_policy_from_settings(settings)
     writer = get_shared_log_writer(
         log_file,
@@ -797,12 +868,12 @@ def _configure_uvicorn_logging(formatter: logging.Formatter) -> None:
             handler.setFormatter(formatter)
 
 
-def _remove_app_file_handlers(loggers: tuple[logging.Logger, ...]) -> None:
-    """移除并关闭已挂载的应用文件处理器（root 与 Uvicorn 日志器可能共享同一实例）。"""
+def _remove_service_file_handlers(loggers: tuple[logging.Logger, ...]) -> None:
+    """移除并关闭已挂载的服务文件处理器（root 与 Uvicorn 日志器可能共享同一实例）。"""
     closed: set[int] = set()
     for logger_obj in loggers:
         for handler in list(logger_obj.handlers):
-            if not getattr(handler, _APP_HANDLER_FLAG, False):
+            if not getattr(handler, _SERVICE_HANDLER_FLAG, False):
                 continue
             logger_obj.removeHandler(handler)
             if id(handler) not in closed:
@@ -810,15 +881,18 @@ def _remove_app_file_handlers(loggers: tuple[logging.Logger, ...]) -> None:
                 handler.close()
 
 
-def setup_logging(runtime: bool = False) -> None:
+def setup_logging(runtime: bool = False, service: str | None = None) -> None:
     """配置控制台和文件日志；runtime=True 时读取数据库中的运行期设置。
 
-    看门狗启动子进程时会把子进程 stdout/stderr 通过管道统一写入
-    logs/backend/app.log，并通过 NETAUTO_LOG_STDOUT_CAPTURED 标记；此时子进程只保留
-    控制台日志处理器（输出经管道由看门狗唯一的写入器落盘），不再自行打开 app.log，
-    避免多进程同时持有同一日志文件句柄导致 Windows 轮转重命名失败。
-    非重定向场景（Docker 容器、手动启动）则保留控制台输出，并把文件处理器
-    同时挂到 Uvicorn 日志器上，使 Uvicorn 日志也进入 app.log。
+    service 用于显式指定服务名（api / file-server / radius-server / celery-worker /
+    celery-beat / watchdog）；为空时按 NETAUTO_LOG_SERVICE 与启动参数自动识别。
+    看门狗启动子进程时会通过 NETAUTO_LOG_SERVICE 注入服务名，并把子进程
+    stdout/stderr 通过管道统一写入 logs/backend.log/<服务>/<服务>.log，同时通过
+    NETAUTO_LOG_STDOUT_CAPTURED 标记；此时子进程只保留控制台日志处理器（输出经管道
+    由看门狗唯一的写入器落盘），不再自行打开服务日志文件，避免多进程同时持有同一
+    日志文件句柄导致 Windows 轮转重命名失败。
+    非重定向场景（Docker 容器、手动启动）则保留控制台输出，并把文件处理器挂到当前
+    服务日志文件上，同时挂到 Uvicorn 日志器使 Uvicorn 日志也进入 API 服务日志。
     """
     settings = _effective_settings(runtime)
     if runtime:
@@ -841,9 +915,9 @@ def setup_logging(runtime: bool = False) -> None:
             root,
             *(logging.getLogger(name) for name in _UVICORN_FILE_HANDLER_LOGGERS),
         )
-        _remove_app_file_handlers(managed_loggers)
+        _remove_service_file_handlers(managed_loggers)
 
-        # 控制台处理器始终保留：看门狗捕获场景下它就是日志进入 app.log 的通道
+        # 控制台处理器始终保留：看门狗捕获场景下它就是日志进入对应服务日志的通道
         if not any(
             getattr(handler, _CONSOLE_FLAG, False) for handler in root.handlers
         ):
@@ -853,36 +927,58 @@ def setup_logging(runtime: bool = False) -> None:
             root.addHandler(console)
 
         if not stdout_captured:
-            file_handler = _build_file_handler(settings)
+            file_handler = _build_file_handler(settings, service)
             file_handler.setFormatter(formatter)
-            setattr(file_handler, _APP_HANDLER_FLAG, True)
+            setattr(file_handler, _SERVICE_HANDLER_FLAG, True)
             root.addHandler(file_handler)
-            # Uvicorn 日志器 propagate=False，需直接挂载文件处理器才能写入 app.log
+            # Uvicorn 日志器 propagate=False，需直接挂载文件处理器才能写入 API 服务日志
             for name in _UVICORN_FILE_HANDLER_LOGGERS:
                 logging.getLogger(name).addHandler(file_handler)
 
 
-def build_app_formatter() -> logging.Formatter:
+def build_log_formatter() -> logging.Formatter:
     """返回与后端统一日志一致的本地时间格式化器，供独立日志器复用。"""
     return _TimezoneFormatter(_FORMAT)
 
 
-def build_app_file_handler() -> logging.Handler:
-    """构造写入 logs/backend/app.log 的最新日志置顶文件处理器。
+def build_service_file_handler(service: str | None = None) -> logging.Handler:
+    """构造写入 logs/backend.log/<服务名>/<服务名>.log 的最新日志置顶文件处理器。
 
-    供看门狗、Celery 汇总日志等独立日志器复用与业务进程一致的日志文件路径、
+    供看门狗、Celery 汇总日志等独立日志器复用与业务进程一致的服务日志路径、
     格式与轮转配置；不访问数据库，而是通过 logs/.log_rotation_policy.json 跟随
     API 发布的最新轮转策略，因此页面保存设置后无需重启即可生效。处理器通过共享
     写入器批量头插写入，不长期持有文件句柄。
     """
-    handler = _build_file_handler(_effective_settings(runtime=False))
-    handler.setFormatter(build_app_formatter())
+    handler = _build_file_handler(_effective_settings(runtime=False), service)
+    handler.setFormatter(build_log_formatter())
+    setattr(handler, _SERVICE_HANDLER_FLAG, True)
     return handler
 
 
-def app_log_path() -> Path:
-    """返回后端统一运行日志文件路径：logs/backend/app.log。"""
-    return _app_log_dir() / APP_LOG_FILENAME
+def ensure_service_file_handler(
+    logger_obj: logging.Logger,
+    service: str | None = None,
+    *,
+    handler: logging.Handler | None = None,
+) -> logging.Handler | None:
+    """确保日志器已挂载当前进程的服务文件处理器（幂等）。
+
+    看门狗管道捕获模式下子进程日志经控制台流由看门狗统一落盘，因此直接返回 None；
+    Docker 容器或手动启动（未设置捕获标记）时为日志器补挂服务文件处理器，供 Celery
+    接管 root 日志器后继续把日志写入当前服务文件。
+    """
+    if stdout_captured_to_log():
+        return None
+    for existing in logger_obj.handlers:
+        if getattr(existing, _SERVICE_HANDLER_FLAG, False):
+            existing.setFormatter(build_log_formatter())
+            return existing
+    if handler is None:
+        handler = build_service_file_handler(service)
+    handler.setFormatter(build_log_formatter())
+    setattr(handler, _SERVICE_HANDLER_FLAG, True)
+    logger_obj.addHandler(handler)
+    return handler
 
 
 def _task_time_dir(moment: datetime | None = None) -> str:
@@ -1095,13 +1191,19 @@ def cleanup_old_logs(runtime: bool = True) -> int:
     root = _log_root()
     removed = 0
     # 运行日志家族按“保留历史日志文件数”清理历史备份，活跃文件本身不参与删除；
-    # 覆盖后端 app.log、前端 frontend.log、业务日志 network/deploy.log 的轮转备份
-    log_families = (
-        root / BACKEND_LOG_DIR_NAME / APP_LOG_FILENAME,
-        root / FRONTEND_LOG_DIR_NAME / FRONTEND_LOG_FILENAME,
+    # 覆盖各后端服务日志、前端 frontend.log、业务日志 network/deploy.log 的轮转备份
+    log_families = [
+        *(service_log_path(name) for name in BACKEND_LOG_SERVICES),
+        frontend_log_path(),
         root / NETWORK_LOG_DIR_NAME / NETWORK_LOG_FILENAME,
+    ]
+    # 兼容清理历史目录：旧版 logs/backend/app_*.log 与旧版 logs/frontend/frontend_*.log
+    # 仍按保留历史文件数清理备份，避免升级后遗留文件永久占用磁盘
+    legacy_runtime_logs = (
+        root / "backend" / "app.log",
+        root / "frontend" / FRONTEND_LOG_FILENAME,
     )
-    for base_path in log_families:
+    for base_path in (*log_families, *legacy_runtime_logs):
         removed += _prune_log_backups(base_path, keep)
     # 清理空目录前稍微等待，避免与正在创建子目录的写入线程竞争
     should_prune_dirs = (

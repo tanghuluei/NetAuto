@@ -1260,7 +1260,8 @@ def _write_heartbeat(
 def run_server() -> None:
     """独立文件服务器主循环：轮询配置、管理 FTP/TFTP 并写入心跳。"""
     settings = get_settings()
-    setup_logging()
+    # 独立文件服务器写入 logs/backend.log/file-server/file-server.log
+    setup_logging(service="file-server")
     if settings.auto_create_tables:
         init_db()
     instance_id = uuid4().hex

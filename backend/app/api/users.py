@@ -8,7 +8,8 @@ from app.core.system_log import write_system_log
 from app.core.db import get_db
 from app.core.deps import require_admin
 from app.core.security import hash_password, validate_password_policy
-from app.models import User
+from app.models import LdapSyncRun, User
+from app.models.base import utcnow
 from app.schemas import (
     LdapBatchIdsIn,
     LdapBatchUpdateIn,
@@ -17,13 +18,18 @@ from app.schemas import (
     UserUpdate,
 )
 from app.services.ldap_service import (
+    LDAP_SYNC_LOCK_NAME,
     LdapSyncError,
     browse_ldap_directory,
+    create_ldap_sync_run,
     get_ldap_config,
     save_ldap_config,
-    sync_ldap_users,
+    serialize_ldap_sync_run,
+    validate_ldap_sync_ready,
 )
+from app.services.locks import LockBusyError, named_lock
 from app.services.settings_service import get_runtime_settings
+from app.services.task_runner import dispatch_ldap_sync
 
 router = APIRouter(prefix="/users", tags=["用户管理"])
 
@@ -320,9 +326,86 @@ def run_sync(
     admin: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
+    """提交 AD 域手动同步到后台执行，立即返回运行记录 ID，由页面轮询同步状态。"""
     try:
-        stats = sync_ldap_users(db)
+        validate_ldap_sync_ready(db)
+        # 提交前探测互斥锁：已有同步（手动或定时任务）执行中时直接返回 409，避免误建失败记录
+        try:
+            with named_lock(LDAP_SYNC_LOCK_NAME, timeout=0):
+                pass
+        except LockBusyError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
     except LdapSyncError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    write_system_log(admin, "ldap.sync", "user", stats, request)
-    return {"ok": True, "stats": stats}
+    run = create_ldap_sync_run(db, admin.username)
+    # 先记录“已提交”审计日志再派发：本地线程可能很快完成并写入结果日志，
+    # 先写提交日志可避免系统日志顺序倒置
+    write_system_log(
+        admin,
+        "ldap.sync",
+        "user",
+        {"ok": True, "pending": True, "run_id": run.id},
+        request,
+    )
+    try:
+        dispatch_ldap_sync(run.id)
+    except Exception as exc:
+        run.status = "failed"
+        run.error = f"任务派发失败: {exc}"[:4000]
+        run.finished_at = utcnow()
+        db.commit()
+        write_system_log(
+            admin,
+            "ldap.sync",
+            "user",
+            {
+                "ok": False,
+                "error": str(exc),
+                "run_id": run.id,
+                "trigger": "manual",
+            },
+            request,
+        )
+        raise HTTPException(status_code=500, detail="同步任务派发失败，请稍后重试") from exc
+    return {
+        "ok": True,
+        "pending": True,
+        "run_id": run.id,
+        "message": "同步已提交后台执行",
+        "run": serialize_ldap_sync_run(run),
+    }
+
+
+@router.get("/sync/runs/{run_id}")
+def get_sync_run(
+    run_id: int,
+    _: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    """查询 AD 域手动同步后台运行状态与结果，供页面轮询。"""
+    run = db.get(LdapSyncRun, run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail="同步运行记录不存在")
+    return serialize_ldap_sync_run(run)
+
+
+@router.get("/sync/runs")
+def list_sync_runs(
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
+    _: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    """分页查询 AD 域手动同步后台运行记录（最新在前）。"""
+    query = db.query(LdapSyncRun)
+    total = query.count()
+    runs = (
+        query.order_by(LdapSyncRun.id.desc())
+        .offset((page - 1) * page_size)
+        .limit(page_size)
+        .all()
+    )
+    return {
+        "items": [serialize_ldap_sync_run(run) for run in runs],
+        "total": total,
+    }

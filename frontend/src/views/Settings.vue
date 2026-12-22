@@ -187,6 +187,39 @@ function formatBytes(value?: number | null): string {
   return `${size.toFixed(index === 0 ? 0 : 1)} ${units[index]}`
 }
 
+// 服务日志汇总：后端各服务日志已生成数量 + 总大小，前端日志单独统计
+const logSummaryText = computed(() => {
+  const info = logInfo.value
+  if (!info) return '-'
+  const backendLogs = info.service_logs || []
+  const existing = backendLogs.filter((item) => item.exists)
+  const backendSize = existing.reduce((sum, item) => sum + (item.size || 0), 0)
+  const frontendSize = info.frontend_log_exists ? info.frontend_log_size || 0 : 0
+  const parts: string[] = []
+  if (existing.length) {
+    parts.push(`后端 ${existing.length}/${backendLogs.length} 个（${formatBytes(backendSize)}）`)
+  }
+  parts.push(info.frontend_log_exists ? `前端 ${formatBytes(frontendSize)}` : '前端未生成')
+  return parts.join(' / ')
+})
+
+// 悬停查看每个后端服务日志与前端日志的路径和大小
+const logSummaryDetail = computed(() => {
+  const info = logInfo.value
+  if (!info) return ''
+  const lines = (info.service_logs || []).map((item) =>
+    item.exists
+      ? `${item.service}：${formatBytes(item.size)}（${item.path}）`
+      : `${item.service}：未生成（${item.path}）`
+  )
+  lines.push(
+    info.frontend_log_exists
+      ? `前端：${formatBytes(info.frontend_log_size)}（${info.frontend_log}）`
+      : `前端：未生成（${info.frontend_log}）`
+  )
+  return lines.join('\n')
+})
+
 // 运行时长按「天 / 小时 / 分」展示，不足 1 分钟显示秒，便于观察 API 进程是否刚重启
 function formatDuration(seconds?: number | null): string {
   if (seconds == null) return '-'
@@ -400,14 +433,16 @@ onMounted(() => {
         <el-descriptions-item label="日志目录">
           {{ logInfo?.log_dir || '-' }}
         </el-descriptions-item>
-        <el-descriptions-item label="应用日志">
-          {{
-            logInfo
-              ? logInfo.app_log_exists
-                ? formatBytes(logInfo.app_log_size)
-                : '未生成'
-              : '-'
-          }}
+        <el-descriptions-item label="服务日志">
+          <el-tooltip
+            v-if="logSummaryDetail"
+            :content="logSummaryDetail"
+            placement="top"
+            popper-class="log-summary-tooltip"
+          >
+            <span>{{ logSummaryText }}</span>
+          </el-tooltip>
+          <span v-else>{{ logSummaryText }}</span>
         </el-descriptions-item>
         <el-descriptions-item label="数据目录">
           {{ systemInfo.data_dir || '-' }}

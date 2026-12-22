@@ -113,3 +113,11 @@ def generate_report_task(report_id: int) -> None:
     from app.services.report_service import execute_report
 
     execute_report(report_id)
+
+
+@celery_app.task(name="ldap.sync.run")
+def run_ldap_sync_task(run_id: int) -> None:
+    """后台执行 AD 域手动同步并回写运行记录与系统日志。"""
+    from app.services.ldap_service import execute_ldap_sync_run
+
+    execute_ldap_sync_run(run_id)

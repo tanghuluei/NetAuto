@@ -19,6 +19,7 @@ from app.models import (
     CollectorRun,
     ConfigCheckResult,
     ConfigCheckRun,
+    LdapSyncRun,
     NotificationLog,
     RadiusAuditLog,
     ReportRecord,
@@ -410,6 +411,35 @@ def recover_stale_report_records(
     return recovered
 
 
+def recover_stale_ldap_sync_runs(
+    db, pending_cutoff: datetime, running_cutoff: datetime, now: datetime
+) -> int:
+    """回收长时间无心跳的 AD 域手动同步记录：排队丢失 / 执行中断标记失败。"""
+    recovered = db.query(LdapSyncRun).filter(
+        LdapSyncRun.status.in_(("pending", "queued")),
+        _last_activity(LdapSyncRun, include_started=False) < pending_cutoff,
+    ).update(
+        {
+            LdapSyncRun.status: "failed",
+            LdapSyncRun.error: PENDING_TIMEOUT_MESSAGE,
+            LdapSyncRun.finished_at: now,
+        },
+        synchronize_session=False,
+    ) or 0
+    recovered += db.query(LdapSyncRun).filter(
+        LdapSyncRun.status == "running",
+        _last_activity(LdapSyncRun) < running_cutoff,
+    ).update(
+        {
+            LdapSyncRun.status: "failed",
+            LdapSyncRun.error: RUNNING_TIMEOUT_MESSAGE,
+            LdapSyncRun.finished_at: now,
+        },
+        synchronize_session=False,
+    ) or 0
+    return recovered
+
+
 def recover_stale_radius_auth_tests(
     db, pending_cutoff: datetime, running_cutoff: datetime, now: datetime
 ) -> int:
@@ -444,6 +474,7 @@ def recover_stale_background_tasks(
         recover_stale_transfer_jobs,
         recover_stale_notification_logs,
         recover_stale_report_records,
+        recover_stale_ldap_sync_runs,
         recover_stale_radius_auth_tests,
     ):
         # 逐类型独立提交：某一类型异常只回滚自身，不影响其他类型的回收结果

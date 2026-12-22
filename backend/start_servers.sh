@@ -27,9 +27,10 @@ cleanup() {
 
 trap 'cleanup; exit 0' TERM INT
 
-python -m app.servers.radius_server &
+# 两个独立进程分别注入服务日志标识，写入 logs/backend.log/<服务名>/<服务名>.log
+NETAUTO_LOG_SERVICE=radius-server python -m app.servers.radius_server &
 RADIUS_PID=$!
-python -m app.servers.file_server &
+NETAUTO_LOG_SERVICE=file-server python -m app.servers.file_server &
 FILE_SERVER_PID=$!
 
 EXIT_CODE=0

@@ -76,7 +76,26 @@ export interface LdapSyncStats {
 
 export interface LdapSyncRunResult {
   ok: boolean
-  stats: LdapSyncStats
+  /** 手动同步改为后台执行，提交后立即返回 pending=true 与运行记录 ID */
+  pending?: boolean
+  run_id?: number
+  message?: string
+  run?: LdapSyncRun
+  stats?: LdapSyncStats
+}
+
+export interface LdapSyncRun {
+  id: number
+  /** pending / queued=等待后台执行，running=执行中，success / failed=终态 */
+  status: 'pending' | 'queued' | 'running' | 'success' | 'failed' | string
+  trigger?: string
+  stats?: Partial<LdapSyncStats> & Record<string, any>
+  error?: string
+  created_by?: string
+  created_at?: string
+  started_at?: string
+  finished_at?: string
+  heartbeat_at?: string
 }
 
 export interface LoginResponse {
@@ -745,11 +764,24 @@ export interface SystemInfo {
   disk_free_bytes?: number | null
 }
 
+/** 单个后端服务的日志文件信息（logs/backend.log/<服务名>/<服务名>.log） */
+export interface ServiceLogInfo {
+  service: string
+  path: string
+  exists: boolean
+  size: number
+}
+
 export interface LogInfo {
   log_dir: string
-  app_log: string
-  app_log_exists: boolean
-  app_log_size: number
+  /** 后端服务日志总目录 logs/backend.log */
+  backend_log_dir: string
+  /** 前端日志文件 logs/frontend.log/frontend.log */
+  frontend_log: string
+  frontend_log_exists: boolean
+  frontend_log_size: number
+  /** 各后端服务的日志文件信息 */
+  service_logs: ServiceLogInfo[]
   rotation: string
   when: string
   max_bytes: number

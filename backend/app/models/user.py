@@ -1,4 +1,6 @@
-from sqlalchemy import Boolean, Integer, String
+from datetime import datetime
+
+from sqlalchemy import JSON, Boolean, DateTime, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.db import Base
@@ -27,3 +29,34 @@ class User(Base, TimestampMixin):
     source: Mapped[str] = mapped_column(String(16), default="local", index=True)
     # AD 域同步用户的 LDAP DN，用于排查与后续扩展认证
     ldap_dn: Mapped[str] = mapped_column(String(512), default="")
+
+
+class LdapSyncRun(Base, TimestampMixin):
+    """AD 域手动同步后台运行记录。
+
+    手动「立即同步」提交后先写入 pending 记录再派发后台任务执行，页面据此轮询状态；
+    执行期间刷新 heartbeat_at 供僵尸任务回收，终态记录由历史任务清理按保留天数清理。
+    """
+
+    __tablename__ = "ldap_sync_runs"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    # pending / queued=等待后台执行，running=执行中，success / failed=终态
+    status: Mapped[str] = mapped_column(String(16), default="pending", index=True)
+    # 触发方式：manual=页面/接口手动触发
+    trigger: Mapped[str] = mapped_column(String(16), default="manual")
+    # 同步统计结果（新增 / 更新 / 删除 / 停用 / 冲突 / 跳过等）
+    stats: Mapped[dict] = mapped_column(JSON, default=dict)
+    # 失败原因
+    error: Mapped[str] = mapped_column(Text, default="")
+    created_by: Mapped[str] = mapped_column(String(64), default="")
+    started_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    finished_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    # 最近一次后台任务心跳时间（执行期间定期刷新，用于僵尸任务回收）
+    heartbeat_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )

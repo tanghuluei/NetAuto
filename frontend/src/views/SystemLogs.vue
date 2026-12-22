@@ -351,8 +351,16 @@ function formatSystemLogDetail(action: string, detail: any): string {
       return detail.username ? `删除用户 ${detail.username}` : '删除用户'
     case 'ldap.config_update':
       return '更新 AD 域同步配置'
-    case 'ldap.sync':
-      return `AD 域同步（新增 ${detail.created ?? 0}，更新 ${detail.updated ?? 0}，删除范围外 ${detail.deleted ?? 0}，停用 ${detail.disabled ?? 0}）`
+    case 'ldap.sync': {
+      // 手动同步已改为后台执行：提交记录 pending=true，完成后记录统计或失败原因
+      if (detail.pending) {
+        return detail.run_id ? `提交 AD 域后台同步（记录 #${detail.run_id}）` : '提交 AD 域后台同步'
+      }
+      if (detail.ok === false) {
+        return `AD 域后台同步失败：${detail.error || '未知错误'}`
+      }
+      return `AD 域同步完成（新增 ${detail.created ?? 0}，更新 ${detail.updated ?? 0}，删除范围外 ${detail.deleted ?? 0}，停用 ${detail.disabled ?? 0}）`
+    }
     case 'ldap.sync_auto': {
       const trigger = detail.trigger === 'cron' ? 'AD 域自动同步' : 'AD 域后台同步'
       if (detail.ok === false) {
