@@ -595,6 +595,7 @@ def browse_ldap_directory(
 ) -> dict[str, Any]:
     """只读浏览 Base DN 下的 OU / 容器 / 组 / 用户明细，供前端目录树选择同步范围。
 
+    目录树按层级返回当前节点的直接子节点（包含全部用户明细）；
     传入 keyword 时忽略 parent_dn，在整个 Base DN 下按名称 / 账号 / 邮箱模糊搜索，返回扁平的匹配结果。
     """
     ldap3, escape_filter_chars = _import_ldap3()
@@ -683,9 +684,9 @@ def browse_ldap_directory(
         except Exception:
             pass
     items: list[dict[str, Any]] = []
-    # 目录浏览不逐条展示用户，只统计当前节点直接包含的有效用户数量；
-    # 关键词搜索结果仍返回匹配用户明细，便于按用户姓名 / 账号精准搜索同步范围。
-    direct_user_count = 0
+    # 目录树与关键词搜索均返回当前范围内的用户明细（不返回密码等敏感属性），
+    # 同时累计有效用户数量，便于调用方展示统计信息。
+    user_count = 0
     for entry in entries:
         dn = _first_value(entry, "distinguishedName") or str(
             getattr(entry, "entry_dn", "") or ""
@@ -715,9 +716,7 @@ def browse_ldap_directory(
             # 无用户名或超出平台字段长度的用户无法同步，不展示且不计入统计
             if not username or len(username) > 64:
                 continue
-            if not keyword:
-                direct_user_count += 1
-                continue
+            user_count += 1
             full_name = _first_value(entry, display_attr)
             items.append(
                 {
@@ -748,25 +747,13 @@ def browse_ldap_directory(
                 "description": _first_value(entry, "description"),
             }
         )
-    if not keyword and direct_user_count > 0:
-        # 用统计信息节点代替逐个用户条目，仅展示数量且不可勾选
-        items.append(
-            {
-                "dn": f"user-count:{_dn_key(parent)}",
-                "name": f"用户数量：{direct_user_count}",
-                "type": "user_count",
-                "is_leaf": True,
-                "description": f"当前目录下共 {direct_user_count} 个用户",
-                "user_count": direct_user_count,
-            }
-        )
-    type_rank = {"ou": 0, "container": 0, "group": 1, "user": 2, "user_count": 3}
+    type_rank = {"ou": 0, "container": 0, "group": 1, "user": 2}
     items.sort(key=lambda item: (type_rank.get(item["type"], 9), item["name"].casefold()))
     return {
         "parent_dn": parent,
         "items": items,
         "keyword": keyword,
-        "user_count": direct_user_count,
+        "user_count": user_count,
         "truncated": bool(max_entries and len(entries) >= max_entries),
     }
 

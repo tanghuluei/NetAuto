@@ -457,14 +457,13 @@ function scopeTypeLabel(type: string) {
   if (type === 'ou') return 'OU'
   if (type === 'container') return '容器'
   if (type === 'user') return '用户'
-  if (type === 'user_count') return '统计'
   return '组'
 }
 
 function scopeTagType(type: string) {
   if (type === 'group') return 'warning'
   if (type === 'user') return 'success'
-  if (type === 'root' || type === 'container' || type === 'user_count') return 'info'
+  if (type === 'root' || type === 'container') return 'info'
   return 'primary'
 }
 
@@ -591,8 +590,8 @@ function isScopeSelected(data: LdapBrowseNode) {
 }
 
 function toggleScope(data: LdapBrowseNode) {
-  // 用户数量统计节点仅用于展示，不参与同步范围勾选
-  if (data.type === 'user_count' || data.type === 'root') return
+  // 根节点仅用于展示目录树起点，不参与同步范围勾选
+  if (data.type === 'root') return
   const list = scopeDraftList(data.type)
   const key = scopeRoleKey(data.dn)
   const index = list.findIndex((item) => scopeRoleKey(item) === key)
@@ -652,6 +651,16 @@ function clearScopes() {
   configForm.sync_groups = []
   configForm.sync_users = []
   configForm.scope_roles = {}
+}
+
+// 清除已选指定用户及其单独指定的角色（已选范围中用户只显示数量统计，不逐条展示用户标签）
+function clearUserScopes() {
+  const next = { ...configForm.scope_roles }
+  for (const dn of configForm.sync_users) {
+    delete next[scopeRoleKey(dn)]
+  }
+  configForm.scope_roles = next
+  configForm.sync_users = []
 }
 
 onMounted(async () => {
@@ -872,14 +881,13 @@ onUnmounted(() => {
                           组：{{ dnShortName(dn) }}（{{ roleLabel(configScopeRole(dn)) }}）
                         </el-tag>
                         <el-tag
-                          v-for="dn in configForm.sync_users"
-                          :key="'user:' + dn"
+                          v-if="configForm.sync_users.length"
                           type="success"
-                          :title="dn"
+                          :title="'已选 ' + configForm.sync_users.length + ' 个指定用户，可在浏览 AD 中调整'"
                           closable
-                          @close="removeScope('users', dn)"
+                          @close="clearUserScopes"
                         >
-                          用户：{{ dnShortName(dn) }}（{{ roleLabel(configScopeRole(dn)) }}）
+                          用户：已选 {{ configForm.sync_users.length }} 个
                         </el-tag>
                       </div>
                     </div>
@@ -961,7 +969,7 @@ onUnmounted(() => {
       :close-on-click-modal="false"
     >
       <div class="scope-dialog-tip">
-        目录树从 AD 实时只读读取，列出 OU、容器与组；每个目录下的用户仅显示数量统计，不逐条展示用户明细，不读取密码等敏感属性；不会新增、修改或删除 AD 中的任何对象。勾选 OU / 容器同步该目录下用户，勾选组同步组成员（含嵌套子组）；关键词搜索可定位指定用户并仅同步该用户；勾选后可在条目旁为该范围单独指定同步用户的平台角色。
+        目录树从 AD 实时只读读取，列出 OU、容器、组与用户（账号 / 姓名 / 邮箱 / 状态），不读取密码等敏感属性；不会新增、修改或删除 AD 中的任何对象。勾选 OU / 容器同步该目录下用户，勾选组同步组成员（含嵌套子组），勾选用户仅同步该指定用户；关键词搜索可快速定位 OU / 容器 / 组 / 用户；勾选后可在条目旁为该范围单独指定同步用户的平台角色。下方已选范围的指定用户仅显示数量统计，不逐条展示具体用户。
       </div>
       <div class="scope-default-role-bar">
         <span class="scope-default-role-label">新用户默认角色</span>
@@ -1067,11 +1075,11 @@ onUnmounted(() => {
           <template #default="{ data }">
             <span
               class="scope-node"
-              :class="{ 'scope-node-static': data.type === 'root' || data.type === 'user_count' }"
+              :class="{ 'scope-node-static': data.type === 'root' }"
               @click="toggleScope(data)"
             >
               <el-checkbox
-                v-if="data.type !== 'root' && data.type !== 'user_count'"
+                v-if="data.type !== 'root'"
                 :model-value="isScopeSelected(data)"
                 @click.stop
                 @change="toggleScope(data)"
@@ -1080,10 +1088,7 @@ onUnmounted(() => {
               <span class="scope-name" :title="data.dn">
                 {{ data.type === 'root' ? data.dn : data.name }}
               </span>
-              <template v-if="data.type === 'user_count'">
-                <span class="scope-detail">仅统计数量，不逐条展示用户</span>
-              </template>
-              <template v-else-if="data.type === 'user'">
+              <template v-if="data.type === 'user'">
                 <span v-if="data.username" class="scope-detail">账号：{{ data.username }}</span>
                 <span v-if="data.email" class="scope-detail">{{ data.email }}</span>
                 <el-tag v-if="data.disabled" size="small" type="danger" effect="plain">已禁用</el-tag>

@@ -52,7 +52,7 @@ export interface LdapBrowseNode {
 export interface LdapBrowseResult {
   parent_dn: string
   items: LdapBrowseNode[]
-  /** 当前目录下直接包含的有效用户数量 */
+  /** 当前节点（关键词搜索时为命中结果）中有效用户数量 */
   user_count?: number
   /** 关键词搜索结果时回显的关键词 */
   keyword?: string
