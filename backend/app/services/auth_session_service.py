@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import uuid
 from datetime import datetime, timedelta, timezone
 
@@ -39,8 +40,15 @@ class RefreshSessionError(Exception):
 class RefreshConcurrencyError(RefreshSessionError):
     """多标签页并发刷新导致的短暂冲突：旧令牌已被其他请求轮换，稍后重试即可。"""
 
-    def __init__(self, message: str = "登录凭证正在更新，请稍后重试") -> None:
+    def __init__(
+        self,
+        message: str = "登录凭证正在更新，请稍后重试",
+        *,
+        retry_after_seconds: int = 1,
+    ) -> None:
         super().__init__(message)
+        # 告知客户端距离宽限窗口结束还有多少秒（Retry-After），避免不同设备时钟偏差导致过早/无限重试
+        self.retry_after_seconds = max(1, int(retry_after_seconds))
 
 
 def _utcnow() -> datetime:
@@ -220,13 +228,15 @@ def rotate_refresh_session(
     revoked_at = _as_utc(record.revoked_at)
     if revoked_at is not None:
         # 宽限窗口内的旧令牌重放：多标签页并发刷新的常见竞争，拒绝旧令牌但不撤销会话
+        elapsed = now - revoked_at
         if (
             record.replaced_by_id is not None
-            and timedelta(0) <= (now - revoked_at) <= timedelta(
-                seconds=ROTATION_GRACE_SECONDS
-            )
+            and timedelta(0) <= elapsed <= timedelta(seconds=ROTATION_GRACE_SECONDS)
         ):
-            raise RefreshConcurrencyError()
+            remaining = max(
+                1, math.ceil(ROTATION_GRACE_SECONDS - elapsed.total_seconds())
+            )
+            raise RefreshConcurrencyError(retry_after_seconds=remaining)
         # 已轮换 / 已撤销的旧令牌在窗口外再次出现，按令牌窃取处理：撤销整组会话
         family_id = record.family_id
         db.rollback()
@@ -292,9 +302,10 @@ def rotate_refresh_session(
         .execution_options(synchronize_session=False)
     )
     if result.rowcount != 1:
-        # 并发请求已抢先轮换同一令牌：回滚本次新记录，不撤销会话族，由前端稍后重试
+        # 并发请求已抢先轮换同一令牌：回滚本次新记录，不撤销会话族；
+        # 抢先在事务内刚完成轮换，宽限窗口刚开启，返回完整宽限秒数供前端等待共享 Cookie 更新
         db.rollback()
-        raise RefreshConcurrencyError()
+        raise RefreshConcurrencyError(retry_after_seconds=ROTATION_GRACE_SECONDS)
 
     _purge_stale_tokens(db, user.id, now)
     db.commit()

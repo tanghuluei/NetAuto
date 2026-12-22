@@ -20,7 +20,6 @@ import { useAuthStore } from '../../stores/auth'
 import { formatTime, type NetworkRequest } from '../../types'
 import { networkStatusLabel, networkStatusType } from '../../utils/network'
 import { PAGE_SIZE_OPTIONS, readPageSize, savePageSize } from '../../utils/pageSize'
-import { useAutoRefresh } from '../../utils/useAutoRefresh'
 
 interface InternationalForm {
   mac_address: string
@@ -31,9 +30,8 @@ interface InternationalForm {
 }
 
 // embedded 为 true 时把页头交给工单申请页，渲染在标签页上方
-const props = withDefaults(defineProps<{ embedded?: boolean; active?: boolean }>(), {
-  embedded: false,
-  active: true
+const props = withDefaults(defineProps<{ embedded?: boolean }>(), {
+  embedded: false
 })
 // 工单数量变化后通知工单申请页刷新标签页数字
 const emit = defineEmits<{ changed: [] }>()
@@ -65,8 +63,8 @@ function emptyForm(): InternationalForm {
   return { mac_address: '', biz_type: '', locations: [], wifi_name: '', reason: '' }
 }
 
-async function loadList(showLoading = true) {
-  if (showLoading) loading.value = true
+async function loadList() {
+  loading.value = true
   try {
     const result = await getNetworkRequests('international', {
       page: page.value,
@@ -77,13 +75,11 @@ async function loadList(showLoading = true) {
     list.value = result.items
     total.value = result.total
   } catch (error) {
-    if (showLoading) {
-      list.value = []
-      total.value = 0
-      ElMessage.error(getErrorMessage(error))
-    }
+    list.value = []
+    total.value = 0
+    ElMessage.error(getErrorMessage(error))
   } finally {
-    if (showLoading) loading.value = false
+    loading.value = false
   }
 }
 
@@ -263,11 +259,6 @@ onMounted(() => {
   appSettings.load()
 })
 
-// 仅当列表存在下发中工单且当前标签页激活时静默刷新，及时展示后台下发结果
-useAutoRefresh(() => loadList(false), {
-  interval: 3000,
-  enabled: () => props.active && list.value.some((row) => row.status === 'deploying')
-})
 </script>
 
 <template>

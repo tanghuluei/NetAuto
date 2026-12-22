@@ -1,6 +1,7 @@
 import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { setAuthExpiredNavigator, useAuthStore } from '../stores/auth'
+import { getToken } from '../utils/tokenStorage'
 import { syncServerLayoutDefaults } from '../utils/uiLayoutDefaults'
 import type { Role } from '../types'
 
@@ -162,90 +163,119 @@ const router = createRouter({
   routes
 })
 
+// 正在执行的路由守卫数量：>0 表示导航尚未确认，登录重定向由守卫统一返回，避免双重导航互相取消或丢失 redirect
+let guardInProgress = 0
+
+/** 生成登录页重定向位置：保留原目标地址，登录后可返回（根路径 / 登录页自身不保留） */
+function buildLoginLocation(redirectPath: string) {
+  return {
+    path: '/login',
+    query: redirectPath && redirectPath !== '/' && redirectPath !== '/login'
+      ? { redirect: redirectPath }
+      : undefined,
+    replace: true
+  }
+}
+
 // 刷新失败 / 闲置超时 / 其他标签页退出时，由 authSession 通知 store 并统一跳回登录页（保留当前地址便于登录后返回）
 setAuthExpiredNavigator(() => {
+  // 启动或页面切换期间导航尚在守卫中：由守卫根据目标路由处理重定向，避免 router.replace 与守卫返回值竞争
+  if (guardInProgress > 0) return
   const current = router.currentRoute.value
-  // 按路由名称判断登录页，兼容 /login/ 等尾斜杠写法，避免已在登录页时重复跳转
-  if (current.name === 'login') return
+  // 首次导航尚未确认（START_LOCATION 无 matched）或当前已在登录页时不重复跳转
+  if (!current.matched.length || current.name === 'login') return
   const redirect = current.fullPath
-  void router.replace({
-    path: '/login',
-    query: redirect && redirect !== '/' ? { redirect } : undefined
-  })
+  void router.replace(buildLoginLocation(redirect))
 })
 
 router.beforeEach(async (to) => {
-  const auth = useAuthStore()
-  // 按路由名称判断登录页：兼容尾斜杠写法，保证未登录时除登录页外任意路径都先进入登录流程
-  const isLoginRoute = to.name === 'login'
-  // 应用启动或首次导航时恢复本地 Access Token 的跨标签页同步与活跃保活
-  auth.restoreSession()
+  guardInProgress += 1
+  try {
+    const auth = useAuthStore()
+    // 按路由名称判断登录页：兼容尾斜杠写法，保证未登录时除登录页外任意路径都先进入登录流程
+    const isLoginRoute = to.name === 'login'
+    // 应用启动或首次导航时恢复本地 Access Token 的跨标签页同步与活跃保活（不在此处发起未等待的刷新）
+    auth.restoreSession()
 
-  // 本地没有 Access Token（浏览器重开 / 仅保留 Cookie）时，尝试用 HttpOnly Refresh Cookie 静默恢复登录态
-  if (!auth.token && !isLoginRoute) {
-    await auth.restoreSessionFromCookie()
-  }
-
-  // 认证校验：已有令牌但缺少用户信息时先向后端确认账号状态与角色
-  if (auth.token && !auth.user) {
-    try {
-      await auth.fetchMe()
-    } catch {
-      // fetchMe 内部已尝试 401 自动刷新；仍失败则清理登录态并继续跳转登录页
-      auth.clearLocalSession()
+    // 本地没有 Access Token（浏览器重开 / 仅保留 Cookie）时，尝试用 HttpOnly Refresh Cookie 静默恢复登录态
+    if (!auth.token && !isLoginRoute) {
+      await auth.restoreSessionFromCookie()
     }
-  }
 
-  // 第一优先级：未登录访问除登录页外的任意路径，统一重定向到登录页并保留原地址
-  if (!isLoginRoute && !auth.token) {
-    return {
-      path: '/login',
-      query: to.fullPath === '/' ? undefined : { redirect: to.fullPath },
-      replace: true
+    // 认证校验：已有令牌但缺少用户信息时先向后端确认账号状态与角色
+    if (auth.token && !auth.user) {
+      try {
+        await auth.fetchMe()
+      } catch {
+        // fetchMe 内部已尝试 401 自动刷新；仍失败则清理登录态并继续跳转登录页
+        auth.clearLocalSession()
+      }
     }
-  }
 
-  // 已登录（且用户信息已确认）访问登录页时回到对应角色首页
-  if (isLoginRoute) {
-    return auth.token ? { path: auth.homePath, replace: true } : true
-  }
-
-  // 已登录访问不存在的路径时回到当前角色首页，避免登录后停留在失效地址的 404 页面
-  if (to.name === 'not-found') {
-    ElMessage.error('页面不存在或访问路径已失效')
-    return { path: auth.homePath, replace: true }
-  }
-
-  // 第二优先级：登录确认后，再按角色判断目标页面是否允许访问
-  const allowedRoles = to.meta.roles as Role[] | undefined
-  const role = auth.user?.role
-  if (allowedRoles && (!role || !allowedRoles.includes(role))) {
-    const homePath = auth.homePath
-    // 角色无效（例如历史数据未迁移）且已经无法找到可访问首页时，退出登录避免死循环
-    if (to.path === homePath) {
-      ElMessage.error('当前账号角色无效，请联系管理员')
-      await auth.logout()
-      return { path: '/login', replace: true }
+    // 第一优先级：未登录访问除登录页外的任意路径，统一重定向到登录页并保留原地址
+    if (!isLoginRoute && !auth.token) {
+      return buildLoginLocation(to.fullPath)
     }
-    ElMessage.error('当前账号无权访问该页面')
-    return { path: homePath, replace: true }
-  }
 
-  // 通过认证与越权校验后才同步全局默认布局，避免无权页面触发额外加载逻辑
-  await syncServerLayoutDefaults()
-  // 布局同步期间会话可能因刷新失败被清理，此时仍要兜底回登录页
-  if (!auth.token) {
-    return {
-      path: '/login',
-      query: to.fullPath === '/' ? undefined : { redirect: to.fullPath },
-      replace: true
+    // 已登录（且用户信息已确认）访问登录页时回到对应角色首页
+    if (isLoginRoute) {
+      return auth.token ? { path: auth.homePath, replace: true } : true
     }
+
+    // 已登录访问不存在的路径时回到当前角色首页，避免登录后停留在失效地址的 404 页面
+    if (to.name === 'not-found') {
+      ElMessage.error('页面不存在或访问路径已失效')
+      return { path: auth.homePath, replace: true }
+    }
+
+    // 第二优先级：登录确认后，再按角色判断目标页面是否允许访问
+    const allowedRoles = to.meta.roles as Role[] | undefined
+    const role = auth.user?.role
+    if (allowedRoles && (!role || !allowedRoles.includes(role))) {
+      const homePath = auth.homePath
+      // 角色无效（例如历史数据未迁移）且已经无法找到可访问首页时，退出登录避免死循环
+      if (to.path === homePath) {
+        ElMessage.error('当前账号角色无效，请联系管理员')
+        await auth.logout()
+        return { path: '/login', replace: true }
+      }
+      ElMessage.error('当前账号无权访问该页面')
+      return { path: homePath, replace: true }
+    }
+
+    // 通过认证与越权校验后才同步全局默认布局，避免无权页面触发额外加载逻辑
+    await syncServerLayoutDefaults()
+    // 布局同步期间会话可能因刷新失败被清理，此时仍要兜底回登录页
+    if (!auth.token) {
+      return buildLoginLocation(to.fullPath)
+    }
+    return true
+  } finally {
+    guardInProgress -= 1
   }
 })
 
-router.afterEach((to) => {
+// 异步路由组件加载完成后、导航确认前再次校验登录态：防止守卫返回后令牌在组件加载期间失效仍进入受保护页面
+router.beforeResolve((to) => {
+  guardInProgress += 1
+  try {
+    const auth = useAuthStore()
+    if (to.name !== 'login' && !auth.token) {
+      return buildLoginLocation(to.fullPath)
+    }
+    return true
+  } finally {
+    guardInProgress -= 1
+  }
+})
+
+router.afterEach((to, _from, failure) => {
   const title = typeof to.meta.title === 'string' ? to.meta.title : ''
   document.title = title ? `${title} - NetAuto` : 'NetAuto'
+  // 被取消 / 重定向的失败导航不处理，交给新的导航守卫；成功确认后若登录态已被清空则兜底回登录页
+  if (!failure && to.name !== 'login' && !getToken()) {
+    void router.replace(buildLoginLocation(to.fullPath))
+  }
 })
 
 export default router

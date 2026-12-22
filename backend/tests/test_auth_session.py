@@ -98,9 +98,14 @@ class TestAuthSessionService(unittest.TestCase):
         _user, raw_new, _expires, _hours = session_service.rotate_refresh_session(
             self.db, raw_old
         )
-        # 宽限期内旧令牌并发重放：仅返回并发冲突，不撤销新令牌
-        with self.assertRaises(session_service.RefreshConcurrencyError):
+        # 宽限期内旧令牌并发重放：仅返回并发冲突（附带剩余宽限秒数供 Retry-After），不撤销新令牌
+        with self.assertRaises(session_service.RefreshConcurrencyError) as ctx:
             session_service.rotate_refresh_session(self.db, raw_old)
+        self.assertGreaterEqual(ctx.exception.retry_after_seconds, 1)
+        self.assertLessEqual(
+            ctx.exception.retry_after_seconds,
+            session_service.ROTATION_GRACE_SECONDS,
+        )
         family = self.db.query(RefreshToken).order_by(RefreshToken.id.asc()).all()
         self.assertIsNone(family[-1].revoked_at)
         # 新令牌仍可正常轮换
@@ -228,6 +233,67 @@ class TestAuthSessionService(unittest.TestCase):
             response = Response()
             session_service.set_refresh_cookie(response, https_request, "raw", 60)
             self.assertNotIn("Secure", response.headers.get("set-cookie", ""))
+
+
+class TestRefreshEndpointErrorHeaders(unittest.TestCase):
+    """刷新接口异常响应头测试：409 带 Retry-After，401 必须真正下发删除旧 Refresh Cookie 的 Set-Cookie。"""
+
+    def _make_request(self) -> "object":
+        from starlette.requests import Request
+
+        return Request(
+            {
+                "type": "http",
+                "method": "POST",
+                "path": "/api/auth/refresh",
+                "headers": [(b"cookie", b"netauto_refresh_token=stale-refresh-token")],
+                "client": ("127.0.0.1", 12345),
+            }
+        )
+
+    def test_refresh_error_clears_cookie_in_exception_headers(self) -> None:
+        from fastapi import HTTPException
+        from starlette.responses import Response
+
+        from app.api import auth
+
+        request = self._make_request()
+        with mock.patch.object(
+            auth,
+            "rotate_refresh_session",
+            side_effect=session_service.RefreshSessionError("登录状态已失效"),
+        ):
+            with self.assertRaises(HTTPException) as ctx:
+                auth.refresh(request, Response(), None)  # type: ignore[arg-type]
+        self.assertEqual(ctx.exception.status_code, 401)
+        headers = ctx.exception.headers or {}
+        self.assertEqual(headers.get("WWW-Authenticate"), "Bearer")
+        set_cookie = headers.get("Set-Cookie", "")
+        self.assertIn(f"{session_service.REFRESH_COOKIE_NAME}=", set_cookie)
+        self.assertIn("Max-Age=0", set_cookie)
+        self.assertIn("Path=/api/auth", set_cookie)
+        self.assertIn("HttpOnly", set_cookie)
+
+    def test_refresh_conflict_exposes_retry_after_header(self) -> None:
+        from fastapi import HTTPException
+        from starlette.responses import Response
+
+        from app.api import auth
+
+        request = self._make_request()
+        with mock.patch.object(
+            auth,
+            "rotate_refresh_session",
+            side_effect=session_service.RefreshConcurrencyError(
+                retry_after_seconds=7
+            ),
+        ):
+            with self.assertRaises(HTTPException) as ctx:
+                auth.refresh(request, Response(), None)  # type: ignore[arg-type]
+        self.assertEqual(ctx.exception.status_code, 409)
+        headers = ctx.exception.headers or {}
+        self.assertEqual(headers.get("Retry-After"), "7")
+        self.assertNotIn("Set-Cookie", headers)
 
 
 class TestLoginIdleHoursSetting(unittest.TestCase):

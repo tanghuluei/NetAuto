@@ -11,7 +11,6 @@ import {
   type NetworkTaskItem
 } from '../types'
 import { networkModuleRoute, networkStatusLabel, networkStatusType } from '../utils/network'
-import { useAutoRefresh } from '../utils/useAutoRefresh'
 
 const router = useRouter()
 
@@ -101,24 +100,21 @@ function sourceLabel(source?: string) {
   return source ? map[source] || source : '-'
 }
 
-async function load(showLoading = true) {
-  if (showLoading) loading.value = true
+async function load() {
+  loading.value = true
   try {
     summary.value = await getDashboardSummary()
     lastUpdated.value = new Date().toLocaleTimeString()
   } catch (error) {
-    if (showLoading) ElMessage.error(getErrorMessage(error))
+    ElMessage.error(getErrorMessage(error))
   } finally {
-    if (showLoading) loading.value = false
+    loading.value = false
   }
 }
 
 onMounted(() => {
   load()
 })
-
-// 仅停留在仪表盘页面且浏览器标签页可见时每 5 秒静默刷新，离开仪表盘或切到后台标签页时暂停
-useAutoRefresh(() => load(false))
 </script>
 
 <template>

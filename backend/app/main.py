@@ -119,6 +119,8 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    # 跨源部署时前端需要读取刷新冲突 409 的 Retry-After，用于按服务端宽限剩余时间轮询等待
+    expose_headers=["Retry-After"],
 )
 
 app.include_router(api_router, prefix=settings.api_prefix)

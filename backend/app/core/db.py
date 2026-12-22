@@ -834,7 +834,7 @@ def _migrate_system_settings(connection) -> None:
         connection.execute(
             text("DELETE FROM system_settings WHERE key = 'ldap.email_attribute'")
         )
-        # 页面自动刷新已下线，除仪表盘内置 5 秒外其余页面均手动刷新，清理旧轮询配置
+        # 页面定时自动刷新已下线（仪表盘与各列表页均改为手动刷新），清理旧轮询配置
         connection.execute(
             text("DELETE FROM system_settings WHERE key LIKE 'poll.%'")
         )

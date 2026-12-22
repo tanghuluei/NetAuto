@@ -9,25 +9,37 @@ import type { LoginResponse } from '../types'
  * - 短效 Access Token 由业务请求 Authorization 携带，过期（401）时调用 /auth/refresh；
  * - Refresh Token 仅存在服务端下发的 HttpOnly Cookie 中，JS 不读取；每次刷新后端轮换并滑动顺延；
  * - 同一页面内并发 401 只发一次 /auth/refresh（single-flight），其余请求等待同一结果；
- * - 多标签页并发刷新由后端轮换宽限窗口兜底，冲突标签页通过 BroadcastChannel / localStorage 同步新令牌；
+ * - 多标签页通过 Web Locks 串行刷新并由 BroadcastChannel / localStorage 同步新令牌，后端 30 秒轮换宽限窗口内的 409 按 Retry-After 轮询等待；
  * - 只有页面打开或发生用户操作/业务请求时才视为活跃，并提前刷新 Access Token 顺延 12 小时；
  *   连续 12 小时无活动（页面未操作、业务请求）Refresh Cookie 过期，需要重新登录。
  */
 
+// API 统一前缀；认证刷新改用原生 fetch（keepalive）避免页面刷新/跳转中断响应导致新 Cookie 丢失
+const API_BASE_URL = '/api'
+const REFRESH_URL = `${API_BASE_URL}/auth/refresh`
+
 // 认证接口独立实例：不经过业务拦截器，避免递归与 401 循环
 const authClient = axios.create({
-  baseURL: '/api',
+  baseURL: API_BASE_URL,
   timeout: 30000,
   withCredentials: true
 })
 
-const REFRESH_ENDPOINT = '/auth/refresh'
 // 提前于 Access Token 过期时间前刷新（毫秒）
 const PROACTIVE_REFRESH_LEAD_MS = 60_000
 // 保活检查周期（毫秒）
 const HEARTBEAT_INTERVAL_MS = 30_000
 // 最近一次用户活跃后视为「正在使用」的时间窗：窗口内才允许定时主动刷新，避免页面挂着无人操作也永久续期
 const ACTIVE_WINDOW_MS = 5 * 60_000
+const REFRESH_REQUEST_TIMEOUT_MS = 30_000
+// 与后端 ROTATION_GRACE_SECONDS（30 秒）对应：409 期间持续轮询共享 Cookie / 对端标签页令牌，不把 409 当普通临时错误
+const DEFAULT_CONFLICT_WAIT_MS = 35_000
+const CONFLICT_RETRY_AFTER_MARGIN_MS = 1_500
+const CONFLICT_FINAL_PROBE_DELAY_MS = 300
+const CONFLICT_POLL_MIN_MS = 500
+const CONFLICT_POLL_MAX_MS = 2_000
+// 多标签页共用同一 HttpOnly Refresh Cookie：用 Web Locks 串行化刷新，避免并发携带旧令牌互相触发 409
+const REFRESH_LOCK_NAME = 'netauto_auth_refresh_lock'
 const MAX_REFRESH_RETRY = 2
 const RETRY_DELAY_MS = 600
 
@@ -46,8 +58,103 @@ let tokenChangedAt = 0
 let lastActivityAt = 0
 let listenersBound = false
 
+interface RefreshRequestError extends Error {
+  status?: number
+  retryAfterMs?: number
+  cause?: unknown
+}
+
+interface RefreshLockManager {
+  request<T>(
+    name: string,
+    options: { mode: 'exclusive' },
+    callback: () => Promise<T>
+  ): Promise<T>
+}
+
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => window.setTimeout(resolve, ms))
+}
+
+function getErrorStatus(error: unknown): number | undefined {
+  if (!error || typeof error !== 'object') return undefined
+  const direct = (error as { status?: unknown }).status
+  if (typeof direct === 'number') return direct
+  const responseStatus = (error as { response?: { status?: unknown } }).response?.status
+  return typeof responseStatus === 'number' ? responseStatus : undefined
+}
+
+/**
+ * 刷新请求使用原生 fetch + keepalive：
+ * 页面刷新 / 关闭时即使旧页面被卸载，浏览器仍会完成该请求并应用 Set-Cookie 新令牌，
+ * 避免后端已完成轮换但响应被中断造成浏览器只持有旧 Cookie、持续 409 直至重放撤销会话。
+ */
+async function requestRefresh(): Promise<LoginResponse> {
+  const controller = new AbortController()
+  const timer = window.setTimeout(() => controller.abort(), REFRESH_REQUEST_TIMEOUT_MS)
+  try {
+    let response: globalThis.Response
+    try {
+      response = await fetch(REFRESH_URL, {
+        method: 'POST',
+        credentials: 'include',
+        keepalive: true,
+        headers: { Accept: 'application/json' },
+        signal: controller.signal
+      })
+    } catch (error) {
+      const wrapped = new Error(
+        controller.signal.aborted ? '刷新登录状态超时' : '刷新登录状态失败'
+      ) as RefreshRequestError
+      wrapped.cause = error
+      throw wrapped
+    }
+    let data: any = null
+    try {
+      data = await response.json()
+    } catch {
+      // 非 JSON 响应由下方按 HTTP 状态统一处理
+    }
+    if (!response.ok) {
+      const detail = typeof data?.detail === 'string' ? data.detail : ''
+      const wrapped = new Error(
+        detail || `刷新登录状态失败（HTTP ${response.status}）`
+      ) as RefreshRequestError
+      wrapped.status = response.status
+      const retryAfter = Number(response.headers.get('Retry-After'))
+      if (Number.isFinite(retryAfter) && retryAfter > 0) {
+        wrapped.retryAfterMs = retryAfter * 1000
+      }
+      throw wrapped
+    }
+    return data as LoginResponse
+  } finally {
+    window.clearTimeout(timer)
+  }
+}
+
+/** 在 Web Locks 可用时串行执行跨标签页刷新；不可用或安全上下文受限时退化为直接执行。 */
+async function withRefreshLock<T>(task: () => Promise<T>): Promise<T> {
+  const locks =
+    typeof navigator !== 'undefined'
+      ? (navigator as unknown as { locks?: RefreshLockManager }).locks
+      : undefined
+  if (!locks || typeof locks.request !== 'function') {
+    return task()
+  }
+  let started = false
+  try {
+    return await locks.request(REFRESH_LOCK_NAME, { mode: 'exclusive' }, async () => {
+      started = true
+      return task()
+    })
+  } catch (error) {
+    if (!started) {
+      // 锁 API 因环境策略不可用时直接执行，仍由单飞 Promise 与 409 轮询兜底
+      return task()
+    }
+    throw error
+  }
 }
 
 function markTokenChanged() {
@@ -249,49 +356,99 @@ export async function refreshAccessToken(options: { silent?: boolean } = {}): Pr
   const beforeToken = getToken()
   const beforeChangedAt = tokenChangedAt
   refreshPromise = (async () => {
-    let lastError: unknown = null
-    for (let attempt = 0; attempt <= MAX_REFRESH_RETRY; attempt += 1) {
-      try {
-        const { data } = await authClient.post<LoginResponse>(REFRESH_ENDPOINT)
-        if (!data?.access_token) throw new Error('刷新响应缺少 access_token')
-        markActivity()
-        applyToken(data.access_token, data.user)
-        notifyToken(data.access_token, data.user)
-        scheduleHeartbeat()
-        return data.access_token
-      } catch (error) {
-        const status = (error as AxiosError)?.response?.status
-        if (status === 409) {
-          // 其他标签页并发轮换同一 Refresh Cookie：稍候重试，期间检查是否已有新令牌
-          await sleep(RETRY_DELAY_MS * (attempt + 1))
-          const peerToken = getToken()
-          if (peerToken && (peerToken !== beforeToken || tokenChangedAt !== beforeChangedAt)) {
-            scheduleHeartbeat()
-            return peerToken
-          }
-          lastError = error
-          continue
+    const run = async (): Promise<string> => {
+      const reusePeerToken = (): string | null => {
+        const current = getToken()
+        if (current && (current !== beforeToken || tokenChangedAt !== beforeChangedAt)) {
+          // 其他标签页已在此前/锁等待期间完成刷新：同步令牌与用户信息并直接复用，不再携带旧 Cookie 重复请求
+          applyTokenFromPeer(current)
+          return current
         }
-        if (status === 401 || status === 403) {
-          // 会话真正失效（闲置超时 / 已撤销 / 账号禁用）：清理登录态并回到登录页
-          // 标记为认证失败，供 401 重放逻辑与临时网络错误区分
-          if (!silent) endAuthSession()
-          const authError = new Error('登录状态已失效') as Error & {
-            isAuthFailure?: boolean
-            status?: number
-          }
-          authError.isAuthFailure = true
-          authError.status = status
-          throw authError
+        return null
+      }
+      const initialPeer = reusePeerToken()
+      if (initialPeer) return initialPeer
+
+      const buildAuthFailure = (status: number): Error => {
+        // 会话真正失效（闲置超时 / 已撤销 / 账号禁用 / 宽限窗口外重放）：清理登录态并交给路由/拦截器跳回登录页
+        if (!silent) endAuthSession()
+        const authError = new Error('登录状态已失效') as Error & {
+          isAuthFailure?: boolean
+          status?: number
         }
-        lastError = error
-        if (attempt < MAX_REFRESH_RETRY) {
-          await sleep(RETRY_DELAY_MS * (attempt + 1))
-          continue
+        authError.isAuthFailure = true
+        authError.status = status
+        return authError
+      }
+
+      let transientFailures = 0
+      let conflictDeadline: number | null = null
+      let conflictProbeSent = false
+      let conflictAttempts = 0
+
+      while (true) {
+        try {
+          const data = await requestRefresh()
+          if (!data?.access_token) throw new Error('刷新响应缺少 access_token')
+          markActivity()
+          applyToken(data.access_token, data.user)
+          notifyToken(data.access_token, data.user)
+          scheduleHeartbeat()
+          return data.access_token
+        } catch (error) {
+          const status = getErrorStatus(error)
+          if (status === 409) {
+            const now = Date.now()
+            const retryAfterMs = (error as RefreshRequestError).retryAfterMs
+            // 服务端 Retry-After 表示距离宽限窗口结束的剩余秒数；加少量余量后发起最后探测（预期 401）
+            const candidateDeadline =
+              now +
+              (retryAfterMs !== undefined
+                ? retryAfterMs + CONFLICT_RETRY_AFTER_MARGIN_MS
+                : DEFAULT_CONFLICT_WAIT_MS)
+            conflictDeadline =
+              conflictDeadline === null
+                ? candidateDeadline
+                : Math.min(conflictDeadline, candidateDeadline)
+            if (conflictProbeSent) {
+              // 宽限窗口结束后探测仍为 409（例如设备时钟异常）：按会话失效处理，避免页面永久卡在刷新中
+              throw buildAuthFailure(401)
+            }
+            if (now >= conflictDeadline) {
+              // 宽限窗口已结束：再请求一次让后端按重放返回 401，并携带删除旧 Cookie 的响应头
+              conflictProbeSent = true
+              await sleep(CONFLICT_FINAL_PROBE_DELAY_MS)
+              continue
+            }
+            // 409 不当作可直接忽略的临时错误：轮询等待共享 Cookie 被并发请求更新或对端标签页同步新令牌
+            const pollDelay = Math.min(
+              CONFLICT_POLL_MAX_MS,
+              CONFLICT_POLL_MIN_MS + conflictAttempts * 300
+            )
+            conflictAttempts += 1
+            await sleep(pollDelay)
+            const peerToken = reusePeerToken()
+            if (peerToken) return peerToken
+            continue
+          }
+          if (status === 401 || status === 403) {
+            // 401/403 由后端明确判定会话失效（同时会清理无效 Refresh Cookie），前端无需继续重试
+            throw buildAuthFailure(status)
+          }
+          // 网络超时 / 5xx 等临时错误：仅有限重试，仍失败则保留登录态交由调用方提示，稍后可再次触发
+          if (transientFailures < MAX_REFRESH_RETRY) {
+            const attempt = transientFailures
+            transientFailures += 1
+            await sleep(RETRY_DELAY_MS * (attempt + 1))
+            const peerToken = reusePeerToken()
+            if (peerToken) return peerToken
+            continue
+          }
+          throw error
         }
       }
     }
-    throw lastError || new Error('刷新登录状态失败')
+    return withRefreshLock(run)
   })()
   try {
     return await refreshPromise
@@ -376,7 +533,11 @@ function bindActivityListeners() {
   window.addEventListener('storage', onStorageTokenSync)
 }
 
-/** 定时保活：仅在页面可见且最近有用户活跃时刷新；用户持续操作时在 Access Token 到期前顺延 Refresh Cookie。 */
+/**
+ * 定时保活：仅在页面可见且最近有用户活跃时刷新；用户持续操作时在 Access Token 到期前顺延 Refresh Cookie。
+ * 不在启动 / 路由守卫期间立即发起未等待的刷新：应用启动时由路由守卫通过 fetchMe 的 401 统一触发单飞刷新，
+ * 避免「后台刷新失败导航」与「守卫自身重定向」并发竞争导致首次刷新无效或丢失 redirect。
+ */
 function scheduleHeartbeat() {
   if (heartbeatTimer !== null) return
   bindActivityListeners()
@@ -388,12 +549,6 @@ function scheduleHeartbeat() {
       /* ignore */
     })
   }, HEARTBEAT_INTERVAL_MS)
-  // 首次进入也检查一次（打开页面即视为活跃）
-  if (Date.now() - lastActivityAt <= ACTIVE_WINDOW_MS) {
-    void ensureFreshAccessToken().catch(() => {
-      /* ignore */
-    })
-  }
 }
 
 function stopProactiveRefresh() {

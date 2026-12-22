@@ -152,15 +152,26 @@ def refresh(
     try:
         user, raw_new, expires_at, idle_hours = rotate_refresh_session(db, raw_refresh)
     except RefreshConcurrencyError as exc:
-        # 多标签页并发刷新竞争：不清理 Cookie，返回 409 让前端稍后重试
-        raise HTTPException(status_code=409, detail=exc.message) from exc
+        # 多标签页并发刷新竞争：不清理 Cookie，返回 409 + 服务端计算的剩余宽限秒数，
+        # 前端在此窗口内等待共享 Cookie 更新 / 对端标签页同步令牌，避免盲目重试或过早退出
+        raise HTTPException(
+            status_code=409,
+            detail=exc.message,
+            headers={"Retry-After": str(exc.retry_after_seconds)},
+        ) from exc
     except RefreshSessionError as exc:
-        # 刷新失败立即清理无效 Cookie，前端据此回到登录页
-        clear_refresh_cookie(response, request)
+        # 刷新失败立即清理无效 Cookie：HTTPException 会用新响应替代注入的 Response，
+        # 直接写在 response 参数上的删除 Cookie 头会丢失，必须放进异常响应头一并下发
+        cookie_response = Response()
+        clear_refresh_cookie(cookie_response, request)
+        headers = {"WWW-Authenticate": "Bearer"}
+        cookie_header = cookie_response.headers.get("set-cookie")
+        if cookie_header:
+            headers["Set-Cookie"] = cookie_header
         raise HTTPException(
             status_code=401,
             detail=exc.message,
-            headers={"WWW-Authenticate": "Bearer"},
+            headers=headers,
         ) from exc
     token = create_access_token(user.username, user.role, user.token_version or 0)
     set_refresh_cookie(response, request, raw_new, idle_hours * 3600)
