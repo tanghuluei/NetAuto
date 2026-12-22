@@ -512,7 +512,6 @@ class ConfigCheckStep(Base, TimestampMixin):
     relation: Mapped[str] = mapped_column(String(8), default="and")  # and | or
     # 自定义组合表达式，使用 1 开始的检查项序号，如 1 and (2 or 3)
     expression: Mapped[str] = mapped_column(Text, default="")
-    remark: Mapped[str] = mapped_column(String(255), default="")
 
     rule: Mapped[ConfigCheckRule] = relationship(back_populates="steps")
     branch: Mapped["ConfigCheckBranch | None"] = relationship(back_populates="steps")

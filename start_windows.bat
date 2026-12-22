@@ -150,4 +150,4 @@ if not "%WATCHDOG_EXIT%"=="0" (
     echo [提示] 看门狗异常退出（退出码=%WATCHDOG_EXIT%）。全部业务进程已停止，请查看 logs\backend.log\watchdog\watchdog.log 与对应服务日志后重新运行本脚本。
     pause
 )
-endlocal & exit /b %WATCHDOG_EXIT%
+endlocal & exit %WATCHDOG_EXIT%

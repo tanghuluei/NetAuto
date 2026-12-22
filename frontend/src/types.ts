@@ -355,7 +355,6 @@ export interface ConfigCheckStep {
   relation: 'and' | 'or'
   /** 自定义检查项组合表达式，序号从 1 开始，如 1 and (2 or 3) */
   expression?: string
-  remark?: string
   items: ConfigCheckItem[]
 }
 
@@ -412,7 +411,6 @@ export interface ConfigCheckStepResult {
   relation: string
   expression?: string
   expression_error?: string
-  remark?: string
   passed: boolean
   items: ConfigCheckItemResult[]
 }

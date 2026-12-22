@@ -17,6 +17,7 @@ from app.schemas import (
     UserCreate,
     UserUpdate,
 )
+from app.services.auth_session_service import revoke_all_user_refresh_tokens
 from app.services.ldap_service import (
     LDAP_SYNC_LOCK_NAME,
     LdapSyncError,
@@ -28,17 +29,14 @@ from app.services.ldap_service import (
     validate_ldap_sync_ready,
 )
 from app.services.locks import LockBusyError, named_lock
-from app.services.settings_service import get_runtime_settings
 from app.services.task_runner import dispatch_ldap_sync
 
 router = APIRouter(prefix="/users", tags=["用户管理"])
 
 
-def _ensure_password_policy(db: Session, password: str) -> None:
-    min_length = int(
-        getattr(get_runtime_settings(db), "password_min_length", 6) or 6
-    )
-    message = validate_password_policy(password, min_length)
+def _ensure_password_policy(password: str) -> None:
+    """按内置密码策略（最小 8 位、至少 3 种字符类型）校验本地用户密码。"""
+    message = validate_password_policy(password)
     if message:
         raise HTTPException(status_code=400, detail=message)
 
@@ -85,17 +83,15 @@ def create_local_user(
 ):
     if db.query(User).filter(User.username == payload.username).first():
         raise HTTPException(status_code=409, detail="用户名已存在")
-    _ensure_password_policy(db, payload.password)
+    _ensure_password_policy(payload.password)
     user = User(
         username=payload.username,
         full_name=payload.full_name,
-        email=payload.email,
         role=payload.role,
         is_active=payload.is_active,
         hashed_password=hash_password(payload.password),
-        must_change_password=bool(
-            getattr(get_runtime_settings(db), "force_change_on_first_login", True)
-        ),
+        # 首次登录改密由弹窗开关逐用户控制，默认开启
+        must_change_password=bool(payload.must_change_password),
         source="local",
         ldap_dn="",
     )
@@ -119,14 +115,19 @@ def update_local_user(
     data = {k: v for k, v in data.items() if v is not None}
     password = data.pop("password", None)
     if password:
-        _ensure_password_policy(db, password)
+        _ensure_password_policy(password)
         user.hashed_password = hash_password(password)
-        user.must_change_password = True
+        # 管理员改密默认标记待改密；调用方显式传入开关时以开关为准
+        if "must_change_password" not in data:
+            user.must_change_password = True
         user.token_version = (user.token_version or 0) + 1
     for key, value in data.items():
         setattr(user, key, value)
     if user.id == admin.id and not user.is_active:
         raise HTTPException(status_code=400, detail="不能禁用当前登录账号")
+    if password or data.get("is_active") is False:
+        # 管理员改密或禁用账号时，立即撤销该账号所有设备的 Refresh 会话
+        revoke_all_user_refresh_tokens(db, user.id)
     db.commit()
     write_system_log(admin, "user.update", "user", data, request)
     return user_dict(user)
@@ -142,6 +143,7 @@ def delete_local_user(
     user = _get_local_user(db, user_id)
     if user.id == admin.id:
         raise HTTPException(status_code=400, detail="不能删除当前登录账号")
+    revoke_all_user_refresh_tokens(db, user.id)
     db.delete(user)
     db.commit()
     write_system_log(admin, "user.delete", "user", {"username": user.username}, request)
@@ -162,7 +164,6 @@ def list_synced_users(
         query = query.filter(
             User.username.ilike(term)
             | User.full_name.ilike(term)
-            | User.email.ilike(term)
             | User.ldap_dn.ilike(term)
         )
     total = query.count()
@@ -216,6 +217,9 @@ def batch_update_synced_users(
             user.role = payload.role
         if payload.is_active is not None:
             user.is_active = payload.is_active
+        if payload.is_active is False:
+            # 禁用同步账号时撤销其 Refresh 会话，避免重新启用后旧会话仍可续期
+            revoke_all_user_refresh_tokens(db, user.id)
     db.commit()
     changes: dict[str, Any] = {"count": len(users)}
     if payload.role is not None:
@@ -259,6 +263,7 @@ def batch_delete_synced_users(
         raise HTTPException(status_code=400, detail="不能删除当前登录账号")
     usernames = [user.username for user in users]
     for user in users:
+        revoke_all_user_refresh_tokens(db, user.id)
         db.delete(user)
     db.commit()
     write_system_log(

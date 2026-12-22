@@ -4,7 +4,7 @@
     python -m scripts.reset_admin_password --password Huawei@123
 
 管理员账号固定为 admin，必须通过 --password 显式指定新密码；
-新密码需满足长度要求，且至少包含大写字母、小写字母、数字、特殊符号中的 2 种类型。
+新密码需满足内置密码策略：至少 8 位，且至少包含大写字母、小写字母、数字、特殊符号中的 3 种类型。
 重置后会清除“首次登录强制改密”，并递增 token_version 让旧登录立即失效。
 """
 
@@ -18,8 +18,8 @@ except Exception:
 from app.core.db import SessionLocal
 from app.core.security import hash_password, validate_password_policy
 from app.models import User
+from app.services.auth_session_service import revoke_all_user_refresh_tokens
 from app.services.bootstrap import INITIAL_ADMIN_USERNAME
-from app.services.settings_service import get_runtime_settings
 
 
 def main() -> None:
@@ -42,10 +42,7 @@ def main() -> None:
             print(f"未找到用户 {username}，请先启动一次服务以创建管理员账号。")
             raise SystemExit(1)
 
-        min_length = int(
-            getattr(get_runtime_settings(db), "password_min_length", 6) or 6
-        )
-        policy_error = validate_password_policy(password, min_length)
+        policy_error = validate_password_policy(password)
         if policy_error:
             print(policy_error)
             raise SystemExit(1)
@@ -54,8 +51,9 @@ def main() -> None:
         user.must_change_password = False
         user.is_active = True
         user.role = "admin"
-        # 递增版本号，使该账号已签发的旧 Token 立即失效
+        # 递增版本号，使该账号已签发的旧 Token 立即失效，同时撤销全部 Refresh 会话
         user.token_version = (user.token_version or 0) + 1
+        revoke_all_user_refresh_tokens(db, user.id)
         db.commit()
         print(f"已重置管理员 {username} 的密码，旧登录令牌已失效。")
     finally:

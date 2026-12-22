@@ -37,6 +37,26 @@ const BRANCH_CONDITION_TIP =
 // 判断条件填写示例（鼠标悬停 title 中展示，避免与提示文案争抢占位空间）
 const BRANCH_CONDITION_EXAMPLE = '块内存在该配置时才检查本分支，例如：switchport mode access'
 
+// 检查规则弹窗各输入框的悬停提示：所有输入框均通过 title 在鼠标悬停时显示填写说明
+const RULE_NAME_TIP = '规则名称用于在规则列表和执行检查时识别规则，不能与已有规则重名，建议写清检查对象与用途。'
+const STEP_EXPRESSION_TIP =
+  '步骤组合表达式：用序号引用本步检查项（从 1 开始），支持 and / or / not、且 / 或 / 非、&& / || 与括号，例如 1 and (2 or 3)；留空默认全部检查项按「且」组合。'
+const ITEM_CONTENT_TIP =
+  '检查项配置片段：包含=原文区分大小写匹配；正则=多行正则搜索，特殊字符（如 . * + ? ( ) [ ] 等）需按正则转义。'
+const ITEM_MODE_TIP = '检查项匹配方式：包含=原文区分大小写匹配；正则=多行正则搜索。'
+const BLOCK_START_TIP =
+  '配置块起始条件（必填，仅支持单行）：按行匹配配置块起始行，支持包含 / 正则（默认正则）；块从起始行开始，块名优先取起始正则第一个捕获组，否则取起始行原文。'
+const BLOCK_END_TIP =
+  '配置块结尾条件（可选，仅支持单行）：按行匹配配置块结尾行，留空表示延伸到下一个起始块或配置末尾；建议华为结尾用正则 ^#$，思科用 ^!$。'
+const BLOCK_START_MODE_TIP =
+  '配置块起始条件匹配方式：包含=起始行包含指定文本；正则=按正则表达式逐行搜索（特殊字符需转义）。'
+const BLOCK_END_MODE_TIP =
+  '配置块结尾条件匹配方式：包含=结尾行包含指定文本；正则=按正则表达式逐行搜索（特殊字符需转义）。'
+const BRANCH_EXPRESSION_TIP =
+  '分支组合表达式：用序号引用本分支检查项（从 1 开始），支持 and / or / not、且 / 或 / 非、&& / || 与括号，例如 1 and (2 or 3)；留空默认全部检查项按「且」组合。'
+const BRANCH_CONDITION_MODE_TIP =
+  '判断条件匹配方式：包含 / 正则 / 不包含（取反）/ 不正则（取反）/ 块内为空（忽略空行及 #、! 分隔符后为空即命中）。'
+
 interface ItemDraft {
   content: string
   mode: ItemMode
@@ -45,7 +65,6 @@ interface ItemDraft {
 interface StepDraft {
   /** 检查项组合表达式，留空时后端按全部检查项「且」组合 */
   expression: string
-  remark: string
   items: ItemDraft[]
 }
 
@@ -314,7 +333,7 @@ function defaultStepExpression(relation: string | undefined, itemCount: number):
 }
 
 function emptyStep(): StepDraft {
-  return { expression: '', remark: '', items: [{ content: '', mode: 'regex' }] }
+  return { expression: '', items: [{ content: '', mode: 'regex' }] }
 }
 
 function emptyBranch(): BranchDraft {
@@ -358,7 +377,6 @@ function mapSteps(steps: ConfigCheckStep[] | undefined): StepDraft[] {
       // 旧规则没有表达式时按原 relation 推导默认表达式用于回显
       expression:
         step.expression || defaultStepExpression(step.relation, items.length),
-      remark: step.remark || '',
       items
     }
   })
@@ -509,7 +527,6 @@ async function submitRule() {
   })
   const stepPayload = (step: StepDraft) => ({
     expression: step.expression.trim(),
-    remark: step.remark.trim(),
     items: step.items.map(itemPayload)
   })
   const payload = {
@@ -926,7 +943,12 @@ onMounted(() => {
         <!-- 规则名称输入框与查看规则说明同行，缩短输入框节省纵向空间 -->
         <div class="rule-name-row">
           <el-form-item label="规则名称" class="rule-name-item">
-            <el-input v-model="ruleForm.name" placeholder="例如：核心交换机基线检查" maxlength="128" />
+            <el-input
+              v-model="ruleForm.name"
+              placeholder="例如：核心交换机基线检查"
+              maxlength="128"
+              :title="RULE_NAME_TIP"
+            />
           </el-form-item>
           <el-popover
             placement="bottom-end"
@@ -986,14 +1008,8 @@ onMounted(() => {
                   clearable
                   maxlength="2000"
                   placeholder="组合表达式：如 1 and (2 or 3)"
+                  :title="STEP_EXPRESSION_TIP"
                   class="step-expression"
-                />
-                <el-input
-                  v-model="step.remark"
-                  size="small"
-                  placeholder="步骤说明（可选）"
-                  maxlength="255"
-                  class="step-remark"
                 />
                 <el-button
                   link
@@ -1012,8 +1028,9 @@ onMounted(() => {
               <el-input
                 v-model="item.content"
                 placeholder="配置片段，例如：interface GigabitEthernet0/0/1（正则模式需转义特殊字符）"
+                :title="ITEM_CONTENT_TIP"
               />
-              <el-select v-model="item.mode" class="item-mode-select">
+              <el-select v-model="item.mode" class="item-mode-select" :title="ITEM_MODE_TIP">
                 <el-option label="包含" value="contains" />
                 <el-option label="正则" value="regex" />
               </el-select>
@@ -1050,8 +1067,9 @@ onMounted(() => {
             <el-input
               v-model="ruleForm.block_start_content"
               placeholder="例如：^interface\s+GigabitEthernet 或 interface GigabitEthernet"
+              :title="BLOCK_START_TIP"
             />
-            <el-select v-model="ruleForm.block_start_mode" style="width: 110px">
+            <el-select v-model="ruleForm.block_start_mode" style="width: 110px" :title="BLOCK_START_MODE_TIP">
               <el-option label="包含" value="contains" />
               <el-option label="正则" value="regex" />
             </el-select>
@@ -1061,8 +1079,9 @@ onMounted(() => {
             <el-input
               v-model="ruleForm.block_end_content"
               placeholder="可选，留空到下一个起始块或配置末尾；建议华为结尾用正则 ^#$，思科用 ^!$"
+              :title="BLOCK_END_TIP"
             />
-            <el-select v-model="ruleForm.block_end_mode" style="width: 110px">
+            <el-select v-model="ruleForm.block_end_mode" style="width: 110px" :title="BLOCK_END_MODE_TIP">
               <el-option label="包含" value="contains" />
               <el-option label="正则" value="regex" />
             </el-select>
@@ -1092,6 +1111,7 @@ onMounted(() => {
                     clearable
                     maxlength="2000"
                     placeholder="组合表达式：如 1 and (2 or 3)，留空默认全部检查项「且」组合（支持 and / or / not、且 / 或 / 非、&& / || 与括号）"
+                    :title="BRANCH_EXPRESSION_TIP"
                     class="branch-expression"
                   />
                   <el-button
@@ -1114,7 +1134,11 @@ onMounted(() => {
                   :placeholder="branch.condition_mode === 'empty' ? '块内没有任何子配置时命中（无需填写）' : BRANCH_CONDITION_TIP"
                   :title="branch.condition_mode === 'empty' ? '块内没有任何子配置时命中（无需填写）' : BRANCH_CONDITION_TIP + ' 示例：' + BRANCH_CONDITION_EXAMPLE"
                 />
-                <el-select v-model="branch.condition_mode" class="branch-condition-mode">
+                <el-select
+                  v-model="branch.condition_mode"
+                  class="branch-condition-mode"
+                  :title="BRANCH_CONDITION_MODE_TIP"
+                >
                   <el-option label="包含" value="contains" />
                   <el-option label="正则" value="regex" />
                   <el-option label="不包含（取反）" value="not_contains" />
@@ -1128,8 +1152,9 @@ onMounted(() => {
                   <el-input
                     v-model="item.content"
                     placeholder="配置片段，例如：interface GigabitEthernet0/0/1（正则模式需转义特殊字符）"
+                    :title="ITEM_CONTENT_TIP"
                   />
-                  <el-select v-model="item.mode" class="item-mode-select">
+                  <el-select v-model="item.mode" class="item-mode-select" :title="ITEM_MODE_TIP">
                     <el-option label="包含" value="contains" />
                     <el-option label="正则" value="regex" />
                   </el-select>
@@ -1316,7 +1341,6 @@ onMounted(() => {
                                 <el-tag size="small" :type="step.passed ? 'success' : 'danger'">
                                   第 {{ step.step_no }} 步 · {{ step.expression || (step.relation === 'or' ? '或' : '且') }} · {{ step.passed ? '通过' : '未通过' }}
                                 </el-tag>
-                                <span v-if="step.remark" class="muted">{{ step.remark }}</span>
                               </div>
                               <div v-if="step.expression_error" class="item-error step-error">
                                 {{ step.expression_error }}
@@ -1357,7 +1381,6 @@ onMounted(() => {
                             <el-tag size="small" :type="step.passed ? 'success' : 'danger'">
                               第 {{ step.step_no }} 步 · {{ step.expression || (step.relation === 'or' ? '或' : '且') }} · {{ step.passed ? '通过' : '未通过' }}
                             </el-tag>
-                            <span v-if="step.remark" class="muted">{{ step.remark }}</span>
                           </div>
                           <div v-if="step.expression_error" class="item-error step-error">
                             {{ step.expression_error }}
@@ -1397,7 +1420,6 @@ onMounted(() => {
                       <el-tag size="small" :type="step.passed ? 'success' : 'danger'">
                         第 {{ step.step_no }} 步 · {{ step.expression || (step.relation === 'or' ? '或' : '且') }} · {{ step.passed ? '通过' : '未通过' }}
                       </el-tag>
-                      <span v-if="step.remark" class="muted">{{ step.remark }}</span>
                     </div>
                     <div v-if="step.expression_error" class="item-error step-error">
                       {{ step.expression_error }}
@@ -1680,11 +1702,11 @@ onMounted(() => {
   width: 140px;
 }
 
-/* 分支头部的组合表达式输入框：与删除分支按钮同行，节省分支卡片纵向空间 */
+/* 步骤 / 分支头部的组合表达式输入框：与右侧删除按钮同行，并撑满剩余宽度，保持一致美观 */
+.step-expression,
 .branch-expression {
   flex: 1 1 320px;
   min-width: 220px;
-  max-width: 560px;
 }
 
 .branch-empty-tip {
@@ -1710,16 +1732,6 @@ onMounted(() => {
 
 .step-title {
   font-weight: 600;
-}
-
-.step-expression {
-  flex: 0 0 240px;
-  width: 240px;
-}
-
-.step-remark {
-  flex: 1;
-  min-width: 140px;
 }
 
 .item-row {

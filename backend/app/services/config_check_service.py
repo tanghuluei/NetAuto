@@ -223,7 +223,6 @@ def _eval_expression(node: tuple, matched: list[bool]) -> bool:
 def _normalize_check_group(
     relation: str,
     expression: str | None,
-    remark: str | None,
     item_inputs: list[Any],
     prefix: str,
 ) -> dict[str, Any]:
@@ -258,7 +257,6 @@ def _normalize_check_group(
     return {
         "relation": relation,
         "expression": expression,
-        "remark": (remark or "").strip(),
         "items": items,
     }
 
@@ -273,7 +271,6 @@ def normalize_steps(steps: list[Any]) -> list[dict[str, Any]]:
             _normalize_check_group(
                 step.relation or "and",
                 getattr(step, "expression", ""),
-                step.remark,
                 list(step.items or []),
                 f"第 {step_index} 步",
             )
@@ -385,7 +382,6 @@ def normalize_branches(branches: list[Any]) -> list[dict[str, Any]]:
             group = _normalize_check_group(
                 "and",
                 expression,
-                "",
                 item_inputs,
                 f"第 {branch_index} 个分支",
             )
@@ -504,7 +500,6 @@ def rule_steps(rule: ConfigCheckRule) -> list[dict[str, Any]]:
                 "step_no": step.step_no,
                 "relation": relation,
                 "expression": expression,
-                "remark": step.remark or "",
                 "items": items,
             }
         )
@@ -611,7 +606,6 @@ def evaluate_steps(config: str, steps: list[dict[str, Any]]) -> dict[str, Any]:
                 "relation": step["relation"],
                 "expression": group["expression"],
                 "expression_error": group["expression_error"],
-                "remark": step.get("remark", ""),
                 "passed": group["passed"],
                 "items": group["items"],
             }

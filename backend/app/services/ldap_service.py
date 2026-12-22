@@ -21,6 +21,7 @@ from app.core.db import SessionLocal
 from app.core.system_log import write_system_log
 from app.models import LdapSyncRun, SystemSetting, User
 from app.models.base import utcnow
+from app.services.auth_session_service import revoke_all_user_refresh_tokens
 from app.services.locks import LockBusyError, named_lock
 from app.services.settings_service import invalidate_runtime_cache
 from app.services.task_heartbeat import TaskHeartbeat
@@ -40,7 +41,6 @@ LDAP_DEFAULTS: dict[str, Any] = {
     "user_filter": "(&(objectCategory=person)(objectClass=user))",
     "username_attribute": "sAMAccountName",
     "display_name_attribute": "displayName",
-    "email_attribute": "mail",
     "default_role": "viewer",
     "connect_timeout": 1,
     # 同步范围：多选 OU / 容器、AD 组与指定用户，全部留空表示同步 Base DN 下全部用户
@@ -56,6 +56,14 @@ LDAP_CONFIG_KEYS = tuple(LDAP_DEFAULTS.keys())
 
 class LdapSyncError(RuntimeError):
     """LDAP 配置或同步过程错误，由 API 转换为 400 提示。"""
+
+
+def _revoke_user_refresh_tokens_best_effort(db: Session, user_id: int) -> None:
+    """同步导致账号停用 / 删除时撤销其 Refresh 会话；撤销失败不阻塞 AD 同步主流程。"""
+    try:
+        revoke_all_user_refresh_tokens(db, user_id)
+    except Exception:
+        logger.warning("撤销用户 %s 的刷新会话失败", user_id, exc_info=True)
 
 
 def _import_ldap3():
@@ -320,7 +328,6 @@ def save_ldap_config(
         "user_filter",
         "username_attribute",
         "display_name_attribute",
-        "email_attribute",
         "default_role",
     ):
         next_config[key] = str(next_config.get(key) or "").strip()
@@ -347,7 +354,6 @@ def save_ldap_config(
     for key, default in (
         ("username_attribute", "sAMAccountName"),
         ("display_name_attribute", "displayName"),
-        ("email_attribute", "mail"),
         ("default_role", "viewer"),
         ("user_filter", LDAP_DEFAULTS["user_filter"]),
     ):
@@ -552,10 +558,9 @@ def _search_entries(
     ).strip()
     username_attr = str(config.get("username_attribute") or "sAMAccountName").strip()
     display_attr = str(config.get("display_name_attribute") or "displayName").strip()
-    email_attr = str(config.get("email_attribute") or "mail").strip()
     attributes = [
         attr
-        for attr in dict.fromkeys([username_attr, display_attr, email_attr, "userAccountControl"])
+        for attr in dict.fromkeys([username_attr, display_attr, "userAccountControl"])
         if attr
     ]
     return _ldap_search(
@@ -596,7 +601,7 @@ def browse_ldap_directory(
     """只读浏览 Base DN 下的 OU / 容器 / 组 / 用户明细，供前端目录树选择同步范围。
 
     目录树按层级返回当前节点的直接子节点（包含全部用户明细）；
-    传入 keyword 时忽略 parent_dn，在整个 Base DN 下按名称 / 账号 / 邮箱模糊搜索，返回扁平的匹配结果。
+    传入 keyword 时忽略 parent_dn，在整个 Base DN 下按名称 / 账号模糊搜索，返回扁平的匹配结果。
     """
     ldap3, escape_filter_chars = _import_ldap3()
     config = get_ldap_config(db, include_password=True)
@@ -610,7 +615,6 @@ def browse_ldap_directory(
         raise LdapSyncError("只能浏览 Base DN 范围内的目录")
     username_attr = str(config.get("username_attribute") or "sAMAccountName").strip()
     display_attr = str(config.get("display_name_attribute") or "displayName").strip()
-    email_attr = str(config.get("email_attribute") or "mail").strip()
     user_filter = (
         str(config.get("user_filter") or "").strip()
         or "(&(objectCategory=person)(objectClass=user))"
@@ -625,7 +629,6 @@ def browse_ldap_directory(
                 "description",
                 username_attr,
                 display_attr,
-                email_attr,
                 "userAccountControl",
             ]
         )
@@ -649,7 +652,6 @@ def browse_ldap_directory(
             "name",
             display_attr,
             username_attr,
-            email_attr,
             "description",
         ]
         keyword_filter = "(|" + "".join(
@@ -727,7 +729,6 @@ def browse_ldap_directory(
                     "description": _first_value(entry, "description"),
                     "username": username,
                     "full_name": full_name,
-                    "email": _first_value(entry, email_attr),
                     "disabled": _is_disabled_account(entry),
                 }
             )
@@ -914,7 +915,6 @@ def _sync_ldap_users_locked(
 
     username_attr = str(config.get("username_attribute") or "sAMAccountName")
     display_attr = str(config.get("display_name_attribute") or "displayName")
-    email_attr = str(config.get("email_attribute") or "mail")
     default_role = str(config.get("default_role") or "viewer")
     if default_role not in LDAP_ROLE_VALUES:
         default_role = "viewer"
@@ -941,7 +941,6 @@ def _sync_ldap_users_locked(
         discovered[key] = {
             "username": username,
             "full_name": _first_value(entry, display_attr),
-            "email": _first_value(entry, email_attr),
             "ldap_dn": str(getattr(entry, "entry_dn", "") or ""),
             # 范围单独指定的角色；为空表示未指定，仅新建用户时使用默认角色
             "role": role,
@@ -975,7 +974,6 @@ def _sync_ldap_users_locked(
                 User(
                     username=username,
                     full_name=info["full_name"],
-                    email=info["email"],
                     hashed_password=_ldap_password_placeholder(),
                     role=assigned_role or default_role,
                     is_active=True,
@@ -993,9 +991,6 @@ def _sync_ldap_users_locked(
                 changed = True
             if (existing.full_name or "") != info["full_name"]:
                 existing.full_name = info["full_name"]
-                changed = True
-            if (existing.email or "") != info["email"]:
-                existing.email = info["email"]
                 changed = True
             if (existing.ldap_dn or "") != info["ldap_dn"]:
                 existing.ldap_dn = info["ldap_dn"]
@@ -1015,11 +1010,13 @@ def _sync_ldap_users_locked(
             continue
         if has_scope and key not in in_scope_names:
             # 缩小同步范围后，不在当前范围内的平台同步账号直接删除（仅删平台记录，不修改 AD）
+            _revoke_user_refresh_tokens_best_effort(db, user.id)
             db.delete(user)
             deleted += 1
             continue
         if user.is_active:
             user.is_active = False
+            _revoke_user_refresh_tokens_best_effort(db, user.id)
             disabled += 1
     db.commit()
     return {

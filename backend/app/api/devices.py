@@ -30,7 +30,6 @@ from app.schemas import (
 )
 from app.services.backup_service import create_backup
 from app.services.device_service import exec_commands, fetch_config
-from app.services.settings_service import get_runtime_settings
 
 router = APIRouter(prefix="/devices", tags=["设备管理-设备管理"])
 
@@ -754,13 +753,9 @@ def delete_device(
 def check_commands(
     payload: CommandCheckIn,
     _: User = Depends(require_admin),
-    db: Session = Depends(get_db),
 ):
-    runtime = get_runtime_settings(db)
-    if not runtime.danger_check_enabled:
-        return {"enabled": False, "findings": []}
-    findings = scan_dangerous("\n".join(payload.commands))
-    return {"enabled": True, "findings": findings}
+    """高危命令检查已内置为默认行为，始终扫描并返回命中项。"""
+    return {"findings": scan_dangerous("\n".join(payload.commands))}
 
 
 @router.post("/{device_id}/exec")
@@ -775,11 +770,8 @@ def execute_commands(
     commands = [c for c in payload.commands if c.strip()]
     if not commands:
         raise HTTPException(status_code=400, detail="请至少输入一条命令")
-    # 高危命令确认由前端负责，后端不再拦截执行；仅记录审计信息便于追溯
-    runtime = get_runtime_settings(db)
-    danger_findings = []
-    if runtime.danger_check_enabled:
-        danger_findings = scan_dangerous("\n".join(commands))
+    # 高危命令确认由前端负责，后端不再拦截执行；始终扫描并记录审计信息便于追溯
+    danger_findings = scan_dangerous("\n".join(commands))
     try:
         result = exec_commands(db, device, commands)
     except DriverError as exc:

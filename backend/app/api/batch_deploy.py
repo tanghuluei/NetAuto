@@ -15,7 +15,6 @@ from app.services.batch_deploy_service import (
     resolve_devices,
 )
 from app.services.concurrency import clamp_task_concurrency
-from app.services.settings_service import get_runtime_settings
 from app.services.task_runner import dispatch_batch_deploy
 
 router = APIRouter(prefix="/batch-deploy", tags=["配置管理-批量下发"])
@@ -29,16 +28,12 @@ def _get_task(db: Session, task_id: int) -> BatchDeployTask:
 def check_batch_deploy(
     payload: ConfigCheckIn,
     _: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
 ):
-    runtime = get_runtime_settings(db)
+    """高危命令检查已内置为默认行为，提交前始终扫描整份配置。"""
     rendered = (payload.raw_config or "").strip()
     if not rendered:
         raise HTTPException(status_code=400, detail="请填写要下发的配置内容")
-    if not runtime.danger_check_enabled:
-        return {"enabled": False, "rendered": rendered, "findings": []}
     return {
-        "enabled": True,
         "rendered": rendered,
         "findings": scan_dangerous(rendered),
     }

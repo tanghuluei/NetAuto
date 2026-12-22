@@ -71,7 +71,6 @@ def _apply_rule_checks(
             step_no=step_no,
             relation=step["relation"],
             expression=step.get("expression", ""),
-            remark=step["remark"],
         )
         db.add(step_row)
         db.flush()
@@ -102,7 +101,6 @@ def _apply_rule_checks(
             step_no=step_no,
             relation="and",
             expression=branch.get("expression", ""),
-            remark="",
         )
         db.add(step_row)
         db.flush()

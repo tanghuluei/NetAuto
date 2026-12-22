@@ -17,7 +17,6 @@ def user_dict(user) -> dict[str, Any]:
         "id": user.id,
         "username": user.username,
         "full_name": user.full_name,
-        "email": user.email,
         "role": user.role,
         "is_active": user.is_active,
         "source": source,
@@ -371,7 +370,6 @@ def config_check_step_dict(step) -> dict[str, Any]:
         "step_no": step.step_no,
         "relation": relation,
         "expression": expression,
-        "remark": step.remark or "",
         "items": items,
     }
 

@@ -162,9 +162,6 @@ class Settings(BaseSettings):
     # 备份保留默认 90 天、每台设备 20 份
     backup_retention_days: int = 90
     backup_retention_count: int = 20
-    password_min_length: int = 6
-    force_change_on_first_login: bool = True
-    danger_check_enabled: bool = True
 
     # Mock 驱动仅用于本地测试，生产默认关闭
     enable_mock_driver: bool = False

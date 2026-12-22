@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy import func
 from sqlalchemy.orm import Session
@@ -8,6 +8,7 @@ from app.core.system_log import write_system_log
 from app.core.db import get_db
 from app.core.deps import get_current_user
 from app.core.security import (
+    access_token_expire_seconds,
     create_access_token,
     hash_password,
     validate_password_policy,
@@ -15,9 +16,19 @@ from app.core.security import (
 )
 from app.models import User
 from app.schemas import ChangePasswordIn, ProfileUpdate
+from app.services.auth_session_service import (
+    REFRESH_COOKIE_NAME,
+    RefreshConcurrencyError,
+    RefreshSessionError,
+    clear_refresh_cookie,
+    issue_refresh_session,
+    revoke_all_user_refresh_tokens,
+    revoke_current_refresh_token,
+    rotate_refresh_session,
+    set_refresh_cookie,
+)
 from app.services.bootstrap import DEFAULT_INITIAL_ADMIN_PASSWORD
 from app.services.ldap_service import LdapSyncError, authenticate_ldap_user
-from app.services.settings_service import get_runtime_settings
 
 router = APIRouter(prefix="/auth", tags=["认证"])
 
@@ -78,6 +89,7 @@ def _write_web_login_log(
 @router.post("/login")
 def login(
     request: Request,
+    response: Response,
     form: OAuth2PasswordRequestForm = Depends(),
     db: Session = Depends(get_db),
 ):
@@ -116,7 +128,70 @@ def login(
     _audit_login(db, user.username, True, "登录成功")
     _write_web_login_log(request, user.username, True, "登录成功")
     token = create_access_token(user.username, user.role, user.token_version or 0)
-    return {"access_token": token, "token_type": "bearer", "user": user_dict(user)}
+    # Refresh Token 只通过 HttpOnly Cookie 下发，响应体不返回，避免 XSS 直接读取长期凭证
+    raw_refresh, expires_at, idle_hours = issue_refresh_session(db, user)
+    db.commit()
+    set_refresh_cookie(response, request, raw_refresh, idle_hours * 3600)
+    return {
+        "access_token": token,
+        "token_type": "bearer",
+        "expires_in": access_token_expire_seconds(),
+        "refresh_expires_at": expires_at.isoformat(),
+        "user": user_dict(user),
+    }
+
+
+@router.post("/refresh")
+def refresh(
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+):
+    """使用 HttpOnly Refresh Cookie 换取新的短效 Access Token，并轮换 Refresh Token。"""
+    raw_refresh = request.cookies.get(REFRESH_COOKIE_NAME)
+    try:
+        user, raw_new, expires_at, idle_hours = rotate_refresh_session(db, raw_refresh)
+    except RefreshConcurrencyError as exc:
+        # 多标签页并发刷新竞争：不清理 Cookie，返回 409 让前端稍后重试
+        raise HTTPException(status_code=409, detail=exc.message) from exc
+    except RefreshSessionError as exc:
+        # 刷新失败立即清理无效 Cookie，前端据此回到登录页
+        clear_refresh_cookie(response, request)
+        raise HTTPException(
+            status_code=401,
+            detail=exc.message,
+            headers={"WWW-Authenticate": "Bearer"},
+        ) from exc
+    token = create_access_token(user.username, user.role, user.token_version or 0)
+    set_refresh_cookie(response, request, raw_new, idle_hours * 3600)
+    return {
+        "access_token": token,
+        "token_type": "bearer",
+        "expires_in": access_token_expire_seconds(),
+        "refresh_expires_at": expires_at.isoformat(),
+        "user": user_dict(user),
+    }
+
+
+@router.post("/logout")
+def logout(
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+):
+    """退出登录：撤销当前 Refresh Token 所属会话并清除 Cookie（Access Token 过期也可调用）。"""
+    user = revoke_current_refresh_token(db, request.cookies.get(REFRESH_COOKIE_NAME))
+    db.commit()
+    clear_refresh_cookie(response, request)
+    if user is not None:
+        write_system_log(
+            user,
+            "logout",
+            "user",
+            {"username": user.username, "success": True, "message": "退出登录"},
+            request,
+        )
+    return {"ok": True}
 
 
 @router.get("/me")
@@ -132,7 +207,7 @@ def update_profile(
     db: Session = Depends(get_db),
 ):
     if (getattr(user, "source", "local") or "local") == "ldap":
-        # AD 域同步用户的姓名 / 邮箱以 AD 同步结果为准，只允许查看不允许在平台修改
+        # AD 域同步用户的姓名以 AD 同步结果为准，只允许查看不允许在平台修改
         raise HTTPException(
             status_code=400,
             detail="AD 域同步用户资料由 AD 域同步，不允许在平台修改",
@@ -151,6 +226,7 @@ def update_profile(
 def change_password(
     payload: ChangePasswordIn,
     request: Request,
+    response: Response,
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -160,23 +236,26 @@ def change_password(
         raise HTTPException(status_code=400, detail="原密码不正确")
     if payload.old_password == payload.new_password:
         raise HTTPException(status_code=400, detail="新密码不能与原密码相同")
-    min_length = int(
-        getattr(get_runtime_settings(db), "password_min_length", 6) or 6
-    )
-    policy_error = validate_password_policy(payload.new_password, min_length)
+    # 密码策略已内置（最小 8 位、至少 3 种字符类型），不再读取系统设置
+    policy_error = validate_password_policy(payload.new_password)
     if policy_error:
         raise HTTPException(status_code=400, detail=policy_error)
     user.hashed_password = hash_password(payload.new_password)
     user.must_change_password = False
-    # 递增版本号，让其他设备上的旧 Token 立即失效
+    # 递增版本号，让其他设备上的旧 Token 立即失效；同时撤销其他设备的 Refresh 会话
     user.token_version = (user.token_version or 0) + 1
+    revoke_all_user_refresh_tokens(db, user.id)
+    token = create_access_token(user.username, user.role, user.token_version)
+    raw_refresh, expires_at, idle_hours = issue_refresh_session(db, user)
     db.commit()
     db.refresh(user)
+    set_refresh_cookie(response, request, raw_refresh, idle_hours * 3600)
     write_system_log(user, "auth.change_password", "user", request=request)
-    token = create_access_token(user.username, user.role, user.token_version)
     return {
         "ok": True,
         "access_token": token,
         "token_type": "bearer",
+        "expires_in": access_token_expire_seconds(),
+        "refresh_expires_at": expires_at.isoformat(),
         "user": user_dict(user),
     }

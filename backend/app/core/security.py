@@ -16,6 +16,9 @@ _ITERATIONS = 260_000
 # 校验历史哈希时限制迭代次数上下限，防止异常数据导致 CPU 长时间占用
 _MIN_ITERATIONS = 10_000
 _MAX_ITERATIONS = 2_000_000
+# 内置密码策略：最小 8 位且至少包含 3 种不同字符类型（不再通过系统设置调整）
+PASSWORD_MIN_LENGTH = 8
+PASSWORD_MIN_CHARACTER_TYPES = 3
 
 
 def password_character_type_count(password: str) -> int:
@@ -35,12 +38,15 @@ def password_character_type_count(password: str) -> int:
     return count
 
 
-def validate_password_policy(password: str, min_length: int = 6) -> str | None:
-    """校验密码长度和字符类型；返回错误提示，通过时返回 None。"""
-    if len(password) < min_length:
-        return f"密码长度不能少于 {min_length} 位"
-    if password_character_type_count(password) < 2:
-        return "密码至少需要包含大写字母、小写字母、数字、特殊符号中的 2 种类型"
+def validate_password_policy(password: str) -> str | None:
+    """按内置密码策略校验长度和字符类型；返回错误提示，通过时返回 None。"""
+    if len(password) < PASSWORD_MIN_LENGTH:
+        return f"密码长度不能少于 {PASSWORD_MIN_LENGTH} 位"
+    if password_character_type_count(password) < PASSWORD_MIN_CHARACTER_TYPES:
+        return (
+            "密码至少需要包含大写字母、小写字母、数字、特殊符号中的 "
+            f"{PASSWORD_MIN_CHARACTER_TYPES} 种类型"
+        )
     return None
 
 

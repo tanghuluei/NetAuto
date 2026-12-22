@@ -25,29 +25,30 @@ def _coerce_schema(value: Any) -> dict:
 
 class ChangePasswordIn(BaseModel):
     old_password: str
-    new_password: str = Field(min_length=6, max_length=128)
+    new_password: str = Field(min_length=8, max_length=128)
 
 
 class ProfileUpdate(BaseModel):
     full_name: str | None = Field(default=None, max_length=128)
-    email: str | None = Field(default=None, max_length=128)
 
 
 class UserCreate(BaseModel):
     username: str = Field(min_length=2, max_length=64)
-    password: str = Field(min_length=6, max_length=128)
+    password: str = Field(min_length=8, max_length=128)
     full_name: str = ""
-    email: str = ""
     role: RoleLiteral = "viewer"
     is_active: bool = True
+    # 首次登录是否强制修改密码（由新增/编辑用户弹窗开关控制，默认开启）
+    must_change_password: bool = True
 
 
 class UserUpdate(BaseModel):
     full_name: str | None = None
-    email: str | None = None
     role: RoleLiteral | None = None
     is_active: bool | None = None
-    password: str | None = Field(default=None, min_length=6, max_length=128)
+    # 不传表示沿用原值；管理员同时改密且未显式传入时仍按原行为标记待改密
+    must_change_password: bool | None = None
+    password: str | None = Field(default=None, min_length=8, max_length=128)
 
 
 class LdapConfigUpdate(BaseModel):
@@ -328,7 +329,6 @@ class ConfigCheckStepIn(BaseModel):
     # relation 仅兼容旧客户端；存在 expression 时以 expression 为准
     relation: Literal["and", "or"] = "and"
     expression: str = Field(default="", max_length=2000)
-    remark: str = Field(default="", max_length=255)
     items: list[ConfigCheckItemIn] = Field(default_factory=list)
 
 

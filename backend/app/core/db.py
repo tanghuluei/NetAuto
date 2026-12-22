@@ -479,11 +479,83 @@ def _ensure_columns() -> None:
                     "heartbeat_at",
                     f"heartbeat_at {heartbeat_type}",
                 )
+        # 登录刷新会话表：旧版本地 SQLite / PostgreSQL 数据库需补建
+        _ensure_refresh_tokens_table(connection)
         # 分支说明字段已下线：旧库先清理该列，再执行旧配置块规则的分支迁移，避免新插入语句缺列
         if "config_check_branches" in tables:
             _drop_column(connection, "config_check_branches", "remark")
         _migrate_config_check_branches(connection)
         _migrate_config_check_unified(connection)
+
+
+def _ensure_refresh_tokens_table(connection) -> None:
+    """旧版升级时 create_all 已会自动建表；此处兜底补建 refresh_tokens，
+    兼容只执行增量列迁移而未完整执行 create_all 的旧库。"""
+    if "refresh_tokens" in _table_names(connection):
+        return
+    if _is_sqlite:
+        connection.execute(
+            text(
+                """
+                CREATE TABLE IF NOT EXISTS refresh_tokens (
+                    id INTEGER PRIMARY KEY,
+                    user_id INTEGER NOT NULL,
+                    token_hash VARCHAR(64) NOT NULL UNIQUE,
+                    family_id VARCHAR(32) NOT NULL,
+                    token_version INTEGER NOT NULL DEFAULT 0,
+                    expires_at DATETIME NOT NULL,
+                    revoked_at DATETIME,
+                    replaced_by_id INTEGER,
+                    created_at DATETIME NOT NULL,
+                    updated_at DATETIME NOT NULL,
+                    FOREIGN KEY(user_id) REFERENCES users (id) ON DELETE CASCADE
+                )
+                """
+            )
+        )
+    else:
+        connection.execute(
+            text(
+                """
+                CREATE TABLE IF NOT EXISTS refresh_tokens (
+                    id SERIAL PRIMARY KEY,
+                    user_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+                    token_hash VARCHAR(64) NOT NULL UNIQUE,
+                    family_id VARCHAR(32) NOT NULL,
+                    token_version INTEGER NOT NULL DEFAULT 0,
+                    expires_at TIMESTAMP WITH TIME ZONE NOT NULL,
+                    revoked_at TIMESTAMP WITH TIME ZONE,
+                    replaced_by_id INTEGER,
+                    created_at TIMESTAMP WITH TIME ZONE NOT NULL,
+                    updated_at TIMESTAMP WITH TIME ZONE NOT NULL
+                )
+                """
+            )
+        )
+    connection.execute(
+        text(
+            "CREATE INDEX IF NOT EXISTS ix_refresh_tokens_user_id "
+            "ON refresh_tokens (user_id)"
+        )
+    )
+    connection.execute(
+        text(
+            "CREATE INDEX IF NOT EXISTS ix_refresh_tokens_family_id "
+            "ON refresh_tokens (family_id)"
+        )
+    )
+    connection.execute(
+        text(
+            "CREATE INDEX IF NOT EXISTS ix_refresh_tokens_expires_at "
+            "ON refresh_tokens (expires_at)"
+        )
+    )
+    connection.execute(
+        text(
+            "CREATE INDEX IF NOT EXISTS ix_refresh_tokens_revoked_at "
+            "ON refresh_tokens (revoked_at)"
+        )
+    )
 
 
 def _migrate_config_check_unified(connection) -> None:
@@ -690,6 +762,16 @@ def _migrate_system_settings(connection) -> None:
                 "'task.default_max_concurrency', "
                 "'task.default_stop_on_error', "
                 "'task.backup_before_deploy'"
+                ")"
+            )
+        )
+        # 密码策略与高危命令检查已内置，首次登录改密改为逐用户开关，清理旧安全设置
+        connection.execute(
+            text(
+                "DELETE FROM system_settings WHERE key IN ("
+                "'security.password_min_length', "
+                "'security.force_change_on_first_login', "
+                "'security.danger_check_enabled'"
                 ")"
             )
         )
@@ -1209,7 +1291,7 @@ def _rebuild_sqlite_collector_runs(connection) -> None:
 
 
 def _rebuild_sqlite_config_check_steps(connection) -> None:
-    """SQLite 重建 config_check_steps，为历史迁移列 branch_id 补齐级联外键。"""
+    """SQLite 重建 config_check_steps：补齐级联外键，并移除已下线的步骤说明列。"""
     connection.execute(
         text(
             """
@@ -1220,7 +1302,6 @@ def _rebuild_sqlite_config_check_steps(connection) -> None:
                 step_no INTEGER NOT NULL,
                 relation VARCHAR(8) NOT NULL,
                 expression TEXT NOT NULL,
-                remark VARCHAR(255) NOT NULL,
                 created_at DATETIME NOT NULL,
                 updated_at DATETIME NOT NULL,
                 PRIMARY KEY (id),
@@ -1231,8 +1312,9 @@ def _rebuild_sqlite_config_check_steps(connection) -> None:
             """
         )
     )
+    # 显式列出保留列，旧表若仍带已下线的 remark 列也不会写入新表
     columns = (
-        "id, rule_id, branch_id, step_no, relation, expression, remark, "
+        "id, rule_id, branch_id, step_no, relation, expression, "
         "created_at, updated_at"
     )
     connection.execute(
@@ -1373,6 +1455,15 @@ def _migrate_legacy_schema() -> None:
             if "config_check_branches" in tables:
                 # 配置块分支不再保存分支说明，清理旧库列
                 _drop_column(connection, "config_check_branches", "remark")
+            if "config_check_steps" in tables:
+                # 整份配置步骤不再保存步骤说明，清理旧库列；SQLite 无法直接删列时重建表兜底
+                _drop_column(connection, "config_check_steps", "remark")
+                if is_sqlite and "remark" in _table_columns(
+                    connection, "config_check_steps"
+                ):
+                    _rebuild_sqlite_config_check_steps(connection)
+            # 用户邮箱字段已下线（本地用户与 AD 同步用户均不再保存邮箱），清理旧库列
+            _drop_column(connection, "users", "email")
             _migrate_system_settings(connection)
             _drop_legacy_scheduled_tasks(connection, is_sqlite)
             if is_sqlite:

@@ -140,35 +140,6 @@ SETTING_DEFINITIONS: list[dict[str, Any]] = [
         "description": "默认 20 份；0 表示不按份数清理；每台设备只保留最近的 N 份备份。",
     },
     {
-        "key": "security.password_min_length",
-        "group": "security",
-        "group_label": "安全",
-        "label": "密码最小长度",
-        "type": "int",
-        "default": 6,
-        "min": 6,
-        "max": 64,
-        "description": "修改密码和创建用户时使用的最小密码长度；密码还需至少包含大写字母、小写字母、数字、特殊符号中的 2 种类型。",
-    },
-    {
-        "key": "security.force_change_on_first_login",
-        "group": "security",
-        "group_label": "安全",
-        "label": "新用户首次登录强制改密",
-        "type": "bool",
-        "default": True,
-        "description": "管理员创建用户或重置密码后，用户登录时必须先修改密码。",
-    },
-    {
-        "key": "security.danger_check_enabled",
-        "group": "security",
-        "group_label": "安全",
-        "label": "高危命令检查",
-        "type": "bool",
-        "default": True,
-        "description": "开启后，批量下发和设备执行命令在提交前会检查高危命令并二次确认；关闭后不再检查。",
-    },
-    {
         "key": "security.login_idle_hours",
         "group": "security",
         "group_label": "安全",
@@ -374,9 +345,6 @@ _ATTR_MAP = {
     "device.discover_max_duration_hours": "discover_max_duration_hours",
     "backup.retention_days": "backup_retention_days",
     "backup.retention_count": "backup_retention_count",
-    "security.password_min_length": "password_min_length",
-    "security.force_change_on_first_login": "force_change_on_first_login",
-    "security.danger_check_enabled": "danger_check_enabled",
     "security.login_idle_hours": "refresh_token_expire_hours",
     "log.rotation": "log_rotation",
     "log.when": "log_when",
@@ -470,11 +438,7 @@ def get_public_settings(db: Session, user: Any = None) -> dict[str, Any]:
     from app.services.network.config import network_public_settings
 
     return {
-        "password_min_length": int(value("security.password_min_length")),
-        "force_change_on_first_login": bool(
-            value("security.force_change_on_first_login")
-        ),
-        "danger_check_enabled": bool(value("security.danger_check_enabled")),
+        # 密码策略与高危命令检查已内置，公开设置仅保留业务工单开关与当前用户审批权限
         "network": network_public_settings(db, user),
     }
 
