@@ -61,6 +61,8 @@ FRONTEND_LOG_DIR_NAME = "frontend.log"
 FRONTEND_LOG_FILENAME = "frontend.log"
 NETWORK_LOG_DIR_NAME = "network"
 NETWORK_LOG_FILENAME = "deploy.log"
+# 系统操作日志目录名（logs/system.log/<日期>/system_logs.log）
+SYSTEM_LOG_DIR_NAME = "system.log"
 # 跨进程共享的轮转策略快照文件名（位于 logs/.state/，由 API 进程发布）
 SHARED_ROTATION_POLICY_FILENAME = ".log_rotation_policy.json"
 # logs/.state/ 下跨进程日志写入锁目录名
@@ -1478,7 +1480,7 @@ def cleanup_old_logs(runtime: bool = True) -> int:
             time.time() - getattr(cleanup_old_logs, "_last_dir_prune", 0.0) > 300
         )
         # task：统一任务日志归档目录；tasks/collectors 为旧版本遗留目录，仅参与清理避免残留文件永久占用磁盘
-        for subdir in (TASK_LOG_ROOT, "tasks", "collectors", "system_logs"):
+        for subdir in (TASK_LOG_ROOT, "tasks", "collectors", SYSTEM_LOG_DIR_NAME):
             base = root / subdir
             removed += _prune_files(_iter_files(base), keep)
             if should_prune_dirs:

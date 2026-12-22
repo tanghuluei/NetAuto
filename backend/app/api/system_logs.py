@@ -7,13 +7,15 @@ from fastapi import APIRouter, Depends, Query
 
 from app.core.config import get_settings
 from app.core.deps import require_admin
+from app.core.log_setup import SYSTEM_LOG_DIR_NAME
 from app.models import User
 
 router = APIRouter(prefix="/logs", tags=["系统管理-系统日志"])
 
 
 def _system_log_files() -> list[Path]:
-    base = get_settings().log_path / "system_logs"
+    # 系统日志目录统一为 logs/system.log/<日期>/*.log
+    base = get_settings().log_path / SYSTEM_LOG_DIR_NAME
     if not base.is_dir():
         return []
     files: list[Path] = []

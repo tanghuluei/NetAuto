@@ -8,7 +8,7 @@ from typing import Any
 from fastapi import Request
 
 from app.core.config import get_settings
-from app.core.log_setup import prepend_file_text
+from app.core.log_setup import SYSTEM_LOG_DIR_NAME, prepend_file_text
 from app.core.timeutil import now_local
 from app.models import User
 
@@ -16,7 +16,7 @@ logger = logging.getLogger(__name__)
 
 
 def _system_log_dir() -> Path:
-    return get_settings().log_path / "system_logs"
+    return get_settings().log_path / SYSTEM_LOG_DIR_NAME
 
 
 def _trusted_proxy_list() -> list[str]:

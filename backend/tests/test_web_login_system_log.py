@@ -65,7 +65,7 @@ class TestWebLoginSystemLog(unittest.TestCase):
 
     def _latest_record(self) -> dict:
         files = sorted(
-            (Path(self._tmp.name) / "system_logs").glob("*/system_logs.log")
+            (Path(self._tmp.name) / "system.log").glob("*/system_logs.log")
         )
         self.assertTrue(files, "未生成系统日志文件")
         first_line = files[-1].read_text(encoding="utf-8").splitlines()[0]
