@@ -1033,7 +1033,7 @@ def _run_target(target_id: int) -> None:
         db.commit()
     except Exception as exc:
         message = _format_exception(exc)
-        # 记录完整堆栈到应用日志，便于设备/协议异常时排查；数据库保存可读的错误信息
+        # 记录完整堆栈到服务日志，便于设备/协议异常时排查；数据库保存可读的错误信息
         logger.exception(
             "传输目标执行失败: target=%s device_host=%s message=%s",
             target_id,

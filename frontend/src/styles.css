@@ -340,6 +340,14 @@ select {
   padding: 10px 14px;
 }
 
+/* 服务日志悬停详情：逐行展示各服务日志路径与大小，长路径自动换行避免撑宽提示框 */
+.el-popper.log-summary-tooltip {
+  max-width: 560px;
+  line-height: 1.6;
+  white-space: pre-line;
+  word-break: break-all;
+}
+
 .el-form-item {
   margin-bottom: 10px;
 }

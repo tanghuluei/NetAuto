@@ -468,7 +468,7 @@ def setup_logging(mode: str) -> logging.Logger:
 
         file_handler = build_service_file_handler("watchdog")
         formatter = file_handler.formatter
-    except Exception:  # noqa: BLE001 - 无法加载应用日志配置时使用标准库兜底
+    except Exception:  # noqa: BLE001 - 无法加载服务日志配置时使用标准库兜底
         log_path = backend_service_log_path("watchdog")
         formatter = logging.Formatter(
             "%(asctime)s %(levelname)s %(name)s - %(message)s",

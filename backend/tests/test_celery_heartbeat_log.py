@@ -1,4 +1,4 @@
-"""Celery Beat 心跳任务日志汇总单元测试（仅依赖标准库与应用日志模块）。"""
+"""Celery Beat 心跳任务日志汇总单元测试（仅依赖标准库与服务日志模块）。"""
 
 from __future__ import annotations
 
