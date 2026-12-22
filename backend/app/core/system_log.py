@@ -8,8 +8,11 @@ from typing import Any
 from fastapi import Request
 
 from app.core.config import get_settings
-from app.core.log_setup import SYSTEM_LOG_DIR_NAME, prepend_file_text
-from app.core.timeutil import now_local
+from app.core.log_setup import (
+    SYSTEM_LOG_DIR_NAME,
+    SYSTEM_LOG_FILENAME,
+    prepend_file_text,
+)
 from app.models import User
 
 logger = logging.getLogger(__name__)
@@ -81,10 +84,11 @@ def write_system_log(
             "detail": detail or {},
             "ip": ip,
         }
-        log_dir = _system_log_dir() / now_local().strftime("%Y-%m-%d")
+        log_dir = _system_log_dir()
         line = json.dumps(record, ensure_ascii=False, default=str) + "\n"
         log_dir.mkdir(parents=True, exist_ok=True)
-        # 最新系统日志放在文件最上方；写入内部带进程间锁与原子替换，避免并发交错
-        prepend_file_text(log_dir / "system_logs.log", line)
+        # 系统日志统一写入 logs/system.log/system_logs.log；最新记录放在文件最上方，
+        # 写入内部带进程间锁与原子替换，避免并发交错
+        prepend_file_text(log_dir / SYSTEM_LOG_FILENAME, line)
     except Exception as exc:  # noqa: BLE001
         logger.warning("写入系统日志失败：%s", exc)

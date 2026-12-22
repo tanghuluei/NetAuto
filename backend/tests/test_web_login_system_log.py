@@ -64,11 +64,9 @@ class TestWebLoginSystemLog(unittest.TestCase):
         self._tmp.cleanup()
 
     def _latest_record(self) -> dict:
-        files = sorted(
-            (Path(self._tmp.name) / "system.log").glob("*/system_logs.log")
-        )
-        self.assertTrue(files, "未生成系统日志文件")
-        first_line = files[-1].read_text(encoding="utf-8").splitlines()[0]
+        path = Path(self._tmp.name) / "system.log" / "system_logs.log"
+        self.assertTrue(path.is_file(), "未生成系统日志文件")
+        first_line = path.read_text(encoding="utf-8").splitlines()[0]
         return json.loads(first_line)
 
     def _fake_db(self, user):

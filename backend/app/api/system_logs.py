@@ -7,23 +7,16 @@ from fastapi import APIRouter, Depends, Query
 
 from app.core.config import get_settings
 from app.core.deps import require_admin
-from app.core.log_setup import SYSTEM_LOG_DIR_NAME
+from app.core.log_setup import SYSTEM_LOG_DIR_NAME, SYSTEM_LOG_FILENAME
 from app.models import User
 
 router = APIRouter(prefix="/logs", tags=["系统管理-系统日志"])
 
 
 def _system_log_files() -> list[Path]:
-    # 系统日志目录统一为 logs/system.log/<日期>/*.log
-    base = get_settings().log_path / SYSTEM_LOG_DIR_NAME
-    if not base.is_dir():
-        return []
-    files: list[Path] = []
-    for day_dir in base.iterdir():
-        if not day_dir.is_dir():
-            continue
-        files.extend(sorted(day_dir.glob("*.log")))
-    return sorted(files)
+    """返回系统日志文件；系统日志统一写入 logs/system.log/system_logs.log。"""
+    path = get_settings().log_path / SYSTEM_LOG_DIR_NAME / SYSTEM_LOG_FILENAME
+    return [path] if path.is_file() else []
 
 
 # 系统日志按文件 mtime/size 缓存，避免页面手动刷新时反复读取解析全部历史日志

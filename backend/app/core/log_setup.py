@@ -61,8 +61,9 @@ FRONTEND_LOG_DIR_NAME = "frontend.log"
 FRONTEND_LOG_FILENAME = "frontend.log"
 NETWORK_LOG_DIR_NAME = "network"
 NETWORK_LOG_FILENAME = "deploy.log"
-# 系统操作日志目录名（logs/system.log/<日期>/system_logs.log）
+# 系统操作日志目录与文件名（logs/system.log/system_logs.log）
 SYSTEM_LOG_DIR_NAME = "system.log"
+SYSTEM_LOG_FILENAME = "system_logs.log"
 # 跨进程共享的轮转策略快照文件名（位于 logs/.state/，由 API 进程发布）
 SHARED_ROTATION_POLICY_FILENAME = ".log_rotation_policy.json"
 # logs/.state/ 下跨进程日志写入锁目录名

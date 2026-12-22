@@ -285,7 +285,7 @@ NetAuto/
 │   ├── frontend.log/frontend.log
 │   ├── task/<任务类型>/<YYYY-MM-DD_HH-mm-ss>/...
 │   ├── network/deploy.log
-│   └── system.log/<日期>/system_logs.log
+│   └── system.log/system_logs.log
 ├── .env                         # 根目录环境变量（需手工创建，仓库未提供 .env.example）
 ├── docker-compose.yml
 ├── start_windows.bat
@@ -496,19 +496,19 @@ logs/
 │   └── collector/<YYYY-MM-DD_HH-mm-ss>/collector_<id>/run_<id>.log
 ├── network/
 │   └── deploy.log                  # 业务日志（业务工单下发记录）
-├── system.log/<日期>/system_logs.log
+├── system.log/system_logs.log
 ```
 
-- **最新条目置顶**：`backend.log/<服务名>/<服务名>.log`、`frontend.log/frontend.log`、任务日志（`task/`）、系统日志（`system.log/`）与业务日志（`network/deploy.log`）均按“最新条目在文件最上方”写入；单条多行记录（异常堆栈）和多行任务 / 设备输出块内部行序不变，整块置于旧内容上方；看门狗从管道读取带时间戳日志时将续行归入同一条记录。日志处理器先在内存缓冲并按 0.5 秒批量刷新（单批超过 256KB 立即刷新），避免每条日志重写整个文件；`read_log` 按新→旧返回任务日志，`read_deploy_log` 对历史正序文件兼容并按时间戳倒序分页。
+- **最新条目置顶**：`backend.log/<服务名>/<服务名>.log`、`frontend.log/frontend.log`、任务日志（`task/`）、系统日志（`system.log/system_logs.log`）与业务日志（`network/deploy.log`）均按“最新条目在文件最上方”写入；单条多行记录（异常堆栈）和多行任务 / 设备输出块内部行序不变，整块置于旧内容上方；看门狗从管道读取带时间戳日志时将续行归入同一条记录。日志处理器先在内存缓冲并按 0.5 秒批量刷新（单批超过 256KB 立即刷新），避免每条日志重写整个文件；`read_log` 按新→旧返回任务日志，`read_deploy_log` 对历史正序文件兼容并按时间戳倒序分页。
 - **多进程写入与轮转安全**：所有写入先获取进程间文件锁（Windows `msvcrt` / Linux `flock`，锁文件在 `logs/.state/locks/`），在同目录写临时文件后原子替换，不长期持有日志文件句柄；看门狗 / API / 服务器 / Celery / Docker 容器同时写入不会交错，Windows 下轮转 `os.replace` 也不会因其他进程占用服务日志文件失败；外部程序短暂占用导致替换失败时重试，仍失败则跳过本次轮转等待下次重试，最后退回原地覆写保证日志不丢失。轮转支持 `time` / `size` / `time+size`，周期支持每天 / 每周 / 每月；备份文件命名为 `<源日志名>_<YYYY-MM-DD_HH-MM-SS>.log`（如 `api_2026-12-22_00-15-47.log`，同秒多次追加 `_1`、`_2`），并按保留历史文件数清理旧备份。
 - **轮转策略跨进程热同步**：API 启动及每次保存“日志轮转”设置时，把运行期参数（方式 / 周期 / 大小上限 / 保留文件数）原子写入 `logs/.state/.log_rotation_policy.json`；所有进程的共享写入器每次刷新前按文件 `mtime / size` 检测变化并自动切换，文件缺失或损坏时回退静态默认配置。API、watchdog、文件服务器、RADIUS、Celery Worker / Beat、`frontend.log` 与 `network/deploy.log` 均无需重启即应用新策略；Docker 各容器通过共享 `./logs` 读取同一策略文件。旧 `logs/backend/`、`logs/frontend/`、`logs/server.log/` 目录不再生成新文件（旧轮转备份仍可被清理任务回收）。
 - **本地看门狗管道捕获与去重**：本地看门狗把子进程 `stdout / stderr` 接到管道，由进程内共享写入器按服务头插写入 `logs/backend.log/<服务名>/<服务名>.log` 与 `logs/frontend.log/frontend.log`，并通过 `NETAUTO_LOG_SERVICE` 注入服务名、通过 `NETAUTO_LOG_STDOUT_CAPTURED=1` 告知 Python 子进程只保留控制台流日志、不添加服务文件处理器（不直接打开日志文件），Uvicorn 日志也经管道统一落盘；Docker 容器或手动启动（未设置该变量）时保留控制台输出，并由各进程自动写入自己的服务日志文件（API 为 `logs/backend.log/api/api.log`）。Celery 心跳小时汇总在捕获模式下同样经控制台流管道写入 Worker 服务日志。
 - **API 服务日志**：写入 `logs/backend.log/api/api.log`，含 Uvicorn 启动、运行与访问日志，统一带本地时区时间戳。`uvicorn.access` 中 `GET /health` 记录被汇总过滤，由后台线程每小时通过 `app.health_access` 输出一条汇总：`[最近 1 小时] 探测 N 次，正常 X 次，异常 Y 次；异常时间：...`（正常指 HTTP 200，无请求周期不输出），汇总随 API 服务日志落入 `logs/backend.log/api/api.log`，其他接口访问日志保持原样。
 - **Celery Beat 心跳日志与状态**：`beat.heartbeat` 每 10 秒投递 / 接收的 INFO 逐条日志被过滤（WARNING 及以上仍实时输出，不影响其他任务日志）；执行结果在 Worker 进程的 `record_celery_beat_heartbeat()` 累计，每小时由后台线程通过 `app.celery_heartbeat` 输出汇总：`[最近 1 小时] 探测 N 次，正常 X 次，异常 Y 次；异常时间：...`，独立写入 `logs/backend.log/celery-worker/celery-worker.log`，不受 Celery 接管 root 日志器影响；Celery Beat 自身日志写入 `logs/backend.log/celery-beat/celery-beat.log`。该 Redis 链路心跳（Beat 投递 → Broker → Worker 消费执行 → 写 Redis 键 `netauto:celery:beat:heartbeat`，TTL 30 秒 → API 查询键存在）与本地主循环心跳 `logs/.state/heartbeat/celery-beat.json` 是两套独立机制：任一链路环节异常最终都会使系统信息页 Celery Beat 显示“未检测到心跳”，但悬停标签可通过 `beat_detail` 区分是键缺失 / 过期还是 Redis 读取失败，并了解整条链路可能故障点；主循环心跳则供本地看门狗独立于 Redis / Broker 判断 Beat 调度循环是否卡死。
 - **业务日志**：`network/deploy.log`，最新置顶，通过统一写入器按页面策略轮转（多进程锁 + 原子替换，备份文件 `deploy_<YYYY-MM-DD_HH-MM-SS>.log`）；系统日志页“业务日志”标签支持关键词搜索、告警级别筛选（全部 / 仅错误 / 仅信息）与分页，共 8 列：时间、级别、模块、操作人、设备、状态、命令、信息。
-- **系统日志**：记录平台操作审计（含 Web 登录成功 / 失败结果、账号、原因与来源 IP），按日期目录写入 `system.log/<日期>/system_logs.log`，最新记录置顶。
+- **系统日志**：记录平台操作审计（含 Web 登录成功 / 失败结果、账号、原因与来源 IP），统一写入 `system.log/system_logs.log`，最新记录置顶。
 - **任务日志**：统一归档到 `task/<任务类型>/<执行时间>/...`（精确到秒，使用系统配置时区）：批量下发 `task/batch_deploy/<时间>/task_<id>/target_<id>.log`（同一任务所有目标共用开始时间目录），信息采集 `task/collector/<时间>/collector_<id>/run_<id>.log`；数据库只存 `log_path`，前端详情按需读取。单设备下发日志、单次采集日志均可直接下载。
-- **清理**：所有类型日志统一按“保留历史日志文件数”清理：启动时一次、运行期间每小时一次，Celery Beat 投递 `logs.cleanup` 任务；运行日志清理轮转备份（`backend.log/<服务名>/<服务名>_*.log`、`frontend.log/frontend_*.log`、`network/deploy_*.log`，并兼容清理旧目录 `backend/app_*.log`、`frontend/frontend_*.log`）始终保留当前活跃文件；`task/`、`system.log/` 及旧版 `tasks/`、`collectors/` 目录同样参与，任务日志删除后同步清理 `task/` 下已空的任务类型 / 时间 / 任务目录。系统日志按天分文件、任务日志按执行目录分文件，不做单文件轮转。清理时会删除 `logs/.state/locks/` 中没有对应目标日志的孤儿锁（宽限 5 分钟内、仍被进程占用或对应日志仍存在的锁不会删除）。
+- **清理**：所有类型日志统一按“保留历史日志文件数”清理：启动时一次、运行期间每小时一次，Celery Beat 投递 `logs.cleanup` 任务；运行日志清理轮转备份（`backend.log/<服务名>/<服务名>_*.log`、`frontend.log/frontend_*.log`、`network/deploy_*.log`，并兼容清理旧目录 `backend/app_*.log`、`frontend/frontend_*.log`）始终保留当前活跃文件；`task/`、`system.log/` 及旧版 `tasks/`、`collectors/` 目录同样参与，任务日志删除后同步清理 `task/` 下已空的任务类型 / 时间 / 任务目录。系统日志统一写入单个文件，任务日志按执行目录分文件，不做单文件轮转。清理时会删除 `logs/.state/locks/` 中没有对应目标日志的孤儿锁（宽限 5 分钟内、仍被进程占用或对应日志仍存在的锁不会删除）。
 - **性能**：系统日志列表按文件 `mtime` / 大小缓存读取与 JSON 解析，文件未变化不重复解析；模板、采集模板、定时任务、配置检查规则等列表预加载关联数据避免 N+1 查询。
 - Docker Compose 为 `api`、`servers`、`worker`、`beat` 共享宿主机 `./logs`（容器内 `/app/logs`），保证写入与页面下载一致；各容器通过 `NETAUTO_LOG_SERVICE` 或启动参数写入自己的服务日志文件。
 
