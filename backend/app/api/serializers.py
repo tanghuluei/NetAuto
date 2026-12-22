@@ -349,6 +349,28 @@ def transfer_target_dict(target) -> dict[str, Any]:
     }
 
 
+def discover_policy_dict(policy) -> dict[str, Any]:
+    """自动发现策略序列化：字段与前端策略编辑表单保持一致。"""
+    return {
+        "id": policy.id,
+        "name": policy.name or "",
+        "enabled": bool(policy.enabled),
+        "sort_order": int(policy.sort_order or 0),
+        "match_all": bool(policy.match_all),
+        "match_mode": policy.match_mode or "any",
+        "ip_operator": policy.ip_operator or "",
+        "ip_value": policy.ip_value or "",
+        "name_operator": policy.name_operator or "",
+        "name_value": policy.name_value or "",
+        "vendor_operator": policy.vendor_operator or "",
+        "vendor_value": policy.vendor_value or "",
+        "model_operator": policy.model_operator or "",
+        "model_value": policy.model_value or "",
+        "region": policy.region or "",
+        "device_type": policy.device_type or "",
+    }
+
+
 def scheduled_task_dict(scheduled_task) -> dict[str, Any]:
     targets = scheduled_task.targets or []
     return {
@@ -374,10 +396,13 @@ def scheduled_task_dict(scheduled_task) -> dict[str, Any]:
         "has_discover_enable_password": bool(scheduled_task.discover_enable_password_enc),
         "has_discover_community": bool(scheduled_task.discover_community_enc),
         "max_concurrency": int(getattr(scheduled_task, "max_concurrency", 20) or 20),
-        # 自动发现设备加入设备管理的区域 / 类型与登录配置（密码仅返回是否已配置）；
+        # 自动发现分类策略：按顺序返回，命中后决定设备区域 / 类型
+        "discover_policies": [
+            discover_policy_dict(policy)
+            for policy in (getattr(scheduled_task, "discover_policies", None) or [])
+        ],
+        # 自动发现设备加入设备管理的登录配置（密码仅返回是否已配置）；
         # discover_login_protocol / discover_login_port 仅纯 SNMP 任务使用，snmp+cli 下不再读取（命中统一按实际通道与 discover_ssh_port / discover_telnet_port 加入）
-        "discover_region": scheduled_task.discover_region or "",
-        "discover_device_type": scheduled_task.discover_device_type or "",
         "discover_login_protocol": scheduled_task.discover_login_protocol or "ssh",
         "discover_login_port": scheduled_task.discover_login_port or 22,
         "discover_login_username": scheduled_task.discover_login_username or "",

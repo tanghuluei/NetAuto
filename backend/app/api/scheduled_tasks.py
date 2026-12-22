@@ -13,15 +13,20 @@ from app.models import (
     Collector,
     Device,
     ScheduledTask,
+    ScheduledTaskDiscoverPolicy,
     ScheduledTaskRun,
     ScheduledTaskTarget,
     User,
 )
 from app.core.timeutil import next_cron_run
 from app.models.base import utcnow
-from app.schemas import ScheduledTaskIn
+from app.schemas import DiscoverPolicyPreviewIn, ScheduledTaskIn
 from app.services.concurrency import clamp_task_concurrency
-from app.services.discovery_service import validate_discover_targets
+from app.services.discovery_service import (
+    normalize_discover_policies,
+    preview_discover_policy_match,
+    validate_discover_targets,
+)
 from app.services.scheduler_service import execute_scheduled_task
 from app.services.task_history_cleanup import DEFAULT_HISTORY_RETENTION_DAYS
 
@@ -84,7 +89,8 @@ def _prepare_discover(
 ) -> dict:
     """校验自动发现配置并加密登录密码；编辑时密码留空表示保持原值。
 
-    扫描成功的设备会直接写入设备管理，因此所有协议都必须配置设备区域 / 设备类型；
+    扫描成功的设备会按自动发现策略逐条匹配，首个命中的启用策略决定写入设备管理的
+    设备区域 / 设备类型；至少需要一条启用策略，策略列表随返回值一并交给保存逻辑。
     SSH / Telnet 的设备管理登录配置沿用扫描字段，SNMP 需单独填写设备管理登录配置；
     snmp+cli（SNMP + CLI 混合）同时保存团体名与 CLI 登录凭据，不再使用任务单独选择的登录协议 / 端口：
     设备管理按实际成功通道保存（SNMP 或 SSH 命中为 ssh + discover_ssh_port，Telnet 命中为 telnet + discover_telnet_port）。
@@ -100,8 +106,7 @@ def _prepare_discover(
             "discover_password_enc": "",
             "discover_enable_password_enc": "",
             "discover_community_enc": "",
-            "discover_region": "",
-            "discover_device_type": "",
+            "discover_policies": [],
             "discover_login_protocol": "ssh",
             "discover_login_port": 22,
             "discover_login_username": "",
@@ -112,24 +117,19 @@ def _prepare_discover(
         validate_discover_targets(payload.discover_targets)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    # 设备区域 / 设备类型必须是环境变量配置的可选项（与设备管理校验一致）
+    # 策略条件、区域 / 类型、正则与厂商合法性统一由服务层校验（与执行 / 匹配测试共用）
     settings = get_settings()
-    region = (payload.discover_region or "").strip()
-    device_type = (payload.discover_device_type or "").strip()
-    if not region:
-        raise HTTPException(status_code=400, detail="请选择设备区域")
-    if region not in settings.device_region_list:
-        raise HTTPException(status_code=400, detail=f"设备区域不在可选范围内：{region}")
-    if not device_type:
-        raise HTTPException(status_code=400, detail="请选择设备类型")
-    if device_type not in settings.device_type_list:
-        raise HTTPException(status_code=400, detail=f"设备类型不在可选范围内：{device_type}")
+    try:
+        discover_policies = normalize_discover_policies(
+            payload.discover_policies, settings
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     base = {
         "discover_targets": payload.discover_targets.strip(),
         "discover_protocol": payload.discover_protocol,
         "discover_port": payload.discover_port,
-        "discover_region": region,
-        "discover_device_type": device_type,
+        "discover_policies": discover_policies,
     }
     if payload.discover_protocol == "snmp":
         # SNMP 仅使用团体名，不保存登录账号密码与特权密码
@@ -270,6 +270,18 @@ def _save_targets(
         )
 
 
+def _save_discover_policies(
+    db: Session, scheduled_task: ScheduledTask, policies: list[dict]
+) -> None:
+    """整体替换任务策略并按当前列表顺序写入 sort_order，编辑与排序统一走该逻辑。"""
+    scheduled_task.discover_policies.clear()
+    db.flush()
+    for sort_order, item in enumerate(policies):
+        scheduled_task.discover_policies.append(
+            ScheduledTaskDiscoverPolicy(sort_order=sort_order, **item)
+        )
+
+
 @router.get("")
 def list_scheduled_tasks(
     page: int = Query(1, ge=1),
@@ -280,7 +292,10 @@ def list_scheduled_tasks(
     # 预加载目标设备，避免定时任务数据增多后列表逐条查询产生 N+1
     query = (
         db.query(ScheduledTask)
-        .options(selectinload(ScheduledTask.targets))
+        .options(
+            selectinload(ScheduledTask.targets),
+            selectinload(ScheduledTask.discover_policies),
+        )
         .order_by(ScheduledTask.id.desc())
     )
     total = query.count()
@@ -295,6 +310,25 @@ def list_scheduled_tasks(
     }
 
 
+@router.post("/discover-policies/preview")
+def preview_discover_policies(
+    payload: DiscoverPolicyPreviewIn,
+    _: User = Depends(require_admin),
+):
+    """策略匹配测试：按当前（可未保存的）策略列表模拟匹配，不执行扫描、不写入设备。"""
+    try:
+        return preview_discover_policy_match(
+            payload.policies,
+            payload.host,
+            payload.device_name,
+            payload.vendor,
+            payload.model,
+            get_settings(),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @router.post("")
 def create_scheduled_task(
     payload: ScheduledTaskIn,
@@ -304,6 +338,7 @@ def create_scheduled_task(
 ):
     devices = _validate_refs(db, payload)
     discover_data = _prepare_discover(payload)
+    discover_policies = discover_data.pop("discover_policies", [])
     scheduled_task = ScheduledTask(
         name=payload.name,
         kind=payload.kind,
@@ -318,6 +353,7 @@ def create_scheduled_task(
     db.add(scheduled_task)
     db.flush()
     _save_targets(db, scheduled_task, devices)
+    _save_discover_policies(db, scheduled_task, discover_policies)
     db.commit()
     db.refresh(scheduled_task)
     write_system_log(
@@ -345,6 +381,7 @@ def update_scheduled_task(
     scheduled_task = _get_scheduled_task(db, scheduled_task_id)
     devices = _validate_refs(db, payload)
     discover_data = _prepare_discover(payload, scheduled_task)
+    discover_policies = discover_data.pop("discover_policies", [])
     scheduled_task.name = payload.name
     scheduled_task.kind = payload.kind
     scheduled_task.collector_ids = payload.collector_ids
@@ -357,6 +394,7 @@ def update_scheduled_task(
     for field, value in discover_data.items():
         setattr(scheduled_task, field, value)
     _save_targets(db, scheduled_task, devices)
+    _save_discover_policies(db, scheduled_task, discover_policies)
     db.commit()
     db.refresh(scheduled_task)
     write_system_log(

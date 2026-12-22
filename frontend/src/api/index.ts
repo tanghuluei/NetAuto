@@ -25,6 +25,8 @@ import type {
   DeviceExecResult,
   DeviceImportResult,
   DeviceOptions,
+  DiscoverPolicy,
+  DiscoverPolicyPreviewResult,
   FileServerStatus,
   LdapBrowseResult,
   LdapConfig,
@@ -848,6 +850,18 @@ export async function batchDeleteSyncUsers(ids: number[]): Promise<{ deleted: nu
 }
 
 // ---------- 定时任务 ----------
+export async function previewDiscoverPolicies(payload: {
+  policies: DiscoverPolicy[]
+  host?: string
+  device_name?: string
+  vendor?: string
+  model?: string
+}): Promise<DiscoverPolicyPreviewResult> {
+  // 策略匹配测试只做模拟匹配，不执行真实扫描也不写入设备
+  const { data } = await client.post('/system/scheduled-tasks/discover-policies/preview', payload)
+  return data
+}
+
 export async function getScheduledTasks(
   params: { page?: number; page_size?: number } = {}
 ): Promise<Paginated<ScheduledTask>> {

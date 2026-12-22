@@ -409,19 +409,7 @@ def _ensure_columns() -> None:
                     )
                 )
                 _drop_column(connection, "scheduled_tasks", "discover_concurrency")
-            # 自动发现设备自动加入设备管理的区域 / 类型与登录配置
-            _add_column(
-                connection,
-                "scheduled_tasks",
-                "discover_region",
-                "discover_region VARCHAR(32) NOT NULL DEFAULT ''",
-            )
-            _add_column(
-                connection,
-                "scheduled_tasks",
-                "discover_device_type",
-                "discover_device_type VARCHAR(32) NOT NULL DEFAULT ''",
-            )
+            # 自动发现设备自动加入设备管理的登录配置
             _add_column(
                 connection,
                 "scheduled_tasks",
@@ -1571,6 +1559,67 @@ def _cleanup_legacy_discovery(connection) -> None:
     connection.execute(text("DROP TABLE IF EXISTS discovered_devices"))
 
 
+def _migrate_discover_policies(connection) -> None:
+    """把旧版自动发现任务的固定区域 / 类型迁移为一条匹配全部的历史策略，并清理旧列。
+
+    仅在旧库仍存在 discover_region / discover_device_type 时执行；同一任务已有策略时
+    不覆盖，避免升级后重复生成。迁移后旧列删除，后续启动不再重复处理。
+    """
+    tables = _table_names(connection)
+    if "scheduled_tasks" not in tables:
+        return
+    columns = _table_columns(connection, "scheduled_tasks")
+    has_region = "discover_region" in columns
+    has_type = "discover_device_type" in columns
+    if not has_region and not has_type:
+        return
+    if "scheduled_task_discover_policies" not in tables:
+        # 策略表尚未创建时保留旧列，待表结构就绪后的启动再迁移
+        return
+    region_expr = "t.discover_region" if has_region else "''"
+    type_expr = "t.discover_device_type" if has_type else "''"
+    rows = connection.execute(
+        text(
+            f"SELECT t.id, COALESCE({region_expr}, ''), COALESCE({type_expr}, '') "
+            "FROM scheduled_tasks t "
+            "WHERE t.kind = 'discover' "
+            f"AND TRIM(COALESCE({region_expr}, '')) <> '' "
+            f"AND TRIM(COALESCE({type_expr}, '')) <> '' "
+            "AND NOT EXISTS ("
+            "SELECT 1 FROM scheduled_task_discover_policies p "
+            "WHERE p.scheduled_task_id = t.id"
+            ")"
+        )
+    ).fetchall()
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S.%f")
+    for task_id, region, device_type in rows:
+        connection.execute(
+            text(
+                "INSERT INTO scheduled_task_discover_policies "
+                "(scheduled_task_id, name, enabled, sort_order, match_all, match_mode, "
+                "ip_operator, ip_value, name_operator, name_value, "
+                "vendor_operator, vendor_value, model_operator, model_value, "
+                "region, device_type, created_at, updated_at) "
+                "VALUES (:task_id, :name, :enabled, 0, :match_all, 'any', "
+                "'', '', '', '', '', '', '', '', :region, :device_type, "
+                ":created_at, :updated_at)"
+            ),
+            {
+                "task_id": task_id,
+                "name": "历史默认策略",
+                "enabled": True,
+                "match_all": True,
+                "region": str(region).strip(),
+                "device_type": str(device_type).strip(),
+                "created_at": now,
+                "updated_at": now,
+            },
+        )
+    # 先完成数据迁移再删旧列，兼容 SQLite 与 PostgreSQL
+    _drop_column(connection, "scheduled_tasks", "discover_region")
+    _drop_column(connection, "scheduled_tasks", "discover_device_type")
+
+
 def _migrate_legacy_schema() -> None:
     """把旧版凭据/分组/采集器/定时任务数据结构迁移到新模型。"""
     dialect = engine.dialect.name
@@ -1623,6 +1672,8 @@ def _migrate_legacy_schema() -> None:
             # 设备管理 / 自动发现不再维护序列号字段，清理旧库列
             _drop_column(connection, "devices", "serial")
             _cleanup_legacy_discovery(connection)
+            # 自动发现固定区域 / 类型迁移为历史默认策略（兜底），随后删除旧列
+            _migrate_discover_policies(connection)
             _ensure_foreign_keys(connection, is_sqlite)
             _drop_table(connection, "credentials", cascade=not is_sqlite)
             _drop_table(connection, "device_groups", cascade=not is_sqlite)

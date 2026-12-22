@@ -239,6 +239,37 @@ class LayoutDefaultsIn(BaseModel):
     table_widths: dict[str, dict[str, int]] = Field(default_factory=dict)
 
 
+class DiscoverPolicyIn(BaseModel):
+    """自动发现分类策略：按条件匹配扫描到的设备，命中后指定设备区域与类型。"""
+
+    name: str = Field(min_length=1, max_length=128)
+    enabled: bool = True
+    # 显式勾选「匹配全部（兜底）」时不允许再配置条件
+    match_all: bool = False
+    # any=满足任一已配置条件；all=全部已配置条件同时满足
+    match_mode: Literal["any", "all"] = "any"
+    ip_operator: Literal["", "eq", "ne", "in_network", "not_in_network"] = ""
+    ip_value: str = Field(default="", max_length=64)
+    name_operator: Literal["", "contains", "eq", "not_contains", "regex"] = ""
+    name_value: str = Field(default="", max_length=128)
+    vendor_operator: Literal["", "eq", "ne"] = ""
+    vendor_value: str = Field(default="", max_length=64)
+    model_operator: Literal["", "contains", "eq", "not_contains", "regex"] = ""
+    model_value: str = Field(default="", max_length=128)
+    region: str = Field(default="", max_length=31)
+    device_type: str = Field(default="", max_length=31)
+
+
+class DiscoverPolicyPreviewIn(BaseModel):
+    """自动发现策略匹配测试请求：目标 IP、设备名称、厂商、型号可为空。"""
+
+    policies: list[DiscoverPolicyIn] = Field(default_factory=list, max_length=100)
+    host: str = Field(default="", max_length=128)
+    device_name: str = Field(default="", max_length=128)
+    vendor: str = Field(default="", max_length=64)
+    model: str = Field(default="", max_length=128)
+
+
 class ScheduledTaskIn(BaseModel):
     name: str = Field(min_length=1, max_length=128)
     kind: Literal[
@@ -288,9 +319,8 @@ class ScheduledTaskIn(BaseModel):
             self.max_concurrency = max(1, min(int(self.discover_concurrency), 32))
         return self
 
-    # 自动发现设备自动加入设备管理：设备区域 / 设备类型（所有协议必填）
-    discover_region: str = Field(default="", max_length=31)
-    discover_device_type: str = Field(default="", max_length=31)
+    # 自动发现分类策略：至少一条启用策略；按顺序匹配，首个命中生效
+    discover_policies: list[DiscoverPolicyIn] = Field(default_factory=list, max_length=100)
     # 加入设备管理的登录配置：SSH / Telnet 沿用扫描字段；仅纯 SNMP 单独填写登录协议 / 端口；
     # snmp+cli 不使用该登录协议 / 端口，按实际命中通道与 discover_ssh_port / discover_telnet_port 保存（SNMP / SSH 命中均为 ssh + SSH 端口）
     discover_login_protocol: Literal["ssh", "telnet"] = "ssh"

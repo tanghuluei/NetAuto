@@ -349,9 +349,6 @@ class ScheduledTask(Base, TimestampMixin):
     # 任务并发数（自动备份 / 自动巡检 / 自动保存 / 设备自动发现使用；
     # transfer_cleanup / history_cleanup / ldap_sync 不使用），默认 20，上限 32
     max_concurrency: Mapped[int] = mapped_column(Integer, default=20)
-    # 自动发现设备加入设备管理：设备区域 / 设备类型（所有扫描协议均必填）
-    discover_region: Mapped[str] = mapped_column(String(32), default="")
-    discover_device_type: Mapped[str] = mapped_column(String(32), default="")
     # 自动发现设备加入设备管理时的登录配置：SSH / Telnet 沿用扫描字段；仅纯 SNMP 单独配置登录协议 / 端口与凭据（snmp+cli 不再读取这些字段）
     discover_login_protocol: Mapped[str] = mapped_column(String(16), default="ssh")
     discover_login_port: Mapped[int] = mapped_column(Integer, default=22)
@@ -368,9 +365,50 @@ class ScheduledTask(Base, TimestampMixin):
     targets: Mapped[list["ScheduledTaskTarget"]] = relationship(
         back_populates="scheduled_task", cascade="all, delete-orphan"
     )
+    # 自动发现分类策略：按 sort_order 从上到下匹配，首个命中的启用策略决定设备区域 / 类型
+    discover_policies: Mapped[list["ScheduledTaskDiscoverPolicy"]] = relationship(
+        back_populates="scheduled_task",
+        cascade="all, delete-orphan",
+        order_by="ScheduledTaskDiscoverPolicy.sort_order, ScheduledTaskDiscoverPolicy.id",
+    )
     runs: Mapped[list["ScheduledTaskRun"]] = relationship(
         back_populates="scheduled_task", cascade="all, delete-orphan"
     )
+
+
+class ScheduledTaskDiscoverPolicy(Base, TimestampMixin):
+    """自动发现策略：按目标 IP / 设备名称 / 厂商 / 型号条件匹配后指定设备区域与类型。"""
+
+    __tablename__ = "scheduled_task_discover_policies"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    scheduled_task_id: Mapped[int] = mapped_column(
+        ForeignKey("scheduled_tasks.id", ondelete="CASCADE"), index=True
+    )
+    name: Mapped[str] = mapped_column(String(128), default="")
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    sort_order: Mapped[int] = mapped_column(Integer, default=0)
+    # 显式兜底：不配置任何条件，匹配全部设备
+    match_all: Mapped[bool] = mapped_column(Boolean, default=False)
+    # 条件关系：any=满足任一条件（默认，IP 或名称）；all=全部已配置条件同时满足
+    match_mode: Mapped[str] = mapped_column(String(8), default="any")
+    # 目标 IP 条件：eq 等于 / ne 不等于 / in_network 在网段或范围内 / not_in_network 不在网段或范围内
+    ip_operator: Mapped[str] = mapped_column(String(16), default="")
+    ip_value: Mapped[str] = mapped_column(String(64), default="")
+    # 设备名称条件：contains 包含 / eq 等于 / not_contains 不包含 / regex 正则
+    name_operator: Mapped[str] = mapped_column(String(16), default="")
+    name_value: Mapped[str] = mapped_column(String(128), default="")
+    # 厂商条件：eq 等于 / ne 不等于
+    vendor_operator: Mapped[str] = mapped_column(String(8), default="")
+    vendor_value: Mapped[str] = mapped_column(String(64), default="")
+    # 设备型号条件：contains 包含 / eq 等于 / not_contains 不包含 / regex 正则
+    model_operator: Mapped[str] = mapped_column(String(16), default="")
+    model_value: Mapped[str] = mapped_column(String(128), default="")
+    # 命中后写入设备管理的设备区域 / 设备类型
+    region: Mapped[str] = mapped_column(String(32), default="")
+    device_type: Mapped[str] = mapped_column(String(32), default="")
+
+    scheduled_task: Mapped[ScheduledTask] = relationship(back_populates="discover_policies")
 
 
 class ScheduledTaskTarget(Base):

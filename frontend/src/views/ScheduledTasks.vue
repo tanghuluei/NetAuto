@@ -10,6 +10,8 @@ import {
   getErrorMessage,
   getScheduledTaskRuns,
   getScheduledTasks,
+  getVendors,
+  previewDiscoverPolicies,
   runScheduledTask,
   updateScheduledTask
 } from '../api'
@@ -17,8 +19,11 @@ import {
   formatTime,
   type Collector,
   type DeviceOptions,
+  type DiscoverPolicy,
+  type DiscoverPolicyPreviewResult,
   type ScheduledTask,
-  type ScheduledTaskRun
+  type ScheduledTaskRun,
+  type Vendor
 } from '../types'
 import DevicePicker from '../components/DevicePicker.vue'
 import MaskedPasswordInput from '../components/MaskedPasswordInput.vue'
@@ -33,6 +38,8 @@ const scheduledTasks = ref<ScheduledTask[]>([])
 const collectors = ref<Collector[]>([])
 // 设备区域 / 设备类型可选范围（与设备管理保持一致，来自环境变量配置）
 const deviceOptions = reactive<DeviceOptions>({ regions: [], device_types: [] })
+// 自动发现策略可选厂商（与驱动注册表保持一致）
+const vendorOptions = ref<Vendor[]>([])
 
 // 定时任务接口未分页，查询条件在前端对已加载列表过滤
 const filterKeyword = ref('')
@@ -103,9 +110,8 @@ const form = reactive({
   has_discover_password: false,
   has_discover_enable_password: false,
   has_discover_community: false,
-  // 自动发现设备自动加入设备管理：设备区域 / 设备类型（所有协议必填）
-  discover_region: '',
-  discover_device_type: '',
+  // 自动发现分类策略：按从上到下顺序匹配，首个命中的启用策略决定设备区域与类型
+  discover_policies: [] as DiscoverPolicy[],
   // 加入设备管理的登录配置：SSH / Telnet 沿用扫描字段，SNMP 单独填写
   discover_login_protocol: 'ssh',
   discover_login_port: 22,
@@ -230,13 +236,23 @@ async function loadAll(showLoading = true) {
   }
 }
 
-// 加载设备区域 / 设备类型可选范围（用于自动发现设备自动加入设备管理的必填分类）
+// 加载设备区域 / 设备类型可选范围（用于自动发现策略与设备管理分类）
 async function loadDeviceOptions() {
   try {
     const options = await getDeviceOptions()
     deviceOptions.regions = options.regions
     deviceOptions.device_types = options.device_types
   } catch (error) {
+    ElMessage.error(getErrorMessage(error))
+  }
+}
+
+// 加载自动发现策略可选厂商（来自驱动注册表，与后端校验保持一致）
+async function loadVendors() {
+  try {
+    vendorOptions.value = await getVendors()
+  } catch (error) {
+    vendorOptions.value = []
     ElMessage.error(getErrorMessage(error))
   }
 }
@@ -290,6 +306,384 @@ function resolvePayloadConcurrency(kind: string, value: unknown) {
   return normalizeConcurrencyValue(value)
 }
 
+function emptyDiscoverPolicy(): DiscoverPolicy {
+  return {
+    name: '',
+    enabled: true,
+    match_all: false,
+    match_mode: 'any',
+    ip_operator: '',
+    ip_value: '',
+    name_operator: '',
+    name_value: '',
+    vendor_operator: '',
+    vendor_value: '',
+    model_operator: '',
+    model_value: '',
+    region: '',
+    device_type: ''
+  }
+}
+
+function cloneDiscoverPolicy(policy: DiscoverPolicy): DiscoverPolicy {
+  return {
+    name: policy.name || '',
+    enabled: Boolean(policy.enabled),
+    match_all: Boolean(policy.match_all),
+    match_mode: policy.match_mode === 'all' ? 'all' : 'any',
+    ip_operator: policy.ip_operator || '',
+    ip_value: policy.ip_value || '',
+    name_operator: policy.name_operator || '',
+    name_value: policy.name_value || '',
+    vendor_operator: policy.vendor_operator || '',
+    vendor_value: policy.vendor_value || '',
+    model_operator: policy.model_operator || '',
+    model_value: policy.model_value || '',
+    region: policy.region || '',
+    device_type: policy.device_type || ''
+  }
+}
+
+// 策略编辑弹窗状态：支持新增与编辑未保存策略，保存前可进行匹配测试
+const policyDialogVisible = ref(false)
+const policyEditingIndex = ref<number | null>(null)
+const policyFormRef = ref<FormInstance>()
+const policyForm = reactive<DiscoverPolicy>(emptyDiscoverPolicy())
+const previewLoading = ref(false)
+const previewResult = ref<DiscoverPolicyPreviewResult | null>(null)
+const previewForm = reactive({
+  host: '',
+  device_name: '',
+  vendor: '',
+  model: ''
+})
+
+const policyIpPlaceholder = computed(() =>
+  ['in_network', 'not_in_network'].includes(policyForm.ip_operator)
+    ? '例如 192.168.1.0/24 或 192.168.1.1-250'
+    : '例如 10.0.0.10'
+)
+
+function vendorLabel(code: string) {
+  return vendorOptions.value.find((item) => item.code === code)?.label || code
+}
+
+function policyConditionText(policy: DiscoverPolicy) {
+  if (policy.match_all) return '匹配全部（兜底）'
+  const items: string[] = []
+  if (policy.ip_operator && policy.ip_value.trim()) {
+    const labelMap: Record<string, string> = {
+      eq: 'IP 等于',
+      ne: 'IP 不等于',
+      in_network: 'IP 在网段/范围内',
+      not_in_network: 'IP 不在网段/范围内'
+    }
+    items.push(`${labelMap[policy.ip_operator] || 'IP'} ${policy.ip_value.trim()}`)
+  }
+  if (policy.name_operator && policy.name_value.trim()) {
+    const labelMap: Record<string, string> = {
+      contains: '名称包含',
+      eq: '名称等于',
+      not_contains: '名称不包含',
+      regex: '名称匹配正则'
+    }
+    items.push(`${labelMap[policy.name_operator] || '名称'} ${policy.name_value.trim()}`)
+  }
+  if (policy.vendor_operator && policy.vendor_value) {
+    items.push(
+      `${policy.vendor_operator === 'ne' ? '厂商不等于' : '厂商等于'} ${vendorLabel(policy.vendor_value)}`
+    )
+  }
+  if (policy.model_operator && policy.model_value.trim()) {
+    const labelMap: Record<string, string> = {
+      contains: '型号包含',
+      eq: '型号等于',
+      not_contains: '型号不包含',
+      regex: '型号匹配正则'
+    }
+    items.push(`${labelMap[policy.model_operator] || '型号'} ${policy.model_value.trim()}`)
+  }
+  if (!items.length) return '未配置条件'
+  return items.join(policy.match_mode === 'all' ? ' 且 ' : ' 或 ')
+}
+
+// IP 匹配前端校验与后端保持一致：等于/不等于仅单个 IPv4，网段支持 CIDR 与 192.168.1.1-250 范围
+function isValidIpv4(value: string) {
+  const parts = value.trim().split('.')
+  return (
+    parts.length === 4 &&
+    parts.every((part) => /^(0|[1-9]\d{0,2})$/.test(part) && Number(part) <= 255)
+  )
+}
+
+function ipv4ToNumber(value: string) {
+  return value
+    .split('.')
+    .reduce((total, part) => total * 256 + Number(part), 0)
+}
+
+function validatePolicyIpCondition(operator: string, value: string): string | null {
+  const text = value.trim()
+  if (!text) return '请填写目标 IP 或网段'
+  if (operator === 'eq' || operator === 'ne') {
+    return isValidIpv4(text) ? null : 'IP 等于 / 不等于仅支持单个合法 IPv4 地址'
+  }
+  if (text.includes('/')) {
+    const parts = text.split('/')
+    if (parts.length !== 2 || !isValidIpv4(parts[0])) {
+      return 'IP 网段格式不合法，例如 192.168.1.0/24'
+    }
+    if (!/^\d{1,2}$/.test(parts[1]) || Number(parts[1]) < 0 || Number(parts[1]) > 32) {
+      return '网段掩码前缀需为 0~32 的整数'
+    }
+    return null
+  }
+  if (text.includes('-')) {
+    const match = /^((?:\d{1,3}\.){3}\d{1,3})-((?:\d{1,3}\.){3}\d{1,3}|\d{1,3})$/.exec(
+      text
+    )
+    if (!match) {
+      return 'IP 范围格式不合法，例如 192.168.1.1-250 或 192.168.1.1-192.168.1.250'
+    }
+    const start = match[1]
+    let end = match[2]
+    if (!isValidIpv4(start)) return 'IP 范围起始地址不合法'
+    if (!end.includes('.')) {
+      const prefix = start.slice(0, start.lastIndexOf('.'))
+      end = `${prefix}.${end}`
+    }
+    if (!isValidIpv4(end)) return 'IP 范围结束地址不合法'
+    if (ipv4ToNumber(end) < ipv4ToNumber(start)) {
+      return 'IP 范围结束地址不能小于起始地址'
+    }
+    return null
+  }
+  return isValidIpv4(text) ? null : '目标 IP 格式不合法，例如 10.0.0.10'
+}
+
+function validatePolicyRegex(value: string, label: string): string | null {
+  const text = value.trim()
+  if (!text) return `请填写${label}`
+  if (text.length > 128) return `${label}不能超过 128 个字符`
+  if (/[\u0000-\u001f]/.test(text)) return `${label}不能包含控制字符`
+  try {
+    new RegExp(text, 'i')
+  } catch {
+    return `${label}格式不合法`
+  }
+  if (
+    /\\[1-9]/.test(text) ||
+    /\(\?[=!<P]/.test(text) ||
+    /\([^)]*[+*?{][^)]*\)[+*?{]/.test(text)
+  ) {
+    return `${label}不支持反向引用、环视、嵌套量词或重复分支，请简化表达式`
+  }
+  return null
+}
+
+function buildPolicyPayload(policy: DiscoverPolicy): DiscoverPolicy {
+  const matchAll = Boolean(policy.match_all)
+  const ipOperator = matchAll ? '' : policy.ip_operator
+  const nameOperator = matchAll ? '' : policy.name_operator
+  const vendorOperator = matchAll ? '' : policy.vendor_operator
+  const modelOperator = matchAll ? '' : policy.model_operator
+  return {
+    name: policy.name.trim(),
+    enabled: Boolean(policy.enabled),
+    match_all: matchAll,
+    match_mode: policy.match_mode === 'all' ? 'all' : 'any',
+    ip_operator: ipOperator,
+    ip_value: ipOperator ? policy.ip_value.trim() : '',
+    name_operator: nameOperator,
+    name_value: nameOperator ? policy.name_value.trim() : '',
+    vendor_operator: vendorOperator,
+    vendor_value: vendorOperator ? policy.vendor_value : '',
+    model_operator: modelOperator,
+    model_value: modelOperator ? policy.model_value.trim() : '',
+    region: policy.region,
+    device_type: policy.device_type
+  }
+}
+
+function validatePolicyForm(): string | null {
+  if (!policyForm.name.trim()) return '请输入策略名称'
+  if (!policyForm.region) return '请选择命中后的设备区域'
+  if (!policyForm.device_type) return '请选择命中后的设备类型'
+  if (policyForm.match_all) return null
+  const ipOperator = policyForm.ip_operator
+  const nameOperator = policyForm.name_operator
+  const vendorOperator = policyForm.vendor_operator
+  const modelOperator = policyForm.model_operator
+  if (!ipOperator && !nameOperator && !vendorOperator && !modelOperator) {
+    return '请至少配置一个匹配条件，或勾选“匹配全部（兜底）”'
+  }
+  if (ipOperator) {
+    const ipError = validatePolicyIpCondition(ipOperator, policyForm.ip_value)
+    if (ipError) return ipError
+  } else if (policyForm.ip_value.trim()) {
+    return '请选择目标 IP 条件，或清空 IP 值'
+  }
+  if (nameOperator) {
+    if (!policyForm.name_value.trim()) return '请填写设备名称条件值'
+    if (nameOperator === 'regex') {
+      const regexError = validatePolicyRegex(policyForm.name_value, '设备名称正则')
+      if (regexError) return regexError
+    }
+  } else if (policyForm.name_value.trim()) {
+    return '请选择设备名称条件，或清空名称值'
+  }
+  if (vendorOperator && !policyForm.vendor_value) return '请选择厂商'
+  if (!vendorOperator && policyForm.vendor_value) return '请选择厂商条件，或清空厂商'
+  if (modelOperator) {
+    if (!policyForm.model_value.trim()) return '请填写型号条件值'
+    if (modelOperator === 'regex') {
+      const regexError = validatePolicyRegex(policyForm.model_value, '型号正则')
+      if (regexError) return regexError
+    }
+  } else if (policyForm.model_value.trim()) {
+    return '请选择型号条件，或清空型号值'
+  }
+  return null
+}
+
+// 校验整个策略列表：至少一条启用策略，兜底策略只能作为最后一条启用策略
+function validateDiscoverPolicies(): string | null {
+  const enabled = form.discover_policies.filter((policy) => policy.enabled)
+  if (!enabled.length) return '自动发现任务至少需要配置一条启用的策略'
+  let seenFallback = false
+  for (const policy of form.discover_policies) {
+    if (!policy.enabled) continue
+    if (seenFallback) {
+      return `策略「${policy.name || '未命名'}」位于匹配全部（兜底）策略之后，请调整顺序或停用`
+    }
+    if (policy.match_all) {
+      seenFallback = true
+      continue
+    }
+    if (
+      !policy.ip_operator &&
+      !policy.name_operator &&
+      !policy.vendor_operator &&
+      !policy.model_operator
+    ) {
+      return `策略「${policy.name || '未命名'}」未配置匹配条件，请编辑或勾选匹配全部（兜底）`
+    }
+  }
+  return null
+}
+
+function clearPreviewResult() {
+  previewResult.value = null
+}
+
+function resetPolicyPreview() {
+  previewForm.host = ''
+  previewForm.device_name = ''
+  previewForm.vendor = ''
+  previewForm.model = ''
+  previewResult.value = null
+}
+
+function handlePolicyMatchAllChange(value: boolean) {
+  if (value) {
+    policyForm.ip_operator = ''
+    policyForm.ip_value = ''
+    policyForm.name_operator = ''
+    policyForm.name_value = ''
+    policyForm.vendor_operator = ''
+    policyForm.vendor_value = ''
+    policyForm.model_operator = ''
+    policyForm.model_value = ''
+  }
+  clearPreviewResult()
+}
+
+function handlePolicyOperatorChange(kind: 'ip' | 'name' | 'vendor' | 'model') {
+  if (kind === 'ip' && !policyForm.ip_operator) policyForm.ip_value = ''
+  if (kind === 'name' && !policyForm.name_operator) policyForm.name_value = ''
+  if (kind === 'vendor' && !policyForm.vendor_operator) policyForm.vendor_value = ''
+  if (kind === 'model' && !policyForm.model_operator) policyForm.model_value = ''
+  clearPreviewResult()
+}
+
+function openPolicyCreate() {
+  policyEditingIndex.value = null
+  Object.assign(policyForm, emptyDiscoverPolicy())
+  policyFormRef.value?.clearValidate()
+  policyDialogVisible.value = true
+}
+
+function openPolicyEdit(index: number) {
+  const policy = form.discover_policies[index]
+  if (!policy) return
+  policyEditingIndex.value = index
+  Object.assign(policyForm, cloneDiscoverPolicy(policy))
+  policyFormRef.value?.clearValidate()
+  policyDialogVisible.value = true
+}
+
+function savePolicyForm() {
+  const error = validatePolicyForm()
+  if (error) {
+    ElMessage.warning(error)
+    return
+  }
+  const policy = buildPolicyPayload(policyForm)
+  if (policyEditingIndex.value === null) {
+    form.discover_policies.push(policy)
+  } else {
+    form.discover_policies.splice(policyEditingIndex.value, 1, policy)
+  }
+  policyDialogVisible.value = false
+  clearPreviewResult()
+}
+
+async function removePolicy(index: number) {
+  const policy = form.discover_policies[index]
+  if (!policy) return
+  try {
+    await ElMessageBox.confirm(
+      `确定删除策略「${policy.name || index + 1}」吗？`,
+      '删除策略',
+      { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' }
+    )
+  } catch {
+    return
+  }
+  form.discover_policies.splice(index, 1)
+  clearPreviewResult()
+}
+
+function movePolicy(index: number, direction: -1 | 1) {
+  const target = index + direction
+  if (target < 0 || target >= form.discover_policies.length) return
+  const [item] = form.discover_policies.splice(index, 1)
+  form.discover_policies.splice(target, 0, item)
+  clearPreviewResult()
+}
+
+async function previewPolicies() {
+  if (!form.discover_policies.length) {
+    ElMessage.warning('请先添加策略，再进行匹配测试')
+    return
+  }
+  previewLoading.value = true
+  try {
+    previewResult.value = await previewDiscoverPolicies({
+      policies: form.discover_policies.map(buildPolicyPayload),
+      host: previewForm.host.trim(),
+      device_name: previewForm.device_name.trim(),
+      vendor: previewForm.vendor,
+      model: previewForm.model.trim()
+    })
+  } catch (error) {
+    previewResult.value = null
+    ElMessage.error(getErrorMessage(error))
+  } finally {
+    previewLoading.value = false
+  }
+}
+
 function resetDiscoverFields() {
   Object.assign(form, {
     discover_targets: '',
@@ -304,8 +698,7 @@ function resetDiscoverFields() {
     has_discover_password: false,
     has_discover_enable_password: false,
     has_discover_community: false,
-    discover_region: '',
-    discover_device_type: '',
+    discover_policies: [],
     discover_login_protocol: 'ssh',
     discover_login_port: 22,
     discover_login_username: '',
@@ -314,6 +707,8 @@ function resetDiscoverFields() {
     has_discover_login_password: false,
     has_discover_login_enable_password: false
   })
+  policyDialogVisible.value = false
+  resetPolicyPreview()
 }
 
 function openCreate() {
@@ -368,8 +763,6 @@ function openEdit(row: ScheduledTask) {
     has_discover_password: Boolean(row.has_discover_password),
     has_discover_enable_password: Boolean(row.has_discover_enable_password),
     has_discover_community: Boolean(row.has_discover_community),
-    discover_region: row.discover_region || '',
-    discover_device_type: row.discover_device_type || '',
     discover_login_protocol: row.discover_login_protocol || 'ssh',
     discover_login_port:
       row.discover_login_port ||
@@ -378,8 +771,12 @@ function openEdit(row: ScheduledTask) {
     discover_login_password: '',
     discover_login_enable_password: '',
     has_discover_login_password: Boolean(row.has_discover_login_password),
-    has_discover_login_enable_password: Boolean(row.has_discover_login_enable_password)
+    has_discover_login_enable_password: Boolean(row.has_discover_login_enable_password),
+    // 回显策略列表并复制，避免编辑未保存时改动列表中的原对象
+    discover_policies: (row.discover_policies || []).map(cloneDiscoverPolicy)
   })
+  policyDialogVisible.value = false
+  resetPolicyPreview()
   dialogMode.value = 'edit'
   dialogVisible.value = true
   formRef.value?.clearValidate()
@@ -422,13 +819,10 @@ async function submitForm() {
       ElMessage.warning('请输入扫描目标（IP / 网段 / 范围）')
       return
     }
-    // 扫描成功后设备直接加入设备管理，所有协议都必须选择区域 / 类型
-    if (!form.discover_region) {
-      ElMessage.warning('请选择设备区域')
-      return
-    }
-    if (!form.discover_device_type) {
-      ElMessage.warning('请选择设备类型')
+    // 扫描成功后按策略匹配分类；至少一条启用策略，且兜底策略只能位于最后一条启用策略
+    const policyError = validateDiscoverPolicies()
+    if (policyError) {
+      ElMessage.warning(policyError)
       return
     }
     if (form.discover_protocol === 'snmp' || form.discover_protocol === 'snmp+cli') {
@@ -533,9 +927,11 @@ async function submitForm() {
         ? form.discover_community
         : '',
     max_concurrency: resolvePayloadConcurrency(form.kind, form.max_concurrency),
-    // 自动发现设备自动加入设备管理的区域 / 类型与登录配置
-    discover_region: form.kind === 'discover' ? form.discover_region : '',
-    discover_device_type: form.kind === 'discover' ? form.discover_device_type : '',
+    // 自动发现分类策略：仅自动发现任务提交，按当前列表顺序保存
+    discover_policies:
+      form.kind === 'discover'
+        ? form.discover_policies.map(buildPolicyPayload)
+        : [],
     // 仅纯 SNMP 单独填写设备管理登录配置；SNMP + CLI 不再提交自定义登录协议 / 端口，统一按实际命中通道与 SSH / Telnet 端口加入
     discover_login_protocol:
       form.kind === 'discover' && form.discover_protocol === 'snmp'
@@ -606,8 +1002,11 @@ async function toggleEnabled(row: ScheduledTask) {
       discover_password: '',
       discover_enable_password: '',
       discover_community: '',
-      discover_region: row.discover_region || '',
-      discover_device_type: row.discover_device_type || '',
+      // 启用状态切换沿用已保存策略（保持原顺序与条件）
+      discover_policies:
+        row.kind === 'discover'
+          ? (row.discover_policies || []).map(buildPolicyPayload)
+          : [],
       // 纯 SNMP 使用的单独登录配置；SNMP + CLI 不再读取，切换启用状态时保持原样不改写
       discover_login_protocol: row.discover_login_protocol || 'ssh',
       discover_login_port:
@@ -725,6 +1124,7 @@ useRealtime(
 onMounted(() => {
   loadAll()
   loadDeviceOptions()
+  loadVendors()
 })
 </script>
 
@@ -953,40 +1353,130 @@ onMounted(() => {
               自动发现支持 SSH / Telnet 登录或 SNMP v2c 读取设备信息；SNMP + CLI 混合模式优先使用 SNMP，失败后回退 SSH，SSH 失败后再回退 Telnet。识别厂商并读取设备名称、设备型号；扫描成功后直接自动加入设备管理（跳过设备管理中已存在的 IP，设备名称重名时自动追加「-重名」后缀），无法识别厂商的设备记为加入失败。
             </div>
           </el-form-item>
-          <el-row :gutter="12">
-            <el-col :span="12">
-              <el-form-item label="设备区域" required>
+          <el-form-item label="分类策略" required>
+            <div class="policy-panel">
+              <div class="policy-toolbar">
+                <span class="policy-tip">
+                  按从上到下顺序匹配，首个命中的启用策略决定设备区域与设备类型；未匹配任何启用策略的设备不会加入设备管理，并计入失败明细。
+                </span>
+                <el-button type="primary" plain size="small" :icon="Plus" @click="openPolicyCreate">
+                  新增策略
+                </el-button>
+              </div>
+              <el-table
+                :data="form.discover_policies"
+                border
+                size="small"
+                empty-text="请至少添加一条启用策略"
+              >
+                <el-table-column label="顺序" width="58" align="center">
+                  <template #default="{ $index }">{{ $index + 1 }}</template>
+                </el-table-column>
+                <el-table-column label="启用" width="68" align="center">
+                  <template #default="{ row }">
+                    <el-switch v-model="row.enabled" size="small" @change="clearPreviewResult" />
+                  </template>
+                </el-table-column>
+                <el-table-column label="策略名称" min-width="130">
+                  <template #default="{ row }">
+                    <div class="policy-name">{{ row.name || '未命名' }}</div>
+                    <el-tag v-if="row.match_all" size="small" type="warning">兜底</el-tag>
+                    <el-tag v-else size="small" :type="row.enabled ? 'success' : 'info'">
+                      {{ row.match_mode === 'all' ? '全部条件满足' : '任一条件满足' }}
+                    </el-tag>
+                  </template>
+                </el-table-column>
+                <el-table-column label="匹配条件" min-width="230">
+                  <template #default="{ row }">{{ policyConditionText(row) }}</template>
+                </el-table-column>
+                <el-table-column label="写入区域 / 类型" min-width="160">
+                  <template #default="{ row }">
+                    {{ row.region || '未选择' }} / {{ row.device_type || '未选择' }}
+                  </template>
+                </el-table-column>
+                <el-table-column label="操作" width="190" fixed="right">
+                  <template #default="{ $index }">
+                    <el-button link type="primary" size="small" @click="openPolicyEdit($index)">
+                      编辑
+                    </el-button>
+                    <el-button
+                      link
+                      type="primary"
+                      size="small"
+                      :disabled="$index === 0"
+                      @click="movePolicy($index, -1)"
+                    >
+                      上移
+                    </el-button>
+                    <el-button
+                      link
+                      type="primary"
+                      size="small"
+                      :disabled="$index === form.discover_policies.length - 1"
+                      @click="movePolicy($index, 1)"
+                    >
+                      下移
+                    </el-button>
+                    <el-button link type="danger" size="small" @click="removePolicy($index)">
+                      删除
+                    </el-button>
+                  </template>
+                </el-table-column>
+              </el-table>
+            </div>
+          </el-form-item>
+          <el-form-item label="策略匹配测试">
+            <div class="policy-panel">
+              <div class="preview-grid">
+                <el-input
+                  v-model="previewForm.host"
+                  placeholder="目标 IP（可选）"
+                  clearable
+                  @input="clearPreviewResult"
+                />
+                <el-input
+                  v-model="previewForm.device_name"
+                  placeholder="设备名称（可选，去 .test 后的原始名称）"
+                  clearable
+                  @input="clearPreviewResult"
+                />
                 <el-select
-                  v-model="form.discover_region"
-                  placeholder="请选择设备区域"
-                  style="width: 100%"
+                  v-model="previewForm.vendor"
+                  placeholder="厂商（可选）"
+                  clearable
+                  @change="clearPreviewResult"
                 >
                   <el-option
-                    v-for="item in deviceOptions.regions"
-                    :key="item"
-                    :label="item"
-                    :value="item"
+                    v-for="item in vendorOptions"
+                    :key="item.code"
+                    :label="item.label"
+                    :value="item.code"
                   />
                 </el-select>
-              </el-form-item>
-            </el-col>
-            <el-col :span="12">
-              <el-form-item label="设备类型" required>
-                <el-select
-                  v-model="form.discover_device_type"
-                  placeholder="请选择设备类型"
-                  style="width: 100%"
-                >
-                  <el-option
-                    v-for="item in deviceOptions.device_types"
-                    :key="item"
-                    :label="item"
-                    :value="item"
-                  />
-                </el-select>
-              </el-form-item>
-            </el-col>
-          </el-row>
+                <el-input
+                  v-model="previewForm.model"
+                  placeholder="设备型号（可选）"
+                  clearable
+                  @input="clearPreviewResult"
+                />
+              </div>
+              <div class="preview-actions">
+                <el-button size="small" :loading="previewLoading" @click="previewPolicies">
+                  测试匹配
+                </el-button>
+                <span class="policy-tip">
+                  仅模拟匹配当前策略列表，不执行扫描、不写入设备；目标 IP、名称、厂商、型号均可留空。
+                </span>
+              </div>
+              <el-alert
+                v-if="previewResult"
+                :type="previewResult.matched ? 'success' : 'warning'"
+                :closable="false"
+                show-icon
+                :title="previewResult.message"
+              />
+            </div>
+          </el-form-item>
           <el-row :gutter="12">
             <el-col :span="8">
               <el-form-item label="协议">
@@ -1215,6 +1705,222 @@ onMounted(() => {
       </template>
     </el-dialog>
 
+    <el-dialog
+      v-model="policyDialogVisible"
+      :title="policyEditingIndex === null ? '新增自动发现策略' : '编辑自动发现策略'"
+      width="780px"
+      append-to-body
+      :close-on-click-modal="false"
+    >
+      <el-form ref="policyFormRef" :model="policyForm" label-width="120px">
+        <el-row :gutter="12">
+          <el-col :span="14">
+            <el-form-item label="策略名称" required>
+              <el-input
+                v-model="policyForm.name"
+                maxlength="128"
+                placeholder="例如：核心交换机"
+                @input="clearPreviewResult"
+              />
+            </el-form-item>
+          </el-col>
+          <el-col :span="10">
+            <el-form-item label="启用">
+              <el-switch v-model="policyForm.enabled" @change="clearPreviewResult" />
+            </el-form-item>
+          </el-col>
+        </el-row>
+        <el-form-item label="匹配方式">
+          <el-checkbox
+            v-model="policyForm.match_all"
+            @change="handlePolicyMatchAllChange"
+          >
+            匹配全部（兜底）
+          </el-checkbox>
+          <el-radio-group
+            v-if="!policyForm.match_all"
+            v-model="policyForm.match_mode"
+            style="margin-left: 16px"
+            @change="clearPreviewResult"
+          >
+            <el-radio value="any">满足任一已配置条件</el-radio>
+            <el-radio value="all">全部已配置条件同时满足</el-radio>
+          </el-radio-group>
+          <div class="form-tip">
+            未勾选兜底时至少配置一个条件；兜底策略不配置条件，且只能作为最后一条启用策略。目标 IP 与设备名称不是必须同时填写，可单独或同时配置。
+          </div>
+        </el-form-item>
+        <template v-if="!policyForm.match_all">
+          <el-row :gutter="12">
+            <el-col :span="10">
+              <el-form-item label="目标 IP">
+                <el-select
+                  v-model="policyForm.ip_operator"
+                  clearable
+                  placeholder="不限制"
+                  style="width: 100%"
+                  @change="handlePolicyOperatorChange('ip')"
+                >
+                  <el-option label="等于" value="eq" />
+                  <el-option label="不等于" value="ne" />
+                  <el-option label="在网段/范围内" value="in_network" />
+                  <el-option label="不在网段/范围内" value="not_in_network" />
+                </el-select>
+              </el-form-item>
+            </el-col>
+            <el-col :span="14">
+              <el-form-item label="IP 值">
+                <el-input
+                  v-model="policyForm.ip_value"
+                  :disabled="!policyForm.ip_operator"
+                  :placeholder="policyIpPlaceholder"
+                  clearable
+                  @input="clearPreviewResult"
+                />
+              </el-form-item>
+            </el-col>
+          </el-row>
+          <el-row :gutter="12">
+            <el-col :span="10">
+              <el-form-item label="设备名称">
+                <el-select
+                  v-model="policyForm.name_operator"
+                  clearable
+                  placeholder="不限制"
+                  style="width: 100%"
+                  @change="handlePolicyOperatorChange('name')"
+                >
+                  <el-option label="包含" value="contains" />
+                  <el-option label="等于" value="eq" />
+                  <el-option label="不包含" value="not_contains" />
+                  <el-option label="正则" value="regex" />
+                </el-select>
+              </el-form-item>
+            </el-col>
+            <el-col :span="14">
+              <el-form-item label="名称值">
+                <el-input
+                  v-model="policyForm.name_value"
+                  :disabled="!policyForm.name_operator"
+                  placeholder="忽略大小写；正则最长 128 字符"
+                  clearable
+                  @input="clearPreviewResult"
+                />
+              </el-form-item>
+            </el-col>
+          </el-row>
+          <el-row :gutter="12">
+            <el-col :span="10">
+              <el-form-item label="厂商">
+                <el-select
+                  v-model="policyForm.vendor_operator"
+                  clearable
+                  placeholder="不限制"
+                  style="width: 100%"
+                  @change="handlePolicyOperatorChange('vendor')"
+                >
+                  <el-option label="等于" value="eq" />
+                  <el-option label="不等于" value="ne" />
+                </el-select>
+              </el-form-item>
+            </el-col>
+            <el-col :span="14">
+              <el-form-item label="厂商值">
+                <el-select
+                  v-model="policyForm.vendor_value"
+                  :disabled="!policyForm.vendor_operator"
+                  placeholder="请选择厂商"
+                  clearable
+                  filterable
+                  style="width: 100%"
+                  @change="clearPreviewResult"
+                >
+                  <el-option
+                    v-for="item in vendorOptions"
+                    :key="item.code"
+                    :label="item.label"
+                    :value="item.code"
+                  />
+                </el-select>
+              </el-form-item>
+            </el-col>
+          </el-row>
+          <el-row :gutter="12">
+            <el-col :span="10">
+              <el-form-item label="设备型号">
+                <el-select
+                  v-model="policyForm.model_operator"
+                  clearable
+                  placeholder="不限制"
+                  style="width: 100%"
+                  @change="handlePolicyOperatorChange('model')"
+                >
+                  <el-option label="包含" value="contains" />
+                  <el-option label="等于" value="eq" />
+                  <el-option label="不包含" value="not_contains" />
+                  <el-option label="正则" value="regex" />
+                </el-select>
+              </el-form-item>
+            </el-col>
+            <el-col :span="14">
+              <el-form-item label="型号值">
+                <el-input
+                  v-model="policyForm.model_value"
+                  :disabled="!policyForm.model_operator"
+                  placeholder="忽略大小写；正则最长 128 字符"
+                  clearable
+                  @input="clearPreviewResult"
+                />
+              </el-form-item>
+            </el-col>
+          </el-row>
+        </template>
+        <el-row :gutter="12">
+          <el-col :span="12">
+            <el-form-item label="设备区域" required>
+              <el-select
+                v-model="policyForm.region"
+                placeholder="请选择命中后的设备区域"
+                style="width: 100%"
+                @change="clearPreviewResult"
+              >
+                <el-option
+                  v-for="item in deviceOptions.regions"
+                  :key="item"
+                  :label="item"
+                  :value="item"
+                />
+              </el-select>
+            </el-form-item>
+          </el-col>
+          <el-col :span="12">
+            <el-form-item label="设备类型" required>
+              <el-select
+                v-model="policyForm.device_type"
+                placeholder="请选择命中后的设备类型"
+                style="width: 100%"
+                @change="clearPreviewResult"
+              >
+                <el-option
+                  v-for="item in deviceOptions.device_types"
+                  :key="item"
+                  :label="item"
+                  :value="item"
+                />
+              </el-select>
+            </el-form-item>
+          </el-col>
+        </el-row>
+        <div class="form-tip" style="padding-left: 120px">
+          命中该策略的设备写入所选设备区域 / 设备类型；若启用兜底策略，请将其移动到所有启用策略的最后。
+        </div>
+      </el-form>
+      <template #footer>
+        <el-button @click="policyDialogVisible = false">取消</el-button>
+        <el-button type="primary" @click="savePolicyForm">确定</el-button>
+      </template>
+    </el-dialog>
+
     <el-drawer
       v-model="runsVisible"
       :title="`运行记录 - ${runsTarget?.name || ''}`"
@@ -1319,5 +2025,46 @@ onMounted(() => {
 .form-tip--indent {
   /* 独立于 el-form-item 的提示：用内边距与字段左边缘对齐（而非 margin-left），文字仍可在整个内容区内换行 */
   padding: 0 0 6px 130px;
+}
+
+.policy-panel {
+  width: 100%;
+  min-width: 0;
+}
+
+.policy-toolbar {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+
+.policy-tip {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--el-text-color-secondary);
+}
+
+.policy-name {
+  font-weight: 600;
+  margin-bottom: 4px;
+  word-break: break-all;
+}
+
+.preview-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.preview-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 8px;
 }
 </style>

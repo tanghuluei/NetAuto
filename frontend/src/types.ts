@@ -649,6 +649,40 @@ export type ScheduledTaskKind =
   | 'discover'
   | 'ldap_sync'
 
+export type DiscoverPolicyMatchMode = 'any' | 'all'
+export type DiscoverIpOperator = '' | 'eq' | 'ne' | 'in_network' | 'not_in_network'
+export type DiscoverTextOperator = '' | 'contains' | 'eq' | 'not_contains' | 'regex'
+export type DiscoverVendorOperator = '' | 'eq' | 'ne'
+
+/** 自动发现分类策略：按顺序匹配，首个命中的启用策略决定设备区域与类型 */
+export interface DiscoverPolicy {
+  id?: number
+  sort_order?: number
+  name: string
+  enabled: boolean
+  match_all: boolean
+  match_mode: DiscoverPolicyMatchMode
+  ip_operator: DiscoverIpOperator
+  ip_value: string
+  name_operator: DiscoverTextOperator
+  name_value: string
+  vendor_operator: DiscoverVendorOperator
+  vendor_value: string
+  model_operator: DiscoverTextOperator
+  model_value: string
+  region: string
+  device_type: string
+}
+
+export interface DiscoverPolicyPreviewResult {
+  matched: boolean
+  policy_index: number | null
+  policy_name: string
+  region: string
+  device_type: string
+  message: string
+}
+
 export interface ScheduledTask {
   id: number
   name: string
@@ -675,9 +709,8 @@ export interface ScheduledTask {
   has_discover_password?: boolean
   has_discover_enable_password?: boolean
   has_discover_community?: boolean
-  /** 自动发现设备自动加入设备管理：设备区域 / 设备类型 */
-  discover_region?: string
-  discover_device_type?: string
+  /** 自动发现分类策略：至少一条启用策略，按 sort_order 从上到下匹配 */
+  discover_policies?: DiscoverPolicy[]
   /** 自动发现设备自动加入设备管理：登录协议 / 端口 / 账号（SSH / Telnet 沿用扫描字段；仅纯 SNMP 单独填写，snmp+cli 不再使用登录协议 / 端口，按实际命中通道与 SSH / Telnet 端口加入） */
   discover_login_protocol?: string
   discover_login_port?: number

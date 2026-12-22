@@ -161,14 +161,14 @@ cd backend
 
 | 模块 | 核心逻辑 |
 | --- | --- |
-| 设备管理 | 设备台账（账号 / 密码 / 特权密码 Fernet 加密），区域 / 类型来自 `DEVICE_REGIONS` / `DEVICE_TYPES`；支持批量编辑 / 删除、Excel / CSV 导入、合并导出与分区域 zip 导出；设备自动发现仅通过定时任务配置，扫描成功后直接写入设备管理（跳过已存在 IP，重名自动加 `-重名` 后缀） |
+| 设备管理 | 设备台账（账号 / 密码 / 特权密码 Fernet 加密），区域 / 类型来自 `DEVICE_REGIONS` / `DEVICE_TYPES`；支持批量编辑 / 删除、Excel / CSV 导入、合并导出与分区域 zip 导出；设备自动发现仅通过定时任务配置，扫描成功后按任务内的多条分类策略顺序匹配（首个命中的启用策略决定区域 / 类型），未匹配策略的设备不写入并计入失败明细；跳过已存在 IP，重名自动加 `-重名` 后缀 |
 | 配置生成 | Jinja2 沙箱模板 + `StrictUndefined`，AST 自动识别变量，渲染预览与复制；保存模板时直接覆盖当前模板内容，不保留历史版本 |
 | 批量下发 | 创建即执行，按任务并发数（1~32，默认 20）逐台逐行原样下发；可配置失败即停与下发前自动备份（仅留档，不自动回滚）；列表操作详情 / 编辑（保存后重新执行）/ 删除，详情展开仅展示执行日志 |
 | 文件传输 | SFTP / SCP / FTP / TFTP 上传下载，按“设备 × 文件”展示进度、大小与速率；并发默认 5、范围 1~32；完成后校验文件大小；支持编辑重跑（上传未重选文件沿用原文件）、删除清理作业目录；中转文件由定时任务“传输文件清理”清理 |
 | 信息采集 | 采集模板可按厂商维护“命令 + TextFSM”，保存前校验 TextFSM 语法；中英映射表自动汇总表头字段；结果仅导出 Excel；编辑保存后重新执行；删除模板保留历史结果 |
 | 配置检查 | 统一型规则（配置块分支 + 整份配置步骤）；配置块按起止条件提取并逐块判断分支，整份配置步骤仅检查未被配置块覆盖的文本；检查项使用序号组合表达式；来源支持实时抓取 / 最近备份并自动回退；并发 1~32、默认 20；无导出功能 |
 | 配置备份与对比 | 手动 / 下发前 / 定时备份，SHA256 变更标记；支持任意两份备份（可跨设备）并排差异对比与单份下载；备份保留天数 / 每设备份数由「系统设置 → 日志和备份」控制（默认 90 天 / 20 份） |
-| 定时任务 | 类型：`backup`、`inspect`、`save`、`transfer_cleanup`、`history_cleanup`、`discover`、`ldap_sync`；统一 cron 表达式；调度检查仅创建运行记录并派发后台任务，不阻塞其他到期任务；并发字段 `max_concurrency` 1~32、默认 20（不适用于清理与 AD 同步）；`ldap_sync` 与页面手动同步共用全局互斥锁，两者不会并发执行 |
+| 定时任务 | 类型：`backup`、`inspect`、`save`、`transfer_cleanup`、`history_cleanup`、`discover`、`ldap_sync`；统一 cron 表达式；调度检查仅创建运行记录并派发后台任务，不阻塞其他到期任务；并发字段 `max_concurrency` 1~32、默认 20（不适用于清理与 AD 同步）；`discover` 任务独立维护多条分类策略（支持启用 / 排序 / 兜底 / 匹配测试），至少一条启用策略；`ldap_sync` 与页面手动同步共用全局互斥锁，两者不会并发执行 |
 | 业务工单 | 独立于自动化设备的网络设备 / DHCP 台账与命令模板；MAC 白名单 / IP-MAC 绑定 / 国际网权限三类工单，支持按模块审批开关、下发前确认、SSH/Telnet/PowerShell 后台下发（`deploying` 下发中状态 + 任务/目标表 + 幂等键 + 物理端点锁 + 全局并发槽位）、失败后仅重试失败目标、删除已生效工单后台提交撤销任务、僵尸任务回收与历史清理、台账 Excel 导入与工单导出、下发日志与具体失败原因展示 |
 | 用户管理 | 本地用户：新增 / 编辑（无邮箱字段，弹窗“首次登录改密”开关逐用户控制是否强制改密，新增默认开启、编辑回显当前状态；可修改密码，填写密码后会按开关设置待改密并递增 `token_version`）/ 启用停用 / 删除，无独立“重置密码”按钮；同步用户：AD 域（LDAP）只读绑定查询与同步，支持同步范围与范围角色策略、目录树浏览（目录树展示 OU / 容器 / 组 / 用户明细，仅展示账号与状态，不展示邮箱；已选范围区域指定用户仅显示数量统计）、批量修改平台角色 / 启用状态 / 删除平台记录，AD 登录由 AD 校验密码 |
 | 服务器管理 | 文件服务器：独立进程提供 FTP / TFTP 共享目录，FTP 强制账号密码（默认 `ftp/ftp`）且密码加密保存，TFTP 无认证但限制在根目录内；RADIUS 服务器：独立进程作为内置 RADIUS 服务端，支持外部 RADIUS 主备回退、NAS 客户端独立密钥、本地 / AD 认证源、授权策略、计费会话与审计日志（不含 TACACS+ 逐命令审计） |
@@ -239,6 +239,21 @@ cd backend
 - **前端客户端**（`frontend/src/utils/realtime.ts`）：使用 `fetch` 流式读取 + 手动解析 SSE 帧，并携带 `Authorization: Bearer`（不使用会把令牌写入 URL 的 `EventSource`）；401 时先调用现有单飞刷新逻辑换新 Access Token 再重连；断线按 1s / 2s / 4s / 8s / 15s 指数退避重连，重连成功、标签页从隐藏恢复可见或网络恢复时触发一次全量重同步；`MainLayout.vue` 登录期间保持全局单连接，退出 / 卸载时关闭。`useRealtime(topics, handler, { debounceMs })` 在页面 `setup` 中订阅主题，收到事件后静默刷新（不显示整页加载遮罩）；`useServerClock()` 基于心跳与 `system-info` 返回的 `server_time` 校准偏移并本地每秒走秒，系统信息页的服务器时间与已运行时长因此实时递增且不额外请求接口。
 - **页面接入**：仪表盘、系统设置（系统信息卡）、设备管理 / 备份、模板、批量下发、文件传输、信息采集、配置检查、报表、定时任务、通知、系统日志、用户管理、AD 同步用户、文件服务器、RADIUS、业务工单各页均已按主题接入；表单页收到事件只刷新只读状态 / 列表，不覆盖正在编辑的表单（AD 域配置脏检查后跳过、RADIUS / 文件服务器配置页不自动重置输入）。
 - **反向代理**：`frontend/nginx.conf` 为 `location = /api/realtime/events` 单独关闭 `proxy_buffering` / `proxy_cache` / gzip 并把 `proxy_read_timeout` 延长到 3600 秒；Vite 开发代理默认支持流式转发。
+
+### 2.10 设备自动发现与分类策略
+
+- **策略模型**：每个 `discover` 定时任务独立维护 `scheduled_task_discover_policies`（模型 `ScheduledTaskDiscoverPolicy`，随任务 `ON DELETE CASCADE`），任务不再保存固定 `discover_region` / `discover_device_type`。策略字段包含启用开关、排序、名称、条件关系、IP / 名称 / 厂商 / 型号条件、命中后写入的设备区域与设备类型；单任务最多 100 条，正则最长 128 字符，名称最长 128 字符。
+- **顺序与兜底**：按 `sort_order` 从上到下匹配，首个命中的**启用**策略生效；停用策略不参与匹配。必须至少一条启用策略；“匹配全部（兜底）”不配置条件，且只能作为最后一条启用策略（其后允许存在停用策略）。未勾选兜底时至少配置一个条件；IP 与设备名称不是必须同时填写，可单独或同时配置。
+- **条件关系**：策略级 `match_mode` 支持 `any`（默认，满足任一已配置条件）与 `all`（全部已配置条件同时满足），因此“仅 IP”“仅名称”“IP 或名称”“IP 且名称”均可表达。
+- **条件规则**：
+  - IP：`eq` 等于 / `ne` 不等于仅接受单个合法 IPv4；`in_network` 在网段或范围内 / `not_in_network` 不在网段或范围内支持 CIDR（如 `192.168.1.0/24` 自动规范化为网络地址）与 IPv4 范围（如 `192.168.1.1-250`、`10.0.0.1-10.0.0.20`）；匹配时比较 IPv4 整数边界，不展开大范围。
+  - 设备名称与型号：`contains` 包含 / `eq` 等于 / `not_contains` 不包含 / `regex` 正则；比较前去除首尾空格并忽略大小写（正则使用 `re.IGNORECASE`）。设备名称使用扫描结果去掉 `.test` 后缀、追加 `-重名` 后缀之前的原始发现名称（缺失时回退目标 IP）。
+  - 厂商：`eq` 等于 / `ne` 不等于，取值必须为驱动注册表中的有效厂商代码（Mock 未启用时拒绝）；厂商匹配忽略大小写。
+  - 正则安全：编译前校验长度、控制字符与语法，禁止反向引用、环视 / 条件组、嵌套量词与重复分支，降低 ReDoS 风险；匹配前预编译并缓存常用表达式。
+- **校验与保存**：前后端共用规则校验（后端服务层 `normalize_discover_policies` 为唯一权威校验，API 返回中文错误），保存时整体替换策略并重排 `sort_order`；策略的区域 / 类型必须属于当前 `DEVICE_REGIONS` / `DEVICE_TYPES`，执行时仍会再次校验（配置已被系统设置移除则任务失败并提示编辑任务）。
+- **执行与未匹配**：扫描成功后校验厂商，再按策略顺序匹配；命中后设备以该策略的区域 / 类型写入设备管理（描述追加命中策略名称）。无启用策略命中时设备**不写入设备管理**，计入 `failed` 与运行结果新增字段 `unmatched`，消息中显示“其中未匹配策略 N 台”并在失败明细写入目标 IP、设备名称与原因；跳过已存在 IP 的统计保持不变。
+- **策略匹配测试**：`POST /api/system/scheduled-tasks/discover-policies/preview`（管理员）接收未保存的策略列表与可选的目标 IP / 设备名称 / 厂商 / 型号，复用同一套校验与匹配函数返回是否命中、命中策略序号 / 名称及写入区域 / 类型；只做模拟匹配，不扫描设备、不写库。前端策略弹窗支持新增 / 编辑 / 启停 / 上移下移 / 删除，表单内提供“策略匹配测试”。
+- **历史数据迁移**：启动初始化时 `_migrate_discover_policies` 将旧库仍带 `discover_region` / `discover_device_type` 的自动发现任务迁移为一条启用、`match_all=True` 的“历史默认策略”（区域 / 类型沿用旧值），已存在策略的任务不覆盖，随后删除旧列；`_ensure_columns` 不再补建旧列。SQLite 与 PostgreSQL 均兼容。
 
 ---
 
@@ -568,7 +583,7 @@ API 以 `/api` 为前缀，按菜单分组：设备管理 `/api/automation/*`，
 | 信息采集 | `GET/POST /api/config/collectors`、`PUT/DELETE .../{id}`、`POST .../validate-textfsm`、`POST .../extract-textfsm-headers`、`GET/PUT .../header-mapping`、`GET .../vendors`、`POST/GET .../tasks`、`GET/PUT/DELETE .../tasks/{id}`、`GET .../tasks/{id}/export`、`GET .../runs`、`GET .../{id}/runs`、`GET .../{id}/runs/{run_id}/log` |
 | 配置检查 | `GET/POST /api/config/config-check/rules`、`GET/PUT/DELETE .../rules/{id}`、`POST/GET .../runs`、`GET/PUT/DELETE .../runs/{id}` |
 | 用户管理 | `GET/POST /api/users/local`、`PUT/DELETE .../local/{id}`、`GET /api/users/sync`、`GET/PUT .../sync/config`、`GET .../sync/browse`、`POST .../sync/run`、`POST .../sync/batch-update`、`POST .../sync/batch-delete` |
-| 系统管理 | `GET/POST /api/system/scheduled-tasks`、`PUT/DELETE .../{id}`、`POST .../{id}/run`、`GET .../{id}/runs`；`GET/PUT /api/system/settings`、`GET .../public`、`GET .../system-info`、`GET/PUT .../layout-defaults`、`GET /api/system/log-files/info`、`GET /api/system/logs` |
+| 系统管理 | `GET/POST /api/system/scheduled-tasks`、`PUT/DELETE .../{id}`、`POST .../{id}/run`、`GET .../{id}/runs`、`POST /api/system/scheduled-tasks/discover-policies/preview`（自动发现策略匹配测试）；`GET/PUT /api/system/settings`、`GET .../public`、`GET .../system-info`、`GET/PUT .../layout-defaults`、`GET /api/system/log-files/info`、`GET /api/system/logs` |
 | 文件服务器 | `GET/PUT /api/server-manage/file-server/config`、`GET .../status` |
 | RADIUS | `GET/PUT .../radius/builtin-config`、`GET/PUT .../radius/failover-config`、`GET/POST .../radius/external-servers`、`PUT/DELETE .../external-servers/{id}`、`POST .../external-servers/{id}/probe`、`GET/POST .../radius/nas-clients`、`PUT/DELETE .../nas-clients/{id}`、`POST .../radius/auth-test`、`GET/POST .../radius/policies`、`PUT/DELETE .../policies/{id}`、`GET .../radius/sessions`、`GET .../radius/audit-logs` |
 | 业务工单 | `GET/POST /api/network/devices`（及 `{id}` 更新删除、`locations`、`business-types`）、`GET/POST .../dhcp-servers`（及 `campuses`、`business-types`）、`GET/POST .../command-templates`、`GET/POST .../mac-whitelist|ip-binding|international`、`GET .../{module}/pending-approval`、`POST .../{module}/{id}/approve`、`GET .../{module}/deploy-preview/{id}`、`POST .../deploy|retry/{id}`（提交后台任务并返回 `task_id` / 任务快照）、`PUT/DELETE .../{module}/{id}`、`POST .../batch-delete`、`POST .../ip-binding/resolve-scope`、`GET .../stats|my-requests|pending-tasks|business-logs`、`GET /api/network/deploy-tasks/{task_id}`（轮询下发任务 / 目标结果）、`POST .../import/{kind}`、`GET .../export/{kind}` |
