@@ -471,7 +471,7 @@ class TestNewestFirstLogs(unittest.TestCase):
             str(path.resolve(strict=False)).encode("utf-8")
         ).hexdigest()[:20]
         lock_path = lock_dir / f"{digest}.lock"
-        # 锁文件统一落在 logs/.state/locks/，且记录目标日志绝对路径便于孤儿锁判断
+        # 锁文件统一落在 logs/.state/locks/，并记录目标日志元数据便于孤儿锁判断
         self.assertTrue(lock_path.exists())
         self.assertEqual(lock_dir.parent, state_dir)
 
@@ -520,31 +520,8 @@ class TestNewestFirstLogs(unittest.TestCase):
         self.assertEqual(log_setup._cleanup_orphan_lock_files(root), 1)
         self.assertFalse(other_lock.exists())
 
-        # 旧版锁文件（首字节 0 + 绝对路径文本）与摘要不匹配的损坏锁文件同样安全处理
+        # 摘要与目标路径不匹配的损坏锁文件（目标仍存在）不得保留
         fake_settings = mock.Mock(log_backup_count=90)
-        legacy_target = service_log_path("radius-server")
-        prepend_file_text(legacy_target, "x\n")
-        legacy_digest = hashlib.sha1(
-            str(legacy_target.resolve(strict=False)).encode("utf-8")
-        ).hexdigest()[:20]
-        legacy_lock = lock_dir / f"{legacy_digest}.lock"
-        legacy_lock.write_bytes(
-            b"\0" + str(legacy_target.resolve(strict=False)).encode("utf-8") + b"\n"
-        )
-        os.utime(legacy_lock, (old, old))
-        with mock.patch.object(
-            log_setup, "_effective_settings", return_value=fake_settings
-        ):
-            self.assertEqual(log_setup._cleanup_orphan_lock_files(root), 0)
-        self.assertTrue(legacy_lock.exists())
-        # 旧路径格式目标日志被删除后同样作为孤儿锁清理
-        legacy_target.unlink()
-        with mock.patch.object(
-            log_setup, "_effective_settings", return_value=fake_settings
-        ):
-            self.assertEqual(log_setup._cleanup_orphan_lock_files(root), 1)
-        self.assertFalse(legacy_lock.exists())
-        # 摘要与目标路径不匹配的锁文件（目标仍存在）不得保留
         mismatched = lock_dir / "00000000000000000000.lock"
         mismatched.write_bytes(
             b'\0{"kind":"abs","path":' + str(path.resolve(strict=False)).encode("utf-8") + b"}"
@@ -556,61 +533,6 @@ class TestNewestFirstLogs(unittest.TestCase):
         ):
             self.assertEqual(log_setup._cleanup_orphan_lock_files(root), 1)
         self.assertFalse(mismatched.exists())
-
-    def test_legacy_state_files_migrated_and_cleaned(self) -> None:
-        import time as time_mod
-
-        root = Path(self._tmp.name)
-        # 旧根目录策略文件：迁移到 .state/ 并删除旧文件
-        legacy_policy = root / ".log_rotation_policy.json"
-        legacy_policy.write_text(
-            '{"mode":"size","when":"midnight","monthly":false,'
-            '"max_bytes":4096,"backup_count":3}',
-            encoding="utf-8",
-        )
-        # 旧锁目录中的空闲锁文件与旧 watchdog.lock 被清理
-        legacy_locks = root / ".locks"
-        legacy_locks.mkdir()
-        (legacy_locks / "old.lock").write_bytes(b"\0")
-        (root / "watchdog.lock").write_bytes(b"0")
-        # 过期的旧状态文件清理，活跃旧状态文件保留（滚动升级期间旧进程可能仍在写）
-        legacy_hb = root / ".heartbeat"
-        legacy_hb.mkdir()
-        stale_status = legacy_hb / "file-server.json"
-        stale_status.write_text("{}", encoding="utf-8")
-        os.utime(stale_status, (1000, 1000))
-        legacy_rt = root / ".runtime"
-        legacy_rt.mkdir()
-        active_status = legacy_rt / "radius-server.json"
-        active_status.write_text("{}", encoding="utf-8")
-
-        fake_settings = mock.Mock(log_backup_count=90)
-        with mock.patch.object(
-            log_setup, "_effective_settings", return_value=fake_settings
-        ):
-            cleanup_old_logs(runtime=False)
-
-        self.assertEqual(
-            rotation_policy_file().resolve(),
-            (root / ".state" / ".log_rotation_policy.json").resolve(),
-        )
-        self.assertTrue(rotation_policy_file().exists())
-        self.assertFalse(legacy_policy.exists())
-        self.assertEqual(load_shared_rotation_policy().max_bytes, 4096)
-        self.assertFalse(legacy_locks.exists())
-        self.assertFalse((root / "watchdog.lock").exists())
-        self.assertFalse(stale_status.exists())
-        self.assertTrue(active_status.exists())
-        self.assertTrue(active_status.exists())
-        # 旧策略读取兼容：仅旧位置存在时仍能读到
-        rotation_policy_file().unlink()
-        legacy_policy.write_text(
-            '{"mode":"time","when":"W0","monthly":false,"max_bytes":0,"backup_count":7}',
-            encoding="utf-8",
-        )
-        os.utime(legacy_policy, (time_mod.time(), time_mod.time()))
-        loaded = load_shared_rotation_policy()
-        self.assertEqual(loaded.backup_count, 7)
 
     def test_cross_process_writes_share_log_without_corruption(self) -> None:
         path = service_log_path()

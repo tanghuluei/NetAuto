@@ -50,7 +50,7 @@
    - 前端 Vite `npm run dev`。
 7. 后端服务（API / 文件服务器 / RADIUS / Celery Worker / Celery Beat / 看门狗）日志按服务分别写入 `logs/backend.log/<服务名>/<服务名>.log`；前端 Vite 日志写入 `logs/frontend.log/frontend.log`；不弹出独立命令窗口。后端只监听 `app` 目录变更，不会因 `data` 下 SQLite 写入触发重启。`TASK_MODE=eager` 时不启动 Worker / Beat。
 
-> 本地看门狗只在当前命令行窗口运行，按 `Ctrl+C` 或关闭终端会停止全部业务进程并退出，不会触发自动重启。运行期间逐服务监控 API、文件服务器、RADIUS、Celery Worker / Beat（仅 `TASK_MODE=celery` 时启动）与前端 Vite：服务进程退出或健康检查连续失败达到阈值时，只停止并自动拉起该服务，其他服务保持运行；**每个服务在 1 小时滑动窗口内最多自动拉起 2 次**，超过后不再自动拉起该服务并写入 `logs/backend.log/watchdog/watchdog.log`（看门狗继续监控其他服务），自动拉起后连续稳定运行满 24 小时则清空该服务的拉起计数。看门狗全程不操作数据库与 Redis，`logs/.state/watchdog.lock` 防止重复启动多个本地看门狗实例（兼容检查旧路径 `logs/watchdog.lock`）；超过上限的服务需人工排查后重新运行本地启动脚本恢复。
+> 本地看门狗只在当前命令行窗口运行，按 `Ctrl+C` 或关闭终端会停止全部业务进程并退出，不会触发自动重启。运行期间逐服务监控 API、文件服务器、RADIUS、Celery Worker / Beat（仅 `TASK_MODE=celery` 时启动）与前端 Vite：服务进程退出或健康检查连续失败达到阈值时，只停止并自动拉起该服务，其他服务保持运行；**每个服务在 1 小时滑动窗口内最多自动拉起 2 次**，超过后不再自动拉起该服务并写入 `logs/backend.log/watchdog/watchdog.log`（看门狗继续监控其他服务），自动拉起后连续稳定运行满 24 小时则清空该服务的拉起计数。看门狗全程不操作数据库与 Redis，`logs/.state/watchdog.lock` 防止重复启动多个本地看门狗实例；超过上限的服务需人工排查后重新运行本地启动脚本恢复。
 
 默认地址（可用 `.env` 中的 `BACKEND_PORT` / `FRONTEND_PORT` / `VITE_PORT` / `VITE_API_PROXY` 修改，外部环境变量优先）：
 
@@ -273,7 +273,7 @@ NetAuto/
 │   ├── Dockerfile               # 前端镜像（Node 构建 + Nginx）
 │   └── .dockerignore
 ├── logs/                        # 运行日志（自动创建，不入库，详见第 7 节）
-│   ├── .state/                  # 统一收纳的隐藏运行期状态（兼容读取并清理旧位置文件）
+│   ├── .state/                  # 统一收纳的隐藏运行期状态
 │   │   ├── .log_rotation_policy.json  # 跨进程共享的日志轮转策略快照
 │   │   ├── locks/               # 跨进程日志写入锁文件（记录目标日志路径，供孤儿锁清理）
 │   │   ├── heartbeat/           # 服务运行时状态与主循环心跳（本地看门狗健康检查用）
@@ -350,14 +350,14 @@ NetAuto/
 
 - **健康判定（进程退出 + 端口 / 健康检查 + Celery 主循环心跳）**：
   - API：周期性请求 `GET /health`（绕过系统代理，单次超时默认 2 秒），要求 HTTP 200 且 JSON `status == "ok"`；
-  - 文件服务器：读取 `logs/.state/heartbeat/file-server.json`（兼容旧路径 `logs/.heartbeat/`、`logs/.runtime/`），对已启用的 FTP（TCP）/ TFTP（UDP）实际监听端口做占用探测；未启用的协议跳过，状态文件缺失或端口未监听判定异常；
+  - 文件服务器：读取 `logs/.state/heartbeat/file-server.json`，对已启用的 FTP（TCP）/ TFTP（UDP）实际监听端口做占用探测；未启用的协议跳过，状态文件缺失或端口未监听判定异常；
   - RADIUS 服务：读取 `logs/.state/heartbeat/radius-server.json`，探测认证 / 计费两个 UDP 实际监听端口；
   - 前端 Vite：对 `VITE_PORT` / `FRONTEND_PORT`（默认 `5173`）做本地 TCP 连接检查；
   - Celery Worker / Beat：不监听业务端口，除托管进程存活外，还读取 `logs/.state/heartbeat/celery-worker.json` / `celery-beat.json` 中由主循环每 5 秒刷新的 `heartbeat_at`；看门狗每 3 秒检查一次，超过 `WATCHDOG_CELERY_HEARTBEAT_TIMEOUT`（默认 15 秒）未刷新即判定主循环挂死并只拉起该服务（进程仍存活但事件循环 / 调度循环卡死同样触发）。
   - **实例归属校验**：看门狗每次启动服务都生成独立 `NETAUTO_INSTANCE_TOKEN` 注入子进程环境，服务写入状态 / 心跳文件时自动带入 `instance_token`，看门狗按令牌判断文件是否属于当前托管实例（未提供令牌时兼容按 `pid` 校验）。这修复了 Windows 虚拟环境启动器 / Celery `spawn` 子进程实际代码 PID 与看门狗托管 PID 不同时，旧实例遗留或正常状态文件被误判的问题。
-  - 启动宽限期（默认 120 秒）内不因偶发探测失败触发故障，首次健康后进入运行监控；运行中连续失败达到阈值（默认 3 次）判定异常，任一次成功清零计数；进程退出立即判定异常；Celery Worker / Beat 主循环心跳超时本身已跨多个心跳周期，首次判定即触发异常。独立服务器启动并成功监听后把实际端口原子写入 `logs/.state/heartbeat/<服务名>.json`，停止时删除（旧路径兼容只读，写入后顺手清理旧文件）。
+  - 启动宽限期（默认 120 秒）内不因偶发探测失败触发故障，首次健康后进入运行监控；运行中连续失败达到阈值（默认 3 次）判定异常，任一次成功清零计数；进程退出立即判定异常；Celery Worker / Beat 主循环心跳超时本身已跨多个心跳周期，首次判定即触发异常。独立服务器启动并成功监听后把实际端口原子写入 `logs/.state/heartbeat/<服务名>.json`，停止时删除。
 - **本地模式 `local`**：先拉起 API，健康后拉起文件服务器、RADIUS、Celery（`TASK_MODE=celery` 时）与 Vite。看门狗作为父进程精确托管子进程树（Windows Job Object + 针对托管根 PID 的 `taskkill /T` 兜底；Linux / macOS 独立会话 / 进程组），不按进程名误杀。运行中单个服务异常（进程退出或健康检查未通过）时，只停止并自动拉起该服务，其他服务继续运行；**API 异常时也只重启 API，文件服务器、RADIUS、Celery 与前端保持运行**。
-- **自动拉起配额**：按服务独立统计，初始启动与手动 `Ctrl+C` 停止不计入次数；每个服务在 1 小时滑动窗口内最多自动拉起 2 次（`WATCHDOG_RESTART_LIMIT` / `WATCHDOG_RESTART_WINDOW`）。窗口内次数已满时再发生故障，不再自动拉起该服务（标记为已停止 / 配额耗尽并记录错误日志），看门狗继续监控其他服务；该服务不会自动恢复，需人工排查后重新运行本地启动脚本。自动拉起后的服务连续稳定运行满 24 小时（`WATCHDOG_STABLE_RESET`）时清空该服务的拉起计数，恢复完整额度；被配额耗尽停止的服务因未运行不会自动重置。手动 `Ctrl+C` / 关闭终端会停止全部业务进程并干净退出，不触发自动重启。`logs/.state/watchdog.lock` 防止本地重复启动（启动时同时检查旧版本 `logs/watchdog.lock`，旧实例仍占用则拒绝并行启动）。
+- **自动拉起配额**：按服务独立统计，初始启动与手动 `Ctrl+C` 停止不计入次数；每个服务在 1 小时滑动窗口内最多自动拉起 2 次（`WATCHDOG_RESTART_LIMIT` / `WATCHDOG_RESTART_WINDOW`）。窗口内次数已满时再发生故障，不再自动拉起该服务（标记为已停止 / 配额耗尽并记录错误日志），看门狗继续监控其他服务；该服务不会自动恢复，需人工排查后重新运行本地启动脚本。自动拉起后的服务连续稳定运行满 24 小时（`WATCHDOG_STABLE_RESET`）时清空该服务的拉起计数，恢复完整额度；被配额耗尽停止的服务因未运行不会自动重置。手动 `Ctrl+C` / 关闭终端会停止全部业务进程并干净退出，不触发自动重启。`logs/.state/watchdog.lock` 防止本地重复启动。
 - **监控范围**：只监控看门狗托管的本地业务进程（API、文件服务器、RADIUS、Celery Worker / Beat、前端 Vite），不监控也不管理数据库与 Redis。
 - **日志**：故障检测、重启尝试、配额超限、24 小时计数重置等事件都写入 `logs/backend.log/watchdog/watchdog.log`。本地模式由看门狗进程内共享写入器将子进程 stdout / stderr 管道按服务分别头插写入 `logs/backend.log/<服务名>/<服务名>.log` 与 `logs/frontend.log/frontend.log`，并通过 `NETAUTO_LOG_SERVICE` 标识子进程服务、通过 `NETAUTO_LOG_STDOUT_CAPTURED=1` 让 Python 子进程只保留控制台流输出、不直接打开服务日志文件，避免 Windows 下多进程句柄导致轮转重命名失败，也避免重复落盘。日志名区分来源：`netauto.watchdog.local` 看门狗、`uvicorn*` API、`__main__` 独立服务器、`celery*` Worker/Beat。
 
@@ -475,7 +475,7 @@ NetAuto/
 
 ```text
 logs/
-├── .state/                         # 统一收纳的隐藏运行期状态（兼容读取并迁移 / 清理旧位置文件）
+├── .state/                         # 统一收纳的隐藏运行期状态
 │   ├── .log_rotation_policy.json   # 跨进程共享的日志轮转策略快照（API 启动 / 保存设置时原子更新）
 │   ├── locks/                      # 跨进程日志写入锁文件（msvcrt / flock，记录目标日志路径）
 │   ├── heartbeat/                  # 服务运行时状态与主循环心跳（本地看门狗健康检查用）
@@ -510,7 +510,7 @@ logs/
 - **业务日志**：`network/deploy.log`，最新置顶，通过统一写入器按页面策略轮转（多进程锁 + 原子替换，备份文件 `deploy_<YYYY-MM-DD_HH-MM-SS>.log`）；系统日志页“业务日志”标签支持关键词搜索、告警级别筛选（全部 / 仅错误 / 仅信息）与分页，共 8 列：时间、级别、模块、操作人、设备、状态、命令、信息。
 - **系统日志**：记录平台操作审计（含 Web 登录成功 / 失败结果、账号、原因与来源 IP），按日期目录写入 `system_logs/<日期>/system_logs.log`，最新记录置顶。
 - **任务日志**：统一归档到 `task/<任务类型>/<执行时间>/...`（精确到秒，使用系统配置时区）：批量下发 `task/batch_deploy/<时间>/task_<id>/target_<id>.log`（同一任务所有目标共用开始时间目录），信息采集 `task/collector/<时间>/collector_<id>/run_<id>.log`；数据库只存 `log_path`，前端详情按需读取。单设备下发日志、单次采集日志均可直接下载。
-- **清理**：所有类型日志统一按“保留历史日志文件数”清理：启动时一次、运行期间每小时一次，Celery Beat 投递 `logs.cleanup` 任务；运行日志清理轮转备份（`backend.log/<服务名>/<服务名>_*.log`、`frontend.log/frontend_*.log`、`network/deploy_*.log`，并兼容清理旧目录 `backend/app_*.log`、`frontend/frontend_*.log`）始终保留当前活跃文件；`task/`、`system_logs/` 及旧版 `tasks/`、`collectors/` 目录同样参与，任务日志删除后同步清理 `task/` 下已空的任务类型 / 时间 / 任务目录。系统日志按天分文件、任务日志按执行目录分文件，不做单文件轮转。清理时会顺带迁移旧版散落在 `logs/` 根目录的状态文件、清理旧 `.locks/`、`.heartbeat/`、`.runtime/` 与 `watchdog.lock` 残留，并删除 `logs/.state/locks/` 中没有对应目标日志的孤儿锁（宽限 5 分钟内、仍被进程占用或对应日志仍存在的锁不会删除）。
+- **清理**：所有类型日志统一按“保留历史日志文件数”清理：启动时一次、运行期间每小时一次，Celery Beat 投递 `logs.cleanup` 任务；运行日志清理轮转备份（`backend.log/<服务名>/<服务名>_*.log`、`frontend.log/frontend_*.log`、`network/deploy_*.log`，并兼容清理旧目录 `backend/app_*.log`、`frontend/frontend_*.log`）始终保留当前活跃文件；`task/`、`system_logs/` 及旧版 `tasks/`、`collectors/` 目录同样参与，任务日志删除后同步清理 `task/` 下已空的任务类型 / 时间 / 任务目录。系统日志按天分文件、任务日志按执行目录分文件，不做单文件轮转。清理时会删除 `logs/.state/locks/` 中没有对应目标日志的孤儿锁（宽限 5 分钟内、仍被进程占用或对应日志仍存在的锁不会删除）。
 - **性能**：系统日志列表按文件 `mtime` / 大小缓存读取与 JSON 解析，文件未变化不重复解析；模板、采集模板、定时任务、配置检查规则等列表预加载关联数据避免 N+1 查询。
 - Docker Compose 为 `api`、`servers`、`worker`、`beat` 共享宿主机 `./logs`（容器内 `/app/logs`），保证写入与页面下载一致；各容器通过 `NETAUTO_LOG_SERVICE` 或启动参数写入自己的服务日志文件。
 

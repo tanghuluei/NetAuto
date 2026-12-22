@@ -11,9 +11,7 @@
   logs/.state/.log_rotation_policy.json；各进程的共享写入器在刷新时按文件修改时间
   检测并自动切换策略，watchdog、独立服务、Celery 与前端日志无需重启即可应用最新配置。
 - 运行期状态统一收纳：日志轮转策略快照、进程间锁文件统一收进 logs/.state/
-  （locks/、.log_rotation_policy.json），服务心跳与看门狗单实例锁也位于该隐藏目录；
-  旧版本 logs/.log_rotation_policy.json、logs/.locks/、logs/.heartbeat/、logs/.runtime/
-  与 logs/watchdog.lock 在升级后兼容读取并迁移 / 清理。
+  （locks/、.log_rotation_policy.json），服务心跳与看门狗单实例锁也位于该隐藏目录。
 - 孤儿锁清理：日志清理任务会删除没有对应目标日志文件的进程间锁文件（跳过仍被
   占用或刚创建的锁），避免清理任务日志后 logs/.state/locks/ 中残留无效锁文件。
 - 任务日志统一归档：logs/task/<任务类型>/<YYYY-MM-DD_HH-mm-ss>/<任务目录>/<日志文件>
@@ -41,7 +39,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from app.core.config import get_settings
-from app.core.runtime_status import LEGACY_RUNTIME_STATUS_DIR_NAMES, STATE_DIR_NAME
+from app.core.runtime_status import STATE_DIR_NAME
 from app.core.timeutil import format_local, local_tz, now_local
 
 # 后端服务运行日志目录与文件名：logs/backend.log/<服务名>/<服务名>.log
@@ -286,11 +284,6 @@ def rotation_policy_file() -> Path:
     return _log_root() / STATE_DIR_NAME / SHARED_ROTATION_POLICY_FILENAME
 
 
-def _legacy_rotation_policy_file() -> Path:
-    """返回旧版本位于 logs 根目录的轮转策略快照路径（仅用于兼容读取与迁移）。"""
-    return _log_root() / SHARED_ROTATION_POLICY_FILENAME
-
-
 def _interprocess_lock_dir() -> Path:
     """返回跨进程日志写入锁目录 logs/.state/locks（按需创建）。"""
     path = log_state_dir() / INTERPROCESS_LOCK_DIR_NAME
@@ -337,10 +330,9 @@ def _encode_lock_metadata(target: Path) -> bytes:
 
 
 def _decode_lock_metadata(lock_path: Path) -> tuple[str, str] | None:
-    """解析锁文件首字节后的目标元数据，兼容旧版绝对路径文本；无法识别时返回 None。
+    """解析锁文件首字节后的目标元数据，无法识别时返回 None。
 
-    - 新格式（JSON）：{"kind":"logs","path":"backend.log/api/api.log"} 或 {"kind":"abs","path":"..."}；
-    - 旧版（7b115b2 前）：首字节 0 后直接跟目标日志绝对路径文本，按 abs 兼容识别；
+    - 格式（JSON）：{"kind":"logs","path":"backend.log/api/api.log"} 或 {"kind":"abs","path":"..."}；
     - 仅 1 字节占位 / 损坏内容返回 None，由孤儿锁清理在宽限期后回收。
     """
     try:
@@ -350,18 +342,8 @@ def _decode_lock_metadata(lock_path: Path) -> tuple[str, str] | None:
     if len(raw) <= 2 or raw[0:1] != b"\x00":
         return None
     try:
-        text = raw[1:].decode("utf-8").strip()
-    except UnicodeDecodeError:
-        return None
-    if not text:
-        return None
-    try:
-        data = json.loads(text)
-    except ValueError:
-        # 兼容旧版路径文本锁文件：目标必须为绝对路径，后续仍会校验摘要与文件存在性
-        legacy_path = Path(text)
-        if legacy_path.is_absolute():
-            return ("abs", text)
+        data = json.loads(raw[1:].decode("utf-8").strip())
+    except (UnicodeDecodeError, ValueError):
         return None
     if not isinstance(data, dict):
         return None
@@ -490,7 +472,6 @@ def _decode_rotation_policy(raw: bytes) -> _RotationPolicy | None:
 def publish_rotation_policy(policy: _RotationPolicy) -> None:
     """原子发布轮转策略快照，其他进程在下次刷新日志时自动检测并生效。"""
     global _POLICY_CACHE_KEY, _POLICY_CACHE_VALUE
-    _migrate_legacy_runtime_state()
     path = rotation_policy_file()
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = _encode_rotation_policy(policy)
@@ -503,114 +484,6 @@ def publish_rotation_policy(policy: _RotationPolicy) -> None:
         _POLICY_CACHE_VALUE = None
 
 
-def _migrate_legacy_runtime_state() -> None:
-    """把旧版本散落在 logs 根目录的运行期状态迁移到 logs/.state/ 并清理残留。
-
-    兼容滚动升级 / 旧进程仍读取旧路径的场景：
-    - 旧 logs/.log_rotation_policy.json 仅在新位置不存在时复制到 logs/.state/，
-      随后删除旧文件；读取逻辑同时兼容旧位置，不会因迁移失败丢失策略；
-    - 旧 logs/.locks/ 中当前无人占用的锁文件直接清理，仍被旧版本进程持有的锁保留到
-      其释放后由下一次清理回收，全部清理完成后删除空目录；
-    - 旧 logs/.heartbeat/ 与 logs/.runtime/ 中过期（超过宽限期未更新）的状态文件直接
-      清理、空目录删除；最新状态由新版本进程写入 logs/.state/heartbeat/，读取兼容旧路径；
-    - 旧 logs/watchdog.lock 仅在可立即非阻塞加锁（证明无旧版本看门狗占用）时删除，
-      看门狗启动时也会同时检查旧锁文件，防止旧实例仍在运行时重复启动。
-    该函数只在 API/清理任务启动与清理周期中调用，执行失败不影响日志主流程。
-    """
-    root = _log_root()
-    old_policy = root / SHARED_ROTATION_POLICY_FILENAME
-    new_policy = rotation_policy_file()
-    try:
-        if old_policy.is_file() and not new_policy.exists():
-            new_policy.parent.mkdir(parents=True, exist_ok=True)
-            _write_bytes_atomic(new_policy, old_policy.read_bytes())
-        if old_policy.exists():
-            old_policy.unlink(missing_ok=True)
-    except OSError:
-        pass
-
-    # 旧 logs/.locks/：锁文件是有状态的进程间锁，不能简单复制到新目录（新旧进程会持有
-    # 不同 inode / 路径的锁而失去互斥），因此逐个尝试非阻塞加锁，只删除当前无人占用的
-    # 旧锁文件；仍被旧版本进程持有的旧锁保留到其释放后由下一次清理回收，全部清理完删除目录。
-    old_locks = root / ".locks"
-    if old_locks.is_dir():
-        try:
-            for old_lock in old_locks.glob("*.lock"):
-                if not old_lock.is_file():
-                    continue
-                handle = _open_lock_file_for_cleanup(old_lock)
-                if handle is None:
-                    continue
-                deleted = False
-                try:
-                    old_lock.unlink(missing_ok=True)
-                    deleted = True
-                except OSError:
-                    deleted = False
-                _release_cleanup_handle(handle)
-                if not deleted:
-                    try:
-                        old_lock.unlink(missing_ok=True)
-                    except OSError:
-                        pass
-            try:
-                old_locks.rmdir()
-            except OSError:
-                pass
-        except OSError:
-            pass
-
-    # 旧服务状态目录（.heartbeat/.runtime）：不复制迁移活跃状态文件（避免滚动升级期间
-    # 新目录旧快照掩盖旧版本进程持续刷新的心跳），只清理超过宽限期未更新的过期残留，
-    # 旧目录清空后删除；新版本进程写入统一落到 .state/heartbeat/，读取兼容旧目录。
-    now = time.time()
-    for dirname in LEGACY_RUNTIME_STATUS_DIR_NAMES:
-        legacy_dir = root / dirname
-        if not legacy_dir.is_dir():
-            continue
-        try:
-            for legacy_file in legacy_dir.glob("*.json"):
-                if not legacy_file.is_file():
-                    continue
-                try:
-                    if now - legacy_file.stat().st_mtime >= _ORPHAN_LOCK_GRACE_SECONDS:
-                        legacy_file.unlink(missing_ok=True)
-                except OSError:
-                    pass
-            try:
-                legacy_dir.rmdir()
-            except OSError:
-                pass
-        except OSError:
-            pass
-
-    # 旧 logs/watchdog.lock：仅在能够立即非阻塞加锁（证明没有旧版本看门狗占用）时删除，
-    # 仍被旧实例占用则保留，由新看门狗启动时拒绝并行运行并提示用户处理。
-    old_watchdog_lock = root / "watchdog.lock"
-    if old_watchdog_lock.is_file():
-        handle = _open_lock_file_for_cleanup(old_watchdog_lock)
-        if handle is not None:
-            # Windows 必须先关闭句柄才能删除；先释放再删，Windows 删除失败在 finally 中重试
-            removed_old_lock = False
-            try:
-                _unlock_handle(handle)
-                try:
-                    old_watchdog_lock.unlink(missing_ok=True)
-                    removed_old_lock = True
-                except OSError:
-                    pass
-            finally:
-                try:
-                    handle.close()
-                except OSError:
-                    pass
-            if not removed_old_lock:
-                try:
-                    old_watchdog_lock.unlink(missing_ok=True)
-                except OSError:
-                    pass
-
-
 def publish_rotation_policy_from_settings(settings) -> _RotationPolicy:
     """根据运行期设置生成并发布共享轮转策略（API 启动与保存设置时调用）。"""
     policy = _rotation_policy_from_settings(settings)
@@ -621,32 +494,27 @@ def publish_rotation_policy_from_settings(settings) -> _RotationPolicy:
 def load_shared_rotation_policy(
     fallback: _RotationPolicy | None = None,
 ) -> _RotationPolicy | None:
-    """读取共享轮转策略（按 mtime/size 缓存）；优先新位置，兼容旧路径，缺失或损坏时返回 fallback。"""
+    """读取共享轮转策略（按 mtime/size 缓存），文件缺失或损坏时返回 fallback。"""
     global _POLICY_CACHE_KEY, _POLICY_CACHE_VALUE
-    candidates = [rotation_policy_file(), _legacy_rotation_policy_file()]
-    path = candidates[0]
-    for candidate in candidates:
-        try:
-            stat = candidate.stat()
-        except OSError:
-            continue
-        path = candidate
-        key = (str(path), stat.st_mtime_ns, stat.st_size)
-        with _POLICY_CACHE_LOCK:
-            if key == _POLICY_CACHE_KEY:
-                cached = _POLICY_CACHE_VALUE
-                return cached if cached is not None else fallback
-        try:
-            raw = path.read_bytes()
-        except OSError:
-            continue
-        decoded = _decode_rotation_policy(raw)
-        with _POLICY_CACHE_LOCK:
-            _POLICY_CACHE_KEY = key
-            _POLICY_CACHE_VALUE = decoded
-        if decoded is not None:
-            return decoded
-    return fallback
+    path = rotation_policy_file()
+    try:
+        stat = path.stat()
+    except OSError:
+        return fallback
+    key = (str(path), stat.st_mtime_ns, stat.st_size)
+    with _POLICY_CACHE_LOCK:
+        if key == _POLICY_CACHE_KEY:
+            cached = _POLICY_CACHE_VALUE
+            return cached if cached is not None else fallback
+    try:
+        raw = path.read_bytes()
+    except OSError:
+        return fallback
+    decoded = _decode_rotation_policy(raw)
+    with _POLICY_CACHE_LOCK:
+        _POLICY_CACHE_KEY = key
+        _POLICY_CACHE_VALUE = decoded
+    return decoded if decoded is not None else fallback
 
 
 def _rotation_time_bucket(timestamp: float, when: str, monthly: bool):
@@ -729,7 +597,7 @@ def _interprocess_file_lock(target: Path):
                 continue
             # 已持有进程间锁后再补写目标日志元数据（位于锁占位字节之后），
             # 供清理任务判断锁是否仍对应真实日志文件（孤儿锁清理）并提供排障信息；
-            # 写入失败不影响加锁本身，旧版本仅 1 字节的锁文件也能正常锁定。
+            # 写入失败不影响加锁本身。
             try:
                 handle.seek(0, os.SEEK_END)
                 if handle.tell() <= 1:
@@ -1501,7 +1369,7 @@ def _lock_target_exists(root: Path, lock_path: Path, metadata: tuple[str, str]) 
         return candidate.exists()
     if kind == "abs":
         try:
-            # 旧格式 / 外部绝对路径锁文件：摘要必须与目标绝对路径一致，目标存在则保留
+            # 外部绝对路径锁文件：摘要必须与目标绝对路径一致，目标存在则保留
             target_path = Path(value)
             if not target_path.is_absolute():
                 return False
@@ -1520,8 +1388,8 @@ def _cleanup_orphan_lock_files(root: Path) -> int:
     安全约束：
     - 跳过修改时间在宽限期内的锁文件，避免误删并发写入刚创建、目标日志尚未落盘的锁；
     - 尝试非阻塞加锁，仍被进程持有的锁一律跳过；
-    - 新格式锁文件校验摘要与内部记录的目标日志路径一致，目标不存在才判定孤儿；
-    - 旧格式（仅 1 字节占位、无目标路径）锁文件在超过宽限期且未被占用时视为无效锁清理。
+    - 校验摘要与内部记录的目标日志路径一致，目标不存在才判定孤儿；
+    - 无目标信息或损坏的锁文件在超过宽限期且未被占用时视为无效锁清理。
     """
     lock_dir = root / STATE_DIR_NAME / INTERPROCESS_LOCK_DIR_NAME
     if not lock_dir.is_dir():
@@ -1543,7 +1411,7 @@ def _cleanup_orphan_lock_files(root: Path) -> int:
             continue
         metadata = _decode_lock_metadata(lock_path)
         if metadata is None:
-            # 旧格式 / 损坏锁文件：无目标信息，仅清理长期未被占用的残留
+            # 无目标信息或损坏的锁文件：仅清理长期未被占用的残留
             orphan = True
         else:
             orphan = not _lock_target_exists(root, lock_path, metadata)
@@ -1584,12 +1452,10 @@ def _remove_empty_dirs(base: Path) -> None:
 
 
 def cleanup_old_logs(runtime: bool = True) -> int:
-    """所有类型日志统一按「保留历史日志文件数」清理，并迁移旧状态、清理孤儿锁，返回删除的文件数。"""
+    """所有类型日志统一按「保留历史日志文件数」清理，并清理孤儿锁，返回删除的文件数。"""
     settings = _effective_settings(runtime)
     keep = int(getattr(settings, "log_backup_count", 90) or 0)
     root = _log_root()
-    # 每次清理前先迁移旧版本散落在 logs 根目录的状态文件 / 锁文件，兼容滚动升级
-    _migrate_legacy_runtime_state()
     removed = 0
     if keep > 0:
         # 运行日志家族按“保留历史日志文件数”清理历史备份，活跃文件本身不参与删除；
