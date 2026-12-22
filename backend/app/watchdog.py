@@ -53,6 +53,8 @@ from app.core.runtime_status import (
     service_status_path,
     status_matches_process,
     watchdog_lock_path,
+    watchdog_pid_path,
+    watchdog_stop_path,
 )
 
 # app/watchdog.py -> backend -> 项目根目录
@@ -64,6 +66,102 @@ ROOT_DIR = BACKEND_DIR.parent
 # 2：看门狗自身配置或运行错误（异常退出）
 EXIT_OK = 0
 EXIT_WATCHDOG_ERROR = 2
+
+# Windows 进程创建标志：看门狗与每个受托管服务各自运行在独立隐藏控制台中。
+# CREATE_NEW_CONSOLE 让进程拥有独立控制台，API 热重载在 Windows 上发出的控制台事件
+# 只作用于自身控制台，不会广播到看门狗或其他服务；STARTF_USESHOWWINDOW + SW_HIDE
+# 隐藏控制台窗口。相比 CREATE_NO_WINDOW，保留独立控制台句柄是为了让看门狗仍可通过
+# 附加控制台的方式向单个服务发送 CTRL_BREAK 做优雅停止。
+CREATE_NEW_CONSOLE = getattr(subprocess, "CREATE_NEW_CONSOLE", 0x00000010)
+STARTF_USESHOWWINDOW = getattr(subprocess, "STARTF_USESHOWWINDOW", 0x00000001)
+SW_HIDE = getattr(subprocess, "SW_HIDE", 0)
+
+
+def windows_hidden_console_kwargs() -> dict[str, Any]:
+    """返回 Windows 子进程“独立隐藏控制台”创建参数；非 Windows 返回空字典。
+
+    Windows 下看门狗自身、API、独立服务器、Celery 与前端都通过该参数启动，
+    使各进程控制台彼此隔离；POSIX 平台由 start_new_session 隔离会话与进程组。
+    """
+    if os.name != "nt":
+        return {}
+    startupinfo = subprocess.STARTUPINFO()
+    startupinfo.dwFlags |= STARTF_USESHOWWINDOW
+    startupinfo.wShowWindow = SW_HIDE
+    return {
+        "creationflags": CREATE_NEW_CONSOLE,
+        "startupinfo": startupinfo,
+    }
+
+
+def _console_break_helper(target_pid: int) -> int:
+    """隐藏辅助进程入口：附加到目标 PID 的独立控制台并广播 CTRL_BREAK。
+
+    看门狗与每个服务各自拥有独立控制台，看门狗进程内调用
+    GenerateConsoleCtrlEvent 无法跨控制台生效，因此由该辅助进程先分离自身控制台，
+    再附加到目标服务控制台广播 CTRL_BREAK。返回 0 表示信号已发出。
+    """
+    if os.name != "nt":
+        return 1
+    from ctypes import wintypes
+
+    ctrl_break_event = 1
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    handler_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.DWORD)
+
+    def _ignore_ctrl(_ctrl_type: int) -> bool:
+        # 辅助进程收到自己广播的 CTRL_BREAK 时返回 TRUE 忽略，避免被默认处理终止；
+        # 注意不能使用 SetConsoleCtrlHandler(None, TRUE)，该方式只忽略 CTRL_C
+        return True
+
+    ignore_handler = handler_type(_ignore_ctrl)
+    kernel32.FreeConsole.argtypes = []
+    kernel32.FreeConsole.restype = wintypes.BOOL
+    kernel32.AttachConsole.argtypes = [wintypes.DWORD]
+    kernel32.AttachConsole.restype = wintypes.BOOL
+    kernel32.GenerateConsoleCtrlEvent.argtypes = [wintypes.DWORD, wintypes.DWORD]
+    kernel32.GenerateConsoleCtrlEvent.restype = wintypes.BOOL
+    kernel32.SetConsoleCtrlHandler.argtypes = [handler_type, wintypes.BOOL]
+    kernel32.SetConsoleCtrlHandler.restype = wintypes.BOOL
+    kernel32.SetConsoleCtrlHandler(ignore_handler, True)
+    kernel32.FreeConsole()
+    if not kernel32.AttachConsole(int(target_pid)):
+        return 1
+    kernel32.SetConsoleCtrlHandler(ignore_handler, True)
+    try:
+        ok = kernel32.GenerateConsoleCtrlEvent(ctrl_break_event, 0)
+        if ok:
+            # 保持附加状态短暂等待系统完成控制台事件分发，避免 FreeConsole / 退出竞态
+            time.sleep(0.2)
+    finally:
+        kernel32.FreeConsole()
+    return 0 if ok else 1
+
+
+def _send_windows_console_break(target_pid: int, *, timeout: float = 5.0) -> bool:
+    """通过隐藏辅助进程向目标服务独立控制台发送 CTRL_BREAK（Windows 优雅停止）。"""
+    if os.name != "nt":
+        return False
+    try:
+        completed = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "app.watchdog",
+                "_console-break",
+                str(int(target_pid)),
+            ],
+            cwd=str(BACKEND_DIR),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            timeout=timeout,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return completed.returncode == 0
 
 
 def get_log_dir() -> Path:
@@ -905,10 +1003,14 @@ class ManagedProcess:
             return True
 
     def request_stop(self) -> None:
-        """发送优雅停止信号；POSIX 发给整个进程组，Windows 尝试 CTRL_BREAK。"""
+        """发送优雅停止信号；POSIX 发给整个进程组，Windows 附加目标控制台发送 CTRL_BREAK。"""
         if not self.is_active():
             return
         if os.name == "nt":
+            # 每个服务使用独立隐藏控制台，通过辅助进程附加到目标控制台发送 CTRL_BREAK；
+            # 失败时极少数场景退化为同控制台进程组信号，最终仍由超时后的强制结束兜底
+            if _send_windows_console_break(self.pid):
+                return
             try:
                 os.kill(self.pid, signal.CTRL_BREAK_EVENT)
             except (OSError, ValueError, AttributeError):
@@ -1094,8 +1196,9 @@ class LocalStack:
             "stderr": subprocess.STDOUT,
         }
         if os.name == "nt":
-            # 独立进程组让子进程不接收终端的 Ctrl+C，由看门狗统一清理
-            popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            # 每个服务使用独立隐藏控制台：API 热重载的控制台事件不会广播到看门狗或
+            # 其他服务；停止时由看门狗通过辅助进程附加到服务自己的控制台发送 CTRL_BREAK
+            popen_kwargs.update(windows_hidden_console_kwargs())
         else:
             # 新会话同时形成独立进程组，便于按组优雅停止和强杀
             popen_kwargs["start_new_session"] = True
@@ -1328,6 +1431,224 @@ class SingleInstanceLock:
             self._handle = None
 
 
+def _read_watchdog_pid(path: Path) -> int | None:
+    """读取看门狗 PID 记录文件，缺失或内容非法时返回 None。"""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    try:
+        pid = int(data.get("pid"))
+    except (TypeError, ValueError):
+        return None
+    return pid if pid > 0 else None
+
+
+def _write_watchdog_pid(path: Path) -> None:
+    """原子写入当前看门狗 PID 记录文件，供停止命令定位进程。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp_path = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    payload = {"pid": os.getpid(), "started_at": time.time()}
+    try:
+        temp_path.write_text(
+            json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
+            encoding="utf-8",
+        )
+        os.replace(temp_path, path)
+    finally:
+        try:
+            temp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def _remove_watchdog_pid(path: Path, expected_pid: int | None = None) -> None:
+    """删除看门狗 PID 记录文件；传入 expected_pid 时只删除属于该进程的文件。"""
+    if expected_pid is not None and _read_watchdog_pid(path) != expected_pid:
+        return
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _process_alive(pid: int) -> bool:
+    """跨平台判断指定 PID 进程是否仍存活（不复用信号，避免误发终止）。"""
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        # PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE：仅查询状态，不请求终止权限
+        open_process = kernel32.OpenProcess
+        open_process.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        open_process.restype = wintypes.HANDLE
+        wait_for_single_object = kernel32.WaitForSingleObject
+        wait_for_single_object.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+        wait_for_single_object.restype = wintypes.DWORD
+        close_handle = kernel32.CloseHandle
+        close_handle.argtypes = [wintypes.HANDLE]
+        close_handle.restype = wintypes.BOOL
+        handle = open_process(0x1000 | 0x00100000, False, int(pid))
+        if not handle:
+            # 进程存在但权限不足时按仍存活处理，避免误判后重复启动看门狗
+            return ctypes.get_last_error() == 5  # ERROR_ACCESS_DENIED
+        try:
+            # WAIT_TIMEOUT 表示进程仍存活；WAIT_OBJECT_0 表示已退出
+            return wait_for_single_object(handle, 0) == 0x00000102
+        finally:
+            close_handle(handle)
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def start_watchdog_detached(*, startup_timeout: float = 10.0) -> int:
+    """以后台独立隐藏控制台方式启动本地看门狗（供 Windows 启动脚本调用）。
+
+    Windows 下通过 windows_hidden_console_kwargs() 为看门狗创建独立隐藏控制台，
+    启动脚本退出或关闭终端不会影响看门狗及其托管的服务；等待看门狗写入 PID 文件
+    确认启动成功后返回 0，若子进程提前退出则返回非 0 并提示查看 watchdog.log。
+    POSIX 下使用 start_new_session 脱离当前终端会话，行为一致。
+    """
+    log_dir = get_log_dir()
+    pid_path = watchdog_pid_path(log_dir)
+    stop_request_path = watchdog_stop_path(log_dir)
+    existing_pid = _read_watchdog_pid(pid_path)
+    if existing_pid is not None:
+        if _process_alive(existing_pid):
+            print(
+                f"[watchdog] 已有看门狗实例在运行（PID={existing_pid}），"
+                "如需重启请先执行停止命令",
+                file=sys.stderr,
+            )
+            return EXIT_WATCHDOG_ERROR
+        _remove_watchdog_pid(pid_path, existing_pid)
+    try:
+        stop_request_path.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+    popen_kwargs: dict[str, Any] = {
+        "cwd": str(BACKEND_DIR),
+        "env": os.environ.copy(),
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+    }
+    if os.name == "nt":
+        popen_kwargs.update(windows_hidden_console_kwargs())
+    else:
+        popen_kwargs["start_new_session"] = True
+    try:
+        child = subprocess.Popen(
+            [sys.executable, "-m", "app.watchdog", "local"],
+            **popen_kwargs,
+        )
+    except OSError as exc:
+        print(f"[watchdog] 启动看门狗进程失败：{exc}", file=sys.stderr)
+        return EXIT_WATCHDOG_ERROR
+
+    deadline = time.monotonic() + max(startup_timeout, 0.1)
+    while time.monotonic() < deadline:
+        pid = _read_watchdog_pid(pid_path)
+        if pid is not None and _process_alive(pid):
+            print(f"[watchdog] 看门狗已在后台独立隐藏控制台启动（PID={pid}）")
+            print(f"[watchdog] 看门狗日志：{backend_service_log_path('watchdog')}")
+            print(
+                "[watchdog] 停止全部服务：运行 stop_windows.bat 或执行 "
+                ".venv\\Scripts\\python.exe -m app.watchdog stop"
+                if os.name == "nt"
+                else "[watchdog] 停止全部服务：执行 .venv/bin/python -m app.watchdog stop"
+            )
+            return EXIT_OK
+        # venv 启动器可能单独退出：先检查 PID 文件是否已由真实看门狗进程写入
+        exit_code = child.poll()
+        if exit_code is not None:
+            pid = _read_watchdog_pid(pid_path)
+            if pid is not None and _process_alive(pid):
+                continue
+            print(
+                f"[watchdog] 看门狗启动失败（退出码={exit_code}），"
+                f"请查看 {backend_service_log_path('watchdog')}",
+                file=sys.stderr,
+            )
+            return exit_code if exit_code != 0 else EXIT_WATCHDOG_ERROR
+        time.sleep(0.05)
+    print(
+        f"[watchdog] 等待看门狗启动超时（{startup_timeout:g} 秒），"
+        f"请查看 {backend_service_log_path('watchdog')}",
+        file=sys.stderr,
+    )
+    return EXIT_WATCHDOG_ERROR
+
+
+def stop_watchdog(*, timeout: float = 60.0) -> int:
+    """请求正在运行的本地看门狗优雅停止全部服务并退出。
+
+    同时写入停止请求文件（logs/.state/watchdog.stop）并向看门狗进程发送停止信号：
+    Windows 通过辅助进程附加看门狗独立隐藏控制台发送 CTRL_BREAK，POSIX 发送
+    SIGTERM；停止请求文件作为兜底，即使控制台信号失败也能在下一个轮询周期生效。
+    等待看门狗停止服务并释放进程后返回 0；超时返回 EXIT_WATCHDOG_ERROR。
+    """
+    log_dir = get_log_dir()
+    pid_path = watchdog_pid_path(log_dir)
+    stop_request_path = watchdog_stop_path(log_dir)
+    pid = _read_watchdog_pid(pid_path)
+    if pid is None:
+        print("[watchdog] 看门狗未运行")
+        return EXIT_OK
+    if not _process_alive(pid):
+        print(f"[watchdog] 看门狗未运行（清理残留 PID 记录：{pid}）")
+        _remove_watchdog_pid(pid_path, pid)
+        try:
+            stop_request_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return EXIT_OK
+
+    stop_request_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        stop_request_path.write_text(
+            json.dumps({"requested_at": time.time(), "pid": pid}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+    except OSError:
+        pass
+    if os.name == "nt":
+        _send_windows_console_break(pid)
+    else:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
+
+    deadline = time.monotonic() + max(timeout, 0.1)
+    while time.monotonic() < deadline:
+        if not _process_alive(pid):
+            _remove_watchdog_pid(pid_path, pid)
+            try:
+                stop_request_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            print(f"[watchdog] 看门狗已停止（PID={pid}）")
+            return EXIT_OK
+        time.sleep(0.1)
+    print(
+        f"[watchdog] 已发送停止请求，但看门狗在 {timeout:g} 秒内未退出（PID={pid}），"
+        f"请查看 {backend_service_log_path('watchdog')}",
+        file=sys.stderr,
+    )
+    return EXIT_WATCHDOG_ERROR
+
+
 # ---------------------------------------------------------------------------
 # 本地运行入口
 # ---------------------------------------------------------------------------
@@ -1387,9 +1708,15 @@ def _log_local_commands(logger: logging.Logger) -> None:
         frontend_log_path(),
     )
     logger.info(
-        "按 Ctrl+C 正常停止全部服务；各服务异常时由看门狗单独自动拉起（每服务默认 1 小时内最多 2 次，"
+        "正常停止全部服务：后台模式执行 python -m app.watchdog stop（Windows 也可运行 stop_windows.bat），"
+        "前台运行 local 时可按 Ctrl+C；各服务异常时由看门狗单独自动拉起（每服务默认 1 小时内最多 2 次，"
         "稳定运行满 24 小时重置计数；超过上限不再拉起并写入 watchdog.log）"
     )
+    if os.name == "nt":
+        logger.info(
+            "Windows 下看门狗与 API、文件服务器、RADIUS、Celery、前端各自使用独立隐藏控制台，"
+            "API 热重载或关闭任一窗口不影响其他服务"
+        )
 
 
 def run_local(
@@ -1407,6 +1734,15 @@ def run_local(
     except RuntimeError as exc:
         logger.error("%s", exc)
         return EXIT_WATCHDOG_ERROR
+
+    pid_path = watchdog_pid_path(log_dir)
+    stop_request_path = watchdog_stop_path(log_dir)
+    # 清理上次异常退出可能遗留的停止请求文件，避免本次启动后立即退出
+    try:
+        stop_request_path.unlink(missing_ok=True)
+    except OSError:
+        pass
+    _write_watchdog_pid(pid_path)
 
     stop_event = threading.Event()
     install_stop_handlers(stop_event)
@@ -1513,6 +1849,14 @@ def run_local(
             api_runtime.process = None
 
         while not stop_event.is_set():
+            # 后台模式通过 watchdog.stop 请求文件兜底触发停止（控制台信号不可用时仍可停止）
+            try:
+                if stop_request_path.exists():
+                    logger.info("检测到看门狗停止请求，开始停止本地业务进程")
+                    stop_event.set()
+                    break
+            except OSError:
+                pass
             now = time.monotonic()
             for key in service_keys:
                 if stop_event.is_set():
@@ -1575,6 +1919,11 @@ def run_local(
             stack.stop_all(config.stop_timeout)
         except Exception:  # noqa: BLE001
             logger.exception("清理本地业务进程时发生错误")
+        try:
+            stop_request_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        _remove_watchdog_pid(pid_path, os.getpid())
         lock.release()
 
     if exit_code == EXIT_OK:
@@ -1585,16 +1934,41 @@ def run_local(
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """命令行入口：python -m app.watchdog local（仅支持本地部署模式）。"""
+    """命令行入口：python -m app.watchdog local|start|stop。
+
+    - local：前台运行看门狗（Linux 启动脚本与调试使用，Ctrl+C 停止全部服务）；
+    - start：以后台独立隐藏控制台启动看门狗后返回（Windows 启动脚本使用）；
+    - stop：优雅停止后台看门狗及全部受托管服务；
+    - _console-break：内部辅助子命令，向目标 PID 所在独立控制台发送 CTRL_BREAK。
+    """
     parser = argparse.ArgumentParser(description="NetAuto 本地看门狗")
     parser.add_argument(
         "mode",
         nargs="?",
         default="local",
-        choices=("local",),
-        help="运行模式（仅支持 local）",
+        choices=("local", "start", "stop", "_console-break"),
+        help="运行模式（local：前台运行；start：后台隐藏启动；stop：停止运行中的看门狗）",
+    )
+    parser.add_argument(
+        "target",
+        nargs="?",
+        type=int,
+        help=argparse.SUPPRESS,
+    )
+    parser.add_argument(
+        "--timeout",
+        type=float,
+        default=60.0,
+        help="stop 命令等待看门狗退出的超时秒数（默认 60）",
     )
     args = parser.parse_args(argv)
+
+    if args.mode == "_console-break":
+        if args.target is None:
+            return EXIT_WATCHDOG_ERROR
+        return _console_break_helper(args.target)
+    if args.mode == "stop":
+        return stop_watchdog(timeout=args.timeout)
 
     port = os.environ.get("BACKEND_PORT", "8000")
     default_url = f"http://127.0.0.1:{port}/health"
@@ -1605,6 +1979,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     except ValueError as exc:
         print(f"[watchdog] 配置错误：{exc}", file=sys.stderr)
         return EXIT_WATCHDOG_ERROR
+    if args.mode == "start":
+        return start_watchdog_detached()
 
     logger = setup_logging(args.mode)
     logger.info(

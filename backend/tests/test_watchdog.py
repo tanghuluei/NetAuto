@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import io
 import json
+import logging
 import os
 import socket
 import subprocess
@@ -31,7 +33,12 @@ from app.core.runtime_status import (  # noqa: E402
     write_service_status,
 )
 from app.watchdog import (  # noqa: E402
+    CREATE_NEW_CONSOLE,
+    STARTF_USESHOWWINDOW,
+    SW_HIDE,
     ApiGuard,
+    LocalStack,
+    ManagedProcess,
     RestartBudget,
     SingleInstanceLock,
     WatchdogConfig,
@@ -44,6 +51,8 @@ from app.watchdog import (  # noqa: E402
     probe_port_listening,
     probe_radius_health,
     probe_tcp_port,
+    stop_watchdog,
+    windows_hidden_console_kwargs,
 )
 
 
@@ -563,6 +572,105 @@ class TestRunLocalSupervision(unittest.TestCase):
             logger.propagate = True
 
 
+    def test_stop_request_file_stops_watchdog_and_cleans_pid(self) -> None:
+        import logging
+
+        import app.watchdog as watchdog_mod
+        from app.core.runtime_status import watchdog_pid_path, watchdog_stop_path
+
+        class _AliveProc:
+            name = "API"
+            pid = 1111
+
+            def poll(self) -> int | None:
+                return None
+
+            def is_active(self) -> bool:
+                return True
+
+            def request_stop(self) -> None:
+                return None
+
+            def close(self) -> None:
+                return None
+
+        class _FakeStack:
+            def __init__(self, _logger: logging.Logger) -> None:
+                self.stopped = False
+
+            def start_service(self, _key: str) -> _AliveProc:
+                return _AliveProc()
+
+            def detach_service(self, _key: str) -> None:
+                return None
+
+            def stop_all(self, _timeout: float) -> None:
+                self.stopped = True
+
+        class _FakeLock:
+            def __init__(self, _path: Path) -> None:
+                return None
+
+            def acquire(self) -> None:
+                return None
+
+            def release(self) -> None:
+                return None
+
+        stop_events: list[threading.Event] = []
+        logger = logging.getLogger("netauto.test.run_local_stop_file")
+        logger.handlers = []
+        logger.propagate = False
+        logger.setLevel(logging.INFO)
+        config = WatchdogConfig(
+            "http://127.0.0.1:18999/health",
+            poll_interval=0.01,
+            http_timeout=0.05,
+            failure_threshold=1,
+            startup_grace=5.0,
+            stop_timeout=0.05,
+        )
+        result: list[int] = []
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(
+            os.environ,
+            {"LOG_DIR": tmp, "TASK_MODE": "eager", "BACKEND_PORT": "18999"},
+        ), mock.patch.object(
+            watchdog_mod, "available_service_keys", return_value=("api",)
+        ), mock.patch.object(
+            watchdog_mod,
+            "install_stop_handlers",
+            side_effect=lambda ev: stop_events.append(ev),
+        ), mock.patch.object(
+            watchdog_mod, "_probe_service_health", return_value=True
+        ), mock.patch.object(
+            watchdog_mod, "LocalStack", _FakeStack
+        ), mock.patch.object(
+            watchdog_mod, "SingleInstanceLock", _FakeLock
+        ):
+            thread = threading.Thread(
+                target=lambda: result.append(watchdog_mod.run_local(config, logger)),
+                daemon=True,
+            )
+            thread.start()
+            pid_path = watchdog_pid_path()
+            stop_path = watchdog_stop_path()
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline and not pid_path.exists():
+                time.sleep(0.01)
+            self.assertTrue(pid_path.exists())
+            self.assertEqual(
+                json.loads(pid_path.read_text(encoding="utf-8"))["pid"], os.getpid()
+            )
+            # 写入停止请求文件（模拟后台 stop 命令的跨进程兜底停止）
+            stop_path.write_text("{}", encoding="utf-8")
+            thread.join(timeout=5.0)
+            self.assertFalse(thread.is_alive())
+            self.assertEqual(result, [0])
+            self.assertTrue(stop_events and stop_events[0].is_set())
+            self.assertFalse(pid_path.exists())
+            self.assertFalse(stop_path.exists())
+
+
 class TestServiceLogLayout(unittest.TestCase):
     def test_each_backend_service_has_own_log_and_frontend_has_own_file(self) -> None:
         import unittest.mock
@@ -622,6 +730,205 @@ class TestProbeHealth(unittest.TestCase):
         started = time.monotonic()
         self.assertFalse(probe_health(url, 0.05))
         self.assertLess(time.monotonic() - started, 0.25)
+
+
+class TestWindowsIndependentConsole(unittest.TestCase):
+    """验证 Windows 下看门狗与每个受托管服务使用独立隐藏控制台。"""
+
+    @unittest.skipUnless(os.name == "nt", "仅 Windows 需要独立隐藏控制台")
+    def test_hidden_console_kwargs_creates_hidden_new_console(self) -> None:
+        kwargs = windows_hidden_console_kwargs()
+        self.assertEqual(kwargs["creationflags"], CREATE_NEW_CONSOLE)
+        startupinfo = kwargs["startupinfo"]
+        self.assertTrue(startupinfo.dwFlags & STARTF_USESHOWWINDOW)
+        self.assertEqual(startupinfo.wShowWindow, SW_HIDE)
+        # 非 Windows 平台返回空字典，不影响 POSIX 独立会话逻辑
+        with mock.patch("app.watchdog.os.name", "posix"):
+            self.assertEqual(windows_hidden_console_kwargs(), {})
+
+    @unittest.skipUnless(os.name == "nt", "仅 Windows 需要验证创建参数")
+    def test_local_stack_start_passes_independent_hidden_console(self) -> None:
+        import app.watchdog as watchdog_mod
+
+        captured: dict[str, object] = {}
+
+        class _FakePopen:
+            def __init__(self, command: list[str], **kwargs: object) -> None:
+                captured["command"] = command
+                captured["kwargs"] = kwargs
+                self.pid = 4321
+                self._handle = 0
+                self.stdout = io.BytesIO(b"")
+
+            def poll(self) -> int | None:
+                return None
+
+        class _FakeWriter:
+            def write(self, _text: str) -> None:
+                return None
+
+            def flush(self) -> None:
+                return None
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(
+            os.environ, {"LOG_DIR": tmp}
+        ), mock.patch.object(
+            watchdog_mod, "_log_writer_for", return_value=_FakeWriter()
+        ), mock.patch.object(
+            watchdog_mod, "_WindowsJob"
+        ) as job_cls, mock.patch.object(
+            watchdog_mod.subprocess, "Popen", side_effect=_FakePopen
+        ):
+            job_cls.create.return_value = None
+            stack = LocalStack(logging.getLogger("netauto.test.windows_console"))
+            proc = stack.start_service("api")
+            time.sleep(0.05)
+            self.assertEqual(proc.pid, 4321)
+            kwargs = captured["kwargs"]
+            assert isinstance(kwargs, dict)
+            self.assertEqual(kwargs["creationflags"], CREATE_NEW_CONSOLE)
+            startupinfo = kwargs["startupinfo"]
+            self.assertTrue(startupinfo.dwFlags & STARTF_USESHOWWINDOW)
+            self.assertEqual(startupinfo.wShowWindow, SW_HIDE)
+            self.assertIs(kwargs["stdin"], subprocess.DEVNULL)
+            self.assertIs(kwargs["stdout"], subprocess.PIPE)
+            self.assertIs(kwargs["stderr"], subprocess.STDOUT)
+            command = captured["command"]
+            assert isinstance(command, list)
+            # API 热重载参数保留：隔离后重载信号只影响 API 自己的控制台
+            self.assertIn("--reload", command)
+
+    @unittest.skipUnless(os.name == "nt", "仅 Windows 需要验证控制台停止信号")
+    def test_request_stop_uses_console_break_helper_for_hidden_console(self) -> None:
+        import app.watchdog as watchdog_mod
+
+        class _FakePopen:
+            pid = 2468
+            stdout = io.BytesIO(b"")
+
+            def poll(self) -> int | None:
+                return None
+
+        class _FakeWriter:
+            def write(self, _text: str) -> None:
+                return None
+
+            def flush(self) -> None:
+                return None
+
+        proc = ManagedProcess("API", _FakePopen(), _FakeWriter())  # type: ignore[arg-type]
+        with mock.patch.object(
+            watchdog_mod, "_send_windows_console_break", return_value=True
+        ) as send_break, mock.patch.object(watchdog_mod.os, "kill") as os_kill:
+            proc.request_stop()
+            send_break.assert_called_once_with(2468)
+            os_kill.assert_not_called()
+
+    @unittest.skipUnless(os.name == "nt", "仅 Windows 需要真实隐藏控制台")
+    def test_console_break_signal_reaches_child_in_hidden_console(self) -> None:
+        """真实拉起独立隐藏控制台子进程，验证附加控制台发送 CTRL_BREAK 生效。"""
+        import app.watchdog as watchdog_mod
+
+        with tempfile.TemporaryDirectory(dir=BACKEND_DIR / "tests") as tmp:
+            marker = Path(tmp) / "marker.txt"
+            script = Path(tmp) / "child.py"
+            script.write_text(
+                "import pathlib, signal, sys, time\n"
+                "marker = pathlib.Path(sys.argv[1])\n"
+                "def handler(signum, frame):\n"
+                "    marker.write_text(f'got {signum}', encoding='utf-8')\n"
+                "    sys.exit(0)\n"
+                "signal.signal(signal.SIGBREAK, handler)\n"
+                "marker.write_text('started', encoding='utf-8')\n"
+                "while True:\n"
+                "    time.sleep(0.05)\n",
+                encoding="utf-8",
+            )
+            kwargs: dict[str, object] = {
+                "stdin": subprocess.DEVNULL,
+                "stdout": subprocess.DEVNULL,
+                "stderr": subprocess.DEVNULL,
+            }
+            kwargs.update(windows_hidden_console_kwargs())
+            child = subprocess.Popen(
+                [sys.executable, str(script), str(marker)],
+                **kwargs,  # type: ignore[arg-type]
+            )
+            try:
+                deadline = time.monotonic() + 10.0
+                while time.monotonic() < deadline:
+                    if marker.exists() and marker.read_text(encoding="utf-8") == "started":
+                        break
+                    time.sleep(0.05)
+                self.assertTrue(marker.exists())
+                self.assertTrue(watchdog_mod._send_windows_console_break(child.pid))
+                deadline = time.monotonic() + 10.0
+                while time.monotonic() < deadline:
+                    if marker.read_text(encoding="utf-8") != "started":
+                        break
+                    time.sleep(0.05)
+                self.assertTrue(marker.read_text(encoding="utf-8").startswith("got "))
+                self.assertEqual(child.wait(timeout=5), 0)
+            finally:
+                if child.poll() is None:
+                    child.kill()
+                child.wait(timeout=5)
+
+    @unittest.skipUnless(os.name == "nt", "仅 Windows 需要真实隐藏控制台")
+    def test_stop_watchdog_signals_hidden_console_process_and_cleans_state(self) -> None:
+        import app.watchdog as watchdog_mod
+        from app.core.runtime_status import watchdog_pid_path, watchdog_stop_path
+
+        with tempfile.TemporaryDirectory(dir=BACKEND_DIR / "tests") as tmp:
+            marker = Path(tmp) / "stopped.txt"
+            script = Path(tmp) / "fake_watchdog.py"
+            script.write_text(
+                "import pathlib, signal, sys, time\n"
+                "marker = pathlib.Path(sys.argv[1])\n"
+                "def handler(signum, frame):\n"
+                "    marker.write_text('stopped', encoding='utf-8')\n"
+                "    sys.exit(0)\n"
+                "signal.signal(signal.SIGBREAK, handler)\n"
+                "marker.write_text('ready', encoding='utf-8')\n"
+                "while True:\n"
+                "    time.sleep(0.05)\n",
+                encoding="utf-8",
+            )
+            kwargs: dict[str, object] = {
+                "stdin": subprocess.DEVNULL,
+                "stdout": subprocess.DEVNULL,
+                "stderr": subprocess.DEVNULL,
+            }
+            kwargs.update(windows_hidden_console_kwargs())
+            child = subprocess.Popen(
+                [sys.executable, str(script), str(marker)],
+                **kwargs,  # type: ignore[arg-type]
+            )
+            try:
+                deadline = time.monotonic() + 10.0
+                while time.monotonic() < deadline:
+                    if marker.exists() and marker.read_text(encoding="utf-8") == "ready":
+                        break
+                    time.sleep(0.05)
+                self.assertTrue(marker.exists())
+                with mock.patch.dict(os.environ, {"LOG_DIR": tmp}):
+                    pid_path = watchdog_pid_path()
+                    stop_path = watchdog_stop_path()
+                    pid_path.parent.mkdir(parents=True, exist_ok=True)
+                    pid_path.write_text(
+                        json.dumps({"pid": child.pid, "started_at": time.time()}),
+                        encoding="utf-8",
+                    )
+                    self.assertEqual(stop_watchdog(timeout=10.0), 0)
+                    self.assertTrue(marker.exists())
+                    self.assertEqual(marker.read_text(encoding="utf-8"), "stopped")
+                    self.assertFalse(pid_path.exists())
+                    self.assertFalse(stop_path.exists())
+                child.wait(timeout=5)
+            finally:
+                if child.poll() is None:
+                    child.kill()
+                child.wait(timeout=5)
 
 
 class TestSingleInstanceLock(unittest.TestCase):

@@ -43,14 +43,14 @@
 3. 创建 `.venv` 并安装后端依赖；当 `backend/requirements.txt` 更新时间晚于 `.venv/.requirements.stamp` 时自动重装，避免新增依赖（如 AD 域同步的 `ldap3`）漏装。
 4. 安装前端依赖。
 5. 若根目录缺少 `.env`：存在 `.env.example` 时自动复制；**当前仓库未提供 `.env.example`，脚本只打印警告、不会中止**。请先手工创建 `.env`，至少配置 `SECRET_KEY`、`CREDENTIAL_KEY`（生产环境还需 `CORS_ORIGINS` 等）。
-6. 通过本地看门狗（`python -m app.watchdog local`）启动后端 `uvicorn --reload --reload-dir app`，健康检查通过后启动：
+6. 通过本地看门狗启动整套业务：Windows 上 `start_windows.bat` 执行 `python -m app.watchdog start`，在后台独立隐藏控制台运行看门狗；Linux / macOS 上 `start_linux.sh` 执行 `python -m app.watchdog local`，在前台运行看门狗。看门狗启动后端 `uvicorn --reload --reload-dir app`，健康检查通过后启动：
    - 独立文件服务器进程 `python -m app.servers.file_server`（FTP / TFTP）；
    - 独立 RADIUS 服务进程 `python -m app.servers.radius_server`；
    - `TASK_MODE=celery` 时的 Celery Worker / Beat；
    - 前端 Vite `npm run dev`。
-7. 后端服务（API / 文件服务器 / RADIUS / Celery Worker / Celery Beat / 看门狗）日志按服务分别写入 `logs/backend.log/<服务名>/<服务名>.log`；前端 Vite 日志写入 `logs/frontend.log/frontend.log`；不弹出独立命令窗口。后端只监听 `app` 目录变更，不会因 `data` 下 SQLite 写入触发重启。`TASK_MODE=eager` 时不启动 Worker / Beat。
+7. 后端服务（API / 文件服务器 / RADIUS / Celery Worker / Celery Beat / 看门狗）日志按服务分别写入 `logs/backend.log/<服务名>/<服务名>.log`；前端 Vite 日志写入 `logs/frontend.log/frontend.log`。Windows 下看门狗与每个服务都在各自独立隐藏控制台运行，不弹出可见命令窗口；API 只监听 `app` 目录变更，不会因 `data` 下 SQLite 写入触发重启，热重载发出的控制台信号只影响 API 自己的控制台，不会停止看门狗或其他服务。`TASK_MODE=eager` 时不启动 Worker / Beat。
 
-> 本地看门狗只在当前命令行窗口运行，按 `Ctrl+C` 或关闭终端会停止全部业务进程并退出，不会触发自动重启。运行期间逐服务监控 API、文件服务器、RADIUS、Celery Worker / Beat（仅 `TASK_MODE=celery` 时启动）与前端 Vite：服务进程退出或健康检查连续失败达到阈值时，只停止并自动拉起该服务，其他服务保持运行；**每个服务在 1 小时滑动窗口内最多自动拉起 2 次**，超过后不再自动拉起该服务并写入 `logs/backend.log/watchdog/watchdog.log`（看门狗继续监控其他服务），自动拉起后连续稳定运行满 24 小时则清空该服务的拉起计数。看门狗全程不操作数据库与 Redis，`logs/.state/watchdog.lock` 防止重复启动多个本地看门狗实例；超过上限的服务需人工排查后重新运行本地启动脚本恢复。
+> Windows 本地启动脚本在后台独立隐藏控制台启动看门狗后即返回，关闭启动脚本窗口不会停止任何服务；需要停止全部服务时运行 `stop_windows.bat`（或在 `backend` 目录执行 `.venv\Scripts\python.exe -m app.watchdog stop`），由看门狗逐个停止并清理子进程后退出。Linux / macOS 启动脚本仍在前台运行看门狗，按 `Ctrl+C` 或关闭终端会停止全部业务进程并退出。无论前台还是后台模式，停止动作都不会触发自动重启。运行期间逐服务监控 API、文件服务器、RADIUS、Celery Worker / Beat（仅 `TASK_MODE=celery` 时启动）与前端 Vite：服务进程退出或健康检查连续失败达到阈值时，只停止并自动拉起该服务，其他服务保持运行；**每个服务在 1 小时滑动窗口内最多自动拉起 2 次**，超过后不再自动拉起该服务并写入 `logs/backend.log/watchdog/watchdog.log`（看门狗继续监控其他服务），自动拉起后连续稳定运行满 24 小时则清空该服务的拉起计数。看门狗全程不操作数据库与 Redis，`logs/.state/watchdog.lock` 防止重复启动多个本地看门狗实例；超过上限的服务需人工排查后重新运行本地启动脚本恢复。
 
 默认地址（可用 `.env` 中的 `BACKEND_PORT` / `FRONTEND_PORT` / `VITE_PORT` / `VITE_API_PROXY` 修改，外部环境变量优先）：
 
@@ -60,6 +60,8 @@
 
 ```bat
 start_windows.bat
+rem 看门狗在后台独立隐藏控制台启动；需要停止全部本地服务时运行：
+stop_windows.bat
 ```
 
 ```bash
@@ -242,7 +244,7 @@ NetAuto/
 │   │   ├── services/            # 批量下发、文件传输、采集、配置检查、备份、调度、任务分发、设置、初始化、network/、report 等
 │   │   ├── workers/             # Celery 应用与任务（celery_app.py、tasks.py）
 │   │   ├── main.py              # FastAPI 入口（仅 API，含 colorama 初始化与启动校验）
-│   │   └── watchdog.py          # 本地服务看门狗（仅本地部署，python -m app.watchdog local）
+│   │   └── watchdog.py          # 本地服务看门狗（仅本地部署，python -m app.watchdog local|start|stop）
 │   ├── scripts/
 │   │   ├── reset_database.py    # 清空并重建数据库
 │   │   ├── reset_admin_password.py # 重置 admin 密码（清待改密、旧 Token 失效）
@@ -280,7 +282,9 @@ NetAuto/
 │   │   │   ├── radius-server.json   # RADIUS 实际监听地址 / 端口
 │   │   │   ├── celery-worker.json   # Celery Worker 主循环心跳（每 5 秒刷新 heartbeat_at）
 │   │   │   └── celery-beat.json     # Celery Beat 主循环心跳（每 5 秒刷新 heartbeat_at）
-│   │   └── watchdog.lock        # 本地看门狗单实例锁文件
+│   │   ├── watchdog.lock        # 本地看门狗单实例锁文件
+│   │   ├── watchdog.pid         # 后台看门狗 PID 记录（stop 命令据此定位进程）
+│   │   └── watchdog.stop        # 后台看门狗停止请求文件（控制台信号不可用时的兜底）
 │   ├── backend.log/<服务名>/<服务名>.log  # api / file-server / radius-server / celery-worker / celery-beat / watchdog
 │   ├── frontend.log/frontend.log
 │   ├── task/<任务类型>/<YYYY-MM-DD_HH-mm-ss>/...
@@ -289,6 +293,7 @@ NetAuto/
 ├── .env                         # 根目录环境变量（需手工创建，仓库未提供 .env.example）
 ├── docker-compose.yml
 ├── start_windows.bat
+├── stop_windows.bat            # Windows 停止本地看门狗与全部受托管服务
 ├── start_linux.sh
 ├── README.md
 └── NetAuto使用说明书.docx
@@ -345,7 +350,7 @@ NetAuto/
 
 ### 5.2 本地服务看门狗（`backend/app/watchdog.py`）
 
-看门狗只用于本地部署，只依赖 Python 标准库，入口 `python -m app.watchdog local`。它对每个本地业务服务分别做进程存活与健康检查，**全程不连接数据库和 Redis**；数据库和 Redis 也不在停止 / 重启范围内。Docker 部署不使用看门狗，各容器通过 `restart: unless-stopped` 处理异常退出。
+看门狗只用于本地部署，只依赖 Python 标准库，入口 `python -m app.watchdog local`（前台运行，Linux 启动脚本与调试使用）、`python -m app.watchdog start`（后台独立隐藏控制台启动，Windows 启动脚本使用）和 `python -m app.watchdog stop`（停止后台看门狗及全部受托管服务）。它对每个本地业务服务分别做进程存活与健康检查，**全程不连接数据库和 Redis**；数据库和 Redis 也不在停止 / 重启范围内。Docker 部署不使用看门狗，API 容器运行不带 `--reload` 的 `uvicorn`，各容器相互独立并通过 `restart: unless-stopped` 处理异常退出；Linux 本地模式下每个子服务使用独立会话 / 进程组，都不存在 Windows 共享控制台被 API 热重载信号连带关闭的问题。
 
 - **健康判定（进程退出 + 端口 / 健康检查 + Celery 主循环心跳）**：
   - API：周期性请求 `GET /health`（绕过系统代理，单次超时默认 2 秒），要求 HTTP 200 且 JSON `status == "ok"`；
@@ -355,8 +360,10 @@ NetAuto/
   - Celery Worker / Beat：不监听业务端口，除托管进程存活外，还读取 `logs/.state/heartbeat/celery-worker.json` / `celery-beat.json` 中由主循环每 5 秒刷新的 `heartbeat_at`；看门狗每 3 秒检查一次，超过 `WATCHDOG_CELERY_HEARTBEAT_TIMEOUT`（默认 15 秒）未刷新即判定主循环挂死并只拉起该服务（进程仍存活但事件循环 / 调度循环卡死同样触发）。
   - **实例归属校验**：看门狗每次启动服务都生成独立 `NETAUTO_INSTANCE_TOKEN` 注入子进程环境，服务写入状态 / 心跳文件时自动带入 `instance_token`，看门狗按令牌判断文件是否属于当前托管实例（未提供令牌时兼容按 `pid` 校验）。这修复了 Windows 虚拟环境启动器 / Celery `spawn` 子进程实际代码 PID 与看门狗托管 PID 不同时，旧实例遗留或正常状态文件被误判的问题。
   - 启动宽限期（默认 20 秒）内不因偶发探测失败触发故障，首次健康后进入运行监控；运行中连续失败达到阈值（默认 3 次）判定异常，任一次成功清零计数；进程退出立即判定异常；Celery Worker / Beat 主循环心跳超时本身已跨多个心跳周期，首次判定即触发异常。独立服务器启动并成功监听后把实际端口原子写入 `logs/.state/heartbeat/<服务名>.json`，停止时删除。
-- **本地模式 `local`**：先拉起 API，健康后拉起文件服务器、RADIUS、Celery（`TASK_MODE=celery` 时）与 Vite。看门狗作为父进程精确托管子进程树（Windows Job Object + 针对托管根 PID 的 `taskkill /T` 兜底；Linux / macOS 独立会话 / 进程组），不按进程名误杀。运行中单个服务异常（进程退出或健康检查未通过）时，只停止并自动拉起该服务，其他服务继续运行；**API 异常时也只重启 API，文件服务器、RADIUS、Celery 与前端保持运行**。
-- **自动拉起配额**：按服务独立统计，初始启动与手动 `Ctrl+C` 停止不计入次数；每个服务在 1 小时滑动窗口内最多自动拉起 2 次（`WATCHDOG_RESTART_LIMIT` / `WATCHDOG_RESTART_WINDOW`）。窗口内次数已满时再发生故障，不再自动拉起该服务（标记为已停止 / 配额耗尽并记录错误日志），看门狗继续监控其他服务；该服务不会自动恢复，需人工排查后重新运行本地启动脚本。自动拉起后的服务连续稳定运行满 24 小时（`WATCHDOG_STABLE_RESET`）时清空该服务的拉起计数，恢复完整额度；被配额耗尽停止的服务因未运行不会自动重置。手动 `Ctrl+C` / 关闭终端会停止全部业务进程并干净退出，不触发自动重启。`logs/.state/watchdog.lock` 防止本地重复启动。
+- **本地模式 `local` / `start` / `stop`**：先拉起 API，健康后拉起文件服务器、RADIUS、Celery（`TASK_MODE=celery` 时）与 Vite。看门狗作为父进程精确托管子进程树（Windows Job Object + 针对托管根 PID 的 `taskkill /T` 兜底；Linux / macOS 独立会话 / 进程组），不按进程名误杀。运行中单个服务异常（进程退出或健康检查未通过）时，只停止并自动拉起该服务，其他服务继续运行；**API 异常或 API 热重载时都不影响文件服务器、RADIUS、Celery 与前端**。
+  - **Windows 独立隐藏控制台**：`start` 通过 `CREATE_NEW_CONSOLE` + `STARTF_USESHOWWINDOW / SW_HIDE` 为看门狗创建独立隐藏控制台；看门狗为 API、文件服务器、RADIUS、Celery Worker / Beat、前端各自创建独立隐藏控制台。Uvicorn `--reload` 在 Windows 上发出的 `CTRL_C_EVENT` 只作用于 API 自己的控制台，看门狗与其他服务不会收到；子进程 stdout / stderr 仍通过管道由看门狗统一写日志。停止单个服务时，看门狗通过隐藏辅助进程附加到该服务的独立控制台广播 `CTRL_BREAK` 做优雅停止，超时后按 Job Object / 进程树精确强杀，不依赖共享控制台信号；看门狗自身与每个服务的控制台互不干扰。
+  - **后台启动与停止**：`start` 启动看门狗后写入 `logs/.state/watchdog.pid` 并等待确认启动成功，启动脚本随后返回；看门狗运行中在 `logs/.state/watchdog.pid` 记录自身 PID。`stop`（`stop_windows.bat` 调用）写入 `logs/.state/watchdog.stop` 停止请求并发送控制台 `CTRL_BREAK`（Linux 发送 `SIGTERM`），等待看门狗按“先依赖服务后 API”的顺序停止全部业务进程、清理 PID / 停止请求文件并释放 `logs/.state/watchdog.lock` 后退出；停止请求文件同时作为控制台信号失败时的兜底，看门狗主循环每个探测周期检查一次。
+- **自动拉起配额**：按服务独立统计，初始启动与手动停止（`stop` / `stop_windows.bat` / 前台 `Ctrl+C`）不计入次数；每个服务在 1 小时滑动窗口内最多自动拉起 2 次（`WATCHDOG_RESTART_LIMIT` / `WATCHDOG_RESTART_WINDOW`）。窗口内次数已满时再发生故障，不再自动拉起该服务（标记为已停止 / 配额耗尽并记录错误日志），看门狗继续监控其他服务；该服务不会自动恢复，需人工排查后重新运行本地启动脚本。自动拉起后的服务连续稳定运行满 24 小时（`WATCHDOG_STABLE_RESET`）时清空该服务的拉起计数，恢复完整额度；被配额耗尽停止的服务因未运行不会自动重置。手动停止（Windows 后台模式执行 `stop_windows.bat` 或 `python -m app.watchdog stop`；Linux 前台模式按 `Ctrl+C` 或关闭终端）会停止全部业务进程并干净退出，不触发自动重启。`logs/.state/watchdog.lock` 防止本地重复启动。
 - **监控范围**：只监控看门狗托管的本地业务进程（API、文件服务器、RADIUS、Celery Worker / Beat、前端 Vite），不监控也不管理数据库与 Redis。
 - **日志**：故障检测、重启尝试、配额超限、24 小时计数重置等事件都写入 `logs/backend.log/watchdog/watchdog.log`。本地模式由看门狗进程内共享写入器将子进程 stdout / stderr 管道按服务分别头插写入 `logs/backend.log/<服务名>/<服务名>.log` 与 `logs/frontend.log/frontend.log`，并通过 `NETAUTO_LOG_SERVICE` 标识子进程服务、通过 `NETAUTO_LOG_STDOUT_CAPTURED=1` 让 Python 子进程只保留控制台流输出、不直接打开服务日志文件，避免 Windows 下多进程句柄导致轮转重命名失败，也避免重复落盘。日志名区分来源：`netauto.watchdog.local` 看门狗、`uvicorn*` API、`__main__` 独立服务器、`celery*` Worker/Beat。
 
@@ -481,7 +488,9 @@ logs/
 │   │   ├── radius-server.json      # RADIUS 实际监听地址 / 端口
 │   │   ├── celery-worker.json      # Celery Worker 主循环心跳（每 5 秒刷新）
 │   │   └── celery-beat.json        # Celery Beat 主循环心跳（每 5 秒刷新）
-│   └── watchdog.lock               # 本地看门狗单实例锁文件
+│   ├── watchdog.lock               # 本地看门狗单实例锁文件
+│   ├── watchdog.pid                # 后台看门狗 PID 记录（start 写入 / stop 读取）
+│   └── watchdog.stop               # 后台看门狗停止请求文件（stop 写入 / 看门狗退出时清理）
 ├── backend.log/
 │   ├── api/api.log                 # API 进程（Uvicorn 启动 / 运行 / 访问日志、/health 小时汇总）
 │   ├── file-server/file-server.log # 独立 FTP / TFTP 文件服务器

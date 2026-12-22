@@ -55,6 +55,16 @@ def watchdog_lock_path(log_dir: Path | None = None) -> Path:
     return log_state_dir(log_dir) / "watchdog.lock"
 
 
+def watchdog_pid_path(log_dir: Path | None = None) -> Path:
+    """返回本地看门狗 PID 记录文件路径 logs/.state/watchdog.pid。"""
+    return log_state_dir(log_dir) / "watchdog.pid"
+
+
+def watchdog_stop_path(log_dir: Path | None = None) -> Path:
+    """返回本地看门狗停止请求文件路径 logs/.state/watchdog.stop。"""
+    return log_state_dir(log_dir) / "watchdog.stop"
+
+
 def _normalize_service_name(service: str) -> str:
     """校验并规范化服务名，避免状态文件路径穿越。"""
     normalized = str(service or "").strip().lower()
