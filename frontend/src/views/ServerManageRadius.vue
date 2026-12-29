@@ -892,6 +892,19 @@ const acctAcceptRate = computed(() => {
   return Math.min(100, Math.round((runtime.acct_accepts / runtime.acct_requests) * 100))
 })
 
+// 认证 / 计费请求悬停明细：运行状态卡片仅显示主值，细分统计收纳在悬停提示中
+const authDetailText = computed(() => {
+  const runtime = builtinConfig.value?.runtime
+  if (!runtime) return '暂无认证请求明细'
+  return `通过 ${formatCount(runtime.auth_accepts)} · 拒绝 ${formatCount(runtime.auth_rejects)} · 挑战 ${formatCount(runtime.auth_challenges)} · 异常 ${formatCount(runtime.auth_errors)} · 通过率 ${authAcceptRate.value}%`
+})
+
+const acctDetailText = computed(() => {
+  const runtime = builtinConfig.value?.runtime
+  if (!runtime) return '暂无计费请求明细'
+  return `成功 ${formatCount(runtime.acct_accepts)} · 异常 ${formatCount(runtime.acct_errors)} · 成功率 ${acctAcceptRate.value}%`
+})
+
 const externalEnabledTotal = computed(() => failoverConfig.value?.external_enabled_total ?? 0)
 const externalOnlineTotal = computed(() => failoverConfig.value?.external_online_total ?? 0)
 const externalOnlineRate = computed(() =>
@@ -1168,82 +1181,123 @@ onMounted(() => {
         <!-- 运行总览 -->
         <el-tab-pane label="运行总览" name="overview">
           <div class="wb-body" v-loading="overviewLoading">
-            <el-card shadow="never" class="mb-16">
+            <el-card shadow="never" class="mb-16 radius-status-card">
               <template #header>
                 <span class="card-header">运行状态</span>
               </template>
-              <el-descriptions :column="2" border size="small">
-                <el-descriptions-item label="内置 RADIUS 服务" :span="2">
-                  <div class="server-status-row">
+              <!-- 紧凑指标网格：每行 4 格，仅展示主值，详细统计收纳在悬停提示中 -->
+              <el-descriptions :column="4" border size="small">
+                <el-descriptions-item label="服务状态">
+                  <el-tooltip :content="runtimeMessage" placement="top">
                     <el-tag :type="runtimeOnline ? 'success' : 'danger'" size="small">
                       {{ runtimeOnline ? '在线' : '离线' }}
                     </el-tag>
-                    <span class="muted">{{ runtimeMessage }}</span>
-                    <span v-if="builtinConfig?.runtime.hostname || builtinConfig?.runtime.pid" class="muted">
-                      主机 {{ builtinConfig?.runtime.hostname || '-' }} · PID {{ builtinConfig?.runtime.pid || '-' }}
-                    </span>
-                  </div>
-                  <div v-if="builtinConfig?.runtime.last_reload_error" class="server-error">
-                    热重载失败：{{ builtinConfig.runtime.last_reload_error }}
-                  </div>
+                  </el-tooltip>
                 </el-descriptions-item>
                 <el-descriptions-item label="当前主用">
-                  <el-tag type="primary" size="small" effect="plain">{{ currentPrimaryLabel }}</el-tag>
-                  <span class="muted descriptor-tip">按主备偏好与实时可用性自动调度</span>
+                  <el-tooltip content="按主备偏好与实时可用性自动调度" placement="top">
+                    <el-tag type="primary" size="small" effect="plain">{{ currentPrimaryLabel }}</el-tag>
+                  </el-tooltip>
                 </el-descriptions-item>
                 <el-descriptions-item label="监听端口">
-                  UDP {{ builtinConfig?.runtime.auth_port || configForm.auth_port }} /
-                  {{ builtinConfig?.runtime.acct_port || configForm.acct_port }}
-                  <span class="muted descriptor-tip">{{ builtinConfig?.runtime.bind_host || configForm.bind_host }}</span>
+                  <el-tooltip
+                    :content="'监听地址：' + (builtinConfig?.runtime.bind_host || configForm.bind_host)"
+                    placement="top"
+                  >
+                    <span>
+                      UDP {{ builtinConfig?.runtime.auth_port || configForm.auth_port }} /
+                      {{ builtinConfig?.runtime.acct_port || configForm.acct_port }}
+                    </span>
+                  </el-tooltip>
                 </el-descriptions-item>
                 <el-descriptions-item label="外部 RADIUS 服务器">
-                  <el-tag :type="externalStateTagType" size="small" effect="plain">{{ externalStateLabel }}</el-tag>
-                  <span class="muted descriptor-tip">启用 {{ externalEnabledTotal }} 台 · 在线 {{ externalOnlineTotal }} 台</span>
-                </el-descriptions-item>
-                <el-descriptions-item label="外部在线率">
-                  {{ externalEnabledTotal ? externalOnlineRate + '%' : '-' }}
-                  <span class="muted descriptor-tip">Status-Server 优先探测</span>
+                  <el-tooltip
+                    :content="`启用 ${externalEnabledTotal} 台 · 在线 ${externalOnlineTotal} 台`"
+                    placement="top"
+                  >
+                    <el-tag :type="externalStateTagType" size="small" effect="plain">
+                      {{ externalStateLabel }}
+                    </el-tag>
+                  </el-tooltip>
                 </el-descriptions-item>
                 <el-descriptions-item label="认证请求">
-                  {{ formatCount(builtinConfig?.runtime.auth_requests) }}
-                  <span class="muted descriptor-tip">
-                    通过 {{ formatCount(builtinConfig?.runtime.auth_accepts) }} ·
-                    拒绝 {{ formatCount(builtinConfig?.runtime.auth_rejects) }} ·
-                    挑战 {{ formatCount(builtinConfig?.runtime.auth_challenges) }} ·
-                    异常 {{ formatCount(builtinConfig?.runtime.auth_errors) }} ·
-                    通过率 {{ authAcceptRate }}%
-                  </span>
+                  <el-tooltip :content="authDetailText" placement="top">
+                    <span>
+                      {{ formatCount(builtinConfig?.runtime.auth_requests) }}（{{ authAcceptRate }}%）
+                    </span>
+                  </el-tooltip>
                 </el-descriptions-item>
                 <el-descriptions-item label="计费请求">
-                  {{ formatCount(builtinConfig?.runtime.acct_requests) }}
-                  <span class="muted descriptor-tip">
-                    成功 {{ formatCount(builtinConfig?.runtime.acct_accepts) }} ·
-                    异常 {{ formatCount(builtinConfig?.runtime.acct_errors) }} ·
-                    成功率 {{ acctAcceptRate }}% · 会话总数 {{ formatCount(overviewSessionsTotal) }}
-                  </span>
+                  <el-tooltip
+                    :content="acctDetailText + ' · 会话总数 ' + formatCount(overviewSessionsTotal)"
+                    placement="top"
+                  >
+                    <span>
+                      {{ formatCount(builtinConfig?.runtime.acct_requests) }}（{{ acctAcceptRate }}%）
+                    </span>
+                  </el-tooltip>
                 </el-descriptions-item>
                 <el-descriptions-item label="重传去重命中">
-                  {{ formatCount(builtinConfig?.runtime.dedup_hits) }}
-                  <span class="muted descriptor-tip">相同来源与报文在 TTL 内回放缓存的响应</span>
+                  <el-tooltip content="相同来源与报文在 TTL 内回放缓存的响应" placement="top">
+                    <span>{{ formatCount(builtinConfig?.runtime.dedup_hits) }}</span>
+                  </el-tooltip>
                 </el-descriptions-item>
                 <el-descriptions-item label="限流 / 过载丢弃">
-                  {{ formatCount(builtinConfig?.runtime.dropped_rate_limit) }} /
-                  {{ formatCount(builtinConfig?.runtime.dropped_overload) }}
-                  <span class="muted descriptor-tip">单 IP 每秒限流 / 共享并发槽位已满</span>
+                  <el-tooltip content="单 IP 每秒限流 / 共享并发槽位已满" placement="top">
+                    <span>
+                      {{ formatCount(builtinConfig?.runtime.dropped_rate_limit) }} /
+                      {{ formatCount(builtinConfig?.runtime.dropped_overload) }}
+                    </span>
+                  </el-tooltip>
                 </el-descriptions-item>
-                <el-descriptions-item label="探测策略">
-                  间隔 {{ failoverConfig?.probe_interval_seconds ?? '-' }}s / 超时
-                  {{ failoverConfig?.probe_timeout_seconds ?? '-' }}s
-                  <span class="muted descriptor-tip">Status-Server 优先，剩余预算内回退合成 Access-Request</span>
+                <el-descriptions-item label="外部在线率">
+                  <el-tooltip content="Status-Server 优先探测，启用服务器在线比例" placement="top">
+                    <span>{{ externalEnabledTotal ? externalOnlineRate + '%' : '-' }}</span>
+                  </el-tooltip>
                 </el-descriptions-item>
-                <el-descriptions-item label="转发超时">
-                  单次 {{ failoverConfig?.proxy_timeout_seconds ?? '-' }}s / 总预算
-                  {{ failoverConfig?.proxy_total_timeout_seconds ?? '-' }}s
-                  <span v-if="failoverConfig?.proxy_source_ip" class="muted descriptor-tip">
-                    转发源 IP {{ failoverConfig.proxy_source_ip }}
-                  </span>
+                <el-descriptions-item label="探测间隔">
+                  <el-tooltip content="后台主动 UDP 探测周期" placement="top">
+                    <span>{{ failoverConfig?.probe_interval_seconds ?? '-' }} 秒</span>
+                  </el-tooltip>
+                </el-descriptions-item>
+                <el-descriptions-item label="探测超时">
+                  <el-tooltip content="Status-Server 优先，剩余预算内回退合成 Access-Request" placement="top">
+                    <span>{{ failoverConfig?.probe_timeout_seconds ?? '-' }} 秒</span>
+                  </el-tooltip>
+                </el-descriptions-item>
+                <el-descriptions-item label="单次 / 总超时">
+                  <el-tooltip
+                    content="单次等待单台服务器上限 / 多台共享整体预算，耗尽后回退另一侧"
+                    placement="top"
+                  >
+                    <span>
+                      {{ failoverConfig?.proxy_timeout_seconds ?? '-' }} /
+                      {{ failoverConfig?.proxy_total_timeout_seconds ?? '-' }} 秒
+                    </span>
+                  </el-tooltip>
+                </el-descriptions-item>
+                <el-descriptions-item label="转发源 IP">
+                  <el-tooltip content="外部 RADIUS 按来源 IP 校验 NAS 时绑定本机出口 IP" placement="top">
+                    <span>{{ failoverConfig?.proxy_source_ip || '自动' }}</span>
+                  </el-tooltip>
+                </el-descriptions-item>
+                <el-descriptions-item label="主机">
+                  {{ builtinConfig?.runtime.hostname || '-' }}
+                </el-descriptions-item>
+                <el-descriptions-item label="进程 PID">
+                  {{ builtinConfig?.runtime.pid || '-' }}
+                </el-descriptions-item>
+                <el-descriptions-item label="最近热重载">
+                  {{
+                    builtinConfig?.runtime.config_reloaded_at
+                      ? formatTime(builtinConfig.runtime.config_reloaded_at)
+                      : '-'
+                  }}
                 </el-descriptions-item>
               </el-descriptions>
+              <div v-if="builtinConfig?.runtime.last_reload_error" class="server-error status-card-error">
+                热重载失败：{{ builtinConfig.runtime.last_reload_error }}
+              </div>
             </el-card>
 
             <el-card shadow="never" class="mb-16">
@@ -1317,21 +1371,18 @@ onMounted(() => {
         <!-- 内置 RADIUS 服务 -->
         <el-tab-pane label="内置服务" name="server">
           <div class="wb-body" v-loading="configLoading">
-            <el-card shadow="never" class="mb-16">
+            <el-card shadow="never" class="mb-16 radius-status-card">
               <template #header>
                 <span class="card-header">运行状态</span>
               </template>
-              <el-descriptions :column="2" border size="small">
-                <el-descriptions-item label="服务状态" :span="2">
-                  <div class="server-status-row">
+              <!-- 紧凑指标网格：每行 4 格，仅展示主值，详细统计收纳在悬停提示中 -->
+              <el-descriptions :column="4" border size="small">
+                <el-descriptions-item label="服务状态">
+                  <el-tooltip :content="runtimeMessage" placement="top">
                     <el-tag :type="runtimeOnline ? 'success' : 'danger'" size="small">
                       {{ runtimeOnline ? '在线' : '离线' }}
                     </el-tag>
-                    <span class="muted">{{ runtimeMessage }}</span>
-                  </div>
-                  <div v-if="builtinConfig?.runtime.last_reload_error" class="server-error">
-                    热重载失败：{{ builtinConfig.runtime.last_reload_error }}
-                  </div>
+                  </el-tooltip>
                 </el-descriptions-item>
                 <el-descriptions-item label="主机">
                   {{ builtinConfig?.runtime.hostname || '-' }}
@@ -1339,10 +1390,18 @@ onMounted(() => {
                 <el-descriptions-item label="进程 PID">
                   {{ builtinConfig?.runtime.pid || '-' }}
                 </el-descriptions-item>
-                <el-descriptions-item label="监听地址" :span="2">
-                  {{ builtinConfig?.runtime.bind_host || configForm.bind_host }} · UDP
-                  {{ builtinConfig?.runtime.auth_port || configForm.auth_port }} /
-                  {{ builtinConfig?.runtime.acct_port || configForm.acct_port }}
+                <el-descriptions-item label="监听地址">
+                  <el-tooltip content="监听地址变更将自动热重载；容器部署需同步端口映射" placement="top">
+                    <span>{{ builtinConfig?.runtime.bind_host || configForm.bind_host }}</span>
+                  </el-tooltip>
+                </el-descriptions-item>
+                <el-descriptions-item label="监听端口">
+                  <el-tooltip content="认证 / 计费 UDP 监听端口" placement="top">
+                    <span>
+                      UDP {{ builtinConfig?.runtime.auth_port || configForm.auth_port }} /
+                      {{ builtinConfig?.runtime.acct_port || configForm.acct_port }}
+                    </span>
+                  </el-tooltip>
                 </el-descriptions-item>
                 <el-descriptions-item label="最近心跳">
                   {{ formatTime(builtinConfig?.runtime.heartbeat_at) }}
@@ -1354,39 +1413,47 @@ onMounted(() => {
                       : '-'
                   }}
                 </el-descriptions-item>
-                <el-descriptions-item label="配置摘要" :span="2">
-                  {{
-                    builtinConfig?.runtime.listen_config_hash
-                      ? builtinConfig.runtime.listen_config_hash.slice(0, 12)
-                      : '-'
-                  }}
+                <el-descriptions-item label="配置摘要">
+                  <el-tooltip
+                    v-if="builtinConfig?.runtime.listen_config_hash"
+                    :content="builtinConfig.runtime.listen_config_hash"
+                    placement="top"
+                  >
+                    <span>{{ builtinConfig.runtime.listen_config_hash.slice(0, 12) }}</span>
+                  </el-tooltip>
+                  <span v-else>-</span>
                 </el-descriptions-item>
-                <el-descriptions-item label="认证请求" :span="2">
-                  {{ formatCount(builtinConfig?.runtime.auth_requests) }}
-                  <span class="muted descriptor-tip">
-                    通过 {{ formatCount(builtinConfig?.runtime.auth_accepts) }} ·
-                    拒绝 {{ formatCount(builtinConfig?.runtime.auth_rejects) }} ·
-                    挑战 {{ formatCount(builtinConfig?.runtime.auth_challenges) }} ·
-                    异常 {{ formatCount(builtinConfig?.runtime.auth_errors) }}
-                  </span>
+                <el-descriptions-item label="认证请求">
+                  <el-tooltip :content="authDetailText" placement="top">
+                    <span>
+                      {{ formatCount(builtinConfig?.runtime.auth_requests) }}（{{ authAcceptRate }}%）
+                    </span>
+                  </el-tooltip>
                 </el-descriptions-item>
-                <el-descriptions-item label="计费请求" :span="2">
-                  {{ formatCount(builtinConfig?.runtime.acct_requests) }}
-                  <span class="muted descriptor-tip">
-                    成功 {{ formatCount(builtinConfig?.runtime.acct_accepts) }} ·
-                    异常 {{ formatCount(builtinConfig?.runtime.acct_errors) }}
-                  </span>
+                <el-descriptions-item label="计费请求">
+                  <el-tooltip :content="acctDetailText" placement="top">
+                    <span>
+                      {{ formatCount(builtinConfig?.runtime.acct_requests) }}（{{ acctAcceptRate }}%）
+                    </span>
+                  </el-tooltip>
                 </el-descriptions-item>
-                <el-descriptions-item label="重传去重命中" :span="2">
-                  {{ formatCount(builtinConfig?.runtime.dedup_hits) }}
-                  <span class="muted descriptor-tip">相同来源与原始报文直接回放缓存响应</span>
+                <el-descriptions-item label="重传去重命中">
+                  <el-tooltip content="相同来源与原始报文直接回放缓存响应" placement="top">
+                    <span>{{ formatCount(builtinConfig?.runtime.dedup_hits) }}</span>
+                  </el-tooltip>
                 </el-descriptions-item>
-                <el-descriptions-item label="限流 / 过载丢弃" :span="2">
-                  {{ formatCount(builtinConfig?.runtime.dropped_rate_limit) }} /
-                  {{ formatCount(builtinConfig?.runtime.dropped_overload) }}
-                  <span class="muted descriptor-tip">单 IP 每秒限流 / 共享并发槽位已满丢弃</span>
+                <el-descriptions-item label="限流 / 过载丢弃">
+                  <el-tooltip content="单 IP 每秒限流 / 共享并发槽位已满丢弃" placement="top">
+                    <span>
+                      {{ formatCount(builtinConfig?.runtime.dropped_rate_limit) }} /
+                      {{ formatCount(builtinConfig?.runtime.dropped_overload) }}
+                    </span>
+                  </el-tooltip>
                 </el-descriptions-item>
               </el-descriptions>
+              <div v-if="builtinConfig?.runtime.last_reload_error" class="server-error status-card-error">
+                热重载失败：{{ builtinConfig.runtime.last_reload_error }}
+              </div>
             </el-card>
 
             <el-card shadow="never">
@@ -2359,6 +2426,34 @@ onMounted(() => {
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
+}
+
+/* 运行状态卡片：参考系统设置紧凑风格，每行 4 个等宽指标格 */
+.radius-status-card :deep(.el-card__body) {
+  padding: 0;
+}
+
+.radius-status-card :deep(.el-descriptions__table) {
+  width: 100%;
+  table-layout: fixed;
+}
+
+.radius-status-card :deep(.el-descriptions__cell) {
+  padding: 3px 10px;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+}
+
+.radius-status-card :deep(.el-descriptions__label) {
+  width: 150px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.status-card-error {
+  margin-top: 0;
+  padding: 4px 10px 8px;
 }
 
 /* 运行状态行：标签与补充说明横向排列，窄屏自动换行 */
