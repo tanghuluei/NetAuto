@@ -835,6 +835,18 @@ export interface SystemLog {
   timestamp?: string
 }
 
+/** 运行日志条目：由后端实时读取 backend.log 转换生成，不存储数据库 */
+export interface RuntimeLogItem {
+  id: number
+  timestamp: string
+  level: string
+  level_label: string
+  service: string
+  service_label: string
+  logger?: string
+  message: string
+}
+
 // ---------- 业务工单 ----------
 
 export type NetworkModule = 'mac_whitelist' | 'ip_binding' | 'international'

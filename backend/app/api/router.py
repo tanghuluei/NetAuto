@@ -18,6 +18,7 @@ from app.api import (
     radius,
     realtime,
     reports,
+    runtime_logs,
     scheduled_tasks,
     settings,
     system_logs,
@@ -71,6 +72,8 @@ api_router.include_router(reports.router)
 api_router.include_router(settings.router, prefix="/system")
 api_router.include_router(scheduled_tasks.router, prefix="/system")
 api_router.include_router(system_logs.router, prefix="/system")
+# 运行日志只读聚合 backend.log 各服务关键信息（不写数据库）
+api_router.include_router(runtime_logs.router, prefix="/system")
 api_router.include_router(logs.router, prefix="/system")
 
 # 业务工单：保持 /api/network 的多层路径

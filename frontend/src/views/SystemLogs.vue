@@ -4,37 +4,51 @@ import { ElMessage } from 'element-plus'
 import { Refresh, Search } from '@element-plus/icons-vue'
 import {
   getNetworkBusinessLogs,
+  getRuntimeLogs,
   getSystemLogs,
   getErrorMessage
 } from '../api'
 import { useAuthStore } from '../stores/auth'
-import { formatTime, type NetworkBusinessLogItem, type SystemLog } from '../types'
+import {
+  formatTime,
+  type NetworkBusinessLogItem,
+  type RuntimeLogItem,
+  type SystemLog
+} from '../types'
 import { formatNetworkStatusText, localizeNetworkLogText } from '../utils/network'
 import { LOG_PAGE_SIZE_OPTIONS, readPageSize, savePageSize } from '../utils/pageSize'
 import { useTabQuery } from '../utils/tabQuery'
 import { useRealtime } from '../utils/realtime'
 
 const auth = useAuthStore()
-// 业务日志仅管理员可读，非管理员不展示该 Tab；兼容旧链接中的 ?tab=deploy
-const activeTab = useTabQuery<'audit' | 'business'>(['audit', 'business'], 'audit', {
-  deploy: 'business'
-})
+// 业务日志与运行日志仅管理员可读，非管理员不展示对应 Tab；兼容旧链接中的 ?tab=deploy
+const activeTab = useTabQuery<'audit' | 'business' | 'runtime'>(
+  ['audit', 'business', 'runtime'],
+  'audit',
+  { deploy: 'business' }
+)
 
-// 业务日志仅管理员可见，非管理员带 ?tab=business 进入时回退到系统日志
-if (!auth.isAdmin && activeTab.value === 'business') activeTab.value = 'audit'
+// 非管理员带 ?tab=business 或 ?tab=runtime 进入时统一回退到系统日志
+if (!auth.isAdmin && (activeTab.value === 'business' || activeTab.value === 'runtime')) {
+  activeTab.value = 'audit'
+}
 
 const loading = ref(false)
 const logs = ref<SystemLog[]>([])
 const total = ref(0)
 const page = ref(1)
 const pageSize = ref(readPageSize('system-logs', 30, LOG_PAGE_SIZE_OPTIONS))
-// 两个标签页共用顶部一个搜索框，按当前标签页匹配不同字段
+// 三个标签页共用顶部一个搜索框，按当前标签页匹配不同字段
 const keyword = ref('')
-const searchPlaceholder = computed(() =>
-  activeTab.value === 'business'
-    ? '搜索时间 / 模块 / 操作人 / 设备 / 命令 / 信息'
-    : '搜索操作 / 用户 / 对象类型 / 详情 / IP'
-)
+const searchPlaceholder = computed(() => {
+  if (activeTab.value === 'business') {
+    return '搜索时间 / 模块 / 操作人 / 设备 / 命令 / 信息'
+  }
+  if (activeTab.value === 'runtime') {
+    return '搜索时间 / 服务 / 级别 / 关键信息'
+  }
+  return '搜索操作 / 用户 / 对象类型 / 详情 / IP'
+})
 
 // 服务器管理 RADIUS 动作码；旧 server_config.radius.* 历史日志通过映射兼容展示
 const SERVER_MANAGE_LOG_ACTIONS = [
@@ -133,6 +147,23 @@ const businessPage = ref(1)
 const businessPageSize = ref(readPageSize('business-logs', 30, LOG_PAGE_SIZE_OPTIONS))
 const businessLevel = ref('')
 
+// 运行日志：只读展示 backend.log 各服务关键信息（不写数据库），读取接口已按时间倒序
+const RUNTIME_LOG_SERVICES = [
+  { value: 'api', label: 'API 服务' },
+  { value: 'file-server', label: '文件服务器' },
+  { value: 'radius-server', label: 'RADIUS 服务器' },
+  { value: 'celery-worker', label: 'Celery Worker' },
+  { value: 'celery-beat', label: 'Celery Beat' },
+  { value: 'watchdog', label: '看门狗' }
+]
+const runtimeLoading = ref(false)
+const runtimeLogs = ref<RuntimeLogItem[]>([])
+const runtimeTotal = ref(0)
+const runtimePage = ref(1)
+const runtimePageSize = ref(readPageSize('runtime-logs', 30, LOG_PAGE_SIZE_OPTIONS))
+const runtimeService = ref('')
+const runtimeLevel = ref('')
+
 async function loadLogs(showLoading = true) {
   if (showLoading) loading.value = true
   try {
@@ -159,6 +190,9 @@ function search() {
   if (activeTab.value === 'business') {
     businessPage.value = 1
     loadBusinessLogs()
+  } else if (activeTab.value === 'runtime') {
+    runtimePage.value = 1
+    loadRuntimeLogs()
   } else {
     page.value = 1
     loadLogs()
@@ -171,6 +205,11 @@ function resetFilters() {
     businessLevel.value = ''
     businessPage.value = 1
     loadBusinessLogs()
+  } else if (activeTab.value === 'runtime') {
+    runtimeService.value = ''
+    runtimeLevel.value = ''
+    runtimePage.value = 1
+    loadRuntimeLogs()
   } else {
     page.value = 1
     loadLogs()
@@ -199,6 +238,26 @@ function handleBusinessSizeChange(value: number) {
   savePageSize('business-logs', value)
   businessPage.value = 1
   loadBusinessLogs()
+}
+
+function handleRuntimePageChange(value: number) {
+  runtimePage.value = value
+  loadRuntimeLogs()
+}
+
+function handleRuntimeSizeChange(value: number) {
+  runtimePageSize.value = value
+  savePageSize('runtime-logs', value)
+  runtimePage.value = 1
+  loadRuntimeLogs()
+}
+
+/** 运行日志级别标签类型：错误 / 严重红色，警告橙色，关键信息蓝色 */
+function runtimeLevelTagType(level?: string): 'danger' | 'warning' | 'info' | 'success' {
+  const value = (level || '').toUpperCase()
+  if (value === 'ERROR' || value === 'CRITICAL' || value === 'FATAL') return 'danger'
+  if (value === 'WARNING' || value === 'WARN') return 'warning'
+  return 'info'
 }
 
 function formatSystemLogValue(value: any): string {
@@ -501,12 +560,42 @@ async function loadBusinessLogs(showLoading = true) {
   }
 }
 
+/**
+ * 读取运行日志（只读接口，不写数据库）。
+ * 运行日志不做 SSE 自动刷新，由用户点击“刷新”或查询条件变化时手动获取。
+ */
+async function loadRuntimeLogs(showLoading = true) {
+  if (showLoading) runtimeLoading.value = true
+  try {
+    const result = await getRuntimeLogs({
+      page: runtimePage.value,
+      page_size: runtimePageSize.value,
+      q: keyword.value.trim() || undefined,
+      service: runtimeService.value || undefined,
+      level: runtimeLevel.value || undefined
+    })
+    runtimeLogs.value = result.items
+    runtimeTotal.value = result.total
+  } catch (error) {
+    if (showLoading) {
+      runtimeLogs.value = []
+      runtimeTotal.value = 0
+      ElMessage.error(getErrorMessage(error))
+    }
+  } finally {
+    if (showLoading) runtimeLoading.value = false
+  }
+}
+
 function onTabChange(tab: string | number) {
   // 搜索框共用，切换标签页时清空关键词并刷新当前标签页数据
   keyword.value = ''
   if (tab === 'business') {
     businessPage.value = 1
     loadBusinessLogs()
+  } else if (tab === 'runtime') {
+    runtimePage.value = 1
+    loadRuntimeLogs()
   } else {
     page.value = 1
     loadLogs()
@@ -516,13 +605,23 @@ function onTabChange(tab: string | number) {
 function reloadActive(showLoading = true) {
   if (activeTab.value === 'business') {
     loadBusinessLogs(showLoading)
+  } else if (activeTab.value === 'runtime') {
+    loadRuntimeLogs(showLoading)
   } else {
     loadLogs(showLoading)
   }
 }
 
-// 新写入的系统日志 / 业务日志由 SSE 推送触发静默刷新当前标签页
-useRealtime('system_logs', () => reloadActive(false), { debounceMs: 600 })
+/**
+ * 实时刷新回调：新写入的系统日志 / 业务日志由 SSE 推送触发静默刷新；
+ * 运行日志仅读取日志文件、约定手动刷新，避免与 SSE 无关刷新互相覆盖。
+ */
+function handleRealtimeRefresh() {
+  if (activeTab.value === 'runtime') return
+  reloadActive(false)
+}
+
+useRealtime('system_logs', handleRealtimeRefresh, { debounceMs: 600 })
 
 // 首次进入按 URL 中的 tab 加载对应日志，避免刷新后仍显示默认标签的数据
 onMounted(reloadActive)
@@ -550,6 +649,32 @@ onMounted(reloadActive)
           <el-option label="全部级别" value="" />
           <el-option label="仅错误" value="error" />
           <el-option label="仅信息" value="info" />
+        </el-select>
+        <el-select
+          v-if="activeTab === 'runtime' && auth.isAdmin"
+          v-model="runtimeService"
+          class="runtime-service-select"
+          placeholder="全部服务"
+          @change="search"
+        >
+          <el-option label="全部服务" value="" />
+          <el-option
+            v-for="item in RUNTIME_LOG_SERVICES"
+            :key="item.value"
+            :label="item.label"
+            :value="item.value"
+          />
+        </el-select>
+        <el-select
+          v-if="activeTab === 'runtime' && auth.isAdmin"
+          v-model="runtimeLevel"
+          class="level-select"
+          placeholder="全部关键"
+          @change="search"
+        >
+          <el-option label="全部关键" value="" />
+          <el-option label="警告" value="warning" />
+          <el-option label="错误" value="error" />
         </el-select>
         <el-button type="primary" :icon="Search" @click="search">查询</el-button>
         <el-button :icon="Refresh" @click="resetFilters">重置</el-button>
@@ -672,6 +797,52 @@ onMounted(reloadActive)
             </div>
           </div>
         </el-tab-pane>
+
+        <el-tab-pane v-if="auth.isAdmin" label="运行日志" name="runtime">
+          <div class="business-pane">
+            <div class="table-wrap">
+              <el-table
+                v-loading="runtimeLoading"
+                :data="runtimeLogs"
+                height="100%"
+                border
+                stripe
+                empty-text="暂无运行日志"
+              >
+                <el-table-column prop="timestamp" label="时间" width="170" />
+                <el-table-column label="服务" width="125">
+                  <template #default="{ row }">
+                    {{ row.service_label || row.service || '-' }}
+                  </template>
+                </el-table-column>
+                <el-table-column prop="level" label="级别" width="85" align="center">
+                  <template #default="{ row }">
+                    <el-tag :type="runtimeLevelTagType(row.level)" size="small">
+                      {{ row.level_label || row.level || '-' }}
+                    </el-tag>
+                  </template>
+                </el-table-column>
+                <el-table-column label="关键信息" min-width="480">
+                  <template #default="{ row }">
+                    <div class="detail-cell runtime-message">{{ row.message || '-' }}</div>
+                  </template>
+                </el-table-column>
+              </el-table>
+            </div>
+
+            <div class="pagination">
+              <el-pagination
+                v-model:current-page="runtimePage"
+                v-model:page-size="runtimePageSize"
+                :page-sizes="LOG_PAGE_SIZE_OPTIONS"
+                :total="runtimeTotal"
+                layout="total, sizes, prev, pager, next, jumper"
+                @current-change="handleRuntimePageChange"
+                @size-change="handleRuntimeSizeChange"
+              />
+            </div>
+          </div>
+        </el-tab-pane>
       </el-tabs>
     </el-card>
 
@@ -688,6 +859,11 @@ onMounted(reloadActive)
   width: 110px;
 }
 
+/* 运行日志服务筛选：6 个服务的显示名较长，下拉框略宽避免文字截断 */
+.page-header .header-filters .runtime-service-select {
+  width: 150px;
+}
+
 .business-pane {
   flex: 1;
   min-height: 0;
@@ -700,5 +876,13 @@ onMounted(reloadActive)
   overflow: auto;
   padding-right: 4px;
   line-height: 1.5;
+}
+
+/* 运行日志多行异常堆栈合并展示：保留换行并在单元格内滚动查看 */
+.runtime-message {
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: Consolas, 'Courier New', monospace;
+  font-size: 12px;
 }
 </style>

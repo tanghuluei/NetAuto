@@ -58,6 +58,7 @@ import type {
   RadiusSession,
   ReportRecord,
   Role,
+  RuntimeLogItem,
   ScheduledTask,
   ScheduledTaskRun,
   SystemInfo,
@@ -769,6 +770,18 @@ export async function getSystemLogs(params: {
 } = {}): Promise<Paginated<SystemLog>> {
   const { data } = await client.get('/system/logs', { params })
   return toPage<SystemLog>(data)
+}
+
+// ---------- 运行日志（只读转换 backend.log，不访问数据库） ----------
+export async function getRuntimeLogs(params: {
+  page?: number
+  page_size?: number
+  q?: string
+  service?: string
+  level?: string
+} = {}): Promise<Paginated<RuntimeLogItem>> {
+  const { data } = await client.get('/system/runtime-logs', { params })
+  return toPage<RuntimeLogItem>(data)
 }
 
 // ---------- 用户管理（本地用户 / AD 域同步用户） ----------

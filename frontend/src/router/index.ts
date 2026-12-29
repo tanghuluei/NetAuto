@@ -92,7 +92,7 @@ const routes: RouteRecordRaw[] = [
         path: 'system/logs',
         name: 'system-logs',
         component: () => import('../views/SystemLogs.vue'),
-        meta: { title: '系统日志', roles: ['admin'], description: '记录平台内的关键操作行为，并查看业务日志' }
+        meta: { title: '系统日志', roles: ['admin'], description: '记录平台内的关键操作行为，并查看业务日志与运行日志' }
       },
       {
         path: 'users/local',
