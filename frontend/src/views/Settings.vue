@@ -382,11 +382,11 @@ onMounted(() => {
       <template #header>
         <span class="card-header">系统信息</span>
       </template>
-      <!-- 运行状态：任务模式、Celery / Redis / 设备锁健康与任务积压，故障时一眼定位 -->
+      <!-- 运行状态：运行模式（配置值 task_mode）、任务模式（实际运行状态 runtime_mode）、Celery / Redis / 设备锁健康与任务积压，故障时一眼定位；按业务约定两者显示标签已互换 -->
       <div class="system-info-section-title">运行状态</div>
       <el-descriptions :column="4" border size="small">
-        <el-descriptions-item label="任务模式">{{ systemInfo.task_mode }}</el-descriptions-item>
-        <el-descriptions-item label="运行模式">
+        <el-descriptions-item label="运行模式">{{ systemInfo.task_mode }}</el-descriptions-item>
+        <el-descriptions-item label="任务模式">
           <el-tooltip v-if="runtimeModeDetail" :content="runtimeModeDetail" placement="top">
             <el-tag :type="runtimeModeTagType" size="small">{{ runtimeModeText }}</el-tag>
           </el-tooltip>
