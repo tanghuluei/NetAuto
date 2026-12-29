@@ -1,7 +1,7 @@
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import field_validator
+from pydantic import AliasChoices, Field, field_validator
 from pydantic_settings import (
     BaseSettings,
     PydanticBaseSettingsSource,
@@ -128,7 +128,11 @@ class Settings(BaseSettings):
     redis_url: str = "redis://localhost:6379/0"
     # 实时推送（SSE）跨进程事件是否通过 Redis Pub/Sub 广播；无 Redis 时可关闭，仅保留进程内推送
     realtime_redis_enabled: bool = True
-    task_mode: str = "eager"  # eager | celery
+    # 运行模式：eager（本地回退 runner）/ celery（Worker + Beat）；兼容旧环境变量 TASK_MODE
+    runtime_mode: str = Field(
+        default="eager",
+        validation_alias=AliasChoices("RUNTIME_MODE", "TASK_MODE"),
+    )
     # Celery 运行中失联时，设备锁为在途任务保留的宽限期（秒），0 表示立即降级
     celery_degrade_grace_seconds: int = 60
     data_dir: str = "./backend/data"
@@ -165,6 +169,12 @@ class Settings(BaseSettings):
     # 设备管理下拉选项：英文逗号分隔，区域用于分区域导出文件名，类型用于 sheet 名
     device_regions: str = "华东,华南,华北"
     device_types: str = "核心交换机,接入交换机,路由器"
+
+    @field_validator("runtime_mode", mode="after")
+    @classmethod
+    def _normalize_runtime_mode(cls, value: str) -> str:
+        """运行模式统一小写去空格，避免大小写差异导致误判为 eager。"""
+        return (value or "eager").strip().lower()
 
     @field_validator("device_regions", mode="after")
     @classmethod

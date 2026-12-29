@@ -36,7 +36,7 @@ from app.services.task_runner import (
     celery_beat_heartbeat_info,
     device_lock_policy,
     redis_status,
-    runtime_status,
+    task_status,
 )
 from app.services.ui_layout_service import (
     get_layout_defaults,
@@ -181,10 +181,10 @@ def system_info(
     _: User = Depends(require_admin), db: Session = Depends(get_db)
 ):
     settings = get_settings()
-    runtime = runtime_status()
-    # 设备锁实际后端（redis / local / blocked）与原因：降级时比只看 runtime_mode 更精确
+    task_state = task_status()
+    # 设备锁实际后端（redis / local / blocked）与原因：降级时比只看 task_mode（统一任务模式）更精确
     lock_backend, lock_reason = device_lock_policy()
-    celery_mode = settings.task_mode == "celery"
+    celery_mode = settings.runtime_mode == "celery"
     # Redis 与 Beat 心跳仅 Celery 模式有意义，eager 模式不发起探测，返回 None 由前端显示「不适用」
     redis = redis_status() if celery_mode else {"reachable": None, "address": None}
     # Beat 心跳状态连同链路诊断详情一起返回，前端鼠标悬停 Celery Beat 标签时展示
@@ -193,7 +193,7 @@ def system_info(
         if celery_mode
         else {
             "alive": None,
-            "detail": f"当前任务模式为 {settings.task_mode}，未启用 Celery Beat，心跳检测不适用",
+            "detail": f"当前运行模式为 {settings.runtime_mode}，未启用 Celery Beat，心跳检测不适用",
         }
     )
     beat_alive = beat_info.get("alive")
@@ -212,13 +212,14 @@ def system_info(
         "app_name": settings.app_name,
         "version": __version__,
         "app_env": settings.app_env,
-        "task_mode": settings.task_mode,
-        # 统一运行模式：task_mode 是配置值，runtime_mode 是分发 / 调度 / 设备锁实际遵循的状态
-        "runtime_mode": runtime["mode"],
-        "runtime_reason": runtime["reason"],
-        "runtime_degraded_since": runtime["degraded_since"],
-        "runtime_grace_remaining_seconds": runtime["grace_remaining_seconds"],
-        "fallback_pending": runtime["fallback_pending"],
+        # 运行模式：配置值（eager / celery），对应环境变量 RUNTIME_MODE
+        "runtime_mode": settings.runtime_mode,
+        # 统一任务模式：分发 / 调度 / 设备锁实际遵循的状态（celery / degraded_local / recovering）
+        "task_mode": task_state["mode"],
+        "task_reason": task_state["reason"],
+        "task_degraded_since": task_state["degraded_since"],
+        "task_grace_remaining_seconds": task_state["grace_remaining_seconds"],
+        "fallback_pending": task_state["fallback_pending"],
         "local_scheduler_running": local_scheduler_running(),
         # 运行健康：Celery Beat 心跳（附链路详情供悬停展示）、Redis 可达性（仅地址不含密码）、设备锁后端
         "beat_alive": beat_alive,

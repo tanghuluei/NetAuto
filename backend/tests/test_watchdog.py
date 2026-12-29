@@ -44,6 +44,7 @@ from app.watchdog import (  # noqa: E402
     WatchdogConfig,
     backend_service_log_path,
     celery_loop_heartbeat_status,
+    configured_runtime_mode,
     frontend_log_path,
     probe_celery_loop_heartbeat,
     probe_file_server_health,
@@ -116,6 +117,16 @@ class TestConfigAndGuard(unittest.TestCase):
                 "http://127.0.0.1:8000/health",
                 {"WATCHDOG_CELERY_HEARTBEAT_TIMEOUT": "0"},
             )
+
+    def test_configured_runtime_mode_prefers_runtime_and_falls_back_legacy(self) -> None:
+        # 新变量 RUNTIME_MODE 优先；仅配置旧变量 TASK_MODE 时仍兼容读取
+        self.assertEqual(configured_runtime_mode({"RUNTIME_MODE": " Celery "}), "celery")
+        self.assertEqual(configured_runtime_mode({"TASK_MODE": "celery"}), "celery")
+        self.assertEqual(
+            configured_runtime_mode({"RUNTIME_MODE": "eager", "TASK_MODE": "celery"}),
+            "eager",
+        )
+        self.assertEqual(configured_runtime_mode({}), "")
 
     def test_failure_threshold_override_triggers_on_first_failure(self) -> None:
         # Celery 心跳超时本身已跨多个心跳周期：健康进入监控后首次失败即判异常
@@ -525,7 +536,7 @@ class TestRunLocalSupervision(unittest.TestCase):
         try:
             with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(
                 os.environ,
-                {"LOG_DIR": tmp, "TASK_MODE": "eager", "BACKEND_PORT": "18999"},
+                {"LOG_DIR": tmp, "RUNTIME_MODE": "eager", "BACKEND_PORT": "18999"},
             ), mock.patch.object(
                 watchdog_mod,
                 "available_service_keys",
@@ -633,7 +644,7 @@ class TestRunLocalSupervision(unittest.TestCase):
         result: list[int] = []
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(
             os.environ,
-            {"LOG_DIR": tmp, "TASK_MODE": "eager", "BACKEND_PORT": "18999"},
+            {"LOG_DIR": tmp, "RUNTIME_MODE": "eager", "BACKEND_PORT": "18999"},
         ), mock.patch.object(
             watchdog_mod, "available_service_keys", return_value=("api",)
         ), mock.patch.object(

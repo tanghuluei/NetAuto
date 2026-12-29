@@ -195,7 +195,7 @@ class TestBeatHeartbeatInfo(unittest.TestCase):
         fake_client.get.return_value = "1797910500.5"
         fake_client.ttl.return_value = 27
         fake_settings = SimpleNamespace(
-            task_mode="celery", redis_url="redis://127.0.0.1:6379/0"
+            runtime_mode="celery", redis_url="redis://127.0.0.1:6379/0"
         )
         with mock.patch.object(
             task_runner, "get_settings", return_value=fake_settings
@@ -211,7 +211,7 @@ class TestBeatHeartbeatInfo(unittest.TestCase):
         from app.services import task_runner
 
         fake_settings = SimpleNamespace(
-            task_mode="celery", redis_url="redis://127.0.0.1:6379/0"
+            runtime_mode="celery", redis_url="redis://127.0.0.1:6379/0"
         )
         missing_client = mock.Mock()
         missing_client.get.return_value = None
@@ -236,7 +236,7 @@ class TestBeatHeartbeatInfo(unittest.TestCase):
     def test_eager_mode_detail_is_not_applicable(self) -> None:
         from app.services import task_runner
 
-        fake_settings = SimpleNamespace(task_mode="eager", redis_url="redis://x/0")
+        fake_settings = SimpleNamespace(runtime_mode="eager", redis_url="redis://x/0")
         with mock.patch.object(
             task_runner, "get_settings", return_value=fake_settings
         ):

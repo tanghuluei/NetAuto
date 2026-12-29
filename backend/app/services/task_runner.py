@@ -1,6 +1,6 @@
-"""任务分发与统一运行模式：生产走 Celery，开发模式或 Celery 不可用时退回本地线程。
+"""任务分发与统一任务模式：生产走 Celery，开发模式或 Celery 不可用时退回本地线程。
 
-运行模式由 `task_runner` 统一维护，任务分发、本地定时调度与设备锁共用同一状态：
+任务模式由 `task_runner` 统一维护，任务分发、本地定时调度与设备锁共用同一状态：
 - `celery`：Celery Worker / Beat 正常，任务投递 Celery，设备锁使用 Redis；
 - `degraded_local`：Celery 不可用，任务回退本地线程、定时任务回退本地调度；
   设备锁仅在 Redis 端口不可达且宽限期结束后降级为进程内锁；
@@ -43,10 +43,10 @@ _DEFAULT_DEGRADE_GRACE_SECONDS = 60
 # Redis 端口可达性缓存（秒）：降级模式下设备锁按该结果决定是否仍使用 Redis 锁
 _REDIS_REACHABLE_TTL_SECONDS = 5.0
 
-# 统一运行模式取值
-RUNTIME_MODE_CELERY = "celery"
-RUNTIME_MODE_DEGRADED = "degraded_local"
-RUNTIME_MODE_RECOVERING = "recovering"
+# 统一任务模式取值
+TASK_MODE_CELERY = "celery"
+TASK_MODE_DEGRADED = "degraded_local"
+TASK_MODE_RECOVERING = "recovering"
 
 _celery_ready: bool | None = None
 _celery_checked_at = 0.0
@@ -62,18 +62,18 @@ _fallback_workers_started = 0
 _fallback_active = 0
 _fallback_active_lock = threading.Lock()
 
-# 统一运行模式状态：由 API 启动探测与 Celery 监控线程维护，分发 / 调度 / 设备锁只读取这里
-_runtime_mode: str | None = None
-_runtime_reason = ""
-_runtime_degraded_since = 0.0
-_runtime_degraded_since_wall = 0.0
-_runtime_grace_until = 0.0
+# 统一任务模式状态：由 API 启动探测与 Celery 监控线程维护，分发 / 调度 / 设备锁只读取这里
+_task_mode: str | None = None
+_task_reason = ""
+_task_degraded_since = 0.0
+_task_degraded_since_wall = 0.0
+_task_grace_until = 0.0
 # 本次降级周期是否已发放进程内设备锁：一旦启用则保持同一锁域，
 # 直到 Celery 恢复且本地回退队列排空后才切回 Redis 锁，避免混合锁域并发操作设备
-_runtime_local_locks = False
+_task_local_locks = False
 # 当前进程是否有 Celery 监控线程；Worker 等无监控进程在分发时自行探测恢复
-_runtime_monitor_active = False
-_runtime_state_lock = threading.RLock()
+_task_monitor_active = False
+_task_state_lock = threading.RLock()
 _redis_reachable: bool | None = None
 _redis_reachable_at = 0.0
 _redis_reachable_lock = threading.Lock()
@@ -165,83 +165,83 @@ def _redis_endpoint_reachable(url: str, timeout: float = 1.0) -> bool:
         return False
 
 
-def _default_runtime_mode() -> str:
-    """未显式初始化时按 TASK_MODE 推断：celery 模式先假定正常，eager 直接本地。"""
+def _default_task_mode() -> str:
+    """未显式初始化时按 RUNTIME_MODE 推断：celery 模式先假定正常，eager 直接本地。"""
     return (
-        RUNTIME_MODE_CELERY
-        if get_settings().task_mode == "celery"
-        else RUNTIME_MODE_DEGRADED
+        TASK_MODE_CELERY
+        if get_settings().runtime_mode == "celery"
+        else TASK_MODE_DEGRADED
     )
 
 
-def runtime_mode() -> str:
-    """返回当前进程的统一运行模式；首次访问按 TASK_MODE 初始化。"""
-    global _runtime_mode
-    with _runtime_state_lock:
-        if _runtime_mode is None:
-            _runtime_mode = _default_runtime_mode()
-            if _runtime_mode == RUNTIME_MODE_DEGRADED:
-                _runtime_reason = "未启用 Celery 任务模式（eager）"
-        return _runtime_mode
+def task_mode() -> str:
+    """返回当前进程的统一任务模式；首次访问按 RUNTIME_MODE 初始化。"""
+    global _task_mode
+    with _task_state_lock:
+        if _task_mode is None:
+            _task_mode = _default_task_mode()
+            if _task_mode == TASK_MODE_DEGRADED:
+                _task_reason = "未启用 Celery 运行模式（eager）"
+        return _task_mode
 
 
-def initialize_runtime_mode(healthy: bool, reason: str = "") -> str:
-    """API 启动时初始化统一运行模式。
+def initialize_task_mode(healthy: bool, reason: str = "") -> str:
+    """API 启动时初始化统一任务模式。
 
     启动阶段无法确认重启前是否有在途 Celery 任务，因此启动探测失败直接进入
     degraded_local（不设宽限期）；运行中失联由监控线程调用
-    mark_runtime_degraded() 记录失联时间并开启宽限期。
+    mark_task_degraded() 记录失联时间并开启宽限期。
     """
-    global _runtime_mode, _runtime_reason, _runtime_degraded_since
-    global _runtime_degraded_since_wall, _runtime_grace_until, _runtime_local_locks
-    with _runtime_state_lock:
-        _runtime_local_locks = False
-        if get_settings().task_mode != "celery":
-            _runtime_mode = RUNTIME_MODE_DEGRADED
-            _runtime_reason = "未启用 Celery 任务模式（eager）"
-            _runtime_grace_until = 0.0
-            _runtime_degraded_since = time.monotonic()
-            _runtime_degraded_since_wall = time.time()
+    global _task_mode, _task_reason, _task_degraded_since
+    global _task_degraded_since_wall, _task_grace_until, _task_local_locks
+    with _task_state_lock:
+        _task_local_locks = False
+        if get_settings().runtime_mode != "celery":
+            _task_mode = TASK_MODE_DEGRADED
+            _task_reason = "未启用 Celery 运行模式（eager）"
+            _task_grace_until = 0.0
+            _task_degraded_since = time.monotonic()
+            _task_degraded_since_wall = time.time()
         elif healthy:
-            _runtime_mode = RUNTIME_MODE_CELERY
-            _runtime_reason = ""
-            _runtime_grace_until = 0.0
-            _runtime_degraded_since = 0.0
-            _runtime_degraded_since_wall = 0.0
+            _task_mode = TASK_MODE_CELERY
+            _task_reason = ""
+            _task_grace_until = 0.0
+            _task_degraded_since = 0.0
+            _task_degraded_since_wall = 0.0
         else:
-            _runtime_mode = RUNTIME_MODE_DEGRADED
-            _runtime_reason = reason or "Celery 服务不可用"
-            _runtime_grace_until = 0.0
-            _runtime_degraded_since = time.monotonic()
-            _runtime_degraded_since_wall = time.time()
-        return _runtime_mode
+            _task_mode = TASK_MODE_DEGRADED
+            _task_reason = reason or "Celery 服务不可用"
+            _task_grace_until = 0.0
+            _task_degraded_since = time.monotonic()
+            _task_degraded_since_wall = time.time()
+        return _task_mode
 
 
-def set_runtime_monitor_active(active: bool) -> None:
+def set_task_monitor_active(active: bool) -> None:
     """标记当前进程是否有 Celery 监控线程。
 
     API 进程由监控线程统一负责降级 / 恢复；Celery Worker 等没有监控线程的进程
     在任务分发时自行探测，Celery 恢复后立即切回，避免永久停留在降级模式。
     """
-    global _runtime_monitor_active
-    with _runtime_state_lock:
-        _runtime_monitor_active = active
+    global _task_monitor_active
+    with _task_state_lock:
+        _task_monitor_active = active
 
 
-def mark_runtime_degraded(reason: str) -> bool:
+def mark_task_degraded(reason: str) -> bool:
     """记录 Celery 失联并切换到 degraded_local，返回本次是否发生模式切换。
 
     从 celery / recovering 进入降级时开启设备锁宽限期；已经处于降级时只更新原因，
     不重复延长宽限期，避免持续探测失败导致设备锁一直不可用。
     """
-    global _runtime_mode, _runtime_reason, _runtime_degraded_since
-    global _runtime_degraded_since_wall, _runtime_grace_until
-    with _runtime_state_lock:
-        previous = _runtime_mode or _default_runtime_mode()
+    global _task_mode, _task_reason, _task_degraded_since
+    global _task_degraded_since_wall, _task_grace_until
+    with _task_state_lock:
+        previous = _task_mode or _default_task_mode()
         now = time.monotonic()
-        if previous in (RUNTIME_MODE_CELERY, RUNTIME_MODE_RECOVERING):
-            _runtime_degraded_since = now
-            _runtime_degraded_since_wall = time.time()
+        if previous in (TASK_MODE_CELERY, TASK_MODE_RECOVERING):
+            _task_degraded_since = now
+            _task_degraded_since_wall = time.time()
             grace = int(
                 getattr(
                     get_settings(),
@@ -249,38 +249,38 @@ def mark_runtime_degraded(reason: str) -> bool:
                     _DEFAULT_DEGRADE_GRACE_SECONDS,
                 )
             )
-            _runtime_grace_until = now + max(grace, 0)
-        elif not _runtime_degraded_since:
-            _runtime_degraded_since = now
-            _runtime_degraded_since_wall = time.time()
-        _runtime_mode = RUNTIME_MODE_DEGRADED
-        _runtime_reason = reason or "Celery 服务不可用"
-        return previous != RUNTIME_MODE_DEGRADED
+            _task_grace_until = now + max(grace, 0)
+        elif not _task_degraded_since:
+            _task_degraded_since = now
+            _task_degraded_since_wall = time.time()
+        _task_mode = TASK_MODE_DEGRADED
+        _task_reason = reason or "Celery 服务不可用"
+        return previous != TASK_MODE_DEGRADED
 
 
-def begin_runtime_recovery() -> bool:
+def begin_task_recovery() -> bool:
     """Celery 恢复后进入 recovering，等待本地调度停止与回退队列排空。"""
-    global _runtime_mode, _runtime_reason
-    with _runtime_state_lock:
-        if _runtime_mode != RUNTIME_MODE_DEGRADED:
+    global _task_mode, _task_reason
+    with _task_state_lock:
+        if _task_mode != TASK_MODE_DEGRADED:
             return False
-        _runtime_mode = RUNTIME_MODE_RECOVERING
-        _runtime_reason = "Celery 已恢复，等待本地回退任务排空"
+        _task_mode = TASK_MODE_RECOVERING
+        _task_reason = "Celery 已恢复，等待本地回退任务排空"
         return True
 
 
-def complete_runtime_recovery() -> None:
-    """本地调度已停止且回退队列排空，正式切回 Celery 运行模式。"""
-    global _runtime_mode, _runtime_reason, _runtime_degraded_since
-    global _runtime_degraded_since_wall, _runtime_grace_until
-    global _runtime_local_locks
-    with _runtime_state_lock:
-        _runtime_mode = RUNTIME_MODE_CELERY
-        _runtime_reason = ""
-        _runtime_grace_until = 0.0
-        _runtime_degraded_since = 0.0
-        _runtime_degraded_since_wall = 0.0
-        _runtime_local_locks = False
+def complete_task_recovery() -> None:
+    """本地调度已停止且回退队列排空，正式切回 Celery 任务模式。"""
+    global _task_mode, _task_reason, _task_degraded_since
+    global _task_degraded_since_wall, _task_grace_until
+    global _task_local_locks
+    with _task_state_lock:
+        _task_mode = TASK_MODE_CELERY
+        _task_reason = ""
+        _task_grace_until = 0.0
+        _task_degraded_since = 0.0
+        _task_degraded_since_wall = 0.0
+        _task_local_locks = False
 
 
 def _redis_endpoint_reachable_cached() -> bool:
@@ -325,42 +325,42 @@ def device_lock_policy() -> tuple[str, str]:
       队列后切回 celery，避免同一批任务跨锁域并发操作设备；
     - eager：直接使用进程内锁。
     """
-    global _runtime_local_locks
-    if get_settings().task_mode != "celery":
+    global _task_local_locks
+    if get_settings().runtime_mode != "celery":
         return "local", "eager 单进程模式"
     # 整个决策在状态锁内完成（含带缓存的端口探测），避免并发线程在
     # Redis 恢复边界上分别选择进程内锁与 Redis 锁导致同一降级周期混合锁域
-    with _runtime_state_lock:
-        mode = runtime_mode()
-        if mode == RUNTIME_MODE_CELERY:
+    with _task_state_lock:
+        mode = task_mode()
+        if mode == TASK_MODE_CELERY:
             return "redis", ""
-        if _runtime_local_locks:
-            if mode == RUNTIME_MODE_RECOVERING:
+        if _task_local_locks:
+            if mode == TASK_MODE_RECOVERING:
                 return "local", "Celery 已恢复，等待本地回退任务排空后切回 Redis 锁"
             return "local", "本次降级周期保持进程内锁，Celery 恢复并排空本地任务后切回 Redis 锁"
-        if mode == RUNTIME_MODE_RECOVERING:
+        if mode == TASK_MODE_RECOVERING:
             return "redis", ""
         if _redis_endpoint_reachable_cached():
             return "redis", ""
-        remaining = _runtime_grace_until - time.monotonic()
+        remaining = _task_grace_until - time.monotonic()
         if remaining > 0:
             return "blocked", (
                 "Celery 刚失联，等待在途任务收尾"
                 f"（设备锁宽限期剩余 {math.ceil(remaining)} 秒）"
             )
-        _runtime_local_locks = True
+        _task_local_locks = True
         return "local", "Redis 不可达，设备锁降级为进程内锁（仅单 API 实例安全）"
 
 
-def runtime_status() -> dict:
-    """返回运行模式与本地回退队列状态，供系统信息页面和日志观测。"""
-    with _runtime_state_lock:
-        mode = runtime_mode()
-        reason = _runtime_reason
-        degraded_since = _runtime_degraded_since_wall
+def task_status() -> dict:
+    """返回任务模式与本地回退队列状态，供系统信息页面和日志观测。"""
+    with _task_state_lock:
+        mode = task_mode()
+        reason = _task_reason
+        degraded_since = _task_degraded_since_wall
         grace_remaining = (
-            max(0, math.ceil(_runtime_grace_until - time.monotonic()))
-            if mode == RUNTIME_MODE_DEGRADED
+            max(0, math.ceil(_task_grace_until - time.monotonic()))
+            if mode == TASK_MODE_DEGRADED
             else 0
         )
     return {
@@ -406,8 +406,8 @@ def celery_runtime_status(refresh: bool = False) -> tuple[bool, str]:
     """
     global _celery_ready, _celery_checked_at, _celery_last_reason, _celery_probe_running
     settings = get_settings()
-    if settings.task_mode != "celery":
-        return False, "未启用 Celery 任务模式"
+    if settings.runtime_mode != "celery":
+        return False, "未启用 Celery 运行模式"
     with _celery_probe_lock:
         now = time.monotonic()
         if (
@@ -444,13 +444,13 @@ def celery_runtime_ready(refresh: bool = False) -> bool:
 
 
 def _mark_celery_unavailable(reason: str = "Celery 任务投递失败") -> None:
-    """投递失败后立即标记 Celery 不可用，并同步切换统一运行模式。"""
+    """投递失败后立即标记 Celery 不可用，并同步切换统一任务模式。"""
     global _celery_ready, _celery_checked_at, _celery_last_reason
     with _celery_probe_lock:
         _celery_ready = False
         _celery_last_reason = reason
         _celery_checked_at = time.monotonic()
-    mark_runtime_degraded(reason)
+    mark_task_degraded(reason)
 
 
 def _log_local_fallback(reason: str) -> None:
@@ -502,7 +502,7 @@ def record_celery_beat_heartbeat() -> None:
 def celery_beat_heartbeat_alive() -> bool:
     """心跳键仍存在说明 Beat 近期投递过心跳任务。"""
     settings = get_settings()
-    if settings.task_mode != "celery":
+    if settings.runtime_mode != "celery":
         return True
     client = None
     try:
@@ -538,10 +538,10 @@ def celery_beat_heartbeat_info() -> dict[str, Any]:
         "API 查询该键是否存在；Beat / Broker / Worker / Redis 任一环节异常或超过 30 秒"
         "未刷新都会显示「未检测到心跳」"
     )
-    if settings.task_mode != "celery":
+    if settings.runtime_mode != "celery":
         return {
             "alive": None,
-            "detail": f"当前任务模式为 {settings.task_mode}，未启用 Celery Beat，心跳检测不适用",
+            "detail": f"当前运行模式为 {settings.runtime_mode}，未启用 Celery Beat，心跳检测不适用",
         }
     client = None
     try:
@@ -596,22 +596,22 @@ def celery_beat_heartbeat_info() -> dict[str, Any]:
 def _dispatch_via_celery(task_name: str, *args) -> bool:
     """优先通过 Celery 投递任务；不可用、降级或投递失败返回 False 由调用方回退本地线程。
 
-    运行模式为 recovering 时继续走本地线程，直到监控线程确认本地调度已停止且
+    任务模式为 recovering 时继续走本地线程，直到监控线程确认本地调度已停止且
     回退队列排空，避免本地任务与 Celery 任务交叉操作同一台设备。
     """
-    mode = runtime_mode()
-    if mode == RUNTIME_MODE_CELERY:
+    mode = task_mode()
+    if mode == TASK_MODE_CELERY:
         ready, reason = celery_runtime_status()
         if not ready:
-            mark_runtime_degraded(reason)
+            mark_task_degraded(reason)
             _log_local_fallback(reason)
             return False
-    elif mode == RUNTIME_MODE_RECOVERING:
+    elif mode == TASK_MODE_RECOVERING:
         _log_local_fallback("本地回退任务排空中，暂不投递 Celery")
         return False
-    elif _runtime_monitor_active:
+    elif _task_monitor_active:
         # API 进程由监控线程统一决定何时恢复，分发路径不抢先切回
-        _log_local_fallback(_runtime_reason or "Celery 运行异常")
+        _log_local_fallback(_task_reason or "Celery 运行异常")
         return False
     else:
         # Celery Worker 等无监控进程：主动探测，恢复后立即切回 Celery，
@@ -620,7 +620,7 @@ def _dispatch_via_celery(task_name: str, *args) -> bool:
         if not ready:
             _log_local_fallback(reason)
             return False
-        complete_runtime_recovery()
+        complete_task_recovery()
     try:
         from app.workers import tasks
 

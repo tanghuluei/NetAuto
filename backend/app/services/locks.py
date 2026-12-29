@@ -6,7 +6,7 @@ Redis 模式特性：
 - 释放/续期均先校验 token，避免锁过期被其他任务抢占后误删/误续期；
 - Redis 连接设置连接/读写超时并复用进程内客户端，避免 Redis 故障拖死工作线程。
 
-锁策略统一由 task_runner 的运行模式决定（见 device_lock_policy）：
+锁策略统一由 task_runner 的任务模式决定（见 device_lock_policy）：
 - celery：使用 Redis 锁，失败时 fail-closed；
 - degraded_local / recovering 且本次降级周期尚未使用进程内锁：Redis 端口仍可达时
   继续使用 Redis 锁，Worker 不在线不改变锁语义；
@@ -298,7 +298,7 @@ def endpoint_lock(
             raise DriverError("设备锁服务（Redis）不可用，请稍后重试") from redis_error
         raise DriverError("设备正在被其他任务操作，请稍后重试")
 
-    if get_settings().task_mode == "celery":
+    if get_settings().runtime_mode == "celery":
         _log_local_lock_fallback(policy_reason)
     for attempt in range(retries + 1):
         lock = _acquire_local_lock(name, timeout)
@@ -364,7 +364,7 @@ def device_lock(
         raise DriverError("设备正在被其他任务操作，请稍后重试")
 
     # 仅 Redis 端口不可达且宽限期结束后进入本地锁；多 API 实例下无法跨进程互斥
-    if get_settings().task_mode == "celery":
+    if get_settings().runtime_mode == "celery":
         _log_local_lock_fallback(policy_reason)
     for attempt in range(retries + 1):
         lock = _acquire_local_lock(str(device_id), timeout)

@@ -45,7 +45,7 @@ services:
       APP_ENV: production
       DATABASE_URL: postgresql+psycopg://netauto:${POSTGRES_PASSWORD:-netauto}@db:5432/netauto
       REDIS_URL: redis://redis:6379/0
-      TASK_MODE: celery
+      RUNTIME_MODE: celery
       SECRET_KEY: ${SECRET_KEY:?请在项目根目录 .env 中设置 SECRET_KEY}
       CREDENTIAL_KEY: ${CREDENTIAL_KEY:?请在项目根目录 .env 中设置 CREDENTIAL_KEY}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:8080}
@@ -94,7 +94,7 @@ services:
       APP_ENV: production
       DATABASE_URL: postgresql+psycopg://netauto:${POSTGRES_PASSWORD:-netauto}@db:5432/netauto
       REDIS_URL: redis://redis:6379/0
-      TASK_MODE: celery
+      RUNTIME_MODE: celery
       SECRET_KEY: ${SECRET_KEY:?请在项目根目录 .env 中设置 SECRET_KEY}
       CREDENTIAL_KEY: ${CREDENTIAL_KEY:?请在项目根目录 .env 中设置 CREDENTIAL_KEY}
       DATA_DIR: /app/data
@@ -168,7 +168,7 @@ services:
       APP_ENV: production
       DATABASE_URL: postgresql+psycopg://netauto:${POSTGRES_PASSWORD:-netauto}@db:5432/netauto
       REDIS_URL: redis://redis:6379/0
-      TASK_MODE: celery
+      RUNTIME_MODE: celery
       SECRET_KEY: ${SECRET_KEY:?请在项目根目录 .env 中设置 SECRET_KEY}
       CREDENTIAL_KEY: ${CREDENTIAL_KEY:?请在项目根目录 .env 中设置 CREDENTIAL_KEY}
       DATA_DIR: /app/data
@@ -205,7 +205,7 @@ services:
       APP_ENV: production
       DATABASE_URL: postgresql+psycopg://netauto:${POSTGRES_PASSWORD:-netauto}@db:5432/netauto
       REDIS_URL: redis://redis:6379/0
-      TASK_MODE: celery
+      RUNTIME_MODE: celery
       SECRET_KEY: ${SECRET_KEY:?请在项目根目录 .env 中设置 SECRET_KEY}
       CREDENTIAL_KEY: ${CREDENTIAL_KEY:?请在项目根目录 .env 中设置 CREDENTIAL_KEY}
       DATA_DIR: /app/data

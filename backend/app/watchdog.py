@@ -1,7 +1,7 @@
 """NetAuto 本地看门狗。
 
 仅用于本地部署（Docker 部署不使用本模块）：由本地启动脚本拉起，先启动 API，
-API 健康后启动文件服务器、RADIUS、Celery Worker / Beat（TASK_MODE=celery 时）与前端 Vite。
+API 健康后启动文件服务器、RADIUS、Celery Worker / Beat（RUNTIME_MODE=celery 时）与前端 Vite。
 运行期间逐服务监控业务进程：进程退出或端口 / 健康检查失败时只自动拉起该服务，
 不影响其他服务；每个服务在 1 小时滑动窗口内最多自动拉起 2 次，超过后不再拉起并写入
 watchdog.log，自动拉起后连续稳定运行满 24 小时则清空该服务的拉起计数。
@@ -1136,10 +1136,17 @@ SERVICE_LABELS: dict[str, str] = {
 }
 
 
+def configured_runtime_mode(environ: dict[str, str] | os._Environ[str] | None = None) -> str:
+    """读取运行模式（RUNTIME_MODE），未配置时兼容旧环境变量 TASK_MODE。"""
+    env = os.environ if environ is None else environ
+    raw = env.get("RUNTIME_MODE") or env.get("TASK_MODE") or ""
+    return raw.strip().lower()
+
+
 def available_service_keys() -> tuple[str, ...]:
     """返回当前本地部署实际启用的业务服务标识（不含数据库和 Redis）。"""
     keys = ["api", "file-server", "radius-server"]
-    if os.environ.get("TASK_MODE", "").strip().lower() == "celery":
+    if configured_runtime_mode() == "celery":
         keys.extend(["celery-worker", "celery-beat"])
     keys.append("frontend")
     return tuple(keys)

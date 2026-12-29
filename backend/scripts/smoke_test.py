@@ -20,7 +20,7 @@ _db_file = _project_root / "backend" / "data" / "smoke_test.db"
 _db_file.parent.mkdir(parents=True, exist_ok=True)
 
 os.environ.setdefault("DATABASE_URL", f"sqlite:///{_db_file.as_posix()}")
-os.environ.setdefault("TASK_MODE", "eager")
+os.environ.setdefault("RUNTIME_MODE", "eager")
 os.environ.setdefault("AUTO_CREATE_TABLES", "true")
 os.environ.setdefault("APP_ENV", "test")
 os.environ.setdefault("ENABLE_MOCK_DRIVER", "true")

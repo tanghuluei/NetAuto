@@ -237,35 +237,35 @@ function formatDuration(seconds?: number | null): string {
   return `${total} 秒`
 }
 
-// 统一运行模式：task_mode 是配置值，runtime_mode 是分发 / 调度 / 设备锁实际遵循的状态
-const runtimeModeText = computed(() => {
+// 统一任务模式：runtime_mode 是配置值（eager / celery），task_mode 是分发 / 调度 / 设备锁实际遵循的状态
+const taskModeText = computed(() => {
   const info = systemInfo.value
   if (!info) return '-'
-  if (info.task_mode !== 'celery') return '本地线程（eager）'
-  if (info.runtime_mode === 'celery') return 'Celery'
-  if (info.runtime_mode === 'recovering') return '恢复中（recovering）'
-  if (info.runtime_mode === 'degraded_local') return '本地降级（degraded_local）'
-  return info.runtime_mode || '-'
+  if (info.runtime_mode !== 'celery') return '本地线程（eager）'
+  if (info.task_mode === 'celery') return 'Celery'
+  if (info.task_mode === 'recovering') return '恢复中（recovering）'
+  if (info.task_mode === 'degraded_local') return '本地降级（degraded_local）'
+  return info.task_mode || '-'
 })
 
-const runtimeModeTagType = computed<'success' | 'warning' | 'danger' | 'info'>(() => {
+const taskModeTagType = computed<'success' | 'warning' | 'danger' | 'info'>(() => {
   const info = systemInfo.value
-  if (!info || info.task_mode !== 'celery') return 'info'
-  if (info.runtime_mode === 'celery') return 'success'
-  if (info.runtime_mode === 'recovering') return 'warning'
+  if (!info || info.runtime_mode !== 'celery') return 'info'
+  if (info.task_mode === 'celery') return 'success'
+  if (info.task_mode === 'recovering') return 'warning'
   return 'danger'
 })
 
-const runtimeModeDetail = computed(() => {
+const taskModeDetail = computed(() => {
   const info = systemInfo.value
   if (!info) return ''
   const parts: string[] = []
-  if (info.runtime_reason) parts.push(info.runtime_reason)
-  if (info.runtime_grace_remaining_seconds) {
-    parts.push(`设备锁宽限期剩余 ${info.runtime_grace_remaining_seconds} 秒`)
+  if (info.task_reason) parts.push(info.task_reason)
+  if (info.task_grace_remaining_seconds) {
+    parts.push(`设备锁宽限期剩余 ${info.task_grace_remaining_seconds} 秒`)
   }
   if (info.fallback_pending) parts.push(`本地待处理任务 ${info.fallback_pending} 个`)
-  if (info.local_scheduler_running && info.task_mode === 'celery') {
+  if (info.local_scheduler_running && info.runtime_mode === 'celery') {
     parts.push('本地定时调度线程运行中')
   }
   return parts.join('；')
@@ -382,15 +382,15 @@ onMounted(() => {
       <template #header>
         <span class="card-header">系统信息</span>
       </template>
-      <!-- 运行状态：运行模式（配置值 task_mode）、任务模式（实际运行状态 runtime_mode）、Celery / Redis / 设备锁健康与任务积压，故障时一眼定位；按业务约定两者显示标签已互换 -->
+      <!-- 运行状态：运行模式（配置值 runtime_mode：eager / celery）、任务模式（实际运行状态 task_mode：celery / degraded_local / recovering）、Celery / Redis / 设备锁健康与任务积压，故障时一眼定位 -->
       <div class="system-info-section-title">运行状态</div>
       <el-descriptions :column="4" border size="small">
-        <el-descriptions-item label="运行模式">{{ systemInfo.task_mode }}</el-descriptions-item>
+        <el-descriptions-item label="运行模式">{{ systemInfo.runtime_mode }}</el-descriptions-item>
         <el-descriptions-item label="任务模式">
-          <el-tooltip v-if="runtimeModeDetail" :content="runtimeModeDetail" placement="top">
-            <el-tag :type="runtimeModeTagType" size="small">{{ runtimeModeText }}</el-tag>
+          <el-tooltip v-if="taskModeDetail" :content="taskModeDetail" placement="top">
+            <el-tag :type="taskModeTagType" size="small">{{ taskModeText }}</el-tag>
           </el-tooltip>
-          <el-tag v-else :type="runtimeModeTagType" size="small">{{ runtimeModeText }}</el-tag>
+          <el-tag v-else :type="taskModeTagType" size="small">{{ taskModeText }}</el-tag>
         </el-descriptions-item>
         <el-descriptions-item label="Celery Beat">
           <el-tooltip
@@ -420,10 +420,10 @@ onMounted(() => {
           <el-tag v-else :type="lockBackendTagType" size="small">{{ lockBackendText }}</el-tag>
         </el-descriptions-item>
         <el-descriptions-item label="降级开始时间">
-          {{ formatTime(systemInfo.runtime_degraded_since) }}
+          {{ formatTime(systemInfo.task_degraded_since) }}
         </el-descriptions-item>
         <el-descriptions-item label="设备锁宽限期">
-          {{ systemInfo.runtime_grace_remaining_seconds ? `${systemInfo.runtime_grace_remaining_seconds} 秒` : '-' }}
+          {{ systemInfo.task_grace_remaining_seconds ? `${systemInfo.task_grace_remaining_seconds} 秒` : '-' }}
         </el-descriptions-item>
         <el-descriptions-item label="本地待处理任务">{{ systemInfo.fallback_pending ?? 0 }}</el-descriptions-item>
         <el-descriptions-item label="本地调度线程">

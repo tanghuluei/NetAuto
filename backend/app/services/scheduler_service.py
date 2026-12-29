@@ -30,19 +30,19 @@ from app.services.task_history_cleanup import (
     cleanup_task_history,
 )
 from app.services.task_runner import (
-    RUNTIME_MODE_CELERY,
-    RUNTIME_MODE_DEGRADED,
-    begin_runtime_recovery,
+    TASK_MODE_CELERY,
+    TASK_MODE_DEGRADED,
+    begin_task_recovery,
     celery_beat_heartbeat_alive,
     celery_runtime_status,
-    complete_runtime_recovery,
+    complete_task_recovery,
     dispatch_collector_runs,
     dispatch_scheduled_task,
     fallback_pending_count,
     fallback_queue_idle,
-    mark_runtime_degraded,
-    runtime_mode,
-    set_runtime_monitor_active,
+    mark_task_degraded,
+    set_task_monitor_active,
+    task_mode,
 )
 from app.services.transfer_service import (
     TRANSFER_FILE_RETENTION_DAYS,
@@ -691,7 +691,7 @@ def _celery_monitor_loop(initial_healthy: bool) -> None:
     恢复：进入 recovering，先停止本地调度线程，再等待本地回退队列排空，
     最后切回 celery，避免本地任务与 Celery 任务同时操作同一台设备。
     """
-    set_runtime_monitor_active(True)
+    set_task_monitor_active(True)
     was_healthy = initial_healthy
     beat_seen = False
     beat_missing_since: float | None = None
@@ -719,7 +719,7 @@ def _celery_monitor_loop(initial_healthy: bool) -> None:
                 healthy = ready and not beat_problem
                 if not healthy:
                     detail = reason if not ready else beat_problem
-                    became_degraded = mark_runtime_degraded(detail)
+                    became_degraded = mark_task_degraded(detail)
                     recovery_wait_logged = False
                     start_local_scheduler()
                     # 启动时已由 main 记录不可用告警，首次监控不重复输出；
@@ -735,8 +735,8 @@ def _celery_monitor_loop(initial_healthy: bool) -> None:
                     last_detail = detail
                     was_healthy = False
                 else:
-                    mode = runtime_mode()
-                    if mode == RUNTIME_MODE_CELERY:
+                    mode = task_mode()
+                    if mode == TASK_MODE_CELERY:
                         if not was_healthy:
                             logger.info(
                                 "Celery 运行恢复正常，异步业务任务（含定时任务执行）继续由 "
@@ -745,8 +745,8 @@ def _celery_monitor_loop(initial_healthy: bool) -> None:
                         last_detail = ""
                         was_healthy = True
                     else:
-                        if mode == RUNTIME_MODE_DEGRADED:
-                            begin_runtime_recovery()
+                        if mode == TASK_MODE_DEGRADED:
+                            begin_task_recovery()
                         # 先停本地调度线程；线程若仍在执行当前轮次，下个周期再继续
                         if local_scheduler_running():
                             stop_local_scheduler()
@@ -764,7 +764,7 @@ def _celery_monitor_loop(initial_healthy: bool) -> None:
                                 )
                                 recovery_wait_logged = True
                         else:
-                            complete_runtime_recovery()
+                            complete_task_recovery()
                             logger.info(
                                 "Celery 运行恢复正常，本地回退任务已排空，异步业务任务"
                                 "（含定时任务执行）继续由 Celery Worker 执行，"
@@ -777,7 +777,7 @@ def _celery_monitor_loop(initial_healthy: bool) -> None:
             except Exception:
                 logger.exception("Celery 运行状态监控失败")
     finally:
-        set_runtime_monitor_active(False)
+        set_task_monitor_active(False)
 
 
 def start_celery_fallback_monitor(initial_healthy: bool) -> None:

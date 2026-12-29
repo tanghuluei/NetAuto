@@ -743,12 +743,13 @@ export interface SystemInfo {
   app_name: string
   version: string
   app_env: string
-  task_mode: string
-  /** 统一运行模式：celery / degraded_local / recovering（分发、调度、设备锁共用） */
-  runtime_mode?: string
-  runtime_reason?: string
-  runtime_degraded_since?: string | null
-  runtime_grace_remaining_seconds?: number
+  /** 运行模式：配置值（eager / celery），对应环境变量 RUNTIME_MODE */
+  runtime_mode: string
+  /** 统一任务模式：celery / degraded_local / recovering（分发、调度、设备锁共用） */
+  task_mode?: string
+  task_reason?: string
+  task_degraded_since?: string | null
+  task_grace_remaining_seconds?: number
   fallback_pending?: number
   local_scheduler_running?: boolean
   /** Celery Beat 心跳是否存活；eager 模式为 null 表示不适用 */
