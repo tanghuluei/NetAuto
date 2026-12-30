@@ -6,8 +6,12 @@ API 健康后启动文件服务器、RADIUS、Celery Worker / Beat（RUNTIME_MOD
 不影响其他服务；每个服务在 1 小时滑动窗口内最多自动拉起 2 次，超过后不再拉起并写入
 watchdog.log，自动拉起后连续稳定运行满 24 小时则清空该服务的拉起计数。
 Celery Worker / Beat 额外检查各自主循环写入的本地心跳文件（logs/.state/heartbeat/celery-*.json，
-每 5 秒刷新；看门狗每 3 秒检查一次，默认超过 15 秒未刷新判定主循环挂死），
-进程仍存活但事件循环 / 调度循环卡死时同样会触发单服务自动拉起。
+每 5 秒刷新；看门狗每 3 秒检查一次，默认超过 15 秒未刷新且连续失败 3 次判定主循环挂死），
+心跳读取遇到 Windows 文件短暂占用时先间隔 150ms 复查一次，降低 Windows 下临时替换文件
+导致的误判；进程仍存活但事件循环 / 调度循环卡死时同样会触发单服务自动拉起。
+看门狗主循环若检测到实际墙钟间隔明显超过探测周期（例如 Windows 现代待机唤醒），
+会为 Celery Worker / Beat 设置恢复宽限期（默认 20 秒），宽限期内不因冻结遗留的旧心跳
+触发自动拉起，待心跳恢复刷新后自动退出宽限期。
 看门狗单实例锁与全部隐藏运行期状态统一位于 logs/.state/（单实例锁 logs/.state/watchdog.lock）。
 数据库和 Redis 不在看门狗监控与拉起范围内。
 
@@ -47,9 +51,9 @@ from typing import Any, Callable, Mapping, Sequence
 
 from app.core.runtime_status import (
     INSTANCE_TOKEN_ENV,
+    heartbeat_age_from_status,
     read_service_status,
     resolve_log_dir,
-    service_heartbeat_age,
     service_status_path,
     status_matches_process,
     watchdog_lock_path,
@@ -187,6 +191,11 @@ FRONTEND_LOG_FILENAME = "frontend.log"
 # 需要额外检查本地主循环心跳的 Celery 服务标识
 CELERY_SERVICE_KEYS: tuple[str, ...] = ("celery-worker", "celery-beat")
 
+# 心跳文件单次读取失败后的复查间隔（秒，位于 100~300ms 区间）：
+# Windows 下心跳写端采用“临时文件 + os.replace”，看门狗读取可能短暂撞上文件占用或替换瞬间，
+# 先短等后复查一次可显著降低瞬时 I/O 竞争造成的误判。
+CELERY_HEARTBEAT_READ_RETRY_DELAY_SECONDS = 0.15
+
 
 def backend_service_log_path(service: str) -> Path:
     """返回指定后端服务的日志文件：logs/backend.log/<服务名>/<服务名>.log。"""
@@ -255,8 +264,13 @@ class WatchdogConfig:
     poll_interval: float = 3.0
     http_timeout: float = 2.0
     failure_threshold: int = 3
-    # Celery Worker / Beat 主循环心跳超时判定：5 秒写一次，3 秒轮询，超过 15 秒未刷新即判定挂死
+    # Celery Worker / Beat 主循环心跳超时判定：5 秒写一次，3 秒轮询，超过 15 秒未刷新视为一次失败，
+    # 与普通服务一致连续失败达到 failure_threshold（默认 3 次）才判定挂死
     celery_heartbeat_timeout: float = 15.0
+    # 系统待机 / 休眠恢复判定：主循环实际墙钟间隔达到该阈值（且不低于 poll_interval × 3）视为恢复，
+    # 为 Celery 设置 resume_grace 秒恢复宽限期，期间忽略冻结遗留的旧心跳，不累计失败也不触发拉起
+    resume_detect_gap: float = 10.0
+    resume_grace: float = 20.0
     # 启动宽限期：单服务启动后最多等待 20 秒健康检查通过，超时判定启动失败并拉起/报错
     startup_grace: float = 20.0
     stop_timeout: float = 20.0
@@ -279,6 +293,8 @@ class WatchdogConfig:
             http_timeout=_env_float(env, "WATCHDOG_HTTP_TIMEOUT", 2.0),
             failure_threshold=_env_int(env, "WATCHDOG_FAILURE_THRESHOLD", 3, minimum=1),
             celery_heartbeat_timeout=_env_float(env, "WATCHDOG_CELERY_HEARTBEAT_TIMEOUT", 15.0),
+            resume_detect_gap=_env_float(env, "WATCHDOG_RESUME_DETECT_GAP", 10.0),
+            resume_grace=_env_float(env, "WATCHDOG_RESUME_GRACE", 20.0),
             startup_grace=_env_float(env, "WATCHDOG_STARTUP_GRACE", 20.0),
             stop_timeout=_env_float(env, "WATCHDOG_STOP_TIMEOUT", 20.0),
             restart_limit=_env_int(env, "WATCHDOG_RESTART_LIMIT", 2, minimum=1),
@@ -444,6 +460,8 @@ def celery_loop_heartbeat_status(
 
     状态文件位于 logs/.state/heartbeat/<服务>.json，由服务主循环每 5 秒刷新；
     文件缺失、实例令牌不匹配或心跳超过阈值未刷新都判定主循环异常。
+    读取失败（返回 None）时先间隔 150ms 再读一次，避免 Windows 下写端原子替换瞬间
+    或文件短暂占用造成单次误判；归属校验与心跳时长基于同一次读取结果计算，避免二次读文件。
     """
     if key not in CELERY_SERVICE_KEYS:
         raise ValueError(f"不是 Celery 心跳服务：{key}")
@@ -451,6 +469,10 @@ def celery_loop_heartbeat_status(
     threshold = 15.0 if timeout is None else max(float(timeout), 0.1)
     path = service_status_path(key)
     status = read_service_status(key)
+    if not isinstance(status, dict):
+        # 单次读取失败：间隔 150ms 复查一次（若读到了合法状态字典但不属于当前实例则不重试）
+        time.sleep(CELERY_HEARTBEAT_READ_RETRY_DELAY_SECONDS)
+        status = read_service_status(key)
     if not status_matches_process(
         status, expected_pid=process_pid, expected_token=instance_token
     ):
@@ -458,8 +480,8 @@ def celery_loop_heartbeat_status(
             False,
             f"{label} 主循环心跳状态文件缺失、损坏或不属于当前托管实例（{path}）",
         )
-    age = service_heartbeat_age(
-        key,
+    age = heartbeat_age_from_status(
+        status,
         process_pid,
         expected_token=instance_token,
         now=now,
@@ -524,13 +546,21 @@ class ApiGuard:
         self._config = config
         self._clock = clock
         self._service_name = service_name
-        # 单服务可覆盖连续失败阈值：Celery 主循环心跳超时本身已跨多个心跳周期，达到阈值即判异常
+        # 默认使用全局连续失败阈值（默认 3 次），仍支持单服务在测试 / 特殊场景显式覆盖
         self._failure_threshold = max(
             1,
             int(config.failure_threshold if failure_threshold is None else failure_threshold),
         )
         self.phase = self.PHASE_STARTING
         self._first_observed_at: float | None = None
+        self.consecutive_failures = 0
+
+    def reset_failures(self) -> None:
+        """清零连续失败计数，保留当前阶段。
+
+        用于系统待机 / 休眠恢复时清空唤醒前可能残留的失败计数，避免恢复宽限期结束后
+        基于历史失败过早触发自动拉起。
+        """
         self.consecutive_failures = 0
 
     def observe(
@@ -1672,8 +1702,7 @@ class _ServiceRuntime:
     activated: bool = True
     started_once: bool = False
     process: ManagedProcess | None = None
-    # Celery 心跳超时即代表主循环已超过多个心跳周期未响应，首轮失败直接判定异常
-    guard_failure_threshold: int | None = None
+    # Celery 主循环心跳失败与普通服务一致：运行监控中连续失败达到 failure_threshold（默认 3 次）才判定异常
 
 
 def _probe_service_health(
@@ -1704,6 +1733,22 @@ def _probe_service_health(
     return True
 
 
+def wall_clock_resume_detected(
+    previous_wall: float | None,
+    current_wall: float,
+    detect_gap: float,
+) -> bool:
+    """判断两次主循环之间是否跨越系统待机 / 休眠恢复。
+
+    Windows 现代待机 / 休眠期间整个进程被冻结，恢复后 time.time() 墙钟间隔会明显大于
+    正常探测周期（monotonic 在部分平台可能不含休眠时长，因此用墙钟间隔判断）。
+    previous_wall 为 None 表示首次进入主循环，不判定为恢复。
+    """
+    if previous_wall is None:
+        return False
+    return float(current_wall) - float(previous_wall) >= max(float(detect_gap), 0.1)
+
+
 def _log_local_commands(logger: logging.Logger) -> None:
     """输出本地模式启动摘要，提示日志位置与停止行为。"""
     port = os.environ.get("BACKEND_PORT", "8000")
@@ -1731,9 +1776,15 @@ def run_local(
     logger: logging.Logger,
     *,
     probe: Callable[[str, float], bool] = probe_health,
+    wall_clock: Callable[[], float] | None = None,
 ) -> int:
-    """本地部署主循环：逐服务监控，异常时按配额独立拉起，直到收到停止信号或自身异常。"""
+    """本地部署主循环：逐服务监控，异常时按配额独立拉起，直到收到停止信号或自身异常。
+
+    wall_clock 默认使用 time.time（墙钟），仅用于判断主循环是否跨越系统待机 / 休眠恢复，
+    单元测试可注入可控时钟模拟唤醒长间隔。
+    """
     log_dir = get_log_dir()
+    wall_time = wall_clock or time.time
     # 单实例锁统一位于 logs/.state/watchdog.lock
     lock = SingleInstanceLock(watchdog_lock_path(log_dir))
     try:
@@ -1761,7 +1812,6 @@ def run_local(
     runtimes: dict[str, _ServiceRuntime] = {}
     for key in service_keys:
         label = SERVICE_LABELS[key]
-        guard_failure_threshold = 1 if key in CELERY_SERVICE_KEYS else None
         runtimes[key] = _ServiceRuntime(
             key=key,
             label=label,
@@ -1770,15 +1820,14 @@ def run_local(
                 config.restart_window,
                 config.stable_reset,
             ),
-            guard=ApiGuard(
-                config,
-                service_name=label,
-                failure_threshold=guard_failure_threshold,
-            ),
+            guard=ApiGuard(config, service_name=label),
             activated=(key == "api"),
-            guard_failure_threshold=guard_failure_threshold,
         )
     dependents_activated = False
+    # 待机 / 休眠恢复宽限期截止时间（monotonic 时钟），仅作用于 Celery Worker / Beat
+    resume_grace_until: dict[str, float] = {}
+    # 恢复判定阈值不低于 3 倍探测周期，避免自定义大轮询间隔时每次正常休眠都被误判为恢复
+    resume_detect_gap = max(config.resume_detect_gap, config.poll_interval * 3.0)
 
     def activate_dependents() -> None:
         """API 首次健康后启动全部依赖服务；失败由后续监控循环按配额自动重试。"""
@@ -1804,6 +1853,8 @@ def run_local(
         # 用户已按 Ctrl+C / 关闭终端时只交给 finally 统一停止，绝不再触发自动拉起
         if stop_event.is_set():
             return
+        # 该服务已触发异常处理，清理待机恢复宽限期，新进程重新按启动宽限期判定
+        resume_grace_until.pop(runtime.key, None)
         proc = stack.detach_service(runtime.key)
         if proc is not None:
             try:
@@ -1816,11 +1867,7 @@ def run_local(
             except Exception:  # noqa: BLE001 - 清理旧进程失败仍需继续处理配额与日志
                 logger.exception("停止%s旧进程时发生错误", runtime.label)
         runtime.process = None
-        runtime.guard = ApiGuard(
-            config,
-            service_name=runtime.label,
-            failure_threshold=runtime.guard_failure_threshold,
-        )
+        runtime.guard = ApiGuard(config, service_name=runtime.label)
         allowed, used = runtime.budget.request_restart(now)
         if not allowed:
             logger.error(
@@ -1855,6 +1902,7 @@ def run_local(
             logger.exception("初始启动 API 失败：%s", exc)
             api_runtime.process = None
 
+        last_loop_wall = wall_time()
         while not stop_event.is_set():
             # 后台模式通过 watchdog.stop 请求文件兜底触发停止（控制台信号不可用时仍可停止）
             try:
@@ -1865,6 +1913,22 @@ def run_local(
             except OSError:
                 pass
             now = time.monotonic()
+            wall_now = wall_time()
+            if wall_clock_resume_detected(last_loop_wall, wall_now, resume_detect_gap):
+                # 主循环实际墙钟间隔远超探测周期：判定系统刚从待机 / 休眠恢复，
+                # 为 Celery Worker / Beat 设置恢复宽限期并清空此前累计失败次数
+                grace_until = now + config.resume_grace
+                for celery_key in CELERY_SERVICE_KEYS:
+                    if celery_key in runtimes:
+                        resume_grace_until[celery_key] = grace_until
+                        runtimes[celery_key].guard.reset_failures()
+                logger.info(
+                    "检测到系统从待机 / 休眠恢复（主循环实际间隔约 %.1f 秒），"
+                    "Celery Worker / Beat 进入 %g 秒主循环心跳恢复宽限期",
+                    wall_now - last_loop_wall,
+                    config.resume_grace,
+                )
+            last_loop_wall = wall_now
             for key in service_keys:
                 if stop_event.is_set():
                     break
@@ -1886,6 +1950,8 @@ def run_local(
                     continue
                 healthy = _probe_service_health(key, proc, config, api_probe=probe)
                 if healthy:
+                    # 待机恢复后心跳已重新刷新，立即退出该服务的恢复宽限期
+                    resume_grace_until.pop(key, None)
                     decision = runtime.guard.observe(True, now=now)
                     if decision.just_became_healthy:
                         logger.info("%s 健康检查通过", runtime.label)
@@ -1898,6 +1964,12 @@ def run_local(
                             config.stable_reset,
                         )
                 else:
+                    if (
+                        key in CELERY_SERVICE_KEYS
+                        and resume_grace_until.get(key, 0.0) > now
+                    ):
+                        # 待机 / 休眠唤醒宽限期内：冻结遗留的旧心跳不计为失败、不触发自动拉起
+                        continue
                     runtime.budget.note_unhealthy()
                     decision = runtime.guard.observe(False, now=now)
                     if decision.failure_reason:
@@ -1992,12 +2064,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     logger = setup_logging(args.mode)
     logger.info(
         "启动参数：url=%s interval=%gs timeout=%gs threshold=%d celery_heartbeat_timeout=%gs "
+        "resume_detect_gap=%gs resume_grace=%gs "
         "startup_grace=%gs stop_timeout=%gs restart_limit=%d restart_window=%gs stable_reset=%gs",
         config.api_health_url,
         config.poll_interval,
         config.http_timeout,
         config.failure_threshold,
         config.celery_heartbeat_timeout,
+        config.resume_detect_gap,
+        config.resume_grace,
         config.startup_grace,
         config.stop_timeout,
         config.restart_limit,

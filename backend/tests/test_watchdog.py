@@ -53,6 +53,7 @@ from app.watchdog import (  # noqa: E402
     probe_radius_health,
     probe_tcp_port,
     stop_watchdog,
+    wall_clock_resume_detected,
     windows_hidden_console_kwargs,
 )
 
@@ -129,12 +130,50 @@ class TestConfigAndGuard(unittest.TestCase):
         self.assertEqual(configured_runtime_mode({}), "")
 
     def test_failure_threshold_override_triggers_on_first_failure(self) -> None:
-        # Celery 心跳超时本身已跨多个心跳周期：健康进入监控后首次失败即判异常
+        # 保留单服务阈值覆盖能力（供特殊场景 / 测试使用）
         guard = ApiGuard(make_config(failure_threshold=3), failure_threshold=1)
         self.assertTrue(guard.observe(True, now=1.0).just_became_healthy)
         decision = guard.observe(False, now=2.0)
         self.assertIsNotNone(decision.failure_reason)
         self.assertIn("阈值 1", decision.failure_reason or "")
+
+    def test_default_failure_threshold_is_three_and_reset_failures(self) -> None:
+        # 运行监控默认连续失败阈值 3 次（Celery 主循环心跳与普通服务一致）
+        cfg = WatchdogConfig("http://127.0.0.1:8000/health")
+        self.assertEqual(cfg.failure_threshold, 3)
+        guard = ApiGuard(cfg)
+        self.assertTrue(guard.observe(True, now=1.0).just_became_healthy)
+        self.assertIsNone(guard.observe(False, now=2.0).failure_reason)
+        self.assertIsNone(guard.observe(False, now=3.0).failure_reason)
+        # 待机恢复时清零已累计失败次数，重新累计 3 次才判定异常
+        guard.reset_failures()
+        self.assertEqual(guard.consecutive_failures, 0)
+        self.assertIsNone(guard.observe(False, now=4.0).failure_reason)
+        self.assertIsNone(guard.observe(False, now=5.0).failure_reason)
+        decision = guard.observe(False, now=6.0)
+        self.assertIn("连续 3 次", decision.failure_reason or "")
+
+    def test_resume_grace_config_default_and_override(self) -> None:
+        # 待机恢复判定间隔默认 10 秒、Celery 恢复宽限期默认 20 秒，支持环境变量覆盖
+        cfg = WatchdogConfig("http://127.0.0.1:8000/health")
+        self.assertEqual(cfg.resume_detect_gap, 10.0)
+        self.assertEqual(cfg.resume_grace, 20.0)
+        overridden = WatchdogConfig.from_env(
+            "http://127.0.0.1:8000/health",
+            {"WATCHDOG_RESUME_DETECT_GAP": "8", "WATCHDOG_RESUME_GRACE": "12"},
+        )
+        self.assertEqual(overridden.resume_detect_gap, 8.0)
+        self.assertEqual(overridden.resume_grace, 12.0)
+        for name in ("WATCHDOG_RESUME_DETECT_GAP", "WATCHDOG_RESUME_GRACE"):
+            with self.assertRaises(ValueError):
+                WatchdogConfig.from_env("http://127.0.0.1:8000/health", {name: "0"})
+
+    def test_wall_clock_resume_detection(self) -> None:
+        # 首次进入主循环不判定恢复；正常探测间隔不触发；达到 / 超过阈值判定待机恢复
+        self.assertFalse(wall_clock_resume_detected(None, 100.0, 10.0))
+        self.assertFalse(wall_clock_resume_detected(100.0, 109.9, 10.0))
+        self.assertTrue(wall_clock_resume_detected(100.0, 110.0, 10.0))
+        self.assertTrue(wall_clock_resume_detected(100.0, 1650.0, 10.0))
 
     def test_startup_grace_then_timeout(self) -> None:
         cfg = make_config(startup_grace=5.0)
@@ -312,6 +351,99 @@ class TestPortHealthProbes(unittest.TestCase):
                 watchdog_lock_path(Path(tmp)),
                 Path(tmp) / ".state" / "watchdog.lock",
             )
+
+    def test_read_service_status_retries_permission_error_with_short_backoff(self) -> None:
+        # 读取心跳文件遇到 PermissionError 时按 100ms、200ms 短退避重试，成功则返回数据
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.dict(os.environ, {"LOG_DIR": tmp}):
+                write_service_status("file-server", {"value": 7})
+                original_read_text = Path.read_text
+                attempts = {"count": 0}
+
+                def flaky_read_text(path_self: Path, *args: object, **kwargs: object) -> str:
+                    if path_self.name == "file-server.json" and attempts["count"] < 2:
+                        attempts["count"] += 1
+                        raise PermissionError("文件被占用")
+                    return original_read_text(path_self, *args, **kwargs)  # type: ignore[arg-type]
+
+                with mock.patch.object(Path, "read_text", flaky_read_text), mock.patch(
+                    "app.core.runtime_status.time.sleep"
+                ) as sleep:
+                    data = read_service_status("file-server")
+                self.assertIsNotNone(data)
+                assert data is not None
+                self.assertEqual(data["value"], 7)
+                self.assertEqual(attempts["count"], 2)
+                self.assertEqual(
+                    [call.args[0] for call in sleep.call_args_list], [0.1, 0.2]
+                )
+                # 持续占用超过重试次数后返回 None，不无限阻塞看门狗主循环
+                with mock.patch.object(
+                    Path, "read_text", side_effect=PermissionError("持续占用")
+                ), mock.patch("app.core.runtime_status.time.sleep") as sleep:
+                    self.assertIsNone(read_service_status("file-server"))
+                self.assertEqual(sleep.call_count, 2)
+
+    def test_write_service_status_retries_replace_once_on_permission_error(self) -> None:
+        # 写入端 os.replace 首次遇到 PermissionError 时等待 0.15 秒重试一次；仍失败则抛出并清理临时文件
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.dict(os.environ, {"LOG_DIR": tmp}):
+                real_replace = os.replace
+                calls = {"count": 0}
+
+                def flaky_replace(src: object, dst: object) -> None:
+                    calls["count"] += 1
+                    if calls["count"] == 1:
+                        raise PermissionError("拒绝访问")
+                    real_replace(src, dst)  # type: ignore[arg-type]
+
+                with mock.patch(
+                    "app.core.runtime_status.os.replace", flaky_replace
+                ), mock.patch("app.core.runtime_status.time.sleep") as sleep:
+                    write_service_status("file-server", {"value": 8})
+                self.assertEqual(calls["count"], 2)
+                sleep.assert_called_once_with(0.15)
+                data = read_service_status("file-server")
+                self.assertIsNotNone(data)
+                assert data is not None
+                self.assertEqual(data["value"], 8)
+
+                with mock.patch(
+                    "app.core.runtime_status.os.replace", side_effect=PermissionError("拒绝访问")
+                ) as replace, mock.patch(
+                    "app.core.runtime_status.time.sleep"
+                ) as sleep:
+                    with self.assertRaises(PermissionError):
+                        write_service_status("file-server", {"value": 9})
+                self.assertEqual(replace.call_count, 2)
+                sleep.assert_called_once_with(0.15)
+                heartbeat_dir = Path(tmp) / ".state" / "heartbeat"
+                self.assertEqual(list(heartbeat_dir.glob(".*.tmp")), [])
+
+    def test_celery_heartbeat_read_failure_retries_after_150ms(self) -> None:
+        # 单次心跳读取返回 None 时先等待 150ms 再复查一次，第二次读到有效心跳即判定健康
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.dict(
+                os.environ,
+                {"LOG_DIR": tmp, INSTANCE_TOKEN_ENV: "token-retry"},
+            ):
+                write_service_heartbeat("celery-worker", extra={"loop": "test"})
+                status = read_service_status("celery-worker")
+                assert status is not None
+                heartbeat_at = float(status["heartbeat_at"])
+                with mock.patch(
+                    "app.watchdog.read_service_status", side_effect=[None, status]
+                ) as read_mock, mock.patch("app.watchdog.time.sleep") as sleep:
+                    ok, reason = celery_loop_heartbeat_status(
+                        "celery-worker",
+                        99,
+                        instance_token="token-retry",
+                        timeout=15.0,
+                        now=heartbeat_at + 1.0,
+                    )
+                self.assertTrue(ok, reason)
+                self.assertEqual(read_mock.call_count, 2)
+                sleep.assert_called_once_with(0.15)
 
     def test_instance_token_matches_across_venv_launcher_pid_mismatch(self) -> None:
         # Windows venv 启动器 / Celery spawn 下实际写入 PID 可与看门狗托管 PID 不同，
@@ -582,6 +714,163 @@ class TestRunLocalSupervision(unittest.TestCase):
             logger.handlers = []
             logger.propagate = True
 
+
+    def test_celery_resume_grace_suppresses_stale_heartbeat_after_system_wake(self) -> None:
+        # 模拟 Windows 待机唤醒：主循环墙钟间隔突然增大且 Celery 心跳暂时不健康，
+        # 恢复宽限期内不得触发自动拉起；宽限期结束后仍不健康才按连续 3 次失败拉起
+        import logging
+
+        import app.watchdog as watchdog_mod
+
+        messages: list[str] = []
+
+        class _CaptureHandler(logging.Handler):
+            def emit(self, record: logging.LogRecord) -> None:
+                messages.append(self.format(record))
+
+        class _AliveProc:
+            def __init__(self, name: str, pid: int) -> None:
+                self.name = name
+                self.pid = pid
+                self.alive = True
+
+            def poll(self) -> int | None:
+                return None if self.alive else 0
+
+            def is_active(self) -> bool:
+                return self.alive
+
+            def request_stop(self) -> None:
+                self.alive = False
+
+            def force_kill(self) -> None:
+                self.alive = False
+
+            def close(self) -> None:
+                return None
+
+        instances: list[object] = []
+
+        class _FakeStack:
+            def __init__(self, logger: logging.Logger) -> None:
+                self.started: dict[str, int] = {}
+                self.procs: dict[str, _AliveProc] = {}
+                self._seq = 0
+                instances.append(self)
+
+            def start_service(self, key: str) -> _AliveProc:
+                self._seq += 1
+                self.started[key] = self.started.get(key, 0) + 1
+                proc = _AliveProc(key, self._seq)
+                self.procs[key] = proc
+                return proc
+
+            def detach_service(self, key: str) -> _AliveProc | None:
+                return self.procs.pop(key, None)
+
+            def stop_all(self, timeout: float) -> None:
+                self.procs.clear()
+
+        class _FakeLock:
+            def __init__(self, path: Path) -> None:
+                self.path = path
+
+            def acquire(self) -> None:
+                return None
+
+            def release(self) -> None:
+                return None
+
+        stop_events: list[threading.Event] = []
+        state = {"wall": 1000.0, "celery_healthy": True}
+        logger = logging.getLogger("netauto.test.run_local_resume_grace")
+        handler = _CaptureHandler()
+        handler.setFormatter(logging.Formatter("%(levelname)s %(message)s"))
+        logger.handlers = [handler]
+        logger.propagate = False
+        logger.setLevel(logging.INFO)
+        config = WatchdogConfig(
+            "http://127.0.0.1:18999/health",
+            poll_interval=0.01,
+            http_timeout=0.05,
+            failure_threshold=3,
+            celery_heartbeat_timeout=0.2,
+            resume_detect_gap=10.0,
+            resume_grace=0.25,
+            startup_grace=5.0,
+            stop_timeout=0.05,
+            restart_limit=2,
+            restart_window=3600.0,
+            stable_reset=86400.0,
+        )
+        result: list[int] = []
+        try:
+            with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(
+                os.environ,
+                {"LOG_DIR": tmp, "RUNTIME_MODE": "celery", "BACKEND_PORT": "18999"},
+            ), mock.patch.object(
+                watchdog_mod,
+                "available_service_keys",
+                return_value=("api", "celery-worker"),
+            ), mock.patch.object(
+                watchdog_mod,
+                "install_stop_handlers",
+                side_effect=lambda ev: stop_events.append(ev),
+            ), mock.patch.object(
+                watchdog_mod, "LocalStack", _FakeStack
+            ), mock.patch.object(
+                watchdog_mod, "SingleInstanceLock", _FakeLock
+            ), mock.patch.object(
+                watchdog_mod,
+                "_probe_service_health",
+                side_effect=lambda key, *args, **kwargs: True
+                if key == "api"
+                else bool(state["celery_healthy"]),
+            ):
+                thread = threading.Thread(
+                    target=lambda: result.append(
+                        watchdog_mod.run_local(
+                            config, logger, wall_clock=lambda: float(state["wall"])
+                        )
+                    ),
+                    daemon=True,
+                )
+                thread.start()
+                deadline = time.monotonic() + 5.0
+                while time.monotonic() < deadline and not any(
+                    "Celery Worker 健康检查通过" in item for item in messages
+                ):
+                    time.sleep(0.01)
+                stack = instances[0]
+                assert isinstance(stack, _FakeStack)
+                self.assertEqual(stack.started.get("celery-worker"), 1)
+
+                # 模拟系统待机 30 秒后恢复：此刻心跳仍陈旧，但宽限期内不得拉起
+                state["celery_healthy"] = False
+                state["wall"] += 30.0
+                while time.monotonic() < deadline and not any(
+                    "待机 / 休眠恢复" in item for item in messages
+                ):
+                    time.sleep(0.01)
+                self.assertIn("待机 / 休眠恢复", "\n".join(messages))
+                time.sleep(0.08)
+                self.assertNotIn("Celery Worker 异常", "\n".join(messages))
+                self.assertEqual(stack.started.get("celery-worker"), 1)
+
+                # 宽限期结束后心跳仍未恢复：重新按连续 3 次失败判定并自动拉起
+                while time.monotonic() < deadline and "Celery Worker 异常" not in "\n".join(messages):
+                    time.sleep(0.01)
+                joined = "\n".join(messages)
+                # 恢复宽限期结束后仍不健康才会进入异常处理并自动拉起（具体心跳原因由探测补充）
+                self.assertIn("Celery Worker 异常", joined)
+                self.assertEqual(stack.started.get("celery-worker"), 2)
+                stop_events[0].set()
+                thread.join(timeout=5.0)
+                self.assertFalse(thread.is_alive())
+                self.assertEqual(result, [0])
+        finally:
+            logger.handlers = []
+            logger.propagate = True
 
     def test_stop_request_file_stops_watchdog_and_cleans_pid(self) -> None:
         import logging
