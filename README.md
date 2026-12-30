@@ -395,10 +395,9 @@ NetAuto/
   - 文件服务器：读取 `logs/.state/heartbeat/file-server.json`，对已启用的 FTP（TCP）/ TFTP（UDP）实际监听端口做占用探测；未启用的协议跳过，状态文件缺失或端口未监听判定异常；
   - RADIUS 服务：读取 `logs/.state/heartbeat/radius-server.json`，探测认证 / 计费两个 UDP 实际监听端口；
   - 前端 Vite：对 `VITE_PORT` / `FRONTEND_PORT`（默认 `5173`）做本地 TCP 连接检查；
-  - Celery Worker / Beat：不监听业务端口，除托管进程存活外，还读取 `logs/.state/heartbeat/celery-worker.json` / `celery-beat.json` 中由主循环每 5 秒刷新的 `heartbeat_at`；看门狗每 3 秒检查一次，超过 `WATCHDOG_CELERY_HEARTBEAT_TIMEOUT`（默认 15 秒）未刷新记为一次健康检查失败，与普通服务一致需连续失败达到 `WATCHDOG_FAILURE_THRESHOLD`（默认 3 次）才判定主循环挂死并只拉起该服务（进程仍存活但事件循环 / 调度循环卡死同样触发）。单次心跳读取失败时先间隔 150ms 复查一次；心跳文件读取遇到 Windows 文件短暂占用（`PermissionError` / WinError 5、32）按 100ms、200ms 短退避重试，写入端 `os.replace` 遇同类占用间隔 150ms 自动重试一次，降低 Windows 下临时替换 / 读取竞争导致的误判。
+  - Celery Worker / Beat：不监听业务端口，除托管进程存活外，还读取 `logs/.state/heartbeat/celery-worker.json` / `celery-beat.json` 中由主循环每 5 秒刷新的 `heartbeat_at`；看门狗每 3 秒检查一次，超过 `WATCHDOG_CELERY_HEARTBEAT_TIMEOUT`（默认 15 秒）未刷新记为一次健康检查失败，连续失败 2 次才判定主循环挂死并只拉起该服务（进程仍存活但事件循环 / 调度循环卡死同样触发）。单次心跳读取失败时先间隔 500ms 复查一次；心跳文件读取遇到 Windows 文件短暂占用（`PermissionError` / WinError 5、32）按 100ms、200ms 短退避重试，写入端 `os.replace` 遇同类占用间隔 150ms 自动重试一次，降低 Windows 下临时替换 / 读取竞争导致的误判。
   - **实例归属校验**：看门狗每次启动服务都生成独立 `NETAUTO_INSTANCE_TOKEN` 注入子进程环境，服务写入状态 / 心跳文件时自动带入 `instance_token`，看门狗按令牌判断文件是否属于当前托管实例（未提供令牌时兼容按 `pid` 校验）。这修复了 Windows 虚拟环境启动器 / Celery `spawn` 子进程实际代码 PID 与看门狗托管 PID 不同时，旧实例遗留或正常状态文件被误判的问题。
-  - 启动宽限期（默认 20 秒）内不因偶发探测失败触发故障，首次健康后进入运行监控；运行中连续失败达到阈值（默认 3 次）判定异常，任一次成功清零计数；进程退出立即判定异常；Celery Worker / Beat 主循环心跳失败与普通服务采用同一连续失败阈值（默认 3 次）。独立服务器启动并成功监听后把实际端口原子写入 `logs/.state/heartbeat/<服务名>.json`，停止时删除。
-  - **待机 / 休眠唤醒处理**：看门狗主循环用墙钟间隔判断是否跨越系统待机 / 休眠恢复（实际间隔达到 `WATCHDOG_RESUME_DETECT_GAP` 默认 10 秒且至少 3 倍探测间隔）。检测到唤醒后清空 Celery Worker / Beat 此前累计的失败计数并为其设置 `WATCHDOG_RESUME_GRACE`（默认 20 秒）恢复宽限期，宽限期内冻结遗留的旧心跳不计为失败、不触发自动拉起；待主循环心跳恢复刷新后立即退出宽限期，若宽限期结束后仍持续失败则重新按连续 3 次失败判定并自动拉起。
+  - 启动宽限期（默认 20 秒）内不因偶发探测失败触发故障，首次健康后进入运行监控；运行中连续失败达到阈值判定异常，任一次成功清零计数；进程退出立即判定异常；普通服务默认连续失败 3 次判定异常，Celery Worker / Beat 主循环心跳连续失败 2 次判定异常。独立服务器启动并成功监听后把实际端口原子写入 `logs/.state/heartbeat/<服务名>.json`，停止时删除。
 - **本地模式 `local` / `start` / `stop`**：先拉起 API，健康后拉起文件服务器、RADIUS、Celery（`RUNTIME_MODE=celery` 时）与 Vite。看门狗作为父进程精确托管子进程树（Windows Job Object + 针对托管根 PID 的 `taskkill /T` 兜底；Linux / macOS 独立会话 / 进程组），不按进程名误杀。运行中单个服务异常（进程退出或健康检查未通过）时，只停止并自动拉起该服务，其他服务继续运行；**API 异常或 API 热重载时都不影响文件服务器、RADIUS、Celery 与前端**。
   - **Windows 独立隐藏控制台**：`start` 通过 `CREATE_NEW_CONSOLE` + `STARTF_USESHOWWINDOW / SW_HIDE` 为看门狗创建独立隐藏控制台；看门狗为 API、文件服务器、RADIUS、Celery Worker / Beat、前端各自创建独立隐藏控制台。Uvicorn `--reload` 在 Windows 上发出的 `CTRL_C_EVENT` 只作用于 API 自己的控制台，看门狗与其他服务不会收到；子进程 stdout / stderr 仍通过管道由看门狗统一写日志。停止单个服务时，看门狗通过隐藏辅助进程附加到该服务的独立控制台广播 `CTRL_BREAK` 做优雅停止，超时后按 Job Object / 进程树精确强杀，不依赖共享控制台信号；看门狗自身与每个服务的控制台互不干扰。
   - **后台启动与停止**：`start` 启动看门狗后写入 `logs/.state/watchdog.pid` 并等待确认启动成功，启动脚本随后返回；看门狗运行中在 `logs/.state/watchdog.pid` 记录自身 PID。`stop`（`stop_windows.bat` 调用）写入 `logs/.state/watchdog.stop` 停止请求并发送控制台 `CTRL_BREAK`（Linux 发送 `SIGTERM`），等待看门狗按“先依赖服务后 API”的顺序停止全部业务进程、清理 PID / 停止请求文件并释放 `logs/.state/watchdog.lock` 后退出；停止请求文件同时作为控制台信号失败时的兜底，看门狗主循环每个探测周期检查一次。
@@ -414,16 +413,14 @@ NetAuto/
 | `WATCHDOG_POLL_INTERVAL` | 服务健康探测与监控间隔（秒，> 0） | `3` |
 | `WATCHDOG_HTTP_TIMEOUT` | 单次 `/health` 请求及本地 TCP 探测超时（秒，> 0） | `2` |
 | `WATCHDOG_FAILURE_THRESHOLD` | 运行监控中单服务判定异常所需连续失败次数 | `3` |
-| `WATCHDOG_CELERY_HEARTBEAT_TIMEOUT` | Celery Worker / Beat 本地主循环心跳超过多少秒未刷新记为一次失败（秒，> 0），连续失败达到 `WATCHDOG_FAILURE_THRESHOLD` 判定挂死 | `15` |
-| `WATCHDOG_RESUME_DETECT_GAP` | 看门狗主循环墙钟间隔达到多少秒视为系统待机 / 休眠恢复（秒，> 0；实际判定不低于探测间隔 × 3） | `10` |
-| `WATCHDOG_RESUME_GRACE` | 待机恢复后 Celery Worker / Beat 主循环心跳恢复宽限期（秒，> 0），期间忽略冻结遗留的旧心跳 | `20` |
+| `WATCHDOG_CELERY_HEARTBEAT_TIMEOUT` | Celery Worker / Beat 本地主循环心跳超过多少秒未刷新记为一次失败（秒，> 0），连续失败 2 次判定挂死 | `15` |
 | `WATCHDOG_STARTUP_GRACE` | 单服务启动宽限期（秒，> 0） | `20` |
 | `WATCHDOG_STOP_TIMEOUT` | 停止单个业务进程组的优雅等待秒数（> 0），超时强制结束 | `20` |
 | `WATCHDOG_RESTART_LIMIT` | 单服务滑动窗口内最多自动拉起次数（整数，>= 1） | `2` |
 | `WATCHDOG_RESTART_WINDOW` | 自动拉起次数滑动窗口（秒，> 0） | `3600` |
 | `WATCHDOG_STABLE_RESET` | 自动拉起后连续稳定运行多久清空该服务计数（秒，> 0） | `86400` |
 
-> 修改 `WATCHDOG_*` 后需重新执行本地启动脚本。看门狗默认健康探测间隔为 **3 秒**；Celery 主循环每 5 秒刷新本地心跳，超过 15 秒未刷新记为一次失败，连续 3 次失败（约 15 + 2 × 3 秒，另加读取复查耗时）才判定挂死并只自动拉起异常服务；系统待机 / 休眠唤醒后进入默认 20 秒恢复宽限期，不会因冻结遗留的旧心跳误重启。API 对 `/health` 的逐条访问日志和 `beat.heartbeat` 逐条日志均会被汇总为每小时一条（见第 7 节）。
+> 修改 `WATCHDOG_*` 后需重新执行本地启动脚本。看门狗默认健康探测间隔为 **3 秒**；Celery 主循环每 5 秒刷新本地心跳，超过 15 秒未刷新记为一次失败，连续 2 次失败（约 15 + 3 秒，另加读取复查耗时）才判定挂死并只自动拉起异常服务。API 对 `/health` 的逐条访问日志和 `beat.heartbeat` 逐条日志均会被汇总为每小时一条（见第 7 节）。
 
 ---
 
@@ -482,7 +479,7 @@ NetAuto/
 | `BACKEND_PORT` | 本地开发后端端口 | `8000` |
 | `FRONTEND_PORT` | 本地开发前端端口 | `5173`（可由 `VITE_PORT` 派生） |
 | `VITE_PORT` / `VITE_API_PROXY` | Vite 开发服务器端口 / 后端代理地址 | `5173` / `http://localhost:8000` |
-| `WATCHDOG_*` | 看门狗参数（见 5.2） | 探测间隔 `3` 秒；连续失败阈值 `3` 次；Celery 主循环心跳超时 `15` 秒；待机恢复判定间隔 `10` 秒、恢复宽限期 `20` 秒；每服务 1 小时最多自动拉起 2 次；稳定 24 小时重置 |
+| `WATCHDOG_*` | 看门狗参数（见 5.2） | 探测间隔 `3` 秒；普通服务连续失败阈值 `3` 次、Celery 连续失败 `2` 次；Celery 主循环心跳超时 `15` 秒；每服务 1 小时最多自动拉起 2 次；稳定 24 小时重置 |
 
 ### 6.3 系统设置（`system_settings` 表）
 

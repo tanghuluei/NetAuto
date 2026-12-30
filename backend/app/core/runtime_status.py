@@ -29,7 +29,7 @@ RUNTIME_STATUS_DIR_NAME = "heartbeat"
 # 看门狗启动服务时注入的实例令牌环境变量：子进程写入状态文件时自动带入 instance_token
 INSTANCE_TOKEN_ENV = "NETAUTO_INSTANCE_TOKEN"
 
-# Celery Worker / Beat 主循环心跳写入间隔（秒）；看门狗默认超过 15 秒未刷新记为一次失败，连续 3 次判定卡死
+# Celery Worker / Beat 主循环心跳写入间隔（秒）；看门狗默认超过 15 秒未刷新记为一次失败，连续 2 次判定卡死
 CELERY_HEARTBEAT_INTERVAL_SECONDS = 5.0
 
 # 状态 / 心跳文件遇到 Windows 文件占用（PermissionError / 共享冲突）时的短退避参数：
