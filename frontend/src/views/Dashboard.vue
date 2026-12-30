@@ -239,8 +239,9 @@ onMounted(() => {
           </el-col>
         </el-row>
 
+        <!-- 工单卡片响应式：1440 等中等屏幕上下整行展示避免表格裁切，≥1920 宽屏并排 -->
         <el-row v-if="network" :gutter="16" class="mt-16">
-          <el-col :xs="24" :lg="12">
+          <el-col :xs="24" :lg="24" :xl="12">
             <el-card shadow="never" class="panel-card">
               <template #header>
                 <div class="card-header">
@@ -249,18 +250,20 @@ onMounted(() => {
                 </div>
               </template>
               <el-table :data="networkPendingTasks" size="small">
-                <el-table-column prop="type_label" label="任务类型" width="140" />
-                <el-table-column prop="title" label="内容" min-width="150" show-overflow-tooltip />
-                <el-table-column prop="biz_type" label="业务类型" width="95">
+                <!-- 任务类型列预留足够宽度，避免“MAC白名单下发”等标签折行 -->
+                <el-table-column prop="type_label" label="任务类型" width="126" />
+                <el-table-column prop="title" label="内容" min-width="140" show-overflow-tooltip />
+                <el-table-column prop="biz_type" label="业务类型" width="80">
                   <template #default="{ row }">
                     <el-tag v-if="row.biz_type" size="small" type="info">{{ row.biz_type }}</el-tag>
                     <span v-else>-</span>
                   </template>
                 </el-table-column>
-                <el-table-column label="时间" width="160">
+                <el-table-column label="时间" width="150">
                   <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
                 </el-table-column>
-                <el-table-column label="操作" width="95">
+                <!-- 操作列固定在右侧，窄屏横向滚动时仍可直接操作 -->
+                <el-table-column label="操作" width="80" fixed="right">
                   <template #default="{ row }">
                     <el-button type="primary" link size="small" @click="goNetworkTask(row)">
                       {{ row.action === 'approve' ? '去审批' : '去下发' }}
@@ -274,7 +277,7 @@ onMounted(() => {
             </el-card>
           </el-col>
 
-          <el-col :xs="24" :lg="12" class="col-gap">
+          <el-col :xs="24" :lg="24" :xl="12" class="workorder-gap">
             <el-card shadow="never" class="panel-card">
               <template #header>
                 <div class="card-header">
@@ -282,22 +285,24 @@ onMounted(() => {
                 </div>
               </template>
               <el-table :data="networkMyRequests" size="small">
-                <el-table-column prop="type_label" label="类型" width="120" />
-                <el-table-column prop="title" label="内容" min-width="150" show-overflow-tooltip />
-                <el-table-column prop="location" label="位置 / 园区" width="120" show-overflow-tooltip>
+                <!-- 类型列预留足够宽度，避免“MAC白名单”等标签折行 -->
+                <el-table-column prop="type_label" label="类型" width="112" />
+                <el-table-column prop="title" label="内容" min-width="130" show-overflow-tooltip />
+                <el-table-column prop="location" label="位置 / 园区" width="105" show-overflow-tooltip>
                   <template #default="{ row }">{{ row.location || '-' }}</template>
                 </el-table-column>
-                <el-table-column label="状态" width="95">
+                <el-table-column label="状态" width="85">
                   <template #default="{ row }">
                     <el-tag :type="networkRowStatusType(row)" size="small">
                       {{ networkRowStatusLabel(row) }}
                     </el-tag>
                   </template>
                 </el-table-column>
-                <el-table-column label="提交时间" width="160">
+                <el-table-column label="提交时间" width="150">
                   <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
                 </el-table-column>
-                <el-table-column label="操作" width="85">
+                <!-- 操作列固定在右侧，窄屏横向滚动时仍可直接操作 -->
+                <el-table-column label="操作" width="75" fixed="right">
                   <template #default="{ row }">
                     <el-button type="primary" link size="small" @click="goNetworkTask(row)">查看</el-button>
                   </template>
@@ -536,6 +541,13 @@ onMounted(() => {
 @media (max-width: 1199px) {
   .col-gap {
     margin-top: 10px;
+  }
+}
+
+/* 工单两张卡片在 1200~1919px 竖排时保留卡片间距，避免上下贴在一起 */
+@media (max-width: 1919px) {
+  .workorder-gap {
+    margin-top: 12px;
   }
 }
 </style>

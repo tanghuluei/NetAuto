@@ -438,32 +438,33 @@ onMounted(() => {
       <!-- 数据区：单卡内直线型表格，去掉外框与斑马纹，窄屏横向滚动保持列宽 -->
       <div class="wb-table-wrap">
         <div class="transfer-table-inner">
+          <!-- 列宽压缩到 1440 视口全可见；操作列固定在右侧，窄屏横向滚动时仍可直接操作 -->
           <el-table v-loading="loading" :data="jobs" height="100%">
-            <el-table-column prop="name" label="名称" min-width="180" show-overflow-tooltip />
-            <el-table-column label="协议" width="90">
+            <el-table-column prop="name" label="名称" min-width="145" show-overflow-tooltip />
+            <el-table-column label="协议" width="76">
               <template #default="{ row }">
                 <el-tag size="small" effect="plain">{{ protocolLabel(row.protocol) }}</el-tag>
               </template>
             </el-table-column>
-            <el-table-column label="方向" width="80">
+            <el-table-column label="方向" width="64">
               <template #default="{ row }">{{ row.direction === 'upload' ? '上传' : '下载' }}</template>
             </el-table-column>
-            <el-table-column prop="remote_path" label="远程路径" min-width="200" show-overflow-tooltip />
-            <el-table-column label="文件数" width="80">
+            <el-table-column prop="remote_path" label="远程路径" min-width="155" show-overflow-tooltip />
+            <el-table-column label="文件数" width="68">
               <template #default="{ row }">{{ row.total_files }}</template>
             </el-table-column>
-            <el-table-column label="总大小" width="110">
+            <el-table-column label="总大小" width="92">
               <template #default="{ row }">{{ formatBytes(row.total_bytes) }}</template>
             </el-table-column>
             <!-- 列表列顺序固定为状态在进度前：优先展示传输结果状态，再展示进度明细 -->
-            <el-table-column label="状态" width="100">
+            <el-table-column label="状态" width="88">
               <template #default="{ row }">
                 <el-tag :type="statusInfo(row.status).type" size="small">
                   {{ statusInfo(row.status).label }}
                 </el-tag>
               </template>
             </el-table-column>
-            <el-table-column label="进度" width="190">
+            <el-table-column label="进度" width="150">
               <template #default="{ row }">
                 <el-progress
                   :percentage="jobPercent(row)"
@@ -483,13 +484,13 @@ onMounted(() => {
                 </div>
               </template>
             </el-table-column>
-            <el-table-column label="创建时间" min-width="165">
+            <el-table-column label="创建时间" min-width="158">
               <template #default="{ row }">{{ row.created_at ? new Date(row.created_at).toLocaleString() : '-' }}</template>
             </el-table-column>
-            <el-table-column label="创建人" width="110">
+            <el-table-column label="创建人" width="80">
               <template #default="{ row }">{{ row.created_by || '-' }}</template>
             </el-table-column>
-            <el-table-column label="操作" width="160">
+            <el-table-column label="操作" width="124" fixed="right">
               <template #default="{ row }">
                 <!-- 行操作按钮紧凑排列，保持原按钮与事件不变 -->
                 <div class="row-actions">
@@ -699,7 +700,7 @@ onMounted(() => {
 
           <div class="section-title">设备与文件进度</div>
           <!-- 详情明细表统一去掉外框，与全站直线型表格风格一致 -->
-          <el-table :data="pagedTargets" row-key="id" size="small" empty-text="暂无传输明细">
+          <el-table :data="pagedTargets" row-key="id" size="small">
             <el-table-column label="设备" min-width="150">
               <template #default="{ row }">
                 <div>{{ row.device_name || row.device_id }}</div>
@@ -757,6 +758,9 @@ onMounted(() => {
                 </span>
               </template>
             </el-table-column>
+            <template #empty>
+              <el-empty description="暂无传输明细" :image-size="56" />
+            </template>
           </el-table>
           <div class="pagination target-pagination">
             <el-pagination
@@ -781,9 +785,10 @@ onMounted(() => {
   overflow: auto;
 }
 
+/* 表格宽度跟随容器，列宽已在模板中压缩到 1440 视口全可见，窄屏由外层横向滚动兜底 */
 .transfer-table-inner {
+  width: 100%;
   height: 100%;
-  min-width: 1440px;
 }
 
 .transfer-table-inner :deep(.el-table) {
@@ -822,6 +827,9 @@ onMounted(() => {
 .progress-text {
   margin-top: 4px;
   font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .device-host {

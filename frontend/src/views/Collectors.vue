@@ -1182,7 +1182,6 @@ onMounted(async () => {
             :data="pagedDetailRuns"
             row-key="id"
             size="small"
-            empty-text="暂无采集记录"
             @expand-change="handleDetailExpandChange"
           >
             <el-table-column type="expand">
@@ -1227,6 +1226,9 @@ onMounted(async () => {
             <el-table-column label="创建人" width="110">
               <template #default="{ row }">{{ row.created_by || '-' }}</template>
             </el-table-column>
+            <template #empty>
+              <el-empty description="暂无采集记录" :image-size="56" />
+            </template>
           </el-table>
           <div class="pagination detail-pagination">
             <el-pagination

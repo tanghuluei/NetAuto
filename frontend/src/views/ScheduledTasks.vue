@@ -1166,58 +1166,67 @@ onMounted(() => {
 
     <el-card shadow="never">
       <div class="table-wrap">
+        <!-- 列宽压缩到 1440 视口全可见；操作列固定在右侧，窄屏横向滚动时仍可直接操作 -->
         <el-table
           v-loading="loading"
           :data="filteredScheduledTasks"
           height="100%"
           border
           stripe
-          empty-text="暂无定时任务"
         >
-          <el-table-column prop="name" label="任务名称" min-width="220" show-overflow-tooltip />
-          <el-table-column label="类型" width="130">
+          <el-table-column prop="name" label="任务名称" min-width="145" show-overflow-tooltip />
+          <!-- 类型列宽度覆盖“设备自动发现”等最长标签，避免标签溢出单元格 -->
+          <el-table-column label="类型" width="142">
             <template #default="{ row }">
               <el-tag :type="kindInfo(row.kind).type" size="small">
                 {{ kindInfo(row.kind).label }}
               </el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="目标范围" min-width="220" show-overflow-tooltip>
+          <el-table-column label="目标范围" min-width="124" show-overflow-tooltip>
             <template #default="{ row }">{{ targetText(row) }}</template>
           </el-table-column>
-          <el-table-column label="采集模板" min-width="180" show-overflow-tooltip>
+          <el-table-column label="采集模板" min-width="94" show-overflow-tooltip>
             <template #default="{ row }">
               {{ row.kind === 'inspect' || row.kind === 'collector' ? collectorNames(row.collector_ids) : '-' }}
             </template>
           </el-table-column>
-          <el-table-column prop="cron" label="cron" width="130" />
+          <el-table-column prop="cron" label="cron" width="105" />
+          <!-- 启用列留出开关完整宽度和左右内边距，避免单元格右侧出现省略号 -->
           <el-table-column label="启用" width="80">
             <template #default="{ row }">
               <el-switch v-model="row.enabled" @change="toggleEnabled(row)" />
             </template>
           </el-table-column>
-          <el-table-column label="上次执行" min-width="150">
+          <el-table-column label="上次执行" min-width="145">
             <template #default="{ row }">{{ formatTime(row.last_run_at) }}</template>
           </el-table-column>
-          <el-table-column label="下次执行" min-width="150">
+          <el-table-column label="下次执行" min-width="145">
             <template #default="{ row }">{{ formatTime(row.next_run_at) }}</template>
           </el-table-column>
-          <el-table-column label="操作" width="280">
+          <el-table-column label="操作" width="220" fixed="right">
             <template #default="{ row }">
-              <el-button
-                link
-                type="primary"
-                :icon="VideoPlay"
-                :loading="runningId === row.id"
-                @click="runNow(row)"
-              >
-                立即执行
-              </el-button>
-              <el-button link type="primary" @click="openRuns(row)">运行记录</el-button>
-              <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
-              <el-button link type="danger" @click="handleDelete(row)">删除</el-button>
+              <!-- 行操作按钮紧凑排列，避免相邻按钮 margin 叠加撑宽操作列 -->
+              <div class="row-actions">
+                <el-button
+                  link
+                  type="primary"
+                  :icon="VideoPlay"
+                  :loading="runningId === row.id"
+                  @click="runNow(row)"
+                >
+                  立即执行
+                </el-button>
+                <el-button link type="primary" @click="openRuns(row)">运行记录</el-button>
+                <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
+                <el-button link type="danger" @click="handleDelete(row)">删除</el-button>
+              </div>
             </template>
           </el-table-column>
+          <!-- 空状态统一使用 el-empty -->
+          <template #empty>
+            <el-empty description="暂无定时任务" :image-size="72" />
+          </template>
         </el-table>
       </div>
 
@@ -1363,12 +1372,7 @@ onMounted(() => {
                   新增策略
                 </el-button>
               </div>
-              <el-table
-                :data="form.discover_policies"
-                border
-                size="small"
-                empty-text="请至少添加一条启用策略"
-              >
+              <el-table :data="form.discover_policies" border size="small">
                 <el-table-column label="顺序" width="58" align="center">
                   <template #default="{ $index }">{{ $index + 1 }}</template>
                 </el-table-column>
@@ -1422,6 +1426,9 @@ onMounted(() => {
                     </el-button>
                   </template>
                 </el-table-column>
+                <template #empty>
+                  <el-empty description="请至少添加一条启用策略" :image-size="56" />
+                </template>
               </el-table>
             </div>
           </el-form-item>
@@ -1933,7 +1940,6 @@ onMounted(() => {
         row-key="id"
         border
         size="small"
-        empty-text="暂无运行记录"
         @expand-change="handleRunsExpandChange"
       >
         <el-table-column type="expand" width="48">
@@ -1972,6 +1978,9 @@ onMounted(() => {
         <el-table-column label="结束时间" min-width="160">
           <template #default="{ row }">{{ formatTime(row.finished_at) }}</template>
         </el-table-column>
+        <template #empty>
+          <el-empty description="暂无运行记录" :image-size="72" />
+        </template>
       </el-table>
 
       <div class="pagination">
@@ -1990,6 +1999,21 @@ onMounted(() => {
 </template>
 
 <style scoped>
+/* 行操作按钮紧凑排列，统一使用 gap 控制间距，避免相邻按钮 margin 叠加撑宽操作列 */
+.row-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.row-actions .el-button {
+  height: auto;
+  margin-left: 0 !important;
+  padding: 0;
+  font-size: 13px;
+}
+
 .run-message-detail {
   padding: 8px 12px;
   line-height: 1.6;

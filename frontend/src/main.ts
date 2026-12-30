@@ -18,7 +18,25 @@ for (const [key, component] of Object.entries(ElementPlusIconsVue)) {
 
 app.use(createPinia())
 app.use(router)
-app.use(ElementPlus, { locale: zhCn })
+
+// Element Plus 全量安装时会注册内置 ElTable，随后同名注册 PersistentTable 会触发
+// 「Component "ElTable" has already been registered」警告；这里在安装期间临时跳过内置
+// ElTable 的注册，其他组件照常注册，安装结束后恢复原始 component 方法再注册自定义表格。
+const originalRegisterComponent = app.component.bind(app)
+let skipBuiltinElTable = true
+const interceptComponent = (name: string, component?: any) => {
+  if (skipBuiltinElTable && name === 'ElTable') return app
+  return component === undefined
+    ? (originalRegisterComponent as any)(name)
+    : (originalRegisterComponent as any)(name, component)
+}
+;(app as any).component = interceptComponent
+try {
+  app.use(ElementPlus, { locale: zhCn })
+} finally {
+  skipBuiltinElTable = false
+  ;(app as any).component = originalRegisterComponent
+}
 // 全局覆盖 el-table，使所有表格支持拖拽列宽后持久化（存于浏览器 localStorage）
 app.component('ElTable', PersistentTable)
 

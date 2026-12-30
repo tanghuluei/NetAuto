@@ -1,5 +1,5 @@
 {
-  "version": 1798632755102,
+  "version": 1798636488207,
   "page_sizes": {
     "collectors.mapping": 200,
     "templates": 200,
@@ -17,16 +17,6 @@
     "batch-deploy-target": 100
   },
   "table_widths": {
-    "network-templates::default:name|default:device_type|default:business_type|default:model|default:mac_format|default:template_content|default:description|default:操作": {
-      "default:name": 239,
-      "default:device_type": 90,
-      "default:business_type": 115,
-      "default:model": 139,
-      "default:mac_format": 124,
-      "default:template_content": 513,
-      "default:description": 308,
-      "default:操作": 110
-    },
     "config-check::default:name|default:description|default:检查类型|default:分支 / 步骤 / 检查项|default:更新时间|default:创建人|default:操作": {
       "default:name": 329,
       "default:description": 295,
@@ -43,17 +33,6 @@
       "default:created_by": 184,
       "default:创建时间": 180,
       "default:操作": 174
-    },
-    "scheduled-tasks::default:name|default:类型|default:目标范围|default:采集模板|default:cron|default:启用|default:上次执行|default:下次执行|default:操作": {
-      "default:name": 243,
-      "default:类型": 115,
-      "default:目标范围": 258,
-      "default:采集模板": 199,
-      "default:cron": 130,
-      "default:启用": 80,
-      "default:上次执行": 165,
-      "default:下次执行": 168,
-      "default:操作": 280
     },
     "config-check::default:rule_name|default:配置来源|default:状态|default:进度|default:创建时间|default:创建人|default:操作": {
       "default:rule_name": 494,
@@ -84,19 +63,6 @@
       "default:状态": 79,
       "default:ldap_dn": 545,
       "default:创建时间": 184
-    },
-    "transfers::default:name|default:协议|default:方向|default:remote_path|default:文件数|default:总大小|default:进度|default:状态|default:创建时间|default:创建人|default:操作": {
-      "default:name": 227,
-      "default:协议": 72,
-      "default:方向": 58,
-      "default:remote_path": 294,
-      "default:文件数": 70,
-      "default:总大小": 73,
-      "default:进度": 330,
-      "default:状态": 79,
-      "default:创建时间": 177,
-      "default:创建人": 140,
-      "default:操作": 190
     },
     "collectors::default:name|default:支持厂商|default:description|default:创建时间|default:操作": {
       "default:name": 498,
@@ -174,5 +140,5 @@
     }
   },
   "updated_by": "admin",
-  "updated_at": "2026-12-30T12:12:35.102926+00:00"
+  "updated_at": "2026-12-30T13:14:48.207859+00:00"
 }

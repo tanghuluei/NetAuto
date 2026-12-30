@@ -573,7 +573,6 @@ onMounted(() => {
               row-key="id"
               height="100%"
               size="small"
-              empty-text="暂无目标设备"
               @expand-change="handleTargetExpandChange"
             >
               <el-table-column type="expand">
@@ -632,6 +631,9 @@ onMounted(() => {
               <el-table-column label="结束时间" min-width="160">
                 <template #default="{ row }">{{ formatTime(row.finished_at) }}</template>
               </el-table-column>
+              <template #empty>
+                <el-empty description="暂无目标设备" :image-size="56" />
+              </template>
             </el-table>
           </div>
           <div class="pagination target-pagination">

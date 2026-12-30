@@ -539,24 +539,25 @@ onMounted(() => {
         <el-tab-pane :label="`网络设备清单 (${deviceTotal})`" name="device">
           <!-- 数据区：单卡内直线型表格，去掉外框与斑马纹 -->
           <div class="wb-table-wrap">
+            <!-- 列宽压缩到 1440 视口全可见；操作列固定右侧，窄屏横向滚动时仍可直接操作 -->
             <el-table :data="devices" v-loading="devLoading" height="100%">
-              <el-table-column prop="id" label="ID" width="60" />
-              <el-table-column prop="name" label="设备名称" min-width="130" show-overflow-tooltip />
-              <el-table-column prop="management_ip" label="管理IP" min-width="120" show-overflow-tooltip />
-              <el-table-column label="协议" width="80" align="center">
+              <el-table-column prop="id" label="ID" width="54" />
+              <el-table-column prop="name" label="设备名称" min-width="100" show-overflow-tooltip />
+              <el-table-column prop="management_ip" label="管理IP" min-width="100" show-overflow-tooltip />
+              <el-table-column label="协议" width="72" align="center">
                 <template #default="{ row }">
                   {{ (row.protocol || 'ssh') === 'telnet' ? 'Telnet' : 'SSH' }}
                 </template>
               </el-table-column>
-              <el-table-column prop="ssh_port" label="端口" width="75" align="center" />
-              <el-table-column prop="login_user" label="登录账号" min-width="100" show-overflow-tooltip />
-              <el-table-column label="特权密码" width="90" align="center">
+              <el-table-column prop="ssh_port" label="端口" width="64" align="center" />
+              <el-table-column prop="login_user" label="登录账号" min-width="80" show-overflow-tooltip />
+              <el-table-column label="特权密码" width="84" align="center">
                 <template #default="{ row }">
                   <el-tag v-if="row.has_enable_password" size="small" type="success">已配置</el-tag>
                   <span v-else class="muted">未配置</span>
                 </template>
               </el-table-column>
-              <el-table-column label="业务类型" width="95" align="center">
+              <el-table-column label="业务类型" width="92" align="center">
                 <template #default="{ row }">
                   <el-tag v-if="row.device_type" size="small" type="info" class="tag-gap">
                     {{ row.device_type }}
@@ -564,8 +565,8 @@ onMounted(() => {
                   <span v-else>-</span>
                 </template>
               </el-table-column>
-              <el-table-column prop="brand_model" label="品牌型号" min-width="120" show-overflow-tooltip />
-              <el-table-column label="楼栋/位置" min-width="150">
+              <el-table-column prop="brand_model" label="品牌型号" min-width="95" show-overflow-tooltip />
+              <el-table-column label="楼栋/位置" min-width="105">
                 <template #default="{ row }">
                   <el-tag
                     v-for="tag in row.location_tags || []"
@@ -578,7 +579,7 @@ onMounted(() => {
                   </el-tag>
                 </template>
               </el-table-column>
-              <el-table-column label="WiFi名称" min-width="150">
+              <el-table-column label="WiFi名称" min-width="105">
                 <template #default="{ row }">
                   <el-tag
                     v-for="wifi in row.wifi_names || []"
@@ -592,9 +593,9 @@ onMounted(() => {
                   <span v-if="!(row.wifi_names || []).length" class="muted">-</span>
                 </template>
               </el-table-column>
-              <el-table-column prop="description" label="备注" min-width="120" show-overflow-tooltip />
+              <el-table-column prop="description" label="备注" min-width="82" show-overflow-tooltip />
               <!-- 操作列固定在右侧，宽表横向滚动时仍可直接操作 -->
-            <el-table-column label="操作" width="110" align="center" fixed="right">
+            <el-table-column label="操作" width="92" align="center" fixed="right">
                 <template #default="{ row }">
                   <!-- 行操作按钮紧凑排列，避免相邻按钮间距叠加 -->
                   <div class="row-actions">
@@ -745,15 +746,18 @@ onMounted(() => {
                 allow-create
                 default-first-option
                 style="width: 100%"
-                placeholder="选择或输入业务类型（OA/MES等），按 楼栋/位置 + 业务类型 匹配目标设备"
+                placeholder="业务类型（如 OA）"
               >
                 <el-option v-for="item in deviceBizTypes" :key="item" :label="item" :value="item" />
               </el-select>
+              <!-- 完整匹配规则放在表单提示中，避免下拉占位文案被截断 -->
+              <div class="form-tip">按 楼栋/位置 + 业务类型 匹配目标设备</div>
             </el-form-item>
           </el-col>
           <el-col :span="12">
             <el-form-item label="品牌型号" required>
-              <el-input v-model="devForm.brand_model" placeholder="如 锐捷RG-S5760，需与命令模板型号一致" />
+              <el-input v-model="devForm.brand_model" placeholder="如 锐捷RG-S5760" />
+              <div class="form-tip">需与命令模板设备型号一致</div>
             </el-form-item>
           </el-col>
           <el-col :span="12">
@@ -765,10 +769,11 @@ onMounted(() => {
                 allow-create
                 default-first-option
                 style="width: 100%"
-                placeholder="选择或输入位置标签（如 A栋），位置标签请全平台统一命名"
+                placeholder="位置标签（如 A栋）"
               >
                 <el-option v-for="item in locationTags" :key="item" :label="item" :value="item" />
               </el-select>
+              <div class="form-tip">位置标签请全平台统一命名</div>
             </el-form-item>
           </el-col>
           <el-col :span="12">
@@ -781,10 +786,11 @@ onMounted(() => {
                 default-first-option
                 clearable
                 style="width: 100%"
-                placeholder="可选（可多选/输入），保存后出现在申请单 WiFi 名称下拉菜单"
+                placeholder="可选（可多选或输入）"
               >
                 <el-option v-for="item in wifiNames" :key="item" :label="item" :value="item" />
               </el-select>
+              <div class="form-tip">保存后同步到申请单 WiFi 下拉菜单</div>
             </el-form-item>
           </el-col>
           <el-col :span="24">
@@ -831,7 +837,8 @@ onMounted(() => {
           />
         </el-form-item>
         <el-form-item label="设备型号" required>
-          <el-input v-model="dhcpForm.model" placeholder="如 Windows Server 2022，需与命令模板设备型号一致" />
+          <el-input v-model="dhcpForm.model" placeholder="如 Windows Server 2022" />
+          <div class="form-tip">需与命令模板设备型号一致</div>
         </el-form-item>
         <el-form-item label="业务类型" required>
           <el-select
@@ -840,10 +847,11 @@ onMounted(() => {
             allow-create
             default-first-option
             style="width: 100%"
-            placeholder="选择或输入业务类型，按 所属园区 + 业务类型 匹配 DHCP 服务器"
+            placeholder="选择或输入业务类型"
           >
             <el-option v-for="item in dhcpBizTypes" :key="item" :label="item" :value="item" />
           </el-select>
+          <div class="form-tip">按 所属园区 + 业务类型 匹配 DHCP 服务器</div>
         </el-form-item>
         <el-form-item label="所属园区" required>
           <el-input v-model="dhcpForm.campus" placeholder="如 总部园区" />
@@ -856,10 +864,11 @@ onMounted(() => {
             allow-create
             default-first-option
             style="width: 100%"
-            placeholder="输入网段如 192.168.1.0/24 后回车，可多个，提交时自动匹配 Scope ID"
+            placeholder="输入网段如 192.168.1.0/24 后回车，可多选"
           >
             <el-option v-for="item in dhcpForm.subnets" :key="item" :label="item" :value="item" />
           </el-select>
+          <div class="form-tip">提交时自动匹配 Scope ID</div>
         </el-form-item>
         <el-form-item label="备注">
           <el-input v-model="dhcpForm.description" type="textarea" :rows="2" />
@@ -944,6 +953,15 @@ onMounted(() => {
 .tag-gap {
   margin-right: 4px;
   margin-bottom: 2px;
+}
+
+/* 表单提示：补充说明不放在占位文案中，避免长文本被输入框截断 */
+.form-tip {
+  flex-basis: 100%;
+  margin-top: 4px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--el-text-color-secondary);
 }
 
 .import-errors {

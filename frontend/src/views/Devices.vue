@@ -1306,7 +1306,6 @@ show running-config"
         row-key="id"
         border
         stripe
-        empty-text="暂无备份记录"
         @selection-change="handleBackupSelectionChange"
       >
         <el-table-column type="selection" width="46" :selectable="canSelectBackup" :reserve-selection="true" />
@@ -1335,6 +1334,9 @@ show running-config"
             </el-button>
           </template>
         </el-table-column>
+        <template #empty>
+          <el-empty description="暂无备份记录" :image-size="56" />
+        </template>
       </el-table>
       <div class="pagination dialog-pagination">
         <el-pagination
@@ -1382,7 +1384,6 @@ show running-config"
         border
         stripe
         height="58vh"
-        empty-text="暂无备份记录"
         @selection-change="handleCompareSelectionChange"
       >
         <el-table-column type="selection" width="46" :selectable="canSelectCompare" :reserve-selection="true" />
@@ -1411,6 +1412,9 @@ show running-config"
         <el-table-column label="备份时间" min-width="165">
           <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
         </el-table-column>
+        <template #empty>
+          <el-empty description="暂无备份记录" :image-size="56" />
+        </template>
       </el-table>
       <div class="pagination dialog-pagination">
         <el-pagination

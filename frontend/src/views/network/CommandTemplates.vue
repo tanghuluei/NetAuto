@@ -403,7 +403,8 @@ onMounted(() => {
             <span v-else>-</span>
           </template>
           </el-table-column>
-          <el-table-column prop="business_type" label="申请类型" width="110">
+          <!-- 申请类型列宽覆盖“IP-MAC绑定”等标签，避免标签被单元格省略号裁切 -->
+          <el-table-column prop="business_type" label="申请类型" width="130">
           <template #default="{ row }">
             <el-tag v-if="row.business_type" size="small" type="info" class="tag-gap">
               {{ BIZ_LABELS[row.business_type] || row.business_type }}
@@ -473,12 +474,14 @@ onMounted(() => {
             <el-form-item label="命令类型" required>
               <el-select
                 v-model="form.device_type"
-                placeholder="业务下发选择「下发」，删除已生效工单时自动下发「撤销」"
+                placeholder="请选择命令类型"
                 style="width: 100%"
               >
                 <el-option label="下发（关联申请单的申请下发）" value="deploy" />
                 <el-option label="撤销（关联申请单的独立撤销）" value="undo" />
               </el-select>
+              <!-- 完整说明放在表单提示中，避免下拉占位文案被截断 -->
+              <div class="form-tip">业务下发选择「下发」，删除已生效工单时自动下发「撤销」</div>
             </el-form-item>
           </el-col>
           <el-col :span="12">
@@ -498,17 +501,18 @@ onMounted(() => {
                 allow-create
                 default-first-option
                 style="width: 100%"
-                placeholder="选择或输入设备型号（需与设备清单一致），仅匹配申请类型对应型号的设备"
+                placeholder="选择或输入设备型号"
               >
                 <el-option v-for="item in modelOptions" :key="item" :label="item" :value="item" />
               </el-select>
+              <div class="form-tip">需与设备清单一致，仅匹配申请类型对应型号的设备</div>
             </el-form-item>
           </el-col>
           <el-col :span="12">
             <el-form-item label="MAC格式" required>
               <el-select
                 v-model="form.mac_format"
-                placeholder="申请单中的 MAC 将按此格式自动转换后渲染到命令变量 {{MAC}}"
+                placeholder="请选择 MAC 格式"
                 style="width: 100%"
               >
                 <el-option
@@ -518,6 +522,7 @@ onMounted(() => {
                   :value="option.value"
                 />
               </el-select>
+              <div class="form-tip">申请单中的 MAC 将按此格式自动转换后渲染到命令变量 <code v-pre>{{MAC}}</code></div>
             </el-form-item>
           </el-col>
           <el-col :span="12">
@@ -587,6 +592,15 @@ onMounted(() => {
 .tag-gap {
   margin-right: 4px;
   margin-bottom: 2px;
+}
+
+/* 表单提示：补充说明不放在占位文案中，避免长文本被输入框截断 */
+.form-tip {
+  flex-basis: 100%;
+  margin-top: 4px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--el-text-color-secondary);
 }
 
 .template-content {

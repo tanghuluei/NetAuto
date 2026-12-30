@@ -365,11 +365,12 @@ onMounted(() => {
           height="100%"
           @selection-change="(rows: NetworkRequest[]) => (selection = rows)"
         >
-          <el-table-column v-if="auth.isAdmin" type="selection" width="40" />
-          <el-table-column prop="id" label="ID" width="60" />
-          <el-table-column prop="mac_address" label="MAC地址" min-width="145" show-overflow-tooltip />
-          <el-table-column prop="applicant_name" label="申请人" width="95" />
-          <el-table-column prop="biz_type" label="业务类型" width="95">
+          <!-- 列宽压缩到 1440 视口全可见；操作列固定右侧且宽度按实际按钮收紧 -->
+          <el-table-column v-if="auth.isAdmin" type="selection" width="32" />
+          <el-table-column prop="id" label="ID" width="36" />
+          <el-table-column prop="mac_address" label="MAC地址" min-width="128" show-overflow-tooltip />
+          <el-table-column prop="applicant_name" label="申请人" width="58" show-overflow-tooltip />
+          <el-table-column prop="biz_type" label="业务类型" width="78">
             <template #default="{ row }">
               <el-tag v-if="row.biz_type" size="small" type="info" class="tag-gap">
                 {{ row.biz_type }}
@@ -377,7 +378,7 @@ onMounted(() => {
               <span v-else>-</span>
             </template>
           </el-table-column>
-          <el-table-column label="楼栋/位置" min-width="140">
+          <el-table-column label="楼栋/位置" min-width="88">
             <template #default="{ row }">
               <el-tag
                 v-for="loc in row.locations || []"
@@ -390,29 +391,29 @@ onMounted(() => {
               </el-tag>
             </template>
           </el-table-column>
-          <el-table-column prop="wifi_name" label="WiFi名称" width="120" show-overflow-tooltip />
-          <el-table-column prop="reason" label="事由" min-width="110" show-overflow-tooltip />
-          <el-table-column prop="status" label="状态" width="92">
+          <el-table-column prop="wifi_name" label="WiFi名称" width="84" show-overflow-tooltip />
+          <el-table-column prop="reason" label="事由" min-width="52" show-overflow-tooltip />
+          <el-table-column prop="status" label="状态" width="80">
             <template #default="{ row }">
               <el-tag :type="networkRowStatusType(row)" size="small">
                 {{ networkRowStatusLabel(row) }}
               </el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="执行结果" min-width="150" show-overflow-tooltip>
+          <el-table-column label="执行结果" min-width="72" show-overflow-tooltip>
             <template #default="{ row }">{{ row.deploy_message || '-' }}</template>
           </el-table-column>
-          <el-table-column label="审批人" width="95">
+          <el-table-column label="审批人" width="66" show-overflow-tooltip>
             <template #default="{ row }">{{ row.approver_name || '-' }}</template>
           </el-table-column>
-          <el-table-column label="审批意见" width="120" show-overflow-tooltip>
+          <el-table-column label="审批意见" width="76" show-overflow-tooltip>
             <template #default="{ row }">{{ row.approval_comment || '-' }}</template>
           </el-table-column>
-          <el-table-column label="提交时间" width="160">
+          <el-table-column label="提交时间" width="144" show-overflow-tooltip>
             <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
           </el-table-column>
           <!-- 操作列固定在右侧，宽表横向滚动时仍可直接操作 -->
-          <el-table-column label="操作" width="245" fixed="right">
+          <el-table-column label="操作" width="136" fixed="right">
             <template #default="{ row }">
               <!-- 行操作按钮紧凑排列，避免相邻按钮间距叠加撑宽操作列 -->
               <div class="row-actions">
@@ -621,20 +622,20 @@ onMounted(() => {
   margin-bottom: 2px;
 }
 
-/* 表格外层横向滚动：窄屏保持列宽不被压缩，单元格左右间距收紧到 12px 避免文字挤压 */
+/* 表格外层横向滚动：1440 视口列宽全可见，更窄屏幕由外层横向滚动兜底；单元格左右间距收紧到 8px 避免文字挤压 */
 .wb-table-wrap {
   overflow: auto;
 }
 
 .wb-table-wrap :deep(.el-table .cell) {
-  padding: 0 12px;
+  padding: 0 8px;
 }
 
-/* 行操作按钮紧凑排列，统一使用 gap 控制间距 */
+/* 行操作按钮紧凑排列，统一使用 gap 控制间距；gap 收紧到 4px 以容纳最多 4 个同时可见的行操作 */
 .row-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 4px;
   white-space: nowrap;
 }
 

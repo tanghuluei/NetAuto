@@ -1730,16 +1730,17 @@ onMounted(() => {
                 </div>
               </template>
               <div class="wb-table-wrap table-inner" v-loading="externalLoading">
+                <!-- 外部 RADIUS 表格在卡片内宽度较窄，列宽按 1440 视口收紧并固定操作列 -->
                 <el-table :data="filteredExternalServers" max-height="420">
-                  <el-table-column prop="name" label="名称" min-width="140" />
-                  <el-table-column label="地址 / 端口" min-width="200">
+                  <el-table-column prop="name" label="名称" min-width="100" show-overflow-tooltip />
+                  <el-table-column label="地址 / 端口" min-width="134">
                     <template #default="{ row }">
                       <div class="cell-strong">{{ row.host }}</div>
                       <div class="cell-sub">认证 {{ row.auth_port }} / 计费 {{ row.acct_port }}</div>
                     </template>
                   </el-table-column>
-                  <el-table-column prop="priority" label="优先级" width="80" align="center" />
-                  <el-table-column label="心跳状态" width="104">
+                  <el-table-column prop="priority" label="优先级" width="58" align="center" />
+                  <el-table-column label="心跳状态" width="80">
                     <template #default="{ row }">
                       <el-tag
                         :type="!row.enabled ? 'info' : row.online ? 'success' : 'danger'"
@@ -1749,12 +1750,12 @@ onMounted(() => {
                       </el-tag>
                     </template>
                   </el-table-column>
-                  <el-table-column label="延迟" width="86">
+                  <el-table-column label="延迟" width="60">
                     <template #default="{ row }">
                       {{ row.online && row.latency_ms ? row.latency_ms + ' ms' : '-' }}
                     </template>
                   </el-table-column>
-                  <el-table-column label="探测方式" width="150">
+                  <el-table-column label="探测方式" width="146">
                     <template #default="{ row }">
                       <el-tag v-if="row.online && row.probe_method" type="info" size="small" effect="plain">
                         {{ probeMethodLabel(row.probe_method) }}
@@ -1762,23 +1763,23 @@ onMounted(() => {
                       <span v-else class="muted">-</span>
                     </template>
                   </el-table-column>
-                  <el-table-column label="最近心跳" min-width="160">
+                  <el-table-column label="最近心跳" min-width="136">
                     <template #default="{ row }">{{ formatTime(row.heartbeat_at) }}</template>
                   </el-table-column>
-                  <el-table-column label="最近错误" min-width="170" show-overflow-tooltip>
+                  <el-table-column label="最近错误" min-width="90" show-overflow-tooltip>
                     <template #default="{ row }">{{ row.last_error || '-' }}</template>
                   </el-table-column>
-                  <el-table-column label="状态" width="82">
+                  <el-table-column label="状态" width="62">
                     <template #default="{ row }">
                       <el-tag :type="row.enabled ? 'success' : 'info'" size="small" effect="light">
                         {{ row.enabled ? '启用' : '停用' }}
                       </el-tag>
                     </template>
                   </el-table-column>
-                  <el-table-column prop="description" label="描述" min-width="140" show-overflow-tooltip>
+                  <el-table-column prop="description" label="描述" min-width="80" show-overflow-tooltip>
                     <template #default="{ row }">{{ row.description || '-' }}</template>
                   </el-table-column>
-                  <el-table-column label="操作" width="180" fixed="right">
+                  <el-table-column label="操作" width="114" fixed="right">
                     <template #default="{ row }">
                       <div class="row-actions">
                         <el-button
@@ -1855,17 +1856,18 @@ onMounted(() => {
 
         <!-- 授权策略 -->
         <el-tab-pane label="授权策略" name="policies">
-          <div class="wb-table-wrap" v-loading="policiesLoading">
+          <div class="wb-table-wrap dense-table" v-loading="policiesLoading">
+            <!-- 授权策略列宽按 1440 视口压缩，操作列固定右侧 -->
             <el-table :data="filteredPolicies" height="100%">
-              <el-table-column prop="priority" label="优先级" width="78" align="center" />
-              <el-table-column prop="name" label="策略名称" min-width="140" />
-              <el-table-column label="匹配方式" width="105">
+              <el-table-column prop="priority" label="优先级" width="70" align="center" />
+              <el-table-column prop="name" label="策略名称" min-width="130" show-overflow-tooltip />
+              <el-table-column label="匹配方式" width="96">
                 <template #default="{ row }">{{ matchTypeLabel(row.match_type) }}</template>
               </el-table-column>
-              <el-table-column label="匹配内容" min-width="140">
+              <el-table-column label="匹配内容" min-width="110" show-overflow-tooltip>
                 <template #default="{ row }">{{ row.match_value || '-' }}</template>
               </el-table-column>
-              <el-table-column label="动作" width="82">
+              <el-table-column label="动作" width="70">
                 <template #default="{ row }">
                   <el-tag
                     :type="row.action === 'allow' ? 'success' : 'danger'"
@@ -1876,17 +1878,17 @@ onMounted(() => {
                   </el-tag>
                 </template>
               </el-table-column>
-              <el-table-column label="权限等级" width="90" align="center">
+              <el-table-column label="权限等级" width="78" align="center">
                 <template #default="{ row }">
                   {{ row.action === 'allow' ? row.privilege : '-' }}
                 </template>
               </el-table-column>
-              <el-table-column label="VLAN" width="76" align="center">
+              <el-table-column label="VLAN" width="68" align="center">
                 <template #default="{ row }">
                   {{ row.action === 'allow' && row.vlan_id ? row.vlan_id : '-' }}
                 </template>
               </el-table-column>
-              <el-table-column label="超时（会话 / 空闲）" width="160">
+              <el-table-column label="超时（会话 / 空闲）" width="134">
                 <template #default="{ row }">
                   {{
                     row.action === 'allow'
@@ -1895,20 +1897,20 @@ onMounted(() => {
                   }}
                 </template>
               </el-table-column>
-              <el-table-column label="自定义属性" width="100">
+              <el-table-column label="自定义属性" width="90">
                 <template #default="{ row }">{{ row.custom_attrs?.length || 0 }} 项</template>
               </el-table-column>
-              <el-table-column label="状态" width="82">
+              <el-table-column label="状态" width="72">
                 <template #default="{ row }">
                   <el-tag :type="row.enabled ? 'success' : 'info'" size="small">
                     {{ row.enabled ? '启用' : '停用' }}
                   </el-tag>
                 </template>
               </el-table-column>
-              <el-table-column prop="remark" label="备注" min-width="130">
+              <el-table-column prop="remark" label="备注" min-width="100" show-overflow-tooltip>
                 <template #default="{ row }">{{ row.remark || '-' }}</template>
               </el-table-column>
-              <el-table-column label="操作" width="140" fixed="right">
+              <el-table-column label="操作" width="104" fixed="right">
                 <template #default="{ row }">
                   <div class="row-actions">
                     <el-button link type="primary" @click="openEditPolicy(row)">编辑</el-button>
@@ -2087,49 +2089,50 @@ onMounted(() => {
 
         <!-- 计费会话 -->
         <el-tab-pane label="计费会话" name="sessions">
-          <div class="wb-table-wrap" v-loading="sessionsLoading">
+          <div class="wb-table-wrap dense-table" v-loading="sessionsLoading">
+            <!-- 计费会话无操作列，压缩时间 / 流量等列宽使最右侧停止时间与下线原因在 1440 视口可见 -->
             <el-table :data="sessions" height="100%">
-              <el-table-column type="expand">
+              <el-table-column type="expand" width="36">
                 <template #default="{ row }">
                   <pre class="detail-json">{{ formatJson(row.detail) }}</pre>
                 </template>
               </el-table-column>
-              <el-table-column prop="session_id" label="会话 ID" min-width="150" />
-              <el-table-column prop="username" label="用户名" min-width="115" />
-              <el-table-column label="NAS 客户端 / IP" min-width="160">
+              <el-table-column prop="session_id" label="会话 ID" min-width="84" show-overflow-tooltip />
+              <el-table-column prop="username" label="用户名" min-width="66" show-overflow-tooltip />
+              <el-table-column label="NAS 客户端 / IP" min-width="108" show-overflow-tooltip>
                 <template #default="{ row }">{{ row.nas_name || '-' }} / {{ row.nas_ip || '-' }}</template>
               </el-table-column>
-              <el-table-column prop="framed_ip" label="帧 IP" width="125">
+              <el-table-column prop="framed_ip" label="帧 IP" width="96" show-overflow-tooltip>
                 <template #default="{ row }">{{ row.framed_ip || '-' }}</template>
               </el-table-column>
-              <el-table-column prop="calling_station_id" label="终端 MAC / 主叫" min-width="140">
+              <el-table-column prop="calling_station_id" label="终端 MAC / 主叫" min-width="112" show-overflow-tooltip>
                 <template #default="{ row }">{{ row.calling_station_id || '-' }}</template>
               </el-table-column>
-              <el-table-column label="状态" width="88">
+              <el-table-column label="状态" width="68">
                 <template #default="{ row }">
                   <el-tag :type="row.status === 'active' ? 'success' : 'info'" size="small">
                     {{ trashLabel(row.status) }}
                   </el-tag>
                 </template>
               </el-table-column>
-              <el-table-column label="开始时间" min-width="158">
+              <el-table-column label="开始时间" min-width="132">
                 <template #default="{ row }">{{ formatTime(row.started_at) }}</template>
               </el-table-column>
-              <el-table-column label="最近更新" min-width="158">
+              <el-table-column label="最近更新" min-width="132">
                 <template #default="{ row }">{{ formatTime(row.last_update_at) }}</template>
               </el-table-column>
-              <el-table-column label="停止时间" min-width="158">
+              <el-table-column label="停止时间" min-width="132">
                 <template #default="{ row }">{{ formatTime(row.stopped_at) }}</template>
               </el-table-column>
-              <el-table-column label="会话时长" width="96">
+              <el-table-column label="会话时长" width="72">
                 <template #default="{ row }">{{ row.acct_session_time || 0 }} 秒</template>
               </el-table-column>
-              <el-table-column label="入 / 出流量" min-width="150">
+              <el-table-column label="入 / 出流量" min-width="98" show-overflow-tooltip>
                 <template #default="{ row }">
                   {{ formatBytes(row.input_octets) }} / {{ formatBytes(row.output_octets) }}
                 </template>
               </el-table-column>
-              <el-table-column prop="terminate_cause" label="下线原因" min-width="125">
+              <el-table-column prop="terminate_cause" label="下线原因" min-width="68" show-overflow-tooltip>
                 <template #default="{ row }">{{ row.terminate_cause || '-' }}</template>
               </el-table-column>
               <template #empty>
@@ -2155,41 +2158,42 @@ onMounted(() => {
 
         <!-- 审计日志 -->
         <el-tab-pane label="审计日志" name="audit">
-          <div class="wb-table-wrap" v-loading="logsLoading">
+          <div class="wb-table-wrap dense-table" v-loading="logsLoading">
+            <!-- 审计日志压缩列宽与单元格左右间距，确保 1440 视口下 11 列完整展示 -->
             <el-table :data="logs" height="100%">
-              <el-table-column type="expand">
+              <el-table-column type="expand" width="36">
                 <template #default="{ row }">
                   <pre class="detail-json">{{ formatJson(row.detail) }}</pre>
                 </template>
               </el-table-column>
-              <el-table-column label="时间" min-width="162">
+              <el-table-column label="时间" min-width="146">
                 <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
               </el-table-column>
-              <el-table-column label="事件类型" width="98">
+              <el-table-column label="事件类型" width="84">
                 <template #default="{ row }">{{ eventTypeLabel(row.event_type) }}</template>
               </el-table-column>
-              <el-table-column prop="username" label="用户名" min-width="115" />
-              <el-table-column label="NAS 客户端" min-width="140">
+              <el-table-column prop="username" label="用户名" min-width="90" show-overflow-tooltip />
+              <el-table-column label="NAS 客户端" min-width="110" show-overflow-tooltip>
                 <template #default="{ row }">{{ row.nas_name || '-' }}</template>
               </el-table-column>
-              <el-table-column label="状态" width="108">
+              <el-table-column label="状态" width="88">
                 <template #default="{ row }">
                   <el-tag :type="statusTagType(row.status)" size="small" effect="light">
                     {{ statusLabel(row.status) }}
                   </el-tag>
                 </template>
               </el-table-column>
-              <el-table-column prop="reply_code" label="响应码" width="82" align="center">
+              <el-table-column prop="reply_code" label="响应码" width="66" align="center">
                 <template #default="{ row }">{{ row.reply_code ?? '-' }}</template>
               </el-table-column>
-              <el-table-column prop="reply_message" label="结果消息" min-width="200" show-overflow-tooltip />
-              <el-table-column prop="nas_ip" label="NAS IP" width="125">
+              <el-table-column prop="reply_message" label="结果消息" min-width="190" show-overflow-tooltip />
+              <el-table-column prop="nas_ip" label="NAS IP" width="116" show-overflow-tooltip>
                 <template #default="{ row }">{{ row.nas_ip || '-' }}</template>
               </el-table-column>
-              <el-table-column prop="session_id" label="会话 ID" min-width="130">
+              <el-table-column prop="session_id" label="会话 ID" min-width="120" show-overflow-tooltip>
                 <template #default="{ row }">{{ row.session_id || '-' }}</template>
               </el-table-column>
-              <el-table-column prop="created_by" label="发起人" width="100">
+              <el-table-column prop="created_by" label="发起人" width="76" show-overflow-tooltip>
                 <template #default="{ row }">{{ row.created_by || '-' }}</template>
               </el-table-column>
               <template #empty>
@@ -2327,11 +2331,14 @@ onMounted(() => {
           <el-form-item label="Filter-Id">
             <el-input v-model="policyForm.filter_id" placeholder="标准属性 Filter-Id (11)，留空不下发" />
           </el-form-item>
-          <el-form-item label="会话 / 空闲超时">
+          <!-- 会话 / 空闲超时拆成独立两行，避免弹窗宽度不足时单位说明换行错位 -->
+          <el-form-item label="会话超时">
             <el-input-number v-model="policyForm.session_timeout" :min="0" :max="86400" controls-position="right" />
-            <span class="ml-6 muted">Session-Timeout 秒</span>
-            <el-input-number v-model="policyForm.idle_timeout" :min="0" :max="86400" controls-position="right" style="margin-left: 16px" />
-            <span class="ml-6 muted">Idle-Timeout 秒</span>
+            <span class="ml-6 muted">Session-Timeout（秒）</span>
+          </el-form-item>
+          <el-form-item label="空闲超时">
+            <el-input-number v-model="policyForm.idle_timeout" :min="0" :max="86400" controls-position="right" />
+            <span class="ml-6 muted">Idle-Timeout（秒）</span>
           </el-form-item>
           <el-form-item label="自定义厂商属性">
             <el-input
@@ -2380,11 +2387,14 @@ onMounted(() => {
         <el-form-item label="服务器地址" prop="host">
           <el-input v-model="externalForm.host" placeholder="外部 RADIUS IP 或域名" />
         </el-form-item>
-        <el-form-item label="认证 / 计费端口">
+        <!-- 认证 / 计费端口拆成独立两行，避免弹窗宽度不足时说明换行错位 -->
+        <el-form-item label="认证端口">
           <el-input-number v-model="externalForm.auth_port" :min="1" :max="65535" controls-position="right" />
-          <span class="ml-6 muted">认证 UDP</span>
-          <el-input-number v-model="externalForm.acct_port" :min="1" :max="65535" controls-position="right" style="margin-left: 16px" />
-          <span class="ml-6 muted">计费 UDP</span>
+          <span class="ml-6 muted">UDP · Authentication</span>
+        </el-form-item>
+        <el-form-item label="计费端口">
+          <el-input-number v-model="externalForm.acct_port" :min="1" :max="65535" controls-position="right" />
+          <span class="ml-6 muted">UDP · Accounting</span>
         </el-form-item>
         <el-form-item label="共享密钥" :required="!externalForm.id">
           <el-input
@@ -2556,6 +2566,12 @@ onMounted(() => {
 /* 卡片内嵌表格：使用表格自身 max-height 滚动，不再撑满容器 */
 .table-inner {
   overflow: visible;
+}
+
+/* 宽表（外部服务器 / 授权策略 / 计费会话 / 审计日志）单元格左右间距收紧到 8px，配合压缩列宽实现 1440 全可见 */
+.table-inner :deep(.el-table .cell),
+.dense-table :deep(.el-table .cell) {
+  padding: 0 8px;
 }
 
 .table-inner > .el-table {

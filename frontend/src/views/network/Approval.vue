@@ -190,29 +190,31 @@ onMounted(async () => {
       >
         <!-- 每个页签：表格区 → 底部统计 -->
         <div class="wb-table-wrap">
+            <!-- 审批表列宽压缩到 1440 视口全可见；操作列固定右侧且不遮挡提交时间 -->
             <el-table :data="currentRows" v-loading="loading" height="100%">
-              <el-table-column prop="id" label="ID" width="60" />
+              <el-table-column prop="id" label="ID" width="50" />
               <template v-if="tab.module === 'ip_binding'">
-                <el-table-column prop="ip_address" label="IP地址" width="140" />
-                <el-table-column prop="mac_address" label="MAC地址" width="160" />
-                <el-table-column prop="user_name" label="使用人" width="100" />
-                <el-table-column prop="campus" label="所属园区" width="110" />
-                <el-table-column prop="scope_id" label="Scope ID" width="130">
+                <el-table-column prop="ip_address" label="IP地址" width="110" show-overflow-tooltip />
+                <el-table-column prop="mac_address" label="MAC地址" width="138" show-overflow-tooltip />
+                <el-table-column prop="user_name" label="使用人" width="80" show-overflow-tooltip />
+                <el-table-column prop="campus" label="所属园区" width="88" show-overflow-tooltip />
+                <el-table-column prop="scope_id" label="Scope ID" width="86">
                   <template #default="{ row }">{{ row.scope_id || '-' }}</template>
                 </el-table-column>
-                <el-table-column prop="dhcp_server_name" label="DHCP服务器" width="140" show-overflow-tooltip>
+                <el-table-column prop="dhcp_server_name" label="DHCP服务器" width="105" show-overflow-tooltip>
                   <template #default="{ row }">{{ row.dhcp_server_name || '-' }}</template>
                 </el-table-column>
               </template>
               <template v-else>
-                <el-table-column prop="mac_address" label="MAC地址" width="170" />
+                <el-table-column prop="mac_address" label="MAC地址" width="138" show-overflow-tooltip />
                 <el-table-column
                   v-if="tab.module === 'mac_whitelist'"
                   prop="user_name"
                   label="使用人"
-                  width="100"
+                  width="80"
+                  show-overflow-tooltip
                 />
-                <el-table-column prop="biz_type" label="业务类型" width="100">
+                <el-table-column prop="biz_type" label="业务类型" width="86">
                   <template #default="{ row }">
                     <el-tag v-if="row.biz_type" size="small" type="info" class="tag-gap">
                       {{ row.biz_type }}
@@ -220,7 +222,7 @@ onMounted(async () => {
                     <span v-else>-</span>
                   </template>
                 </el-table-column>
-                <el-table-column label="楼栋/位置" min-width="140">
+                <el-table-column label="楼栋/位置" min-width="110">
                   <template #default="{ row }">
                     <el-tag
                       v-for="loc in row.locations || []"
@@ -233,15 +235,16 @@ onMounted(async () => {
                     </el-tag>
                   </template>
                 </el-table-column>
-                <el-table-column prop="wifi_name" label="WiFi名称" width="130" show-overflow-tooltip />
+                <el-table-column prop="wifi_name" label="WiFi名称" width="100" show-overflow-tooltip />
               </template>
-              <el-table-column prop="reason" label="事由" min-width="120" show-overflow-tooltip />
-              <el-table-column prop="applicant_name" label="申请人" width="100" />
-              <el-table-column label="提交时间" width="160">
+              <el-table-column prop="reason" label="事由" min-width="105" show-overflow-tooltip />
+              <el-table-column prop="applicant_name" label="申请人" width="84" show-overflow-tooltip />
+              <el-table-column label="提交时间" width="148" show-overflow-tooltip>
                 <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
               </el-table-column>
               <!-- 操作列固定在右侧，宽表横向滚动时仍可直接操作 -->
-              <el-table-column label="操作" width="150" fixed="right">
+              <!-- 操作列需容纳两个 small 按钮并留出安全余量，避免 1440 视口下按钮换行或溢出 -->
+              <el-table-column label="操作" width="140" fixed="right">
                 <template #default="{ row }">
                   <!-- 行操作按钮紧凑排列，避免相邻按钮间距叠加撑宽操作列 -->
                   <div class="row-actions">
@@ -318,9 +321,17 @@ onMounted(async () => {
   margin-left: 0 !important;
 }
 
-/* 无权限提示保留面板左右留白并避免被压缩 */
+/* 无权限提示保留面板左右留白并避免被压缩；宽度 auto + stretch 防止 100% 宽度叠加左右外边距后溢出 3px */
 .approval-alert {
   flex-shrink: 0;
+  width: auto;
+  max-width: 100%;
+  min-width: 0;
   margin: 12px 20px;
+  box-sizing: border-box;
+}
+
+.approval-alert :deep(.el-alert__content) {
+  min-width: 0;
 }
 </style>

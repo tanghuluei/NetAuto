@@ -694,7 +694,6 @@ onMounted(reloadActive)
               height="100%"
               border
               stripe
-              empty-text="暂无系统日志"
             >
               <el-table-column prop="id" label="ID" width="80" />
               <el-table-column prop="username" label="用户" width="130">
@@ -719,6 +718,10 @@ onMounted(reloadActive)
               <el-table-column label="时间" min-width="165">
                 <template #default="{ row }">{{ formatTime(row.timestamp) }}</template>
               </el-table-column>
+              <!-- 空状态统一使用 el-empty -->
+              <template #empty>
+                <el-empty description="暂无系统日志" :image-size="72" />
+              </template>
             </el-table>
           </div>
 
@@ -744,7 +747,6 @@ onMounted(reloadActive)
                 height="100%"
                 border
                 stripe
-                empty-text="暂无业务日志"
               >
                 <el-table-column prop="timestamp" label="时间" width="165" />
                 <el-table-column prop="level" label="级别" width="85" align="center">
@@ -781,6 +783,9 @@ onMounted(reloadActive)
                     <div class="detail-cell">{{ row.message || '-' }}</div>
                   </template>
                 </el-table-column>
+                <template #empty>
+                  <el-empty description="暂无业务日志" :image-size="72" />
+                </template>
               </el-table>
             </div>
 
@@ -807,7 +812,6 @@ onMounted(reloadActive)
                 height="100%"
                 border
                 stripe
-                empty-text="暂无运行日志"
               >
                 <el-table-column prop="timestamp" label="时间" width="170" />
                 <el-table-column label="服务" width="125">
@@ -827,6 +831,9 @@ onMounted(reloadActive)
                     <div class="detail-cell runtime-message">{{ row.message || '-' }}</div>
                   </template>
                 </el-table-column>
+                <template #empty>
+                  <el-empty description="暂无运行日志" :image-size="72" />
+                </template>
               </el-table>
             </div>
 

@@ -461,8 +461,11 @@ onMounted(() => {
         <el-descriptions-item label="已运行时长">{{ liveUptimeText }}</el-descriptions-item>
         <el-descriptions-item label="服务器时间">{{ liveServerTime }}</el-descriptions-item>
         <el-descriptions-item label="启动时间">{{ formatTime(systemInfo.started_at) }}</el-descriptions-item>
+      </el-descriptions>
+      <!-- 路径 / 磁盘信息使用两列布局并单行省略 + 悬停标题，避免长路径在每列约 150px 时被强制拆行 -->
+      <el-descriptions :column="2" border size="small" class="system-info-path-table">
         <el-descriptions-item label="日志目录">
-          {{ logInfo?.log_dir || '-' }}
+          <span class="path-value" :title="logInfo?.log_dir || '-'">{{ logInfo?.log_dir || '-' }}</span>
         </el-descriptions-item>
         <el-descriptions-item label="服务日志">
           <el-tooltip
@@ -471,15 +474,15 @@ onMounted(() => {
             placement="top"
             popper-class="log-summary-tooltip"
           >
-            <span>{{ logSummaryText }}</span>
+            <span class="path-value" :title="logSummaryDetail">{{ logSummaryText }}</span>
           </el-tooltip>
-          <span v-else>{{ logSummaryText }}</span>
+          <span v-else class="path-value">{{ logSummaryText }}</span>
         </el-descriptions-item>
         <el-descriptions-item label="数据目录">
-          {{ systemInfo.data_dir || '-' }}
+          <span class="path-value" :title="systemInfo.data_dir || '-'">{{ systemInfo.data_dir || '-' }}</span>
         </el-descriptions-item>
         <el-descriptions-item label="数据盘可用">
-          {{ diskFreeText }}
+          <span class="path-value" :title="diskFreeText">{{ diskFreeText }}</span>
         </el-descriptions-item>
       </el-descriptions>
     </el-card>
@@ -606,6 +609,20 @@ onMounted(() => {
 
 .system-info-card :deep(.el-descriptions__label) {
   width: 150px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 路径表格紧贴运行环境主表，去掉顶边重复边框形成连续表格观感 */
+.system-info-path-table :deep(.el-descriptions__table tr:first-child .el-descriptions__cell) {
+  border-top: 0;
+}
+
+/* 长路径 / 磁盘容量单行省略，完整内容通过 title 查看 */
+.system-info-card :deep(.path-value) {
+  display: block;
+  min-width: 0;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;

@@ -266,22 +266,24 @@ onMounted(() => {
 
       <!-- 数据区：单卡内直线型表格，去掉外框与斑马纹 -->
       <div class="wb-table-wrap">
+        <!-- 列宽压缩到 1440 视口全可见；操作列固定右侧且不遮挡创建 / 完成时间 -->
         <el-table v-loading="loading" :data="reports" height="100%">
-          <el-table-column prop="name" label="报表名称" min-width="190" show-overflow-tooltip />
-          <el-table-column label="报表类型" width="120">
+          <el-table-column prop="name" label="报表名称" min-width="140" show-overflow-tooltip />
+          <el-table-column label="报表类型" width="104">
             <template #default="{ row }">
               <el-tag size="small" type="primary" effect="plain">{{ row.report_type_label || reportTypeLabel(row.report_type) }}</el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="统计周期" width="100">
+          <!-- 统计周期列需容纳 4 个汉字表头，避免在 1440 视口下表头折行 -->
+          <el-table-column label="统计周期" width="84">
             <template #default="{ row }">{{ row.params?.days ? row.params.days + ' 天' : '-' }}</template>
           </el-table-column>
-          <el-table-column label="生成状态" width="110">
+          <el-table-column label="生成状态" width="86">
             <template #default="{ row }">
               <el-tag :type="statusTagType(row.status)" size="small">{{ statusLabel(row.status) }}</el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="结果摘要" min-width="260" show-overflow-tooltip>
+          <el-table-column label="结果摘要" min-width="160" show-overflow-tooltip>
             <template #default="{ row }">
               <span v-if="row.status === 'failed'" class="error-text">{{ row.error || '生成失败' }}</span>
               <span v-else-if="row.status === 'success'">
@@ -290,16 +292,16 @@ onMounted(() => {
               <span v-else class="muted">后台生成中，请稍候…</span>
             </template>
           </el-table-column>
-          <el-table-column prop="created_by" label="创建人" width="100">
+          <el-table-column prop="created_by" label="创建人" width="70">
             <template #default="{ row }">{{ row.created_by || '-' }}</template>
           </el-table-column>
-          <el-table-column label="创建时间" min-width="165">
+          <el-table-column label="创建时间" min-width="150">
             <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
           </el-table-column>
-          <el-table-column label="完成时间" min-width="165">
+          <el-table-column label="完成时间" min-width="150">
             <template #default="{ row }">{{ formatTime(row.finished_at) }}</template>
           </el-table-column>
-          <el-table-column label="操作" width="200" fixed="right">
+          <el-table-column label="操作" width="160" fixed="right">
             <template #default="{ row }">
               <!-- 行操作按钮紧凑排列，避免相邻按钮间距叠加 -->
               <div class="row-actions">
@@ -390,7 +392,7 @@ onMounted(() => {
                 <span class="muted">共 {{ section.rows?.length || 0 }} 行</span>
               </div>
               <!-- 详情明细表统一去掉外框与斑马纹，与全站直线型表格风格一致 -->
-              <el-table :data="section.rows || []" size="small" max-height="360" empty-text="暂无数据">
+              <el-table :data="section.rows || []" size="small" max-height="360">
                 <el-table-column type="index" label="#" width="60" />
                 <el-table-column
                   v-for="(header, columnIndex) in section.headers || []"
@@ -401,6 +403,9 @@ onMounted(() => {
                 >
                   <template #default="{ row }">{{ formatCell(row[columnIndex]) }}</template>
                 </el-table-column>
+                <template #empty>
+                  <el-empty description="暂无数据" :image-size="52" />
+                </template>
               </el-table>
             </template>
           </template>
