@@ -188,9 +188,6 @@ FRONTEND_LOG_FILENAME = "frontend.log"
 # 需要额外检查本地主循环心跳的 Celery 服务标识
 CELERY_SERVICE_KEYS: tuple[str, ...] = ("celery-worker", "celery-beat")
 
-# Celery Worker / Beat 连续失败阈值：主循环心跳超时本身已跨多个心跳周期，连续 2 次失败即判定挂死
-CELERY_FAILURE_THRESHOLD = 2
-
 # 心跳文件单次读取失败后的复查间隔（秒）：
 # Windows 下心跳写端采用“临时文件 + os.replace”，看门狗读取可能短暂撞上文件占用或替换瞬间，
 # 先等待 500ms 后复查一次可降低瞬时 I/O 竞争造成的误判。
@@ -263,9 +260,10 @@ class WatchdogConfig:
     # 默认每 3 秒探测一次 API /health，兼顾异常发现速度与日志/请求开销
     poll_interval: float = 3.0
     http_timeout: float = 2.0
-    failure_threshold: int = 3
+    # 所有服务统一的连续失败阈值：默认连续 2 次健康检查失败才判定异常
+    failure_threshold: int = 2
     # Celery Worker / Beat 主循环心跳超时判定：5 秒写一次，3 秒轮询，超过 15 秒未刷新视为一次失败，
-    # 连续失败达到 CELERY_FAILURE_THRESHOLD（2 次）才判定挂死
+    # 连续失败达到 failure_threshold（默认 2 次）才判定挂死
     celery_heartbeat_timeout: float = 15.0
     # 启动宽限期：单服务启动后最多等待 20 秒健康检查通过，超时判定启动失败并拉起/报错
     startup_grace: float = 20.0
@@ -287,7 +285,7 @@ class WatchdogConfig:
             api_health_url=api_health_url,
             poll_interval=_env_float(env, "WATCHDOG_POLL_INTERVAL", 3.0),
             http_timeout=_env_float(env, "WATCHDOG_HTTP_TIMEOUT", 2.0),
-            failure_threshold=_env_int(env, "WATCHDOG_FAILURE_THRESHOLD", 3, minimum=1),
+            failure_threshold=_env_int(env, "WATCHDOG_FAILURE_THRESHOLD", 2, minimum=1),
             celery_heartbeat_timeout=_env_float(env, "WATCHDOG_CELERY_HEARTBEAT_TIMEOUT", 15.0),
             startup_grace=_env_float(env, "WATCHDOG_STARTUP_GRACE", 20.0),
             stop_timeout=_env_float(env, "WATCHDOG_STOP_TIMEOUT", 20.0),
@@ -540,7 +538,7 @@ class ApiGuard:
         self._config = config
         self._clock = clock
         self._service_name = service_name
-        # 默认使用全局连续失败阈值（默认 3 次），仍支持单服务显式覆盖（Celery 使用 2 次）
+        # 默认使用全局连续失败阈值（默认 2 次），仍支持单服务显式覆盖（供特殊场景 / 测试使用）
         self._failure_threshold = max(
             1,
             int(config.failure_threshold if failure_threshold is None else failure_threshold),
@@ -1688,8 +1686,7 @@ class _ServiceRuntime:
     activated: bool = True
     started_once: bool = False
     process: ManagedProcess | None = None
-    # Celery 主循环心跳连续失败 2 次即判定异常，普通服务使用全局阈值（默认 3 次）
-    guard_failure_threshold: int | None = None
+    # 所有服务统一使用全局连续失败阈值（默认 2 次）
 
 
 def _probe_service_health(
@@ -1777,7 +1774,6 @@ def run_local(
     runtimes: dict[str, _ServiceRuntime] = {}
     for key in service_keys:
         label = SERVICE_LABELS[key]
-        guard_failure_threshold = CELERY_FAILURE_THRESHOLD if key in CELERY_SERVICE_KEYS else None
         runtimes[key] = _ServiceRuntime(
             key=key,
             label=label,
@@ -1786,13 +1782,8 @@ def run_local(
                 config.restart_window,
                 config.stable_reset,
             ),
-            guard=ApiGuard(
-                config,
-                service_name=label,
-                failure_threshold=guard_failure_threshold,
-            ),
+            guard=ApiGuard(config, service_name=label),
             activated=(key == "api"),
-            guard_failure_threshold=guard_failure_threshold,
         )
     dependents_activated = False
 
@@ -1832,11 +1823,7 @@ def run_local(
             except Exception:  # noqa: BLE001 - 清理旧进程失败仍需继续处理配额与日志
                 logger.exception("停止%s旧进程时发生错误", runtime.label)
         runtime.process = None
-        runtime.guard = ApiGuard(
-            config,
-            service_name=runtime.label,
-            failure_threshold=runtime.guard_failure_threshold,
-        )
+        runtime.guard = ApiGuard(config, service_name=runtime.label)
         allowed, used = runtime.budget.request_restart(now)
         if not allowed:
             logger.error(

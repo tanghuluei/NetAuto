@@ -39,7 +39,6 @@ from app.watchdog import (  # noqa: E402
     ApiGuard,
     LocalStack,
     ManagedProcess,
-    CELERY_FAILURE_THRESHOLD,
     RestartBudget,
     SingleInstanceLock,
     WatchdogConfig,
@@ -64,7 +63,7 @@ def make_config(**overrides: object) -> WatchdogConfig:
         api_health_url="http://127.0.0.1:9/health",
         poll_interval=0.01,
         http_timeout=0.2,
-        failure_threshold=3,
+        failure_threshold=2,
         startup_grace=10.0,
         stop_timeout=0.1,
     )
@@ -137,21 +136,15 @@ class TestConfigAndGuard(unittest.TestCase):
         self.assertIsNotNone(decision.failure_reason)
         self.assertIn("阈值 1", decision.failure_reason or "")
 
-    def test_default_failure_threshold_is_three(self) -> None:
-        # 普通服务默认连续失败阈值仍为 3 次
+    def test_default_failure_threshold_is_two_for_all_services(self) -> None:
+        # 所有服务统一使用默认连续失败阈值 2 次：第二次连续失败才判定异常
         cfg = WatchdogConfig("http://127.0.0.1:8000/health")
-        self.assertEqual(cfg.failure_threshold, 3)
+        self.assertEqual(cfg.failure_threshold, 2)
+        self.assertEqual(
+            WatchdogConfig.from_env("http://127.0.0.1:8000/health", {}).failure_threshold,
+            2,
+        )
         guard = ApiGuard(cfg)
-        self.assertTrue(guard.observe(True, now=1.0).just_became_healthy)
-        self.assertIsNone(guard.observe(False, now=2.0).failure_reason)
-        self.assertIsNone(guard.observe(False, now=3.0).failure_reason)
-        decision = guard.observe(False, now=4.0)
-        self.assertIn("连续 3 次", decision.failure_reason or "")
-
-    def test_celery_failure_threshold_is_two(self) -> None:
-        # Celery Worker / Beat 连续失败阈值从 1 调整为 2 次：第二次连续失败才判定异常
-        self.assertEqual(CELERY_FAILURE_THRESHOLD, 2)
-        guard = ApiGuard(make_config(), failure_threshold=CELERY_FAILURE_THRESHOLD)
         self.assertTrue(guard.observe(True, now=1.0).just_became_healthy)
         self.assertIsNone(guard.observe(False, now=2.0).failure_reason)
         decision = guard.observe(False, now=3.0)
@@ -172,7 +165,7 @@ class TestConfigAndGuard(unittest.TestCase):
         self.assertIsNotNone(decision.failure_reason)
 
     def test_first_healthy_arms_then_threshold_resets(self) -> None:
-        cfg = make_config(failure_threshold=3)
+        cfg = make_config(failure_threshold=2)
         guard = ApiGuard(cfg)
         self.assertFalse(guard.observe(False, now=1.0).just_became_healthy)
         armed = guard.observe(True, now=2.0)
@@ -180,13 +173,11 @@ class TestConfigAndGuard(unittest.TestCase):
         self.assertIsNone(armed.failure_reason)
 
         self.assertIsNone(guard.observe(False, now=3.0).failure_reason)
-        self.assertIsNone(guard.observe(False, now=4.0).failure_reason)
         # 一次成功会清零连续失败计数
-        self.assertIsNone(guard.observe(True, now=5.0).failure_reason)
+        self.assertIsNone(guard.observe(True, now=4.0).failure_reason)
         self.assertEqual(guard.consecutive_failures, 0)
-        self.assertIsNone(guard.observe(False, now=6.0).failure_reason)
-        self.assertIsNone(guard.observe(False, now=7.0).failure_reason)
-        self.assertIsNotNone(guard.observe(False, now=8.0).failure_reason)
+        self.assertIsNone(guard.observe(False, now=5.0).failure_reason)
+        self.assertIsNotNone(guard.observe(False, now=6.0).failure_reason)
 
     def test_healthy_after_grace_still_accepted(self) -> None:
         guard = ApiGuard(make_config(startup_grace=1.0))
