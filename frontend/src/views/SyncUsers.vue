@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { formatTime } from '../utils/format'
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Connection, FolderOpened, Refresh, Search } from '@element-plus/icons-vue'
@@ -13,15 +14,9 @@ import {
   runLdapSync,
   saveLdapConfig
 } from '../api'
-import {
-  formatTime,
-  type LdapBrowseNode,
-  type LdapConfig,
-  type LdapSyncRun,
-  type Role,
-  type User
-} from '../types'
-import { PAGE_SIZE_OPTIONS, readPageSize, savePageSize } from '../utils/pageSize'
+import { type LdapBrowseNode, type LdapConfig, type LdapSyncRun, type Role, type User } from '../types'
+import { useListPagination } from '../composables/useListPagination'
+import { PAGE_SIZE_OPTIONS } from '../utils/pageSize'
 import MaskedPasswordInput from '../components/MaskedPasswordInput.vue'
 import { useRealtime } from '../utils/realtime'
 
@@ -32,8 +27,6 @@ const activeTab = ref<'users' | 'config'>('users')
 const loading = ref(false)
 const users = ref<User[]>([])
 const total = ref(0)
-const page = ref(1)
-const pageSize = ref(readPageSize('users.sync', 30, PAGE_SIZE_OPTIONS))
 const keyword = ref('')
 
 // 手动同步改为后台任务：提交后轮询运行记录状态，期间按钮显示“同步中”
@@ -193,29 +186,23 @@ async function loadConfig(showLoading = true) {
   }
 }
 
+const { page, pageSize, reloadFirstPage, handlePageChange, handleSizeChange } =
+  useListPagination({
+    storageKey: 'users.sync',
+    defaultPageSize: 30,
+    pageSizeOptions: PAGE_SIZE_OPTIONS,
+    load: loadUsers
+  })
+
 function search() {
-  page.value = 1
   activeTab.value = 'users'
-  loadUsers()
+  reloadFirstPage()
 }
 
 function resetFilters() {
   keyword.value = ''
-  page.value = 1
   activeTab.value = 'users'
-  loadUsers()
-}
-
-function handlePageChange(value: number) {
-  page.value = value
-  loadUsers()
-}
-
-function handleSizeChange(value: number) {
-  pageSize.value = value
-  savePageSize('users.sync', value)
-  page.value = 1
-  loadUsers()
+  reloadFirstPage()
 }
 
 async function refreshCurrent() {
@@ -260,7 +247,7 @@ async function saveConfig() {
   }
   savingConfig.value = true
   try {
-    const payload: Record<string, any> = {
+    const payload: Record<string, unknown> = {
       enabled: configForm.enabled,
       server_url: configForm.server_url.trim(),
       base_dn: configForm.base_dn.trim(),
@@ -429,7 +416,7 @@ async function handleBatchDelete() {
     ElMessage.success('已删除 ' + result.deleted + ' 个平台同步账号（未修改 AD 域）')
     if (users.value.length <= ids.length && page.value > 1) page.value -= 1
     await loadUsers()
-  } catch (error: any) {
+  } catch (error) {
     if (error !== 'cancel' && error !== 'close') {
       ElMessage.error(getErrorMessage(error))
     }
@@ -548,7 +535,10 @@ async function searchScopeDirectory() {
   }
 }
 
-async function loadScopeNode(node: any, resolve: (data: LdapBrowseNode[]) => void) {
+async function loadScopeNode(
+  node: { level: number; data?: LdapBrowseNode },
+  resolve: (data: LdapBrowseNode[]) => void
+) {
   if (node.level === 0) {
     resolve([
       {

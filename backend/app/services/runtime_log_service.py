@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from app.core.config import get_settings
-from app.core.log_setup import BACKEND_LOG_DIR_NAME, BACKEND_LOG_SERVICES
+from app.core.log_setup import BACKEND_LOG_DIR_NAME, BACKEND_LOG_SERVICES, file_signature
 
 # 运行日志服务显示名，与后端服务标识一一对应
 RUNTIME_LOG_SERVICE_LABELS: dict[str, str] = {
@@ -163,17 +163,6 @@ _KEY_INFO_RE = re.compile(
     ),
     re.IGNORECASE,
 )
-
-
-def _file_signature(path: Path) -> tuple[int, int] | None:
-    """返回日志文件 (mtime_ns, size) 签名，文件不存在或不可读时返回 None。"""
-    try:
-        stat = path.stat()
-    except OSError:
-        return None
-    if not path.is_file():
-        return None
-    return stat.st_mtime_ns, stat.st_size
 
 
 def _normalize_level(raw_level: str) -> str:
@@ -365,7 +354,7 @@ def _load_runtime_logs() -> list[dict[str, Any]]:
     file_infos: list[tuple[str, Path, tuple[int, int]]] = []
     signature_parts: list[tuple[str, int, int]] = []
     for service, path in _runtime_log_files():
-        signature = _file_signature(path)
+        signature = file_signature(path)
         if signature is None:
             continue
         signature_parts.append((str(path), signature[0], signature[1]))
@@ -377,16 +366,16 @@ def _load_runtime_logs() -> list[dict[str, Any]]:
 
     entries: list[dict[str, Any]] = []
     active_keys: set[str] = set()
-    for service, path, file_signature in file_infos:
+    for service, path, file_sig in file_infos:
         key = str(path)
         active_keys.add(key)
         with _runtime_cache_lock:
             cached = _runtime_file_cache.get(key)
-            cached_entries = cached[1] if cached is not None and cached[0] == file_signature else None
+            cached_entries = cached[1] if cached is not None and cached[0] == file_sig else None
         if cached_entries is None:
             cached_entries = _parse_service_log(path, service)
             with _runtime_cache_lock:
-                _runtime_file_cache[key] = (file_signature, cached_entries)
+                _runtime_file_cache[key] = (file_sig, cached_entries)
         entries.extend(cached_entries)
     # Python 排序稳定：相同时间戳保留服务顺序与文件内新→旧顺序
     entries.sort(key=lambda item: item["_sort_key"], reverse=True)

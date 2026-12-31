@@ -1,16 +1,12 @@
 <script setup lang="ts">
+import { formatTime } from '../utils/format'
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { CircleCheck, FolderOpened, Monitor, Refresh, Tickets } from '@element-plus/icons-vue'
 import { getDashboardSummary, getErrorMessage } from '../api'
 import { useRealtime } from '../utils/realtime'
-import {
-  formatTime,
-  type BatchDeployTask,
-  type DashboardSummary,
-  type NetworkTaskItem
-} from '../types'
+import { type BatchDeployTask, type DashboardSummary, type NetworkTaskItem } from '../types'
 import {
   networkModuleRoute,
   networkRowStatusLabel,

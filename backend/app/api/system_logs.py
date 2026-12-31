@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, Query
 
 from app.core.config import get_settings
 from app.core.deps import require_admin
-from app.core.log_setup import SYSTEM_LOG_DIR_NAME, SYSTEM_LOG_FILENAME
+from app.core.log_setup import SYSTEM_LOG_DIR_NAME, SYSTEM_LOG_FILENAME, file_signature
 from app.models import User
 
 logger = logging.getLogger(__name__)
@@ -42,12 +42,6 @@ def _parse_system_log_line(line: str) -> dict[str, Any] | None:
 
 
 # 系统日志按文件 mtime/size 缓存，避免页面手动刷新时反复读取解析尾部日志
-def _file_signature(path: Path) -> tuple[int, int] | None:
-    try:
-        stat = path.stat()
-    except OSError:
-        return None
-    return stat.st_mtime_ns, stat.st_size
 
 
 _log_file_cache: dict[str, tuple[tuple[int, int], list[dict[str, Any]], bool]] = {}
@@ -84,7 +78,7 @@ def _read_tail_lines(path: Path, max_bytes: int, max_lines: int) -> tuple[list[s
 
 
 def _read_system_log_file(path: Path) -> tuple[list[dict[str, Any]], bool]:
-    signature = _file_signature(path)
+    signature = file_signature(path)
     if signature is None:
         return [], False
     key = str(path)
@@ -127,7 +121,7 @@ def _load_system_logs() -> tuple[list[dict[str, Any]], bool]:
     paths = _system_log_files()
     signature_parts: list[tuple[str, int, int]] = []
     for path in paths:
-        signature = _file_signature(path)
+        signature = file_signature(path)
         if signature is not None:
             signature_parts.append((str(path), signature[0], signature[1]))
     signature = tuple(signature_parts)

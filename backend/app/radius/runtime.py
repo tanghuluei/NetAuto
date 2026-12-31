@@ -9,26 +9,18 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Any
 
 from sqlalchemy.orm import Session
 
+from app.core.timeutil import as_utc as _as_utc
 from app.models import RadiusRuntimeState
 from app.models.base import utcnow
 from app.radius.constants import (
     RADIUS_RUNTIME_METRIC_DEFAULTS,
     RUNTIME_ONLINE_SECONDS,
 )
-
-
-def _as_utc(value: datetime | None) -> datetime | None:
-    """把数据库读出的时间统一转换为带 UTC 时区的 datetime，便于时间差计算。"""
-    if value is None:
-        return None
-    if value.tzinfo is None:
-        return value.replace(tzinfo=timezone.utc)
-    return value.astimezone(timezone.utc)
 
 
 def _safe_int(value: Any) -> int:

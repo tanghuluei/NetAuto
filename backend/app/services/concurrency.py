@@ -11,8 +11,9 @@
 from __future__ import annotations
 
 import threading
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from collections.abc import Iterator
+from typing import ParamSpec, TypeVar
 
 # 单个任务允许配置的最大并发数
 MAX_TASK_CONCURRENCY = 32
@@ -36,8 +37,22 @@ def clamp_task_concurrency(
     return max(1, min(number, MAX_TASK_CONCURRENCY))
 
 
+# 线程池提交的工作单元签名：保留被包装函数的参数与返回值类型
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
+
+
 @contextmanager
 def global_concurrency_slot() -> Iterator[None]:
     """获取进程内全局并发槽位；退出上下文时释放，异常也会释放。"""
     with _global_slots:
         yield
+
+
+def run_in_global_slot(func: Callable[_P, _R], *args: _P.args, **kwargs: _P.kwargs) -> _R:
+    """在进程内全局并发槽位内执行 func，供各业务线程池统一提交工作单元。
+
+    替代各业务分别定义“进入全局槽位再调用目标函数”的重复包装器。
+    """
+    with global_concurrency_slot():
+        return func(*args, **kwargs)

@@ -35,16 +35,20 @@ defineExpose({ open })
         :closable="false"
         show-icon
         class="deploy-alert"
-        :title="allSuccess ? '全部设备下发成功' : '部分或全部设备下发失败, 详见下方逐台结果'"
+        :title="allSuccess ? '全部设备下发成功' : '部分或全部设备下发失败，详见下方逐台结果'"
       />
-      <div v-for="(item, index) in log" :key="index" class="deploy-item">
+      <div
+        v-for="(item, index) in log"
+        :key="`${item.device_id ?? 'device'}-${item.template_name ?? ''}-${index}`"
+        class="deploy-item"
+      >
         <div class="deploy-head">
           <el-tag :type="item.status === 'success' ? 'success' : 'danger'" size="small">
             {{ item.status === 'success' ? '成功' : '失败' }}
           </el-tag>
           <span class="deploy-device">{{ item.device_name || '目标设备' }}</span>
           <span v-if="item.template_name" class="deploy-meta">
-            模板: {{ item.template_name }}
+            模板：{{ item.template_name }}
           </span>
         </div>
         <div v-if="item.command" class="deploy-block">
@@ -52,7 +56,7 @@ defineExpose({ open })
           <pre class="cmd-pre">{{ item.command }}</pre>
         </div>
         <div class="deploy-block">
-          <div class="deploy-caption">执行结果{{ item.message ? '' : '(无回显)' }}</div>
+          <div class="deploy-caption">执行结果{{ item.message ? '' : '（无回显）' }}</div>
           <pre class="cmd-pre">{{ item.message || '-' }}</pre>
         </div>
       </div>

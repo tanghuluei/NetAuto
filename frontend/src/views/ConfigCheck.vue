@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { formatTime } from '../utils/format'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Delete, Plus, QuestionFilled, Refresh, Search, VideoPlay } from '@element-plus/icons-vue'
@@ -14,15 +15,7 @@ import {
   updateConfigCheckRule,
   updateConfigCheckRun
 } from '../api'
-import {
-  formatTime,
-  type ConfigCheckConditionMode,
-  type ConfigCheckItem,
-  type ConfigCheckRule,
-  type ConfigCheckRun,
-  type ConfigCheckRunDetail,
-  type ConfigCheckStep
-} from '../types'
+import { type ConfigCheckConditionMode, type ConfigCheckItem, type ConfigCheckRule, type ConfigCheckRun, type ConfigCheckRunDetail, type ConfigCheckStep } from '../types'
 import DevicePicker from '../components/DevicePicker.vue'
 import { DIALOG_PAGE_SIZE_OPTIONS, PAGE_SIZE_OPTIONS, readPageSize, savePageSize } from '../utils/pageSize'
 import { useSingleExpand } from '../utils/singleExpand'
@@ -290,7 +283,7 @@ async function handleDeleteRun(row: ConfigCheckRun) {
       detail.value = null
     }
     loadRuns()
-  } catch (error: any) {
+  } catch (error) {
     if (error !== 'cancel' && error !== 'close') {
       ElMessage.error(getErrorMessage(error))
     }
@@ -586,7 +579,7 @@ async function handleDeleteRule(row: ConfigCheckRule) {
     await deleteConfigCheckRule(row.id)
     ElMessage.success('检查规则已删除')
     loadRules()
-  } catch (error: any) {
+  } catch (error) {
     if (error !== 'cancel' && error !== 'close') {
       ElMessage.error(getErrorMessage(error))
     }
@@ -1541,21 +1534,6 @@ onMounted(() => {
 .progress-text {
   margin-top: 4px;
   font-size: 12px;
-}
-
-/* 行操作按钮紧凑排列，统一使用 gap 控制间距，避免相邻按钮 margin 叠加撑宽操作列 */
-.row-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  white-space: nowrap;
-}
-
-.row-actions .el-button {
-  height: auto;
-  margin-left: 0 !important;
-  padding: 0;
-  font-size: 13px;
 }
 
 .form-tip {

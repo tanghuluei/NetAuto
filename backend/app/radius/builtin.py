@@ -11,7 +11,6 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
-from app.models import RadiusAuditLog  # noqa: F401 - 保留类型/兼容导入
 from app.radius.audit import add_audit_log
 from app.radius.auth import authenticate_radius_user, evaluate_authorization
 from app.radius.config import resolve_radius_nas

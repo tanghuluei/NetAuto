@@ -31,7 +31,7 @@ from app.models import (
     NetworkDevice,
 )
 from app.models.base import utcnow
-from app.services.concurrency import global_concurrency_slot
+from app.services.concurrency import run_in_global_slot
 from app.services.locks import endpoint_key
 from app.services.network import executor
 from app.services.task_heartbeat import TaskHeartbeat
@@ -793,12 +793,6 @@ def execute_target(target_id: int) -> None:
         db.close()
 
 
-def _execute_target_with_global_slot(target_id: int) -> None:
-    """在进程内全局并发槽位内执行单个目标，限制所有业务同时操作设备的并发数。"""
-    with global_concurrency_slot():
-        execute_target(target_id)
-
-
 def run_network_deploy(task_id: int) -> None:
     """后台执行下发/撤销任务：原子抢占任务后并发执行所有待处理目标。"""
     db = SessionLocal()
@@ -852,7 +846,7 @@ def run_network_deploy(task_id: int) -> None:
             thread_name_prefix="network-deploy-" + str(task_id),
         ) as pool:
             futures = [
-                pool.submit(_execute_target_with_global_slot, tid)
+                pool.submit(run_in_global_slot, execute_target, tid)
                 for tid in target_ids
             ]
             for future in as_completed(futures):

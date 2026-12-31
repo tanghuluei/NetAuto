@@ -142,6 +142,8 @@ async function pollTask(token: number, currentTaskId: number) {
     const task = await getNetworkDeployTask(currentTaskId)
     if (token !== pollToken) return
     pollFailures = 0
+    // 轮询恢复成功时清除上一次瞬时失败留下的错误提示
+    error.value = ''
     applyTask(task)
     if (isTerminal(task.status)) {
       finishTask(task)
@@ -253,7 +255,11 @@ defineExpose({ open })
             <el-icon><Monitor /></el-icon>
             {{ devCmds.device_name }} ({{ devCmds.management_ip }})
           </div>
-          <div v-for="c in devCmds.commands" :key="c.template_name" class="cmd-block">
+          <div
+            v-for="(c, cmdIndex) in devCmds.commands"
+            :key="`${c.template_name}-${cmdIndex}`"
+            class="cmd-block"
+          >
             <div class="cmd-tpl">{{ c.template_name }}</div>
             <pre class="cmd-content">{{ c.command }}</pre>
           </div>

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { formatTime } from '../utils/format'
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'element-plus'
 import { Plus, Refresh, Search, VideoPlay } from '@element-plus/icons-vue'
@@ -13,24 +14,17 @@ import {
   getErrorMessage,
   updateBatchDeploy
 } from '../api'
-import {
-  formatTime,
-  type BatchDeployDetail,
-  type BatchDeployTask,
-  type DangerFinding
-} from '../types'
+import { type BatchDeployDetail, type BatchDeployTask, type DangerFinding } from '../types'
 import DevicePicker from '../components/DevicePicker.vue'
+import { useListPagination } from '../composables/useListPagination'
 import { DIALOG_PAGE_SIZE_OPTIONS, PAGE_SIZE_OPTIONS, readPageSize, savePageSize } from '../utils/pageSize'
 import { useSingleExpand } from '../utils/singleExpand'
 import { useRealtime } from '../utils/realtime'
 
 type TagType = 'primary' | 'success' | 'info' | 'warning' | 'danger'
 
-
 const tasks = ref<BatchDeployTask[]>([])
 const total = ref(0)
-const page = ref(1)
-const pageSize = ref(readPageSize('batch-deploy', 30, PAGE_SIZE_OPTIONS))
 const statusFilter = ref('')
 const loading = ref(false)
 // 批量下发默认并发数与单任务上限（与后端默认值 / 校验上限 32 保持一致）
@@ -97,7 +91,7 @@ async function loadTargetLog(target: { id: number }) {
   }
 }
 
-function handleTargetExpandChange(row: any, expandedRows: any[]) {
+function handleTargetExpandChange(row: { id: number }, expandedRows: Array<{ id?: number }>) {
   handleSingleExpand(row, expandedRows)
   if (Array.isArray(expandedRows) && expandedRows.some((item) => item?.id === row?.id)) {
     loadTargetLog(row)
@@ -159,7 +153,7 @@ function taskPercent(task: BatchDeployTask) {
 async function loadTasks(showLoading = true) {
   if (showLoading) loading.value = true
   try {
-    const params: Record<string, any> = { page: page.value, page_size: pageSize.value }
+    const params: Record<string, unknown> = { page: page.value, page_size: pageSize.value }
     if (statusFilter.value) params.status = statusFilter.value
     const result = await getBatchDeploys(params)
     tasks.value = result.items
@@ -171,27 +165,17 @@ async function loadTasks(showLoading = true) {
   }
 }
 
-function search() {
-  page.value = 1
-  loadTasks()
-}
+const { page, pageSize, reloadFirstPage: search, handlePageChange, handleSizeChange } =
+  useListPagination({
+    storageKey: 'batch-deploy',
+    defaultPageSize: 30,
+    pageSizeOptions: PAGE_SIZE_OPTIONS,
+    load: loadTasks
+  })
 
 function resetFilters() {
   statusFilter.value = ''
-  page.value = 1
-  loadTasks()
-}
-
-function handlePageChange(value: number) {
-  page.value = value
-  loadTasks()
-}
-
-function handleSizeChange(value: number) {
-  pageSize.value = value
-  savePageSize('batch-deploy', value)
-  page.value = 1
-  loadTasks()
+  search()
 }
 
 function handleTargetSizeChange(value: number) {
@@ -245,7 +229,7 @@ async function submit() {
 
   // 提交前再次收敛并发数，避免手动输入越界值
   clampFormMaxConcurrency()
-  const payload: Record<string, any> = {
+  const payload: Record<string, unknown> = {
     name: form.name.trim(),
     device_ids: form.device_ids,
     raw_config: form.rawConfig,
@@ -358,7 +342,7 @@ async function handleDelete(row: BatchDeployTask) {
       resetTargetLogs()
     }
     await loadTasks()
-  } catch (error: any) {
+  } catch (error) {
     if (error !== 'cancel' && error !== 'close') {
       ElMessage.error(getErrorMessage(error))
     }
@@ -621,7 +605,7 @@ onMounted(() => {
                       <div class="pre-block log-view">
                         <div
                           v-for="(line, index) in logLines(targetLogs[row.id])"
-                          :key="index"
+                          :key="`${row.id}-${index}`"
                           :class="[
                             'log-line',
                             {
@@ -703,21 +687,6 @@ onMounted(() => {
 
 .batch-table-inner :deep(.el-table .cell) {
   padding: 0 12px;
-}
-
-/* 行操作按钮紧凑排列，统一使用 gap 控制间距 */
-.row-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  white-space: nowrap;
-}
-
-.row-actions .el-button {
-  height: auto;
-  margin-left: 0 !important;
-  padding: 0;
-  font-size: 13px;
 }
 
 .card-header-row {

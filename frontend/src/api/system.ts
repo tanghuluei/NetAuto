@@ -43,7 +43,7 @@ export async function getSystemSettings(): Promise<{
 }
 
 export async function saveSystemSettings(
-  values: Record<string, any>
+  values: Record<string, unknown>
 ): Promise<{ items: SystemSettingItem[] }> {
   const { data } = await client.put('/system/settings', { values })
   return data
@@ -58,7 +58,7 @@ export async function getFileServerConfig(): Promise<{
 }
 
 export async function saveFileServerConfig(
-  values: Record<string, any>
+  values: Record<string, unknown>
 ): Promise<{ items: SystemSettingItem[]; status: FileServerStatus }> {
   const { data } = await client.put('/server-manage/file-server/config', { values })
   return data
@@ -128,14 +128,14 @@ export async function getLocalUsers(params: {
   return toPage<User>(data)
 }
 
-export async function createLocalUser(payload: Record<string, any>): Promise<User> {
+export async function createLocalUser(payload: Record<string, unknown>): Promise<User> {
   const { data } = await client.post('/users/local', payload)
   return data
 }
 
 export async function updateLocalUser(
   id: number,
-  payload: Record<string, any>
+  payload: Record<string, unknown>
 ): Promise<User> {
   const { data } = await client.put(`/users/local/${id}`, payload)
   return data
@@ -159,7 +159,7 @@ export async function getLdapConfig(): Promise<LdapConfig> {
   return data
 }
 
-export async function saveLdapConfig(payload: Record<string, any>): Promise<LdapConfig> {
+export async function saveLdapConfig(payload: Record<string, unknown>): Promise<LdapConfig> {
   const { data } = await client.put('/users/sync/config', payload)
   return data
 }
@@ -218,7 +218,7 @@ export async function getScheduledTasks(
 }
 
 export async function createScheduledTask(
-  payload: Record<string, any>
+  payload: Record<string, unknown>
 ): Promise<ScheduledTask> {
   const { data } = await client.post('/system/scheduled-tasks', payload)
   return data
@@ -226,7 +226,7 @@ export async function createScheduledTask(
 
 export async function updateScheduledTask(
   id: number,
-  payload: Record<string, any>
+  payload: Record<string, unknown>
 ): Promise<ScheduledTask> {
   const { data } = await client.put(`/system/scheduled-tasks/${id}`, payload)
   return data

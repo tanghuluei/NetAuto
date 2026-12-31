@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { formatBytes, formatJson, formatTime } from '../utils/format'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'element-plus'
 import {
@@ -35,19 +36,7 @@ import {
   updateRadiusPolicy,
   updateRadiusBuiltinConfig
 } from '../api'
-import {
-  formatJson,
-  formatTime,
-  type RadiusAuditLog,
-  type RadiusBuiltinConfig,
-  type RadiusExternalServer,
-  type RadiusFailoverConfig,
-  type RadiusNasClient,
-  type RadiusPolicy,
-  type RadiusPrimarySource,
-  type RadiusSession,
-  type RadiusVendor
-} from '../types'
+import { type RadiusAuditLog, type RadiusBuiltinConfig, type RadiusExternalServer, type RadiusFailoverConfig, type RadiusNasClient, type RadiusPolicy, type RadiusPrimarySource, type RadiusSession, type RadiusVendor } from '../types'
 import { LOG_PAGE_SIZE_OPTIONS, PAGE_SIZE_OPTIONS, readPageSize, savePageSize } from '../utils/pageSize'
 import { useRealtime } from '../utils/realtime'
 import MaskedPasswordInput from '../components/MaskedPasswordInput.vue'
@@ -128,7 +117,7 @@ async function submitBuiltinConfig() {
     return
   }
   configSaving.value = true
-  const payload: Record<string, any> = {
+  const payload: Record<string, unknown> = {
     enabled: configForm.enabled,
     bind_host: configForm.bind_host.trim() || '0.0.0.0',
     auth_port: configForm.auth_port,
@@ -292,7 +281,7 @@ async function submitExternal() {
     return
   }
   externalSaving.value = true
-  const payload: Record<string, any> = {
+  const payload: Record<string, unknown> = {
     name: externalForm.name.trim(),
     host: externalForm.host.trim(),
     auth_port: externalForm.auth_port,
@@ -453,7 +442,7 @@ async function submitNas() {
     return
   }
   nasSaving.value = true
-  const payload: Record<string, any> = {
+  const payload: Record<string, unknown> = {
     name: nasForm.name.trim(),
     ip_cidr: nasForm.ip_cidr.trim(),
     vendor: nasForm.vendor,
@@ -488,7 +477,7 @@ async function handleDeleteNas(row: RadiusNasClient) {
     await deleteRadiusNasClient(row.id)
     ElMessage.success('删除成功')
     await loadNasClients()
-  } catch (error: any) {
+  } catch (error) {
     if (error !== 'cancel' && error !== 'close') ElMessage.error(getErrorMessage(error))
   }
 }
@@ -582,7 +571,7 @@ async function submitPolicy() {
     ElMessage.warning('按用户、AD 组或角色匹配时必须填写匹配内容')
     return
   }
-  let customAttrs: any[] = []
+  let customAttrs: unknown[] = []
   const rawAttrs = policyForm.custom_attrs_text.trim()
   if (rawAttrs) {
     try {
@@ -598,7 +587,7 @@ async function submitPolicy() {
     }
   }
   policySaving.value = true
-  const payload: Record<string, any> = {
+  const payload: Record<string, unknown> = {
     name: policyForm.name.trim(),
     priority: policyForm.priority,
     match_type: policyForm.match_type,
@@ -640,7 +629,7 @@ async function handleDeletePolicy(row: RadiusPolicy) {
     await deleteRadiusPolicy(row.id)
     ElMessage.success('删除成功')
     await loadPolicies()
-  } catch (error: any) {
+  } catch (error) {
     if (error !== 'cancel' && error !== 'close') ElMessage.error(getErrorMessage(error))
   }
 }
@@ -738,14 +727,6 @@ function onSessionsSizeChange(size: number) {
   savePageSize('radius.sessions', size)
   sessionsPage.value = 1
   loadSessions()
-}
-
-function formatBytes(value: number | null | undefined) {
-  const size = Number(value || 0)
-  if (size < 1024) return `${size} B`
-  if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`
-  if (size < 1024 * 1024 * 1024) return `${(size / 1024 / 1024).toFixed(1)} MB`
-  return `${(size / 1024 / 1024 / 1024).toFixed(2)} GB`
 }
 
 // ---------- 审计日志 ----------
@@ -2611,21 +2592,6 @@ onMounted(() => {
   gap: 4px;
   font-size: 12px;
   line-height: 1.6;
-}
-
-/* 行操作按钮紧凑排列，统一使用 gap 控制间距 */
-.row-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  white-space: nowrap;
-}
-
-.row-actions .el-button {
-  height: auto;
-  margin-left: 0 !important;
-  padding: 0;
-  font-size: 13px;
 }
 
 .ml-6 {

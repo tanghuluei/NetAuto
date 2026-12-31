@@ -41,7 +41,13 @@ from pathlib import Path
 from typing import Any
 
 from app.core.config import get_settings
-from app.core.runtime_status import STATE_DIR_NAME
+from app.core.runtime_status import (
+    FRONTEND_LOG_DIR_NAME,
+    FRONTEND_LOG_FILENAME,
+    STATE_DIR_NAME,
+    frontend_log_path as _frontend_log_path,
+    log_state_dir as _resolve_log_state_dir,
+)
 from app.core.timeutil import format_local, local_tz, now_local
 
 # 后端服务运行日志目录与文件名：logs/backend.log/<服务名>/<服务名>.log
@@ -58,9 +64,7 @@ BACKEND_LOG_SERVICES = (
 DEFAULT_BACKEND_LOG_SERVICE = "api"
 # 环境变量：指定当前进程所属后端服务，用于选择 logs/backend.log/<服务名>/<服务名>.log
 LOG_SERVICE_ENV = "NETAUTO_LOG_SERVICE"
-# 前端运行日志目录与文件名：logs/frontend.log/frontend.log
-FRONTEND_LOG_DIR_NAME = "frontend.log"
-FRONTEND_LOG_FILENAME = "frontend.log"
+# 前端运行日志目录与文件名已从 runtime_status 导入（logs/frontend.log/frontend.log）
 NETWORK_LOG_DIR_NAME = "network"
 NETWORK_LOG_FILENAME = "deploy.log"
 # 系统操作日志目录与文件名（logs/system.log/system_logs.log）
@@ -189,7 +193,21 @@ def service_log_path(service: str | None = None) -> Path:
 
 def frontend_log_path() -> Path:
     """返回前端日志文件 logs/frontend.log/frontend.log。"""
-    return _log_root() / FRONTEND_LOG_DIR_NAME / FRONTEND_LOG_FILENAME
+    return _frontend_log_path(_log_root())
+
+
+def file_signature(path: Path) -> tuple[int, int] | None:
+    """返回文件的 (mtime_ns, size) 签名，用于日志解析缓存失效判断。
+
+    文件不存在、不是普通文件或不可访问时返回 None。
+    """
+    try:
+        stat = path.stat()
+    except OSError:
+        return None
+    if not path.is_file():
+        return None
+    return stat.st_mtime_ns, stat.st_size
 
 
 def stdout_captured_to_log() -> bool:
@@ -246,7 +264,7 @@ def log_rotation_policy(settings=None) -> _RotationPolicy:
 
 def log_state_dir() -> Path:
     """返回日志根目录下统一的隐藏运行期状态目录 logs/.state（按需创建）。"""
-    path = _log_root() / STATE_DIR_NAME
+    path = _resolve_log_state_dir(_log_root())
     path.mkdir(parents=True, exist_ok=True)
     return path
 

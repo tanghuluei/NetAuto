@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onMounted, reactive, ref } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage, ElMessageBox, type UploadFile } from 'element-plus'
 import { Plus, Refresh, Search, Upload } from '@element-plus/icons-vue'
 import {
   createDhcpServer,
@@ -396,7 +396,7 @@ function openImport(kind: 'devices' | 'dhcp-servers') {
   importVisible.value = true
 }
 
-function handleFileChange(uploadFile: any) {
+function handleFileChange(uploadFile: UploadFile) {
   importFile.value = uploadFile?.raw || null
   importFileName.value = uploadFile?.name || ''
 }
@@ -411,7 +411,7 @@ async function submitImport() {
     importResult.value = await importNetworkData(importKind.value, importFile.value)
     const result = importResult.value
     if (result.error_count) {
-      ElMessage.warning(`导入完成: 成功 ${result.success_count} 条, 失败 ${result.error_count} 条`)
+      ElMessage.warning(`导入完成：成功 ${result.success_count} 条，失败 ${result.error_count} 条`)
     } else {
       ElMessage.success(`导入完成: 成功 ${result.success_count} 条`)
     }
@@ -598,7 +598,7 @@ onMounted(() => {
             <el-table-column label="操作" width="92" align="center" fixed="right">
                 <template #default="{ row }">
                   <!-- 行操作按钮紧凑排列，避免相邻按钮间距叠加 -->
-                  <div class="row-actions">
+                  <div class="row-actions row-actions--center">
                     <el-button link type="primary" size="small" @click="openDeviceForm(row)">编辑</el-button>
                     <el-button link type="danger" size="small" @click="removeDevice(row)">删除</el-button>
                   </div>
@@ -641,7 +641,7 @@ onMounted(() => {
             <el-table-column label="操作" width="110" align="center" fixed="right">
                 <template #default="{ row }">
                   <!-- 行操作按钮紧凑排列，避免相邻按钮间距叠加 -->
-                  <div class="row-actions">
+                  <div class="row-actions row-actions--center">
                     <el-button link type="primary" size="small" @click="openDhcpForm(row)">编辑</el-button>
                     <el-button link type="danger" size="small" @click="removeDhcpServer(row)">删除</el-button>
                   </div>
@@ -913,13 +913,17 @@ onMounted(() => {
       <div v-if="importFileName" class="muted mt-8">已选择: {{ importFileName }}</div>
       <div v-if="importResult" style="margin-top: 12px">
         <el-alert
-          :title="`成功 ${importResult.success_count} 条, 失败 ${importResult.error_count} 条`"
+          :title="`成功 ${importResult.success_count} 条，失败 ${importResult.error_count} 条`"
           :type="importResult.error_count ? 'warning' : 'success'"
           :closable="false"
         />
         <div v-if="importResult.errors.length" class="import-errors">
-          <div v-for="(err, index) in importResult.errors.slice(0, 20)" :key="index" class="error-row">
-            <strong>第{{ err.row }}行:</strong> {{ err.errors.join('; ') }}
+          <div
+            v-for="(err, index) in importResult.errors.slice(0, 20)"
+            :key="`${err.row}-${index}`"
+            class="error-row"
+          >
+            <strong>第{{ err.row }}行：</strong> {{ err.errors.join('；') }}
           </div>
         </div>
       </div>
@@ -934,21 +938,6 @@ onMounted(() => {
 </template>
 
 <style scoped>
-/* 行操作按钮紧凑排列，统一使用 gap 控制间距，避免相邻按钮 margin 叠加撑宽操作列 */
-.row-actions {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  white-space: nowrap;
-}
-
-.row-actions .el-button {
-  height: auto;
-  margin-left: 0 !important;
-  padding: 0;
-  font-size: 13px;
-}
 
 .tag-gap {
   margin-right: 4px;

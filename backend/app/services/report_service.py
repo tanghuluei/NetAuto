@@ -15,7 +15,7 @@ from sqlalchemy import case, func
 from sqlalchemy.orm import Session, selectinload
 
 from app.core.db import SessionLocal
-from app.core.timeutil import format_local, now_local
+from app.core.timeutil import format_local
 from app.models import (
     Backup,
     Collector,

@@ -58,6 +58,9 @@ from app.core.runtime_status import (
     INSTANCE_TOKEN_ENV,
     api_reload_in_progress,
     clear_api_reload_marker,
+    FRONTEND_LOG_DIR_NAME,
+    FRONTEND_LOG_FILENAME,
+    frontend_log_path as _runtime_frontend_log_path,
     heartbeat_age_from_status,
     read_service_status,
     resolve_log_dir,
@@ -192,7 +195,7 @@ def get_log_dir() -> Path:
 
 # 后端服务运行日志：logs/backend.log/<服务名>/<服务名>.log（与 app.core.log_setup 保持一致），
 # API、独立文件服务器、RADIUS、Celery Worker / Beat 与看门狗各自写入独立文件；
-# 前端 Vite 开发服务器日志单独写入 logs/frontend.log/frontend.log。
+# 前端 Vite 开发服务器日志单独写入 logs/frontend.log/frontend.log（常量与路径拼接复用 runtime_status）。
 BACKEND_LOG_DIR_NAME = "backend.log"
 BACKEND_LOG_SERVICES = (
     "api",
@@ -202,9 +205,6 @@ BACKEND_LOG_SERVICES = (
     "celery-beat",
     "watchdog",
 )
-FRONTEND_LOG_DIR_NAME = "frontend.log"
-FRONTEND_LOG_FILENAME = "frontend.log"
-
 # 需要额外检查本地主循环心跳的 Celery 服务标识
 CELERY_SERVICE_KEYS: tuple[str, ...] = ("celery-worker", "celery-beat")
 
@@ -229,7 +229,7 @@ def backend_service_log_path(service: str) -> Path:
 
 def frontend_log_path() -> Path:
     """返回前端 Vite 开发服务器日志文件：logs/frontend.log/frontend.log。"""
-    return get_log_dir() / FRONTEND_LOG_DIR_NAME / FRONTEND_LOG_FILENAME
+    return _runtime_frontend_log_path(get_log_dir())
 
 
 # ---------------------------------------------------------------------------

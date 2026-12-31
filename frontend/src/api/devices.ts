@@ -107,12 +107,12 @@ export async function getVendors(): Promise<Vendor[]> {
   return Array.isArray(data?.items) ? data.items : []
 }
 
-export async function createDevice(payload: Record<string, any>): Promise<Device> {
+export async function createDevice(payload: Record<string, unknown>): Promise<Device> {
   const { data } = await client.post('/automation/devices', payload)
   return data
 }
 
-export async function updateDevice(id: number, payload: Record<string, any>): Promise<Device> {
+export async function updateDevice(id: number, payload: Record<string, unknown>): Promise<Device> {
   const { data } = await client.put(`/automation/devices/${id}`, payload)
   return data
 }
@@ -172,7 +172,7 @@ export async function getTemplates(params: {
   return toPage<TemplateItem>(data)
 }
 
-export async function createTemplate(payload: Record<string, any>): Promise<TemplateItem> {
+export async function createTemplate(payload: Record<string, unknown>): Promise<TemplateItem> {
   const { data } = await client.post('/config/templates', payload)
   return data
 }
@@ -182,14 +182,14 @@ export async function getTemplate(id: number): Promise<TemplateDetail> {
   return data
 }
 
-export async function updateTemplate(id: number, payload: Record<string, any>): Promise<TemplateItem> {
+export async function updateTemplate(id: number, payload: Record<string, unknown>): Promise<TemplateItem> {
   const { data } = await client.put(`/config/templates/${id}`, payload)
   return data
 }
 
 export async function renderTemplate(
   id: number,
-  payload: { version_id: number; variables: any }
+  payload: { version_id: number; variables: Record<string, unknown> }
 ): Promise<{ rendered: string }> {
   const { data } = await client.post(`/config/templates/${id}/render`, payload)
   return data
@@ -207,7 +207,7 @@ export async function checkBatchDeploy(payload: {
   return data
 }
 
-export async function createBatchDeploy(payload: Record<string, any>): Promise<BatchDeployTask> {
+export async function createBatchDeploy(payload: Record<string, unknown>): Promise<BatchDeployTask> {
   const { data } = await client.post('/config/batch-deploy', payload)
   return data
 }
@@ -232,7 +232,7 @@ export async function deleteBatchDeploy(id: number): Promise<void> {
 
 export async function updateBatchDeploy(
   id: number,
-  payload: Record<string, any>
+  payload: Record<string, unknown>
 ): Promise<BatchDeployTask> {
   const { data } = await client.put(`/config/batch-deploy/${id}`, payload)
   return data
@@ -318,12 +318,12 @@ export async function getCollectors(): Promise<Paginated<Collector>> {
   return toPage<Collector>(data)
 }
 
-export async function createCollector(payload: Record<string, any>): Promise<Collector> {
+export async function createCollector(payload: Record<string, unknown>): Promise<Collector> {
   const { data } = await client.post('/config/collectors', payload)
   return data
 }
 
-export async function updateCollector(id: number, payload: Record<string, any>): Promise<Collector> {
+export async function updateCollector(id: number, payload: Record<string, unknown>): Promise<Collector> {
   const { data } = await client.put(`/config/collectors/${id}`, payload)
   return data
 }

@@ -51,7 +51,7 @@ function scrollToRow(index: number) {
       </div>
       <div
         v-for="(row, index) in rows"
-        :key="index"
+        :key="`${row.left_no ?? 'x'}-${row.right_no ?? 'x'}-${index}`"
         class="diff-row"
         :class="[row.type, { wrap }]"
         :id="`diff-row-${index}`"
@@ -66,7 +66,7 @@ function scrollToRow(index: number) {
           <template v-if="segments(row, 'left')?.length">
             <span
               v-for="(segment, segIndex) in segments(row, 'left')"
-              :key="segIndex"
+              :key="`${index}-left-${segIndex}`"
               :class="{ 'seg-changed': segment.changed }"
             >{{ segment.text }}</span>
           </template>
@@ -77,7 +77,7 @@ function scrollToRow(index: number) {
           <template v-if="segments(row, 'right')?.length">
             <span
               v-for="(segment, segIndex) in segments(row, 'right')"
-              :key="segIndex"
+              :key="`${index}-right-${segIndex}`"
               :class="{ 'seg-changed': segment.changed }"
             >{{ segment.text }}</span>
           </template>

@@ -8,7 +8,8 @@ import {
   getVendors
 } from '../api'
 import type { Device, Vendor } from '../types'
-import { DIALOG_PAGE_SIZE_OPTIONS, readPageSize, savePageSize } from '../utils/pageSize'
+import { useListPagination } from '../composables/useListPagination'
+import { DIALOG_PAGE_SIZE_OPTIONS } from '../utils/pageSize'
 
 const props = withDefaults(
   defineProps<{
@@ -29,8 +30,6 @@ const dialogVisible = ref(false)
 const loading = ref(false)
 const devices = ref<Device[]>([])
 const total = ref(0)
-const page = ref(1)
-const pageSize = ref(readPageSize('device-picker', 20, DIALOG_PAGE_SIZE_OPTIONS))
 const filters = reactive({
   q: '',
   vendor: ''
@@ -71,16 +70,19 @@ async function loadDevices() {
   }
 }
 
-function search() {
-  page.value = 1
-  loadDevices()
-}
+// 设备选择弹窗分页统一交给公共分页逻辑处理
+const { page, pageSize, reloadFirstPage: search, handlePageChange, handleSizeChange } =
+  useListPagination({
+    storageKey: 'device-picker',
+    defaultPageSize: 20,
+    pageSizeOptions: DIALOG_PAGE_SIZE_OPTIONS,
+    load: loadDevices
+  })
 
 function resetFilters() {
   filters.q = ''
   filters.vendor = ''
-  page.value = 1
-  loadDevices()
+  search()
 }
 
 function isTempSelected(id: number) {
@@ -134,17 +136,6 @@ async function confirmSelection() {
   dialogVisible.value = false
 }
 
-function handlePageChange(value: number) {
-  page.value = value
-  loadDevices()
-}
-
-function handleSizeChange(value: number) {
-  pageSize.value = value
-  savePageSize('device-picker', value)
-  page.value = 1
-  loadDevices()
-}
 
 onMounted(() => {
   loadMeta()

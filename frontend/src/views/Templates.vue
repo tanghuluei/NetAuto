@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { formatTime } from '../utils/format'
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'element-plus'
 import { DocumentCopy, Plus, Refresh, Search } from '@element-plus/icons-vue'
@@ -11,19 +12,14 @@ import {
   renderTemplate,
   updateTemplate
 } from '../api'
-import {
-  formatTime,
-  type TemplateDetail,
-  type TemplateItem
-} from '../types'
-import { PAGE_SIZE_OPTIONS, readPageSize, savePageSize } from '../utils/pageSize'
+import { type TemplateDetail, type TemplateItem } from '../types'
+import { useListPagination } from '../composables/useListPagination'
+import { PAGE_SIZE_OPTIONS } from '../utils/pageSize'
 import { useRealtime } from '../utils/realtime'
 
 const loading = ref(false)
 const templates = ref<TemplateItem[]>([])
 const total = ref(0)
-const page = ref(1)
-const pageSize = ref(readPageSize('templates', 30, PAGE_SIZE_OPTIONS))
 const filters = reactive({ q: '' })
 
 const createVisible = ref(false)
@@ -79,7 +75,7 @@ const variableGridStyle = computed(() => ({
 async function loadTemplates(showLoading = true) {
   if (showLoading) loading.value = true
   try {
-    const params: Record<string, any> = {
+    const params: Record<string, unknown> = {
       page: page.value,
       page_size: pageSize.value
     }
@@ -99,27 +95,17 @@ async function loadTemplates(showLoading = true) {
   }
 }
 
-function search() {
-  page.value = 1
-  loadTemplates()
-}
+const { page, pageSize, reloadFirstPage: search, handlePageChange, handleSizeChange } =
+  useListPagination({
+    storageKey: 'templates',
+    defaultPageSize: 30,
+    pageSizeOptions: PAGE_SIZE_OPTIONS,
+    load: loadTemplates
+  })
 
 function resetFilters() {
   filters.q = ''
-  page.value = 1
-  loadTemplates()
-}
-
-function handlePageChange(value: number) {
-  page.value = value
-  loadTemplates()
-}
-
-function handleSizeChange(value: number) {
-  pageSize.value = value
-  savePageSize('templates', value)
-  page.value = 1
-  loadTemplates()
+  search()
 }
 
 function openCreate() {
@@ -294,7 +280,7 @@ async function handleDelete(row: TemplateItem) {
     ElMessage.success('删除成功')
     if (templates.value.length === 1 && page.value > 1) page.value -= 1
     loadTemplates()
-  } catch (error: any) {
+  } catch (error) {
     if (error !== 'cancel' && error !== 'close') {
       ElMessage.error(getErrorMessage(error))
     }
@@ -532,20 +518,6 @@ onMounted(() => {
 </template>
 
 <style scoped>
-/* 行操作按钮紧凑排列，统一使用 gap 控制间距，避免相邻按钮 margin 叠加撑宽操作列 */
-.row-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  white-space: nowrap;
-}
-
-.row-actions .el-button {
-  height: auto;
-  margin-left: 0 !important;
-  padding: 0;
-  font-size: 13px;
-}
 
 .tag-item {
   margin-right: 4px;

@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from app.core.config import get_settings
 from app.core.proxy import is_https_request
 from app.core.security import generate_refresh_token, hash_refresh_token
+from app.core.timeutil import as_utc as _as_utc
 from app.models import RefreshToken, User
 from app.services.settings_service import get_runtime_settings
 
@@ -54,15 +55,6 @@ class RefreshConcurrencyError(RefreshSessionError):
 
 def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
-
-
-def _as_utc(value: datetime | None) -> datetime | None:
-    """SQLite 可能返回无时区时间，统一按 UTC 处理后再比较。"""
-    if value is None:
-        return None
-    if value.tzinfo is None:
-        return value.replace(tzinfo=timezone.utc)
-    return value.astimezone(timezone.utc)
 
 
 def login_idle_hours(db: Session) -> int:

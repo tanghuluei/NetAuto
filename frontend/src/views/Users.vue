@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { formatTime } from '../utils/format'
 import { onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'element-plus'
 import { Plus, Refresh, Search } from '@element-plus/icons-vue'
@@ -9,9 +10,10 @@ import {
   getLocalUsers,
   updateLocalUser
 } from '../api'
-import { formatTime, type Role, type User } from '../types'
+import { type Role, type User } from '../types'
 import { useAuthStore } from '../stores/auth'
-import { PAGE_SIZE_OPTIONS, readPageSize, savePageSize } from '../utils/pageSize'
+import { useListPagination } from '../composables/useListPagination'
+import { PAGE_SIZE_OPTIONS } from '../utils/pageSize'
 import MaskedPasswordInput from '../components/MaskedPasswordInput.vue'
 import { validatePasswordPolicy } from '../utils/password'
 import { useRealtime } from '../utils/realtime'
@@ -23,8 +25,6 @@ const auth = useAuthStore()
 const loading = ref(false)
 const users = ref<User[]>([])
 const total = ref(0)
-const page = ref(1)
-const pageSize = ref(readPageSize('users', 30, PAGE_SIZE_OPTIONS))
 const keyword = ref('')
 
 const dialogVisible = ref(false)
@@ -83,27 +83,17 @@ async function loadUsers(showLoading = true) {
   }
 }
 
-function search() {
-  page.value = 1
-  loadUsers()
-}
+const { page, pageSize, reloadFirstPage: search, handlePageChange, handleSizeChange } =
+  useListPagination({
+    storageKey: 'users',
+    defaultPageSize: 30,
+    pageSizeOptions: PAGE_SIZE_OPTIONS,
+    load: loadUsers
+  })
 
 function resetFilters() {
   keyword.value = ''
-  page.value = 1
-  loadUsers()
-}
-
-function handlePageChange(value: number) {
-  page.value = value
-  loadUsers()
-}
-
-function handleSizeChange(value: number) {
-  pageSize.value = value
-  savePageSize('users', value)
-  page.value = 1
-  loadUsers()
+  search()
 }
 
 function openCreate() {
@@ -157,7 +147,7 @@ async function submitForm() {
   }
 
   saving.value = true
-  const payload: Record<string, any> = {
+  const payload: Record<string, unknown> = {
     username: form.username.trim(),
     full_name: form.full_name.trim(),
     role: form.role,
@@ -199,7 +189,7 @@ async function handleDelete(row: User) {
     ElMessage.success('删除成功')
     if (users.value.length === 1 && page.value > 1) page.value -= 1
     loadUsers()
-  } catch (error: any) {
+  } catch (error) {
     if (error !== 'cancel' && error !== 'close') {
       ElMessage.error(getErrorMessage(error))
     }
@@ -382,20 +372,6 @@ onMounted(() => {
 </template>
 
 <style scoped>
-/* 行操作按钮紧凑排列，统一使用 gap 控制间距，避免相邻按钮 margin 叠加撑宽操作列 */
-.row-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  white-space: nowrap;
-}
-
-.row-actions .el-button {
-  height: auto;
-  margin-left: 0 !important;
-  padding: 0;
-  font-size: 13px;
-}
 
 .self-tag,
 .ml-6 {

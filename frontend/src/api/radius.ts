@@ -17,7 +17,7 @@ export async function getRadiusBuiltinConfig(): Promise<RadiusBuiltinConfig> {
   return data
 }
 
-export async function updateRadiusBuiltinConfig(payload: Record<string, any>): Promise<RadiusBuiltinConfig> {
+export async function updateRadiusBuiltinConfig(payload: Record<string, unknown>): Promise<RadiusBuiltinConfig> {
   const { data } = await client.put('/server-manage/radius/builtin-config', payload)
   return data
 }
@@ -32,7 +32,7 @@ export async function getRadiusFailoverConfig(): Promise<RadiusFailoverConfig> {
   return data
 }
 
-export async function updateRadiusFailoverConfig(payload: Record<string, any>): Promise<RadiusFailoverConfig> {
+export async function updateRadiusFailoverConfig(payload: Record<string, unknown>): Promise<RadiusFailoverConfig> {
   const { data } = await client.put('/server-manage/radius/failover-config', payload)
   return data
 }
@@ -42,12 +42,12 @@ export async function getRadiusExternalServers(): Promise<{ items: RadiusExterna
   return data
 }
 
-export async function createRadiusExternalServer(payload: Record<string, any>): Promise<RadiusExternalServer> {
+export async function createRadiusExternalServer(payload: Record<string, unknown>): Promise<RadiusExternalServer> {
   const { data } = await client.post('/server-manage/radius/external-servers', payload)
   return data
 }
 
-export async function updateRadiusExternalServer(id: number, payload: Record<string, any>): Promise<RadiusExternalServer> {
+export async function updateRadiusExternalServer(id: number, payload: Record<string, unknown>): Promise<RadiusExternalServer> {
   const { data } = await client.put('/server-manage/radius/external-servers/' + id, payload)
   return data
 }
@@ -66,12 +66,12 @@ export async function getRadiusNasClients(): Promise<{ items: RadiusNasClient[] 
   return data
 }
 
-export async function createRadiusNasClient(payload: Record<string, any>): Promise<RadiusNasClient> {
+export async function createRadiusNasClient(payload: Record<string, unknown>): Promise<RadiusNasClient> {
   const { data } = await client.post('/server-manage/radius/nas-clients', payload)
   return data
 }
 
-export async function updateRadiusNasClient(id: number, payload: Record<string, any>): Promise<RadiusNasClient> {
+export async function updateRadiusNasClient(id: number, payload: Record<string, unknown>): Promise<RadiusNasClient> {
   const { data } = await client.put(`/server-manage/radius/nas-clients/${id}`, payload)
   return data
 }
@@ -100,12 +100,12 @@ export async function getRadiusPolicies(): Promise<{ items: RadiusPolicy[] }> {
   return data
 }
 
-export async function createRadiusPolicy(payload: Record<string, any>): Promise<RadiusPolicy> {
+export async function createRadiusPolicy(payload: Record<string, unknown>): Promise<RadiusPolicy> {
   const { data } = await client.post('/server-manage/radius/policies', payload)
   return data
 }
 
-export async function updateRadiusPolicy(id: number, payload: Record<string, any>): Promise<RadiusPolicy> {
+export async function updateRadiusPolicy(id: number, payload: Record<string, unknown>): Promise<RadiusPolicy> {
   const { data } = await client.put(`/server-manage/radius/policies/${id}`, payload)
   return data
 }

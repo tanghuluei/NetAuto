@@ -245,7 +245,7 @@ cd backend
 
 ### 2.8 RADIUS、工单与通知报表
 
-- **RADIUS**：实现分层拆分在 `backend/app/radius/`（`protocol.py` 协议报文与认证向量、`config.py` 配置读写与缓存失效、`builtin.py` 内置认证授权、`accounting.py` 计费会话、`probe.py` 节点探测、`proxy.py` 外部代理与熔断、`gateway.py` 主备网关、`dedup.py` UDP 重传去重、`runtime.py` 运行状态与指标、`sessions.py` / `audit.py` / `auth_test.py`），原 `app.services.radius_service` / `radius_protocol` 与 `app.servers.radius_server` 保留兼容入口。独立进程监听 UDP 认证（默认 1812）/ 计费（默认 1813），配置保存在 `radius_builtin_configs`（旧表 `radius_server_configs` 启动迁移）；支持 PAP、CHAP-Challenge 注入、Message-Authenticator 与计费 Request Authenticator 校验，报文解析严格校验长度与属性边界；NAS 客户端按单 IP / CIDR 配置独立密钥与厂商，更具体前缀优先，未匹配回退全局密钥；认证源可复用本地 `users` 或 `ldap.*` 任意 AD 账号绑定校验；授权策略按优先级匹配全部 / 用户名 / AD 组 / 平台角色，放行下发权限等级、VLAN（RFC 3580）、Filter-Id、超时与厂商属性，未命中默认拒绝。
+- **RADIUS**：实现分层拆分在 `backend/app/radius/`（`protocol.py` 协议报文与认证向量、`config.py` 配置读写与缓存失效、`builtin.py` 内置认证授权、`accounting.py` 计费会话、`probe.py` 节点探测、`proxy.py` 外部代理与熔断、`gateway.py` 主备网关、`dedup.py` UDP 重传去重、`runtime.py` 运行状态与指标、`sessions.py` / `audit.py` / `auth_test.py`），原 `app.services.radius_service` 与 `app.servers.radius_server` 保留兼容入口（原独立兼容模块 `app/services/radius_protocol.py` 已删除，协议实现统一位于 `app/radius/protocol.py`）。独立进程监听 UDP 认证（默认 1812）/ 计费（默认 1813），配置保存在 `radius_builtin_configs`（旧表 `radius_server_configs` 启动迁移）；支持 PAP、CHAP-Challenge 注入、Message-Authenticator 与计费 Request Authenticator 校验，报文解析严格校验长度与属性边界；NAS 客户端按单 IP / CIDR 配置独立密钥与厂商，更具体前缀优先，未匹配回退全局密钥；认证源可复用本地 `users` 或 `ldap.*` 任意 AD 账号绑定校验；授权策略按优先级匹配全部 / 用户名 / AD 组 / 平台角色，放行下发权限等级、VLAN（RFC 3580）、Filter-Id、超时与厂商属性，未命中默认拒绝。
 - **探测与代理**：外部服务器探测优先发送 Status-Server，剩余预算内回退合成 Access-Request（含 Message-Authenticator 与随机 User-Password），记录 `probe_method`、延迟、最近心跳与最近错误；代理转发支持单次超时与多节点共享的总超时预算、可选固定源 IP、失败指数退避熔断（5~60 秒，探测成功自动复位）、按入站 / 外部密钥重新加密签名、CHAP-Challenge 注入与响应重签。相同来源与原始报文的 UDP 重传在 TTL 内直接回放缓存响应（并发相同请求合并），运行指标记录 `dedup_hits` / `dropped_rate_limit` / `dropped_overload` / `auth_challenges` / `auth_errors` / `acct_accepts` / `acct_errors`；`GET /api/radius/runtime-status` 返回监听地址、配置摘要、最近热重载时间与错误。
 - **主备与热重载**：交换机统一指向平台端口，平台按当前主用侧转发；主用内置异常 / 停用 / 缺少认证源或密钥时回退外部；主用外部按优先级尝试在线服务器，全部不可用、熔断或总预算耗尽回退内置；认证失败与策略拒绝不触发回退，主用恢复自动切回。独立进程每秒轮询监听配置并热重载，新监听绑定失败时回滚原监听并写入 `last_reload_error`。并发信号量上限 64、单 IP 限流 200 次/秒、外部探测线程池上限 8。转发时审计记录 `backend`、`primary_source`、`fallback_from`、`fallback_reason` 等。
 - **RADIUS 管理页 UI**：与文件服务器等页面统一采用单卡一体化浅色工作台布局（`.wb-panel` 顶部 `.wb-toolbar` + 标准 `el-tabs` 横向标签页），卡片统一为 `el-card`，运行总览与内置服务页的运行状态卡片使用每行 4 格的紧凑 `el-descriptions` 指标网格（主值直接展示，通过 / 拒绝 / 挑战 / 异常等明细收纳在悬停提示中），配置表单使用标准横向 `el-form`，列表使用直线型 `el-table`；共 8 个标签页：运行总览、内置服务、外部 RADIUS、NAS 客户端、授权策略、认证测试（模拟 / 真实 UDP）、计费会话、审计日志。顶部工具栏按当前标签页切换说明、筛选条件与操作按钮（概览页提供刷新总览、发起认证测试、服务配置入口），默认进入「运行总览」，集中呈现内置服务状态、主用侧与监听端口、外部在线率、认证 / 计费 / 去重指标、探测与超时参数、最近审计事件与资源入口概览，并随 SSE 实时事件自动刷新；保留全部筛选、分页、JSON 展开、弹窗表单校验与原有 API 逻辑。
@@ -294,6 +294,15 @@ cd backend
 - **前端交付与交互**：业务与认证请求复用统一 axios 基础配置（`utils/http.ts`），`downloadBlob` 延迟释放 ObjectURL；待审批改后端分页、设备备份与比对改逐页全量拉取、批量下发展开按需加载日志；配置检查 / 采集 / 定时任务 / RADIUS 探测增加请求序号或定时器卸载清理防止竞态；路由默认布局同步增加 60 秒缓存与保存后失效；`main.ts` 不再全量注册图标库（各页面已按需具名导入）；`frontend/nginx.conf` 增加安全响应头、`index.html` 不缓存与带 hash 静态资源长期缓存。
 - **未纳入本轮**：模型 JSON 字段约束与历史数据规范化需配合 Alembic 迁移，延后到数据库迁移专项处理。
 
+### 2.12 代码质量与交互一致性维护
+
+- **后端公共工具收敛**：时间归一化统一复用 `app/core/timeutil.py` 的 `as_utc()`；日志文件缓存签名统一复用 `app/core/log_setup.py` 的 `file_signature()`；全局并发槽位包装统一复用 `app/services/concurrency.py` 的 `run_in_global_slot()`（批量下发与业务工单下发任务不再各自维护一份实现）；前端日志路径与运行期状态目录统一由 `app/core/runtime_status.py` 提供 `frontend_log_path()` / `log_state_dir()`，`log_setup.py` 与 `watchdog.py` 复用同一实现并保留原有对外函数名兼容调用方；删除未被引用的死模块 `app/services/radius_protocol.py`，RADIUS 协议实现仍位于 `app/radius/protocol.py`。
+- **前端公共逻辑抽取**：新增 `frontend/src/utils/format.ts` 统一 `formatTime` / `formatJson` / `formatBytes`（各页面与组件不再各自复制格式化函数）；新增 `frontend/src/composables/useListPagination.ts` 统一列表页码、每页条数持久化、搜索回到第一页、翻页与修改页大小触发加载等逻辑，设备选择弹窗、设备管理、批量下发、报表、模板、文件传输、本地用户、同步用户、工单列表等分页页面复用；`types.ts` 不再承载展示格式化函数。
+- **404 与路由行为**：已登录访问不存在路径（含旧路径）时直接展示 `NotFound.vue` 页面并可通过按钮返回当前角色首页，不再弹出错误提示后强制跳回首页；未登录访问仍先重定向到登录页并保留原地址；已有路由的角色越权访问仍提示“当前账号无权访问该页面”并返回当前角色默认首页。
+- **布局与缓存一致性**：路由 404 页面不提前触发角色错误提示；会话过期、主动退出与本地清理登录态时同步清空布局默认值缓存（`invalidateLayoutDefaultsCache`）；多张 `PersistentTable` 同页出现或路由切换时按路由分配实例序号隔离 localStorage 列宽缓存键（首个实例保留原键兼容既有本地数据）；`DeployDialog` 轮询成功后清空上一次错误提示，命令列表与 `ConfigDiff` / `DeployLogDialog` / 各列表 `v-for` 使用稳定唯一 key。
+- **表单与无障碍**：MAC 白名单、IP-MAC 绑定、国际网权限三个工单申请表单改为 Element Plus `el-form` 字段级校验（`:rules` + `validate()`，补齐 `prop` 并在打开 / 编辑时清空校验状态）；统一密码输入框的“按住查看”改为真实 `<button type="button">`，支持鼠标按住 / 松开、键盘 Space / Enter 按住与 `aria-label` / `aria-pressed`；主布局移动端侧栏展开 / 关闭增加焦点管理、遮罩点击关闭、Esc 关闭并归还焦点与 `aria-*` 属性，移动端断点由 768px 调整为 1024px。
+- **样式与安全响应头**：`.row-actions` 及修饰类（`--center` / `--dense` / `--compact`）收敛到全局 `styles.css`，各页面删除重复本地样式；页面行操作统一通过 flex gap 紧凑排列；`frontend/nginx.conf` 补充 `Content-Security-Policy`（同源脚本 / 接口，允许 Element Plus 与 Vue 运行时所需内联样式）与 `Strict-Transport-Security` 响应头。
+
 ---
 
 ## 3. 目录结构
@@ -303,13 +312,13 @@ NetAuto/
 ├── backend/
 │   ├── app/
 │   │   ├── api/                 # REST 接口：auth、automation、config、users、system、network、server-manage、notifications、reports、dashboard、realtime（SSE）
-│   │   ├── core/                # 配置、数据库、JWT、密码哈希、凭据加密、受信任代理解析（proxy.py）、日志设置与轮转、系统日志、实时推送事件总线（realtime.py）、依赖
+│   │   ├── core/                # 配置、数据库、JWT、密码哈希、凭据加密、受信任代理解析（proxy.py）、日志设置与轮转、运行期状态与心跳（runtime_status.py）、时间工具（timeutil.py）、系统日志、实时推送事件总线（realtime.py）、依赖
 │   │   ├── drivers/             # 设备驱动抽象、Netmiko 驱动、厂商注册表、SSH 旧算法兼容
 │   │   ├── models/              # SQLAlchemy 数据模型（自动化设备、业务工单、系统设置等）
 │   │   ├── schemas.py
 │   │   ├── radius/              # RADIUS 分层实现：protocol.py 协议向量、config.py 配置、builtin.py/auth.py 认证授权、accounting.py 计费、probe.py 探测、proxy.py 代理熔断、gateway.py 主备、dedup.py 去重、runtime.py 状态指标、sessions.py/audit.py/auth_test.py
 │   │   ├── servers/             # 独立服务器进程入口：radius_server.py（含 UDP 监听热重载、限流、去重与指标）、file_server.py
-│   │   ├── services/            # 批量下发、文件传输、采集、配置检查（config_check_service 调度执行 + config_check_engine 规则求值）、设备自动发现（discovery_service 扫描入库 + discovery_policies 策略校验匹配）、备份、调度、任务分发、设置、初始化、radius_service.py/radius_protocol.py 兼容门面、network/（工单流程 / deploy_task_service 下发任务 / executor 执行器 / template_dsl 模板 DSL 安全渲染）、report 等
+│   │   ├── services/            # 批量下发、文件传输、采集、配置检查（config_check_service 调度执行 + config_check_engine 规则求值）、设备自动发现（discovery_service 扫描入库 + discovery_policies 策略校验匹配）、备份、调度、任务分发、设置、初始化、radius_service.py 兼容门面、并发槽位（concurrency.py）、network/（工单流程 / deploy_task_service 下发任务 / executor 执行器 / template_dsl 模板 DSL 安全渲染）、report 等
 │   │   ├── workers/             # Celery 应用与任务（celery_app.py、tasks.py）
 │   │   ├── main.py              # FastAPI 入口（仅 API，含 colorama 初始化与启动校验）
 │   │   └── watchdog.py          # 本地服务看门狗（仅本地部署，python -m app.watchdog local|start|stop）
@@ -335,13 +344,13 @@ NetAuto/
 │   ├── src/
 │   │   ├── api/                 # 按业务域拆分的接口模块：http（客户端/拦截器/下载/错误消息）、auth、devices、system、network、configCheck、radius、notifications；index.ts 统一导出
 │   │   ├── components/          # AccountSettings、ConfigDiff、描述表、下发弹窗、统一密码输入框（MaskedPasswordInput）等
-│   │   ├── composables/         # 跨页面复用逻辑：useNetworkRequestPage（三类业务工单页列表/分页/导出/删除/下发弹窗公共逻辑）
+│   │   ├── composables/         # 跨页面复用逻辑：useListPagination（列表页码 / 每页条数持久化 / 翻页与改页大小加载）、useNetworkRequestPage（三类业务工单页列表/分页/导出/删除/下发弹窗公共逻辑）
 │   │   ├── directives/          # labelClickGuard（表单标签空白区域点击拦截，替代原全局 DOM 观察）
 │   │   ├── layouts/             # 主布局与侧边菜单
 │   │   ├── router/              # 前端路由与角色守卫
 │   │   ├── stores/              # auth、appSettings（业务工单开关等）
 │   │   ├── views/               # 各功能页面：Devices、BatchDeploy、Transfers、Collectors、ConfigCheck、Settings、network/ 等
-│   │   ├── utils/               # 通用工具：认证会话与刷新、SSE 实时客户端（realtime.ts）、分页、Tab 参数、密码校验等
+│   │   ├── utils/               # 通用工具：认证会话与刷新、SSE 实时客户端（realtime.ts）、分页、Tab 参数、密码校验、统一格式化（format.ts：时间/JSON/文件大小）等
 │   │   └── types.ts
 │   ├── nginx.conf
 │   ├── Dockerfile               # 前端镜像（Node 构建 + Nginx）
@@ -611,13 +620,14 @@ logs/
 - **凭据加密**：设备账号 / 密码 / 特权密码、业务网络设备密码、文件传输密码、AD 绑定密码、FTP 密码、RADIUS 共享密钥、通知渠道密钥等均用 `CREDENTIAL_KEY` 做 Fernet 对称加密存储；接口不回显密码明文（仅文件服务器 FTP 密码（默认 `ftp`）与 AD 绑定密码按接口设计供管理员页面掩码 + 按住眼睛查看，编辑留空保持原值）。全站密码输入框统一使用原生 `type="password"` 语义（浏览器原生掩码、兼容密码管理器与自动填充，且不显示查看按钮）；仅文件服务器 FTP 密码与 AD 绑定密码按设计保留「按住眼睛临时查看」交互。
 - **密码与令牌**：密码 PBKDF2-SHA256（260,000 次迭代）哈希；校验历史哈希迭代次数限制在 10,000~2,000,000。内置密码策略固定为至少 8 位且至少包含大写字母、小写字母、数字、特殊符号中的 3 种字符类型（前后端一致，不提供系统设置项）。修改 / 管理员改密 / 脚本重置递增 `token_version`，旧 Access Token 立即失效；账号禁用 / 删除后旧 Token 失效。
 - **登录保持与自动续期**：Access Token 为默认 15 分钟有效的短效 JWT（`type=access`，通过 `Authorization: Bearer` 携带）；Refresh Token 为不透明随机串，仅通过 `HttpOnly`、`SameSite=lax`、`Path=/api/auth` 的 Cookie `netauto_refresh_token` 下发（`Secure` 由 `AUTH_COOKIE_SECURE` 控制，默认 `auto`），响应 JSON 与 `localStorage` 均不保存 Refresh Token 原文，数据库仅存 SHA-256 哈希。每次刷新轮换令牌并滑动顺延「登录保持时长」（系统设置 `timeout.login_idle_hours`，默认 12 小时，范围 1~168；连续超过该时长无活动则失效）；同一会话族 `family_id` 在宽限窗口（30 秒）外的旧令牌重放会撤销整组会话并记录告警。窗口内并发刷新返回 409 并附带 `Retry-After`（剩余宽限秒数），不清理共享 Cookie；前端使用 Web Locks 串行化同源多标签页刷新、401 单飞刷新并重放原请求，刷新请求采用 `fetch(..., { keepalive: true })` 避免页面刷新中断响应丢失新 Cookie；遇到 409 在宽限窗口内轮询共享 Cookie / 对端标签页广播的新令牌，窗口结束后再探测一次，若仍冲突则按会话失效统一清理登录态回登录页，不把 409 当普通临时错误长期挂起。后端刷新失败返回 401 时通过异常响应头真正下发删除旧 Refresh Cookie 的 `Set-Cookie`，避免失效 Cookie 被反复携带重试。改密 / 管理员重置密码 / 禁用或删除用户 / LDAP 同步禁用或删除时撤销该用户 Refresh 会话；改密后当前浏览器重新签发会话，其他设备需重新登录；退出登录撤销当前会话并清除 Cookie。前端仅在页面可见且最近有用户操作时通过 30 秒心跳提前续期，应用启动 / 页面刷新由路由守卫等待单次 Cookie 恢复与 `fetchMe` 结果并统一处理重定向，不在守卫期间发起未等待的后台刷新，避免双重导航与 `redirect` 参数丢失。
-- **前端路由访问控制**：未登录（本地无有效 Access Token 且无法通过 HttpOnly Refresh Cookie 静默恢复）时，访问除登录页外的任意路径（含旧路径、不存在路径、尾斜杠写法）统一重定向到 `/login` 并携带 `redirect` 保留原地址；登录成功后再由路由守卫按目标路由的 `meta.roles` 判断角色是否可访问，无权访问或目标路径不存在时提示并回到当前角色默认首页；无权页面不会提前触发布局同步等加载逻辑。已登录访问登录页直接回到对应角色默认首页。登录页仅接受站内跳转路径，过滤外链、登录页自身与反斜杠等非法地址。后端接口仍按角色独立校验并返回 403。
+- **前端路由访问控制**：未登录（本地无有效 Access Token 且无法通过 HttpOnly Refresh Cookie 静默恢复）时，访问除登录页外的任意路径（含旧路径、不存在路径、尾斜杠写法）统一重定向到 `/login` 并携带 `redirect` 保留原地址；登录成功后先由路由守卫按目标路由的 `meta.roles` 判断角色是否可访问，无权访问已有页面时提示“当前账号无权访问该页面”并回到当前角色默认首页；已登录访问不存在路径（含旧路径）时直接展示 `NotFound.vue` 404 页面，可点击按钮返回当前角色首页，不再弹出错误提示并强制跳回首页；无权页面不会提前触发布局同步等加载逻辑。已登录访问登录页直接回到对应角色默认首页。登录页仅接受站内跳转路径，过滤外链、登录页自身与反斜杠等非法地址。后端接口仍按角色独立校验并返回 403。
 - **强制改密**：初始管理员 `admin` 首次创建时生成高强度随机一次性口令（24 位、含大写字母 / 小写字母 / 数字 / 特殊符号），仅本次启动日志 / 控制台输出一次，`must_change_password=True`，无论生产还是非生产环境首次登录都必须改密；后端在 `get_current_user` 统一强制校验并拦截 SSE 实时连接，待改密期间仅放行 `/api/auth/me`、`/api/auth/change-password`、`/api/auth/logout`、`/api/auth/refresh`，其余业务接口一律返回 403（前端弹窗仅作提示）；新增 / 编辑本地用户弹窗提供“首次登录改密”开关（对应 `must_change_password`，新增默认开启，编辑回显当前状态）：管理员编辑并填写新密码且未显式关闭开关时仍标记待改密并递增 `token_version`，显式开关值优先；`reset_admin_password.py` 清除 `must_change_password` 并递增 `token_version`（登录后不再强制改密）。AD 同步用户不触发强制改密弹窗。
 - **传输作业授权**：`/api/config/transfers` 全部接口（列表、详情、创建、编辑、删除、下载）在各自路由上统一使用 `require_admin` 后端校验，不依赖父路由挂载；所有管理员共享全部传输作业与下载权限，`created_by` 仅用于审计记录。
 - **沙箱与模板**：Jinja2 使用 `SandboxedEnvironment` + `StrictUndefined`，避免任意代码执行和未定义变量静默错误。
 - **设备操作防护**：每台设备操作前获取设备级互斥锁（见 4.3），并发上限 1~32，单进程全局 64 并发槽位；批量下发可选下发前自动备份 + 失败即停，**平台不提供自动回滚**，需回滚时通过配置比对后重新下发。高危命令检查为内置固定行为：设备执行命令与批量下发在提交前始终由后端扫描高危命令、前端二次确认，确认后后端按确认结果记录审计（不提供系统设置开关）。
 - **审计**：设备、模板、批量下发、备份、配置下载、系统设置、用户、AD 同步、RADIUS、业务工单、通知、报表、配置检查等均写系统日志；业务下发写业务日志；Web 登录成功 / 失败写系统日志（`login` / `user`，含结果、原因、来源 IP）；执行记录（批量下发、采集、传输、备份、定时运行等）仅管理员可见并记录创建人（传输作业创建人仅用于审计，所有管理员共享全部作业）。
 - **来源 IP**：默认取直连地址，仅直连命中 `TRUSTED_PROXIES`（IP / CIDR / 主机名）时采信 `X-Forwarded-For`，从右向左跳过受信任代理取最右侧客户端地址；`frontend/nginx.conf` 以 `$remote_addr` 覆盖式写入 `X-Forwarded-For` 防止客户端伪造；后端容器关闭 Uvicorn 代理头信任（`--no-proxy-headers`），统一由应用层解析来源 IP 与 HTTPS 协议。
+- **前端安全响应头**：`frontend/nginx.conf` 为静态页与 `/api` 代理响应统一添加 `Content-Security-Policy`（默认仅同源；`style-src` 保留 `'unsafe-inline'` 以兼容 Vue / Element Plus 运行时内联样式；禁用对象嵌入并限制 `base-uri` / `frame-ancestors` / `form-action`）与 `Strict-Transport-Security`（HTTPS 访问时浏览器缓存一年，含子域；纯 HTTP 内网访问时浏览器忽略该头），并继续保留 `X-Content-Type-Options`、`X-Frame-Options`、`Referrer-Policy`、`Permissions-Policy`。
 - **生产加固**：启动校验默认密钥、CORS 与 Mock；初始管理员使用随机一次性口令并强制首次改密；`SECRET_KEY` / `CREDENTIAL_KEY` / `POSTGRES_PASSWORD` 使用强随机值，`CORS_ORIGINS` 限定来源；`docker-compose.yml` 限制访问权限；FTP/TFTP 仅在受控内网开放；RADIUS UDP 仅可信网络开放并为不同 NAS 配置独立密钥。
 - **可靠性机制**：任务记录心跳与僵尸回收（见 4.4）；Celery 统一任务模式降级 / 恢复与设备锁域隔离；日志多进程锁 + 原子替换；本地服务看门狗并发健康探测与逐服务后台自动拉起（每服务 1 小时最多 2 次，满额等待窗口释放后继续重试；指数退避 3s→10s→30s→1min→2min→5min，稳定运行 10 分钟重置退避、24 小时清空窗口计数；休眠唤醒与 API 热重载有宽限期；Docker 容器异常退出由 `restart: unless-stopped` 自动拉起）；`GET /health` 只检查 API 自身，不因数据库 / Redis 抖动触发整套停机。
 
@@ -713,5 +723,5 @@ API 以 `/api` 为前缀，按菜单分组：设备管理 `/api/automation/*`，
 - 新增厂商驱动后把元数据补进 `app/drivers/registry.py` 的 `VENDORS`，并同步更新本 README 与说明书。
 - 新增 / 修改系统设置项时在 `settings_service.py` 定义默认值、范围与校验，并同步更新 README、说明书与前端展示。
 - 前端布局、菜单、表格列宽与分页交互保持统一（复用现有组件与样式）；UI 名称变更须同步数据库、后端、API、路由与文档。
-- 前端 UI 统一采用「单卡一体化 · 现代浅色工作台」风格：全局设计变量（`--na-*`）与公共页面骨架（`.workbench-page` / `.wb-panel` / `.wb-toolbar` / `.wb-filters` / `.wb-actions` / `.wb-table-wrap` / `.wb-footer` / `.wb-body` 及面板内标签页适配样式）集中定义在 `frontend/src/styles.css`，纵向间距紧凑、横向留白放松；列表页统一按「工具栏筛选与操作 → 直线型表格 → 底部统计与分页」组织，标签页页面在统一面板内按页签组织工具栏、表格与底栏，表单/看板页在统一面板内提供可滚动内容区（`.wb-body`），弹窗/抽屉作为面板兄弟节点保留。所有表头、工具栏、输入框、弹窗头部/底栏与按钮圆角统一走全局变量；工具栏中导入、导出等辅助操作统一使用默认按钮样式，主要操作使用主色按钮，删除等破坏性操作保留危险色，行操作按钮使用 flex gap 紧凑排列；表格列宽按内容收紧、单元格左右间距 12~14px（宽表密集页面收紧到 8px），地址等关键列禁止折行、超长内容以省略号 + 悬停提示展示，1440 默认视口下主表列宽总和控制在容器宽度内完整展示，窄屏通过表格外层横向滚动避免列被压缩成竖排折行。公共表格组件 `frontend/src/components/PersistentTable.vue` 的列宽归一化逻辑同步做了保护：容器宽度小于已保存 / 声明列宽时，先按比例回收宽屏保存的「超出模板基准宽度」的额外列宽（不低于模板声明基准），仍超出时保留各列基准宽度并由表格自身横向滚动承载，不再把所有列（含日期、操作列）强行压到 40px 造成竖排折行；宽表（仪表盘工单、定时任务、文件传输、报表中心、设备管理、业务工单申请 / 审批、RADIUS 外部服务器 / 授权策略等）操作列固定在右侧，横向滚动时仍可直接操作。仪表盘两张工单卡片在 1200~1919px 上下整行展示、≥1920px 并排；表单较长规则说明从占位符移到下方提示（`.form-tip`），列表空态统一使用 `el-empty`；系统设置运行环境的路径 / 磁盘信息拆为两列描述表并单行省略 + 悬停标题；RADIUS 弹窗的认证 / 计费端口与会话 / 空闲超时拆为独立两行；`main.ts` 在安装 Element Plus 时跳过内置 `ElTable` 注册后再注册 `PersistentTable`，消除重复注册控制台警告。该风格已覆盖除系统管理外的全部菜单页面：仪表盘、设备管理、配置管理（配置生成 / 批量下发 / 文件传输 / 信息采集 / 配置检查）、业务工单（设备清单 / 命令模板 / 工单申请 / 工单审批）、用户管理（本地用户 / 同步用户）、服务器管理（RADIUS 服务器 / 文件服务器）、外部通知与报表中心；系统管理 3 页（系统设置 / 定时任务 / 系统日志）不重排布局，仅跟随全局色板、圆角与基础间距变量。侧栏菜单保留原深色风格（`#1f2d3d` 背景 + `#409eff` 激活主色），顶栏、登录页与内容区为浅色现代工作台视觉；导航、权限、接口、字段、路由、SSE 与本地持久化 key 均未改变。
+- 前端 UI 统一采用「单卡一体化 · 现代浅色工作台」风格：全局设计变量（`--na-*`）与公共页面骨架（`.workbench-page` / `.wb-panel` / `.wb-toolbar` / `.wb-filters` / `.wb-actions` / `.wb-table-wrap` / `.wb-footer` / `.wb-body` 及面板内标签页适配样式）集中定义在 `frontend/src/styles.css`，纵向间距紧凑、横向留白放松；列表页统一按「工具栏筛选与操作 → 直线型表格 → 底部统计与分页」组织，标签页页面在统一面板内按页签组织工具栏、表格与底栏，表单/看板页在统一面板内提供可滚动内容区（`.wb-body`），弹窗/抽屉作为面板兄弟节点保留。所有表头、工具栏、输入框、弹窗头部/底栏与按钮圆角统一走全局变量；工具栏中导入、导出等辅助操作统一使用默认按钮样式，主要操作使用主色按钮，删除等破坏性操作保留危险色，行操作按钮使用 flex gap 紧凑排列；表格列宽按内容收紧、单元格左右间距 12~14px（宽表密集页面收紧到 8px），地址等关键列禁止折行、超长内容以省略号 + 悬停提示展示，1440 默认视口下主表列宽总和控制在容器宽度内完整展示，窄屏通过表格外层横向滚动避免列被压缩成竖排折行。行操作容器统一复用全局 `.row-actions`（修饰类 `--center` / `--dense` / `--compact`），各页面不再重复定义本地样式；列表页日期 / JSON / 文件大小展示统一复用 `utils/format.ts`，分页页面统一复用 `composables/useListPagination.ts`；`PersistentTable` 在同一路由挂载多张表时按实例序号隔离列宽缓存键，首个实例保留原键兼容既有本地列宽数据；移动端（小于 1024px）侧栏收起为抽屉式菜单，支持打开后自动聚焦、点击遮罩或按 Esc 关闭并将焦点归还菜单按钮，菜单按钮提供 `aria-label` / `aria-controls` / `aria-expanded`。公共表格组件 `frontend/src/components/PersistentTable.vue` 的列宽归一化逻辑同步做了保护：容器宽度小于已保存 / 声明列宽时，先按比例回收宽屏保存的「超出模板基准宽度」的额外列宽（不低于模板声明基准），仍超出时保留各列基准宽度并由表格自身横向滚动承载，不再把所有列（含日期、操作列）强行压到 40px 造成竖排折行；宽表（仪表盘工单、定时任务、文件传输、报表中心、设备管理、业务工单申请 / 审批、RADIUS 外部服务器 / 授权策略等）操作列固定在右侧，横向滚动时仍可直接操作。仪表盘两张工单卡片在 1200~1919px 上下整行展示、≥1920px 并排；表单较长规则说明从占位符移到下方提示（`.form-tip`），列表空态统一使用 `el-empty`；系统设置运行环境的路径 / 磁盘信息拆为两列描述表并单行省略 + 悬停标题；RADIUS 弹窗的认证 / 计费端口与会话 / 空闲超时拆为独立两行；`main.ts` 在安装 Element Plus 时跳过内置 `ElTable` 注册后再注册 `PersistentTable`，消除重复注册控制台警告。该风格已覆盖除系统管理外的全部菜单页面：仪表盘、设备管理、配置管理（配置生成 / 批量下发 / 文件传输 / 信息采集 / 配置检查）、业务工单（设备清单 / 命令模板 / 工单申请 / 工单审批）、用户管理（本地用户 / 同步用户）、服务器管理（RADIUS 服务器 / 文件服务器）、外部通知与报表中心；系统管理 3 页（系统设置 / 定时任务 / 系统日志）不重排布局，仅跟随全局色板、圆角与基础间距变量。侧栏菜单保留原深色风格（`#1f2d3d` 背景 + `#409eff` 激活主色），顶栏、登录页与内容区为浅色现代工作台视觉；导航、权限、接口、字段、路由、SSE 与本地持久化 key 均未改变。
 - 代码修改或删除须同步补充注释并更新 README 与 `NetAuto使用说明书.docx`。

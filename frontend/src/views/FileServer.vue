@@ -86,7 +86,7 @@ async function save() {
   if (saving.value) return
   saving.value = true
   try {
-    const payload: Record<string, any> = {}
+    const payload: Record<string, unknown> = {}
     for (const item of items.value) {
       if (item.type === 'password') {
         const rawValue = form[item.key]

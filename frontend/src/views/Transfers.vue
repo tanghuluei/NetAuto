@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { formatBytes } from '../utils/format'
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox, type UploadUserFile } from 'element-plus'
 import { Download, Plus, Refresh, Search, UploadFilled, VideoPlay } from '@element-plus/icons-vue'
@@ -14,6 +15,7 @@ import {
 import type { TransferDetail, TransferJob, TransferTarget } from '../types'
 import DevicePicker from '../components/DevicePicker.vue'
 import MaskedPasswordInput from '../components/MaskedPasswordInput.vue'
+import { useListPagination } from '../composables/useListPagination'
 import { DIALOG_PAGE_SIZE_OPTIONS, PAGE_SIZE_OPTIONS, readPageSize, savePageSize } from '../utils/pageSize'
 import { useRealtime } from '../utils/realtime'
 
@@ -28,8 +30,6 @@ const PROTOCOLS = [
 
 const jobs = ref<TransferJob[]>([])
 const total = ref(0)
-const page = ref(1)
-const pageSize = ref(readPageSize('transfers', 30, PAGE_SIZE_OPTIONS))
 const keyword = ref('')
 const statusFilter = ref('')
 const loading = ref(false)
@@ -108,19 +108,6 @@ function protocolLabel(value: string) {
   return PROTOCOLS.find((item) => item.value === value)?.label || value.toUpperCase()
 }
 
-function formatBytes(value?: number | null): string {
-  const size = Number(value || 0)
-  if (size <= 0) return '0 B'
-  const units = ['B', 'KB', 'MB', 'GB', 'TB']
-  let current = size
-  let index = 0
-  while (current >= 1024 && index < units.length - 1) {
-    current /= 1024
-    index += 1
-  }
-  return `${current.toFixed(index === 0 ? 0 : 1)} ${units[index]}`
-}
-
 function formatSpeed(value?: number | null): string {
   if (!value) return '-'
   return `${formatBytes(value)}/s`
@@ -166,28 +153,18 @@ async function refreshDetail(id: number) {
   }
 }
 
-function search() {
-  page.value = 1
-  loadJobs()
-}
+const { page, pageSize, reloadFirstPage: search, handlePageChange, handleSizeChange } =
+  useListPagination({
+    storageKey: 'transfers',
+    defaultPageSize: 30,
+    pageSizeOptions: PAGE_SIZE_OPTIONS,
+    load: loadJobs
+  })
 
 function resetFilters() {
   keyword.value = ''
   statusFilter.value = ''
-  page.value = 1
-  loadJobs()
-}
-
-function handlePageChange(value: number) {
-  page.value = value
-  loadJobs()
-}
-
-function handleSizeChange(value: number) {
-  pageSize.value = value
-  savePageSize('transfers', value)
-  page.value = 1
-  loadJobs()
+  search()
 }
 
 function handleTargetSizeChange(value: number) {
@@ -363,7 +340,7 @@ async function handleDelete(row: TransferJob) {
       detail.value = null
     }
     await loadJobs()
-  } catch (error: any) {
+  } catch (error) {
     if (error !== 'cancel' && error !== 'close') {
       ElMessage.error(getErrorMessage(error))
     }
@@ -797,21 +774,6 @@ onMounted(() => {
 
 .transfer-table-inner :deep(.el-table .cell) {
   padding: 0 12px;
-}
-
-/* 行操作按钮紧凑排列，统一使用 gap 控制间距 */
-.row-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  white-space: nowrap;
-}
-
-.row-actions .el-button {
-  height: auto;
-  margin-left: 0 !important;
-  padding: 0;
-  font-size: 13px;
 }
 
 .form-tip {

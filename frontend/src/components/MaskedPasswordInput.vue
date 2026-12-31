@@ -35,9 +35,8 @@ function onUpdate(value: string | number) {
 }
 
 function removeRevealListeners() {
-  window.removeEventListener('mouseup', releaseReveal)
-  window.removeEventListener('touchend', releaseReveal)
-  window.removeEventListener('touchcancel', releaseReveal)
+  window.removeEventListener('pointerup', releaseReveal)
+  window.removeEventListener('pointercancel', releaseReveal)
   window.removeEventListener('blur', releaseReveal)
 }
 
@@ -48,13 +47,26 @@ function releaseReveal() {
   inputRef.value?.focus?.()
 }
 
+/** 鼠标 / 触摸按住显隐按钮时开始显示明文，松开或指针取消时恢复掩码 */
 function startReveal() {
   if (!props.holdReveal || revealing.value) return
   revealing.value = true
-  window.addEventListener('mouseup', releaseReveal)
-  window.addEventListener('touchend', releaseReveal)
-  window.addEventListener('touchcancel', releaseReveal)
+  window.addEventListener('pointerup', releaseReveal)
+  window.addEventListener('pointercancel', releaseReveal)
   window.addEventListener('blur', releaseReveal)
+}
+
+/** 键盘操作：空格 / 回车按住显示明文，松开恢复，与鼠标长按行为一致 */
+function handleRevealKeydown(event: KeyboardEvent) {
+  if (event.key !== ' ' && event.key !== 'Enter') return
+  event.preventDefault()
+  if (!event.repeat) startReveal()
+}
+
+function handleRevealKeyup(event: KeyboardEvent) {
+  if (event.key !== ' ' && event.key !== 'Enter') return
+  event.preventDefault()
+  releaseReveal()
 }
 
 onBeforeUnmount(() => {
@@ -73,15 +85,22 @@ onBeforeUnmount(() => {
     @update:model-value="onUpdate"
   >
     <template v-if="holdReveal" #suffix>
-      <el-icon
+      <button
+        type="button"
         class="password-hold-eye"
+        :aria-label="revealing ? '松开隐藏密码' : '按住查看密码'"
+        :aria-pressed="revealing"
         :title="revealing ? '松开隐藏密码' : '按住查看密码'"
-        @mousedown.prevent="startReveal"
-        @touchstart.prevent="startReveal"
+        @pointerdown.prevent="startReveal"
+        @keydown="handleRevealKeydown"
+        @keyup="handleRevealKeyup"
+        @blur="releaseReveal"
       >
-        <View v-if="revealing" />
-        <Hide v-else />
-      </el-icon>
+        <el-icon>
+          <View v-if="revealing" />
+          <Hide v-else />
+        </el-icon>
+      </button>
     </template>
   </el-input>
 </template>
@@ -94,6 +113,13 @@ onBeforeUnmount(() => {
 }
 
 .password-hold-eye {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: none;
+  background: transparent;
+  font: inherit;
   cursor: pointer;
   color: var(--el-text-color-secondary);
   user-select: none;
@@ -102,5 +128,11 @@ onBeforeUnmount(() => {
 
 .password-hold-eye:hover {
   color: var(--el-color-primary);
+}
+
+.password-hold-eye:focus-visible {
+  outline: 2px solid var(--el-color-primary);
+  outline-offset: 2px;
+  border-radius: 4px;
 }
 </style>

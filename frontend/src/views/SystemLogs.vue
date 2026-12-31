@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { formatTime } from '../utils/format'
 import { computed, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Refresh, Search } from '@element-plus/icons-vue'
@@ -9,12 +10,7 @@ import {
   getErrorMessage
 } from '../api'
 import { useAuthStore } from '../stores/auth'
-import {
-  formatTime,
-  type NetworkBusinessLogItem,
-  type RuntimeLogItem,
-  type SystemLog
-} from '../types'
+import { type NetworkBusinessLogItem, type RuntimeLogItem, type SystemLog } from '../types'
 import { formatNetworkStatusText, localizeNetworkLogText } from '../utils/network'
 import { LOG_PAGE_SIZE_OPTIONS, readPageSize, savePageSize } from '../utils/pageSize'
 import { useTabQuery } from '../utils/tabQuery'
@@ -167,7 +163,7 @@ const runtimeLevel = ref('')
 async function loadLogs(showLoading = true) {
   if (showLoading) loading.value = true
   try {
-    const params: Record<string, any> = {
+    const params: Record<string, unknown> = {
       page: page.value,
       page_size: pageSize.value
     }
@@ -260,7 +256,7 @@ function runtimeLevelTagType(level?: string): 'danger' | 'warning' | 'info' | 's
   return 'info'
 }
 
-function formatSystemLogValue(value: any): string {
+function formatSystemLogValue(value: unknown): string {
   if (value === null || value === undefined || value === '') return '-'
   if (typeof value === 'object') {
     try {
@@ -375,7 +371,16 @@ function formatSystemLogAction(action: string): string {
   return NETWORK_LOG_ACTION_LABELS[action] || normalizeSystemLogAction(action)
 }
 
-function formatSystemLogDetail(action: string, detail: any): string {
+// 系统日志 detail 为动态审计附加字段：用索引签名约束为未知值，避免 any 绕过类型检查
+type SystemLogDetail = Record<string, unknown> & {
+  message?: string
+  success?: boolean
+  protocol?: string
+  trigger?: string
+  stats?: Record<string, unknown>
+}
+
+function formatSystemLogDetail(action: string, detail: SystemLogDetail | string | null | undefined): string {
   if (detail === null || detail === undefined || detail === '') return '无'
   if (typeof detail !== 'object') return formatSystemLogValue(detail)
   // 业务工单审计统一写入 { message }，直接展示后端生成的中文描述；
@@ -492,7 +497,7 @@ function formatSystemLogDetail(action: string, detail: any): string {
       if (detail.ok === false) {
         return `${trigger}失败：${detail.error || '未知错误'}`
       }
-      const stats = detail.stats || {}
+      const stats: Record<string, unknown> = detail.stats || {}
       return `${trigger}（新增 ${stats.created ?? 0}，更新 ${stats.updated ?? 0}，删除范围外 ${stats.deleted ?? 0}，停用 ${stats.disabled ?? 0}）`
     }
     case 'ldap.batch_update':

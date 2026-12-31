@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { formatTime } from '../utils/format'
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'element-plus'
 import { Plus, Refresh, Search } from '@element-plus/icons-vue'
@@ -10,8 +11,9 @@ import {
   getReport,
   getReports
 } from '../api'
-import { formatTime, type ReportRecord, type ReportSection } from '../types'
-import { PAGE_SIZE_OPTIONS, readPageSize, savePageSize } from '../utils/pageSize'
+import { type ReportRecord, type ReportSection } from '../types'
+import { useListPagination } from '../composables/useListPagination'
+import { PAGE_SIZE_OPTIONS } from '../utils/pageSize'
 import { useRealtime } from '../utils/realtime'
 
 type TagType = 'primary' | 'success' | 'info' | 'warning' | 'danger'
@@ -48,8 +50,6 @@ function statusLabel(value: string) {
 const loading = ref(false)
 const reports = ref<ReportRecord[]>([])
 const total = ref(0)
-const page = ref(1)
-const pageSize = ref(readPageSize('reports', 30, PAGE_SIZE_OPTIONS))
 const filters = reactive({
   q: '',
   report_type: '',
@@ -75,29 +75,19 @@ async function loadReports(showLoading = true) {
   }
 }
 
-function search() {
-  page.value = 1
-  loadReports()
-}
+const { page, pageSize, reloadFirstPage: search, handlePageChange, handleSizeChange } =
+  useListPagination({
+    storageKey: 'reports',
+    defaultPageSize: 30,
+    pageSizeOptions: PAGE_SIZE_OPTIONS,
+    load: loadReports
+  })
 
 function resetFilters() {
   filters.q = ''
   filters.report_type = ''
   filters.status = ''
-  page.value = 1
-  loadReports()
-}
-
-function handlePageChange(value: number) {
-  page.value = value
-  loadReports()
-}
-
-function handleSizeChange(value: number) {
-  pageSize.value = value
-  savePageSize('reports', value)
-  page.value = 1
-  loadReports()
+  search()
 }
 
 // ---------- 新建报表 ----------
@@ -130,7 +120,7 @@ async function submitCreate() {
   }
   creating.value = true
   try {
-    const params: Record<string, any> = {}
+    const params: Record<string, unknown> = {}
     if (createForm.report_type !== 'config') params.days = createForm.days
     await createReport({
       name: createForm.name.trim(),
@@ -179,9 +169,15 @@ const detailSummaryEntries = computed(() => {
   }))
 })
 
-function formatCell(value: any) {
+function formatCell(value: unknown) {
   if (value === null || value === undefined || value === '') return '-'
-  if (typeof value === 'object') return JSON.stringify(value)
+  if (typeof value === 'object') {
+    try {
+      return JSON.stringify(value)
+    } catch {
+      return String(value)
+    }
+  }
   return String(value)
 }
 
@@ -204,7 +200,7 @@ async function handleDelete(row: ReportRecord) {
     ElMessage.success('删除成功')
     if (reports.value.length === 1 && page.value > 1) page.value -= 1
     await loadReports()
-  } catch (error: any) {
+  } catch (error) {
     if (error !== 'cancel' && error !== 'close') ElMessage.error(getErrorMessage(error))
   }
 }
@@ -427,20 +423,6 @@ onMounted(() => {
 </template>
 
 <style scoped>
-/* 行操作按钮紧凑排列，统一使用 gap 控制间距，避免相邻按钮 margin 叠加撑宽操作列 */
-.row-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  white-space: nowrap;
-}
-
-.row-actions .el-button {
-  height: auto;
-  margin-left: 0 !important;
-  padding: 0;
-  font-size: 13px;
-}
 
 .report-detail {
   min-height: 220px;

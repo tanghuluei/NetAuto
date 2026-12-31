@@ -50,14 +50,14 @@ export async function getNetworkDeviceBusinessTypes(): Promise<string[]> {
   return Array.isArray(data?.business_types) ? data.business_types : []
 }
 
-export async function createNetworkDevice(payload: Record<string, any>): Promise<{ id: number }> {
+export async function createNetworkDevice(payload: Record<string, unknown>): Promise<{ id: number }> {
   const { data } = await client.post('/network/devices', payload)
   return data
 }
 
 export async function updateNetworkDevice(
   id: number,
-  payload: Record<string, any>
+  payload: Record<string, unknown>
 ): Promise<void> {
   await client.put(`/network/devices/${id}`, payload)
 }
@@ -84,14 +84,14 @@ export async function getDhcpBusinessTypes(): Promise<string[]> {
   return Array.isArray(data?.business_types) ? data.business_types : []
 }
 
-export async function createDhcpServer(payload: Record<string, any>): Promise<{ id: number }> {
+export async function createDhcpServer(payload: Record<string, unknown>): Promise<{ id: number }> {
   const { data } = await client.post('/network/dhcp-servers', payload)
   return data
 }
 
 export async function updateDhcpServer(
   id: number,
-  payload: Record<string, any>
+  payload: Record<string, unknown>
 ): Promise<void> {
   await client.put(`/network/dhcp-servers/${id}`, payload)
 }
@@ -110,7 +110,7 @@ export async function getCommandTemplates(params: {
 }
 
 export async function createCommandTemplate(
-  payload: Record<string, any>
+  payload: Record<string, unknown>
 ): Promise<{ id: number }> {
   const { data } = await client.post('/network/command-templates', payload)
   return data
@@ -118,7 +118,7 @@ export async function createCommandTemplate(
 
 export async function updateCommandTemplate(
   id: number,
-  payload: Record<string, any>
+  payload: Record<string, unknown>
 ): Promise<void> {
   await client.put(`/network/command-templates/${id}`, payload)
 }
@@ -154,8 +154,8 @@ export async function getPendingNetworkRequests(
 
 export async function createNetworkRequest(
   module: NetworkModule,
-  payload: Record<string, any>
-): Promise<Record<string, any>> {
+  payload: Record<string, unknown>
+): Promise<Record<string, unknown>> {
   const { data } = await client.post(NETWORK_MODULE_PATHS[module], payload)
   return data
 }
@@ -163,8 +163,8 @@ export async function createNetworkRequest(
 export async function updateNetworkRequest(
   module: NetworkModule,
   id: number,
-  payload: Record<string, any>
-): Promise<Record<string, any>> {
+  payload: Record<string, unknown>
+): Promise<Record<string, unknown>> {
   const { data } = await client.put(`${NETWORK_MODULE_PATHS[module]}/${id}`, payload)
   return data
 }
@@ -173,7 +173,7 @@ export async function approveNetworkRequest(
   module: NetworkModule,
   id: number,
   payload: { approved: boolean; comment?: string }
-): Promise<Record<string, any>> {
+): Promise<Record<string, unknown>> {
   const { data } = await client.post(
     `${NETWORK_MODULE_PATHS[module]}/${id}/approve`,
     payload

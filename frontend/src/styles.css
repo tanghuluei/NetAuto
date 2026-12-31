@@ -791,3 +791,31 @@ select {
 .wb-panel .wb-toolbar .el-tabs__header {
   margin: 0;
 }
+
+/* 表格行内操作按钮组：全站统一间距与按钮高度，各页面不再重复定义
+   默认 8px 间距；--dense 用于列宽紧张的工单表格，--compact 用于中等密度表格，--center 用于居中操作列 */
+.row-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+
+.row-actions .el-button {
+  height: auto;
+  margin-left: 0 !important;
+  padding: 0;
+  font-size: 13px;
+}
+
+.row-actions--center {
+  justify-content: center;
+}
+
+.row-actions--dense {
+  gap: 4px;
+}
+
+.row-actions--compact {
+  gap: 6px;
+}

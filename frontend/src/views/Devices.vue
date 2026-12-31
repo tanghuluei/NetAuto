@@ -1,7 +1,8 @@
 <script setup lang="ts">
+import { formatTime } from '../utils/format'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'element-plus'
+import { ElMessage, ElMessageBox, type FormInstance, type FormRules, type UploadFile } from 'element-plus'
 import {
   DocumentCopy,
   Download,
@@ -36,15 +37,9 @@ import {
 } from '../api'
 import ConfigDiff from '../components/ConfigDiff.vue'
 import MaskedPasswordInput from '../components/MaskedPasswordInput.vue'
+import { useListPagination } from '../composables/useListPagination'
 import { DIALOG_PAGE_SIZE_OPTIONS, PAGE_SIZE_OPTIONS, readPageSize, savePageSize } from '../utils/pageSize'
-import {
-  formatTime,
-  type Backup,
-  type BackupDiff,
-  type Device,
-  type DeviceImportResult,
-  type Vendor
-} from '../types'
+import { type Backup, type BackupDiff, type Device, type DeviceImportResult, type Vendor } from '../types'
 import { usePageHeaderStore } from '../stores/pageHeader'
 import { useRealtime } from '../utils/realtime'
 
@@ -67,15 +62,13 @@ interface DeviceForm {
 const loading = ref(false)
 const devices = ref<Device[]>([])
 const total = ref(0)
-const page = ref(1)
-const pageSize = ref(readPageSize('devices', 30, PAGE_SIZE_OPTIONS))
 const pageHeader = usePageHeaderStore()
 const route = useRoute()
 // 设备管理下的全部设备数量（不受列表筛选条件影响），用于页头副标题展示
 const allTotal = ref<number | null>(null)
 const allTotalLoading = ref(true)
 // 设备管理批量操作：勾选设备后可批量修改区域 / 类型或批量删除
-const deviceTableRef = ref<any>(null)
+const deviceTableRef = ref<{ clearSelection?: () => void } | null>(null)
 const selectedDevices = ref<Device[]>([])
 const batchEditVisible = ref(false)
 const batchEditSubmitting = ref(false)
@@ -233,7 +226,7 @@ async function loadMeta() {
 async function loadDevices(showLoading = true) {
   if (showLoading) loading.value = true
   try {
-    const params: Record<string, any> = {
+    const params: Record<string, unknown> = {
       page: page.value,
       page_size: pageSize.value
     }
@@ -247,7 +240,7 @@ async function loadDevices(showLoading = true) {
     total.value = result.total
     if (showLoading) {
       selectedDevices.value = []
-      deviceTableRef.value?.clearSelection()
+      deviceTableRef.value?.clearSelection?.()
     }
   } catch (error) {
     if (showLoading) {
@@ -287,34 +280,24 @@ watch(
   { immediate: true }
 )
 
-function search() {
-  page.value = 1
-  loadDevices()
-}
+const { page, pageSize, reloadFirstPage: search, handlePageChange, handleSizeChange } =
+  useListPagination({
+    storageKey: 'devices',
+    defaultPageSize: 30,
+    pageSizeOptions: PAGE_SIZE_OPTIONS,
+    load: loadDevices
+  })
 
 function resetFilters() {
   filters.q = ''
   filters.vendor = ''
   filters.region = ''
   filters.device_type = ''
-  page.value = 1
-  loadDevices()
-}
-
-function handlePageChange(value: number) {
-  page.value = value
-  loadDevices()
-}
-
-function handleSizeChange(value: number) {
-  pageSize.value = value
-  savePageSize('devices', value)
-  page.value = 1
-  loadDevices()
+  search()
 }
 
 function exportParams() {
-  const params: Record<string, any> = {}
+  const params: Record<string, unknown> = {}
   if (filters.q.trim()) params.q = filters.q.trim()
   if (filters.vendor) params.vendor = filters.vendor
   if (filters.region) params.region = filters.region
@@ -341,7 +324,7 @@ function openImport() {
   importVisible.value = true
 }
 
-function handleFileChange(uploadFile: any) {
+function handleFileChange(uploadFile: UploadFile) {
   importFile.value = uploadFile?.raw || null
   importFileName.value = uploadFile?.name || ''
 }
@@ -443,7 +426,7 @@ async function submitForm() {
   }
 
   saving.value = true
-  const payload: Record<string, any> = {
+  const payload: Record<string, unknown> = {
     name: form.name.trim(),
     host: form.host.trim(),
     port: Number(form.port),
@@ -783,7 +766,7 @@ async function handleBatchDelete() {
     if (devices.value.length <= ids.length && page.value > 1) page.value -= 1
     loadDevices()
     loadAllTotal()
-  } catch (error: any) {
+  } catch (error) {
     if (error !== 'cancel' && error !== 'close') {
       ElMessage.error(getErrorMessage(error))
     }
@@ -806,7 +789,7 @@ async function handleDelete(row: Device) {
     if (devices.value.length === 1 && page.value > 1) page.value -= 1
     loadDevices()
     loadAllTotal()
-  } catch (error: any) {
+  } catch (error) {
     if (error !== 'cancel' && error !== 'close') {
       ElMessage.error(getErrorMessage(error))
     }
@@ -1262,7 +1245,11 @@ show running-config"
         <div class="output-title">执行输出</div>
         <div class="exec-output-list">
           <el-empty v-if="!execOutputs.length" description="暂无输出" :image-size="60" />
-          <div v-for="(item, index) in execOutputs" :key="index" class="output-item">
+          <div
+            v-for="(item, index) in execOutputs"
+            :key="`${index}-${item.command}`"
+            class="output-item"
+          >
             <div class="output-command">$ {{ item.command }}</div>
             <pre class="pre-block">{{ item.output || '(无输出)' }}</pre>
           </div>
@@ -1505,7 +1492,6 @@ show running-config"
   word-break: normal;
 }
 
-/* 行操作按钮紧凑排列，统一使用 gap 控制间距，避免相邻按钮 margin 叠加撑宽操作列 */
 .device-actions {
   display: flex;
   align-items: center;

@@ -26,8 +26,9 @@ import DeployDialog from '../components/network/DeployDialog.vue'
 import DeployLogDialog from '../components/network/DeployLogDialog.vue'
 import { useAppSettingsStore } from '../stores/appSettings'
 import type { NetworkModule, NetworkRequest } from '../types'
-import { PAGE_SIZE_OPTIONS, readPageSize, savePageSize } from '../utils/pageSize'
+import { PAGE_SIZE_OPTIONS } from '../utils/pageSize'
 import { useRealtime } from '../utils/realtime'
+import { useListPagination } from './useListPagination'
 
 /** 工单页筛选条件最小结构，页面可额外扩展自己的筛选字段 */
 export interface NetworkRequestFilters {
@@ -69,8 +70,6 @@ export function useNetworkRequestPage<T extends NetworkRequestFilters>(
   const saving = ref(false)
   const list = ref<NetworkRequest[]>([])
   const total = ref(0)
-  const page = ref(1)
-  const pageSize = ref(readPageSize(options.pageSizeKey, 30, PAGE_SIZE_OPTIONS))
   const selection = ref<NetworkRequest[]>([])
   const exporting = ref(false)
 
@@ -109,10 +108,19 @@ export function useNetworkRequestPage<T extends NetworkRequestFilters>(
     }
   }
 
-  function search() {
-    page.value = 1
-    loadList()
-  }
+  // 统一分页逻辑：页码 / 每页条数持久化 / 翻页与改页大小触发 loadList
+  const {
+    page,
+    pageSize,
+    reloadFirstPage: search,
+    handlePageChange,
+    handleSizeChange
+  } = useListPagination({
+    storageKey: options.pageSizeKey,
+    defaultPageSize: 30,
+    pageSizeOptions: PAGE_SIZE_OPTIONS,
+    load: loadList
+  })
 
   /** 导出当前筛选条件下的工单 */
   async function exportList() {
@@ -136,18 +144,6 @@ export function useNetworkRequestPage<T extends NetworkRequestFilters>(
     options.filters.keyword = ''
     options.resetExtraFilters?.()
     search()
-  }
-
-  function handlePageChange(value: number) {
-    page.value = value
-    loadList()
-  }
-
-  function handleSizeChange(value: number) {
-    pageSize.value = value
-    savePageSize(options.pageSizeKey, value)
-    page.value = 1
-    loadList()
   }
 
   function openDeploy(id: number) {
@@ -178,19 +174,19 @@ export function useNetworkRequestPage<T extends NetworkRequestFilters>(
     try {
       if (editingId.value) {
         const result = await updateNetworkRequest(options.module, editingId.value, payload)
-        ElMessage.success(result?.message || '修改成功, 已重新提交审批')
+        ElMessage.success(result?.message || '修改成功，已重新提交审批')
       } else {
         const result = await createNetworkRequest(options.module, payload)
         if (result?.auto_deployed) {
           ElMessage.success(result.message || '已自动下发')
         } else if (result?.auto_deployed === false) {
-          ElMessage.warning(result.message || '已提交, 但自动下发失败')
+          ElMessage.warning(result.message || '已提交，但自动下发失败')
         } else {
           ElMessage.success(
             result?.message ||
               (appSettings.networkApproval(options.module)
-                ? '已提交, 等待审批'
-                : '已提交, 进入待下发')
+                ? '已提交，等待审批'
+                : '已提交，进入待下发')
           )
         }
       }

@@ -10,7 +10,7 @@ from app.drivers import DriverError
 from app.models import BatchDeployTarget, BatchDeployTask, Device
 from app.models.base import utcnow
 from app.services.backup_service import store_backup
-from app.services.concurrency import clamp_task_concurrency, global_concurrency_slot
+from app.services.concurrency import clamp_task_concurrency, run_in_global_slot
 from app.services.device_service import _safe_disconnect, open_driver, run_commands
 from app.services.locks import endpoint_lock
 from app.services.settings_service import get_runtime_settings
@@ -359,12 +359,6 @@ def execute_target(target_id: int) -> None:
         db.close()
 
 
-def _execute_target_with_global_slot(target_id: int) -> None:
-    """在进程内全局并发槽位内执行单个下发目标，异常仍由 execute_target 内部记录。"""
-    with global_concurrency_slot():
-        execute_target(target_id)
-
-
 def run_batch_deploy(task_id: int) -> None:
     db = SessionLocal()
     heartbeat: TaskHeartbeat | None = None
@@ -417,7 +411,7 @@ def run_batch_deploy(task_id: int) -> None:
             thread_name_prefix="batch-deploy-" + str(task_id),
         ) as pool:
             futures = [
-                pool.submit(_execute_target_with_global_slot, tid) for tid in target_ids
+                pool.submit(run_in_global_slot, execute_target, tid) for tid in target_ids
             ]
             for future in as_completed(futures):
                 try:

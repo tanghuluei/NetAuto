@@ -12,12 +12,12 @@ export async function getNotificationChannels(): Promise<{ items: NotificationCh
   return data
 }
 
-export async function createNotificationChannel(payload: Record<string, any>): Promise<NotificationChannel> {
+export async function createNotificationChannel(payload: Record<string, unknown>): Promise<NotificationChannel> {
   const { data } = await client.post('/notifications/channels', payload)
   return data
 }
 
-export async function updateNotificationChannel(id: number, payload: Record<string, any>): Promise<NotificationChannel> {
+export async function updateNotificationChannel(id: number, payload: Record<string, unknown>): Promise<NotificationChannel> {
   const { data } = await client.put(`/notifications/channels/${id}`, payload)
   return data
 }
@@ -60,7 +60,7 @@ export async function getReports(params: {
 export async function createReport(payload: {
   name?: string
   report_type: 'config' | 'compliance' | 'audit' | 'inspection'
-  params?: Record<string, any>
+  params?: Record<string, unknown>
 }): Promise<ReportRecord> {
   const { data } = await client.post('/reports', payload)
   return data

@@ -162,8 +162,11 @@ const openedGroups = computed(() =>
 )
 
 const accountVisible = ref(false)
-// 小屏幕下侧边菜单默认隐藏，通过页头按钮以浮层方式展开
+// 平板及以下宽度侧边菜单默认隐藏，通过页头按钮以浮层方式展开
 const mobileMenuOpen = ref(false)
+// 移动菜单按钮与侧栏根节点引用：打开时把焦点移入侧栏，按 Esc 关闭后归还焦点
+const mobileButtonRef = ref<{ $el?: HTMLElement } | null>(null)
+const asideRef = ref<{ $el?: HTMLElement } | null>(null)
 // 菜单实例：路由切换时主动展开当前页面所在分组，避免通过路由链接跳转后激活项被折叠隐藏
 const menuRef = ref<{ open: (index: string) => void; close: (index: string) => void } | null>(null)
 // AD 域同步用户密码由域控管理，不允许触发平台强制改密
@@ -197,6 +200,30 @@ watch(
     mobileMenuOpen.value = false
   }
 )
+
+function focusMobileButton() {
+  mobileButtonRef.value?.$el?.focus?.()
+}
+
+/** 关闭移动端浮层菜单，可选择把焦点归还给顶部触发按钮 */
+function closeMobileMenu(restoreFocus = false) {
+  if (!mobileMenuOpen.value) return
+  mobileMenuOpen.value = false
+  if (restoreFocus) focusMobileButton()
+}
+
+// 浮层菜单打开时监听全局 Esc 关闭并归还焦点，保证键盘用户可退出菜单
+function handleGlobalKeydown(event: KeyboardEvent) {
+  if (event.key !== 'Escape' || !mobileMenuOpen.value) return
+  event.preventDefault()
+  closeMobileMenu(true)
+}
+
+watch(mobileMenuOpen, (open) => {
+  if (!open) return
+  // 等侧栏过渡开始后把焦点移入侧栏容器，方便键盘直接操作菜单
+  void nextTick(() => asideRef.value?.$el?.focus?.())
+})
 
 // el-menu 的 default-openeds 只在初始化生效，路由切换后需手动打开当前分组
 watch(
@@ -238,9 +265,11 @@ async function handleCommand(command: string) {
 
 // 实时推送连接跟随主布局生命周期：登录后建立全局 SSE，退出 / 布局卸载时关闭
 onMounted(() => {
+  window.addEventListener('keydown', handleGlobalKeydown)
   if (contentReady.value) connectRealtime()
 })
 onBeforeUnmount(() => {
+  window.removeEventListener('keydown', handleGlobalKeydown)
   disconnectRealtime()
 })
 watch(
@@ -255,8 +284,15 @@ watch(
 
 <template>
   <el-container class="layout">
-    <el-aside width="200px" class="aside" :class="{ 'mobile-open': mobileMenuOpen }">
-      <!-- 品牌区：浅色侧栏 + 渐变图标，统一现代浅色工作台风格 -->
+    <el-aside
+      id="main-side-menu"
+      ref="asideRef"
+      width="200px"
+      class="aside"
+      :class="{ 'mobile-open': mobileMenuOpen }"
+      tabindex="-1"
+    >
+      <!-- 品牌区：深色侧栏 + 渐变图标，与内容区浅色工作台形成对比 -->
       <div class="brand">
         <div class="brand-mark">
           <el-icon :size="20"><Connection /></el-icon>
@@ -310,17 +346,22 @@ watch(
     <div
       v-if="mobileMenuOpen"
       class="mobile-mask"
-      @click="mobileMenuOpen = false"
+      aria-hidden="true"
+      @click="closeMobileMenu(true)"
     ></div>
 
     <el-container class="right-container">
       <el-header height="52px" class="header">
         <div class="header-left">
           <el-button
+            ref="mobileButtonRef"
             class="mobile-menu-btn"
             :icon="Menu"
             circle
             size="small"
+            aria-label="打开导航菜单"
+            aria-controls="main-side-menu"
+            :aria-expanded="mobileMenuOpen"
             @click="mobileMenuOpen = !mobileMenuOpen"
           />
           <span class="page-name">{{ route.meta.title || 'NetAuto' }}</span>
@@ -369,7 +410,7 @@ watch(
 <style scoped>
 .layout {
   height: 100vh;
-  /* 浅色侧栏主题变量：与内容区单卡工作台统一色板 */
+  /* 深色侧栏主题变量：与内容区浅色单卡工作台形成对比 */
   --sidebar-bg: #1f2d3d;
   --sidebar-sub-bg: #182330;
   --sidebar-hover-bg: #263445;
@@ -386,6 +427,10 @@ watch(
   flex-direction: column;
   background: var(--sidebar-bg);
   overflow-x: hidden;
+}
+
+.aside:focus {
+  outline: none;
 }
 
 /* 品牌区：渐变图标 + 两行品牌文字，高度与顶栏协调 */
@@ -443,7 +488,7 @@ watch(
   display: none;
 }
 
-/* 菜单：圆角浅色项、紧凑行高，激活项使用浅蓝底 + 左侧高亮条 */
+/* 菜单：圆角深色项、紧凑行高，激活项使用深蓝底 + 左侧高亮条 */
 .side-menu {
   flex: 1;
   min-height: 0;
@@ -592,8 +637,8 @@ watch(
   background: var(--na-bg-page, #f4f6fb);
 }
 
-/* 浏览器窗口很小时自动隐藏侧边菜单，释放右侧内容宽度 */
-@media (max-width: 768px) {
+/* 平板及以下宽度自动收起侧边菜单为浮层，释放右侧内容宽度 */
+@media (max-width: 1024px) {
   .aside {
     position: fixed;
     top: 0;
@@ -607,6 +652,7 @@ watch(
   .aside.mobile-open {
     transform: translateX(0);
     box-shadow: 2px 0 12px rgba(0, 0, 0, 0.25);
+    outline: none;
   }
 
   .mobile-mask {

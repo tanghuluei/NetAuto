@@ -17,7 +17,7 @@ import struct
 import time
 import traceback
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from sqlalchemy import case, func
@@ -26,6 +26,7 @@ from sqlalchemy.orm import Session, selectinload
 from app.core.config import get_settings
 from app.core.crypto import decrypt_value, encrypt_value
 from app.core.db import SessionLocal
+from app.core.timeutil import as_utc as _as_utc
 from app.drivers.ssh_compat import enable_legacy_ssh_algorithms
 from app.models import Device, TransferJob, TransferTarget
 from app.models.base import utcnow
@@ -75,12 +76,6 @@ def _transfer_io_timeout() -> int:
     except (TypeError, ValueError):
         value = 0
     return value if value > 0 else DEFAULT_TRANSFER_IO_TIMEOUT
-
-
-def _as_utc(value: datetime) -> datetime:
-    if value.tzinfo is None:
-        return value.replace(tzinfo=timezone.utc)
-    return value.astimezone(timezone.utc)
 
 
 def cleanup_expired_transfer_files(

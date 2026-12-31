@@ -27,6 +27,18 @@ def to_local(value: datetime | None) -> datetime | None:
     return value.astimezone(local_tz())
 
 
+def as_utc(value: datetime | None) -> datetime | None:
+    """将数据库或接口返回的时间统一转换为带 UTC 时区的 datetime，None 原样返回。
+
+    SQLite 读取的时间可能不带时区信息，统一按 UTC 解释，避免与其他时区时间比较时报错。
+    """
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
 def format_local(value: datetime | None, fmt: str = "%Y-%m-%d %H:%M:%S") -> str:
     """按系统配置时区格式化时间，用于文件名、导出文件等非 JSON 场景。"""
     local = to_local(value)

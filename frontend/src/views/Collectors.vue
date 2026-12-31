@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { formatJson, formatTime } from '../utils/format'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'element-plus'
 import { Plus, Refresh, Search, VideoPlay } from '@element-plus/icons-vue'
@@ -19,16 +20,7 @@ import {
   updateCollectorHeaderMapping,
   validateCollectorTextfsm
 } from '../api'
-import {
-  formatJson,
-  formatTime,
-  type CollectionTask,
-  type CollectionTaskDetail,
-  type Collector,
-  type CollectorRun,
-  type CollectorVariant,
-  type Vendor
-} from '../types'
+import { type CollectionTask, type CollectionTaskDetail, type Collector, type CollectorRun, type CollectorVariant, type Vendor } from '../types'
 import DevicePicker from '../components/DevicePicker.vue'
 import MappingDescriptionsTable, { type MappingCell } from '../components/MappingDescriptionsTable.vue'
 import { DIALOG_PAGE_SIZE_OPTIONS, PAGE_SIZE_OPTIONS, readPageSize, savePageSize } from '../utils/pageSize'
@@ -376,7 +368,7 @@ async function handleDelete(row: Collector) {
     await deleteCollector(row.id)
     ElMessage.success('删除成功')
     await loadCollectors()
-  } catch (error: any) {
+  } catch (error) {
     if (error !== 'cancel' && error !== 'close') {
       ElMessage.error(getErrorMessage(error))
     }
@@ -715,7 +707,7 @@ async function handleDeleteTask(row: CollectionTask) {
       collDetail.value = null
     }
     await loadCollTasks()
-  } catch (error: any) {
+  } catch (error) {
     if (error !== 'cancel' && error !== 'close') {
       ElMessage.error(getErrorMessage(error))
     }
@@ -1303,21 +1295,6 @@ onMounted(async () => {
   min-height: 0;
   overflow: auto;
   padding: 12px var(--na-panel-padding-x);
-}
-
-/* 行操作按钮紧凑排列，统一使用 gap 控制间距，避免相邻按钮 margin 叠加撑宽操作列 */
-.row-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  white-space: nowrap;
-}
-
-.row-actions .el-button {
-  height: auto;
-  margin-left: 0 !important;
-  padding: 0;
-  font-size: 13px;
 }
 
 .variant-card {

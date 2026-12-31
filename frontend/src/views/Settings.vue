@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { formatBytes, formatTime } from '../utils/format'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { useRoute, useRouter } from 'vue-router'
@@ -13,12 +14,7 @@ import {
 } from '../api'
 import { useAppSettingsStore } from '../stores/appSettings'
 import { useRealtime, useServerClock } from '../utils/realtime'
-import {
-  formatTime,
-  type LogInfo,
-  type SystemInfo,
-  type SystemSettingItem
-} from '../types'
+import { type LogInfo, type SystemInfo, type SystemSettingItem } from '../types'
 
 const appSettings = useAppSettingsStore()
 const route = useRoute()
@@ -109,7 +105,7 @@ async function save() {
   if (saving.value) return
   saving.value = true
   try {
-    const payload: Record<string, any> = {}
+    const payload: Record<string, unknown> = {}
     for (const item of items.value) {
       if (item.type === 'password') {
         const rawValue = form[item.key]
@@ -179,17 +175,6 @@ function resetItem(item: SystemSettingItem) {
   form[item.key] = settingToFormValue(item, item.default)
 }
 
-function formatBytes(value?: number | null): string {
-  if (!value) return '0 B'
-  const units = ['B', 'KB', 'MB', 'GB', 'TB']
-  let size = value
-  let index = 0
-  while (size >= 1024 && index < units.length - 1) {
-    size /= 1024
-    index += 1
-  }
-  return `${size.toFixed(index === 0 ? 0 : 1)} ${units[index]}`
-}
 
 // 服务日志汇总：后端各服务日志已生成数量 + 总大小，前端日志单独统计
 const logSummaryText = computed(() => {

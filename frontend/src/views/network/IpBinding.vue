@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { reactive, ref } from 'vue'
-import { ElMessage } from 'element-plus'
+import { formatTime } from '../../utils/format'
+import { nextTick, reactive, ref } from 'vue'
+import type { FormInstance, FormRules } from 'element-plus'
 import { Connection, Plus, Refresh, Search } from '@element-plus/icons-vue'
 import {
   getDhcpBusinessTypes,
@@ -13,7 +14,7 @@ import DeployLogDialog from '../../components/network/DeployLogDialog.vue'
 import { useNetworkRequestPage } from '../../composables/useNetworkRequestPage'
 import { useAppSettingsStore } from '../../stores/appSettings'
 import { useAuthStore } from '../../stores/auth'
-import { formatTime, type NetworkRequest } from '../../types'
+import { type NetworkRequest } from '../../types'
 import { PAGE_SIZE_OPTIONS } from '../../utils/pageSize'
 import {
   MAC_FORMAT_PLACEHOLDER,
@@ -51,8 +52,18 @@ const filters = reactive({ status: '', keyword: '', campus: '' })
 const bizTypes = ref<string[]>([])
 const campuses = ref<string[]>([])
 const form = reactive<IpForm>(emptyForm())
+const formRef = ref<FormInstance>()
 const scopeInfo = ref<ScopeInfo | null>(null)
 const scopeError = ref('')
+
+// 表单校验规则：必填字符串禁止纯空白
+const rules: FormRules = {
+  ip_address: [{ required: true, whitespace: true, message: '请输入 IP 地址', trigger: 'blur' }],
+  mac_address: [{ required: true, whitespace: true, message: '请输入 MAC 地址', trigger: 'blur' }],
+  user_name: [{ required: true, whitespace: true, message: '请输入使用人姓名', trigger: 'blur' }],
+  biz_type: [{ required: true, whitespace: true, message: '请选择或输入业务类型', trigger: 'change' }],
+  campus: [{ required: true, whitespace: true, message: '请选择所属园区', trigger: 'change' }]
+}
 
 const {
   loading,
@@ -135,6 +146,8 @@ function openDialog() {
   scopeInfo.value = null
   scopeError.value = ''
   dialogVisible.value = true
+  // 弹窗重新打开时清除上一次遗留的字段级校验提示
+  void nextTick(() => formRef.value?.clearValidate())
   appSettings.load()
 }
 
@@ -156,19 +169,13 @@ function openEdit(row: NetworkRequest) {
   }
   scopeError.value = ''
   dialogVisible.value = true
+  void nextTick(() => formRef.value?.clearValidate())
 }
 
 async function submit() {
-  if (
-    !form.ip_address.trim() ||
-    !form.mac_address.trim() ||
-    !form.user_name.trim() ||
-    !form.biz_type.trim() ||
-    !form.campus.trim()
-  ) {
-    ElMessage.warning('请填写必填项（IP地址、MAC地址、使用人、业务类型、所属园区）')
-    return
-  }
+  // 使用 el-form 字段级校验，错误提示直接定位到对应输入项
+  const valid = await formRef.value?.validate().catch(() => false)
+  if (!valid) return
   await submitRequest({ ...form }, () => {
     scopeInfo.value = null
     scopeError.value = ''
@@ -290,7 +297,7 @@ async function submit() {
           <el-table-column label="操作" width="136" fixed="right">
             <template #default="{ row }">
               <!-- 行操作按钮紧凑排列，避免相邻按钮间距叠加撑宽操作列 -->
-              <div class="row-actions">
+              <div class="row-actions row-actions--dense">
               <el-button
                 v-if="row.status === 'rejected' && (auth.isAdmin || row.applicant_id === auth.user?.id)"
                 type="warning"
@@ -421,8 +428,8 @@ async function submit() {
         show-icon
         :closable="false"
       />
-      <el-form :model="form" label-width="92px">
-        <el-form-item label="IP地址" required>
+      <el-form ref="formRef" :model="form" :rules="rules" label-width="92px">
+        <el-form-item label="IP地址" prop="ip_address">
           <el-input
             v-model="form.ip_address"
             clearable
@@ -430,7 +437,7 @@ async function submit() {
             @blur="resolveScope"
           />
         </el-form-item>
-        <el-form-item label="MAC地址" required>
+        <el-form-item label="MAC地址" prop="mac_address">
           <el-input
             v-model="form.mac_address"
             class="mac-format-input"
@@ -439,10 +446,10 @@ async function submit() {
             :title="MAC_FORMAT_PLACEHOLDER"
           />
         </el-form-item>
-        <el-form-item label="使用人" required>
+        <el-form-item label="使用人" prop="user_name">
           <el-input v-model="form.user_name" clearable placeholder="请输入使用人姓名" />
         </el-form-item>
-        <el-form-item label="业务类型" required>
+        <el-form-item label="业务类型" prop="biz_type">
           <el-select
             v-model="form.biz_type"
             filterable
@@ -456,7 +463,7 @@ async function submit() {
             <el-option v-for="item in bizTypes" :key="item" :label="item" :value="item" />
           </el-select>
         </el-form-item>
-        <el-form-item label="所属园区" required>
+        <el-form-item label="所属园区" prop="campus">
           <el-select
             v-model="form.campus"
             filterable
@@ -521,18 +528,4 @@ async function submit() {
   padding: 0 8px;
 }
 
-/* 行操作按钮紧凑排列，统一使用 gap 控制间距；gap 收紧到 4px 以容纳最多 4 个同时可见的行操作 */
-.row-actions {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  white-space: nowrap;
-}
-
-.row-actions .el-button {
-  height: auto;
-  margin-left: 0 !important;
-  padding: 0;
-  font-size: 13px;
-}
 </style>

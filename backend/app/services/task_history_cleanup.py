@@ -13,12 +13,13 @@ from __future__ import annotations
 
 import logging
 import shutil
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.core.log_setup import prune_empty_task_dirs, resolve_log_path
+from app.core.timeutil import as_utc as _as_utc
 from app.models import (
     BatchDeployTarget,
     BatchDeployTask,
@@ -63,13 +64,6 @@ TRANSFER_TARGET_FINISHED_STATUSES = ("success", "failed", "incomplete", "skipped
 NOTIFICATION_FINISHED_STATUSES = ("success", "failed")
 REPORT_FINISHED_STATUSES = ("success", "failed")
 LDAP_SYNC_FINISHED_STATUSES = ("success", "failed")
-
-
-def _as_utc(value: datetime) -> datetime:
-    """把时间统一为带 UTC 时区的 datetime，兼容调用方传入的 naive 时间。"""
-    if value.tzinfo is None:
-        return value.replace(tzinfo=timezone.utc)
-    return value.astimezone(timezone.utc)
 
 
 def _completion_time(model):

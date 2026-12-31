@@ -1108,24 +1108,6 @@ export interface NetworkBusinessLogResult {
   total: number
 }
 
-/** 统一时间展示，空值显示为 '-' */
-export function formatTime(value?: string | null): string {
-  if (!value) return '-'
-  const date = new Date(value)
-  return Number.isNaN(date.getTime()) ? '-' : date.toLocaleString()
-}
-
-/** 将对象/数组格式化为 JSON 文本，已是字符串时原样展示 */
-export function formatJson(value: any): string {
-  if (value === null || value === undefined || value === '') return '-'
-  if (typeof value === 'string') return value
-  try {
-    return JSON.stringify(value, null, 2)
-  } catch {
-    return String(value)
-  }
-}
-
 
 // ---------- 服务器管理 - 内置 RADIUS 与外部 RADIUS 对接 ----------
 export type RadiusVendor = 'cisco' | 'huawei' | 'h3c' | 'ruijie' | 'generic'

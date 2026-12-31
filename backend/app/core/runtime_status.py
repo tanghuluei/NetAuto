@@ -26,6 +26,9 @@ from typing import Any
 
 # 日志根目录下统一的隐藏运行期状态目录名：策略快照、进程间锁、服务心跳、看门狗单实例锁均收纳于此
 STATE_DIR_NAME = ".state"
+# 前端 Vite 开发服务器日志目录与文件名：logs/frontend.log/frontend.log（看门狗与后端共用）
+FRONTEND_LOG_DIR_NAME = "frontend.log"
+FRONTEND_LOG_FILENAME = "frontend.log"
 # 服务运行时状态与主循环心跳在 .state 下的子目录名
 RUNTIME_STATUS_DIR_NAME = "heartbeat"
 
@@ -58,6 +61,16 @@ def log_state_dir(log_dir: Path | None = None) -> Path:
     """返回日志根目录下的统一隐藏状态目录 logs/.state。"""
     base = Path(log_dir) if log_dir is not None else resolve_log_dir()
     return base / STATE_DIR_NAME
+
+
+def frontend_log_path(log_dir: Path | None = None) -> Path:
+    """返回前端 Vite 开发服务器日志文件 logs/frontend.log/frontend.log。
+
+    调用方可传入自己的日志根目录（看门狗 / 后端日志配置解析路径的入口不同），
+    未传入时按 resolve_log_dir() 解析，保证两端日志文件布局一致。
+    """
+    base = Path(log_dir) if log_dir is not None else resolve_log_dir()
+    return base / FRONTEND_LOG_DIR_NAME / FRONTEND_LOG_FILENAME
 
 
 def watchdog_lock_path(log_dir: Path | None = None) -> Path:

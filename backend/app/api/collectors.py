@@ -6,7 +6,7 @@ from fastapi.responses import Response
 from sqlalchemy import func
 from sqlalchemy.orm import Session, selectinload
 
-from app.api.serializers import collection_task_dict, collector_dict, run_dict
+from app.api.serializers import collection_task_dict, collector_dict
 from app.core.db import get_db
 from app.core.deps import get_current_user, get_or_404, require_admin
 from app.core.system_log import write_system_log

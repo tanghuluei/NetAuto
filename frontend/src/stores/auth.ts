@@ -10,11 +10,11 @@ import { getToken } from '../utils/tokenStorage'
 import {
   activateAuthSession,
   clearAuthSession,
-  logoutRequest,
   restoreAccessTokenFromCookie,
   resumeAuthSession,
   setAuthSessionListeners
 } from '../utils/authSession'
+import { invalidateLayoutDefaultsCache } from '../utils/uiLayoutDefaults'
 import type { User } from '../types'
 
 interface AuthState {
@@ -65,6 +65,8 @@ export const useAuthStore = defineStore('auth', {
         onSessionExpired: () => {
           this.token = ''
           this.user = null
+          // 会话失效后清空布局默认值缓存，避免下个登录用户沿用旧缓存
+          invalidateLayoutDefaultsCache()
           if (routerNavigator) routerNavigator()
         }
       })
@@ -122,15 +124,15 @@ export const useAuthStore = defineStore('auth', {
       this.user = null
       // 由调用方（菜单退出 / 路由守卫）决定跳转，避免与 sessionExpiredHandler 重复 router.replace
       clearAuthSession({ navigate: false })
+      // 退出后清空布局默认值缓存，保证下次登录重新拉取全局默认布局
+      invalidateLayoutDefaultsCache()
     },
     /** 无需请求后端的本地清理（如路由守卫发现 token 失效时）：不主动跳转，由当前守卫决定去向 */
     clearLocalSession() {
       this.token = ''
       this.user = null
       clearAuthSession({ navigate: false })
+      invalidateLayoutDefaultsCache()
     }
   }
 })
-
-// 保持 logoutRequest 被引用，供需要直接发请求的场景复用
-export { logoutRequest }

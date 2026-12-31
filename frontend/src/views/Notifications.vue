@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { formatTime } from '../utils/format'
 import { onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'element-plus'
 import { Plus, Refresh, Search } from '@element-plus/icons-vue'
@@ -11,7 +12,7 @@ import {
   sendNotificationChannel,
   updateNotificationChannel
 } from '../api'
-import { formatTime, type NotificationChannel, type NotificationLog } from '../types'
+import { type NotificationChannel, type NotificationLog } from '../types'
 import { PAGE_SIZE_OPTIONS, readPageSize, savePageSize } from '../utils/pageSize'
 import { useRealtime } from '../utils/realtime'
 import MaskedPasswordInput from '../components/MaskedPasswordInput.vue'
@@ -177,7 +178,7 @@ async function handleDeleteChannel(row: NotificationChannel) {
     await deleteNotificationChannel(row.id)
     ElMessage.success('删除成功')
     await loadChannels()
-  } catch (error: any) {
+  } catch (error) {
     if (error !== 'cancel' && error !== 'close') ElMessage.error(getErrorMessage(error))
   }
 }
@@ -605,20 +606,6 @@ onMounted(() => {
 </template>
 
 <style scoped>
-/* 行操作按钮紧凑排列，统一由 gap 控制间距，避免相邻按钮 margin 叠加撑宽操作列 */
-.row-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  white-space: nowrap;
-}
-
-.row-actions .el-button {
-  height: auto;
-  margin-left: 0 !important;
-  padding: 0;
-  font-size: 13px;
-}
 
 .log-detail {
   padding: 8px 16px;

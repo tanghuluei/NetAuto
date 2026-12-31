@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { formatTime } from '../../utils/format'
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Refresh, Search } from '@element-plus/icons-vue'
@@ -11,7 +12,7 @@ import { useAppSettingsStore } from '../../stores/appSettings'
 import { useTabQuery } from '../../utils/tabQuery'
 import { useRealtime } from '../../utils/realtime'
 import { PAGE_SIZE_OPTIONS, readPageSize, savePageSize } from '../../utils/pageSize'
-import { formatTime, type NetworkModule, type NetworkRequest } from '../../types'
+import { type NetworkModule, type NetworkRequest } from '../../types'
 
 const appSettings = useAppSettingsStore()
 
@@ -150,7 +151,7 @@ function openApprove(module: NetworkModule, row: NetworkRequest, approved: boole
     if (approved && result?.auto_deployed) {
       ElMessage.success(result.message || '审批通过并已自动下发')
     } else if (approved && result?.auto_deployed === false) {
-      ElMessage.warning(result.message || '审批通过, 但自动下发失败')
+      ElMessage.warning(result.message || '审批通过，但自动下发失败')
     } else {
       ElMessage.success(approved ? '审批通过' : '已驳回')
     }
@@ -351,18 +352,6 @@ onMounted(async () => {
 
 .wb-table-wrap :deep(.el-table .cell) {
   padding: 0 12px;
-}
-
-/* 行操作按钮紧凑排列，保留原有按钮内边距与尺寸 */
-.row-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  white-space: nowrap;
-}
-
-.row-actions .el-button {
-  margin-left: 0 !important;
 }
 
 /* 无权限提示保留面板左右留白并避免被压缩；宽度 auto + stretch 防止 100% 宽度叠加左右外边距后溢出 3px */

@@ -12,14 +12,14 @@ export async function getConfigCheckRules(): Promise<Paginated<ConfigCheckRule>>
   return toPage<ConfigCheckRule>(data)
 }
 
-export async function createConfigCheckRule(payload: Record<string, any>): Promise<ConfigCheckRule> {
+export async function createConfigCheckRule(payload: Record<string, unknown>): Promise<ConfigCheckRule> {
   const { data } = await client.post('/config/config-check/rules', payload)
   return data
 }
 
 export async function updateConfigCheckRule(
   id: number,
-  payload: Record<string, any>
+  payload: Record<string, unknown>
 ): Promise<ConfigCheckRule> {
   const { data } = await client.put('/config/config-check/rules/' + id, payload)
   return data

@@ -434,7 +434,7 @@ onMounted(() => {
           <el-table-column label="操作" width="110" align="center">
           <template #default="{ row }">
             <!-- 行操作按钮紧凑排列，避免相邻按钮间距叠加 -->
-            <div class="row-actions">
+            <div class="row-actions row-actions--center">
               <el-button link type="primary" size="small" @click="openDialog(row)">编辑</el-button>
               <el-popconfirm
                 title="确定删除此模板?"
@@ -569,21 +569,6 @@ onMounted(() => {
 </template>
 
 <style scoped>
-/* 行操作按钮紧凑排列，统一使用 gap 控制间距；popconfirm 引用按钮作为同一行子项参与排列 */
-.row-actions {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  white-space: nowrap;
-}
-
-.row-actions .el-button {
-  height: auto;
-  margin-left: 0 !important;
-  padding: 0;
-  font-size: 13px;
-}
 
 .row-actions :deep(.el-popconfirm) {
   display: inline-flex;

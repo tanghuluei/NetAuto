@@ -21,7 +21,7 @@ import struct
 import threading
 import time
 from dataclasses import dataclass, replace
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -33,6 +33,7 @@ from app.core.crypto import decrypt_value
 from app.core.db import SessionLocal, init_db
 from app.core.log_setup import setup_logging
 from app.core.runtime_status import remove_service_status, write_service_status
+from app.core.timeutil import as_utc as _as_utc
 from app.models import FileServerRuntimeState, SystemSetting
 from app.models.base import utcnow
 
@@ -254,14 +255,6 @@ def apply_file_server_env_overrides(config: FileServerConfig) -> FileServerConfi
         ftp_passive_ports=passive_ports or config.ftp_passive_ports,
         tftp_port=_env_override_int("TFTP_PORT", int(config.tftp_port)),
     )
-
-
-def _as_utc(value: datetime | None) -> datetime | None:
-    if value is None:
-        return None
-    if value.tzinfo is None:
-        return value.replace(tzinfo=timezone.utc)
-    return value.astimezone(timezone.utc)
 
 
 class FtpServerRuntime:

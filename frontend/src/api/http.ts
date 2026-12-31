@@ -48,42 +48,68 @@ client.interceptors.response.use(
   }
 )
 
-export function toPage<T>(data: any): Paginated<T> {
+/** 把后端分页响应或数组响应归一化为 { items, total }，对未知结构做安全兜底 */
+export function toPage<T>(data: unknown): Paginated<T> {
   if (Array.isArray(data)) {
-    return { items: data, total: data.length }
+    return { items: data as T[], total: data.length }
   }
-  if (data && Array.isArray(data.items)) {
-    return { items: data.items, total: Number(data.total ?? data.items.length) }
+  if (data && typeof data === 'object') {
+    const record = data as { items?: unknown; total?: unknown }
+    if (Array.isArray(record.items)) {
+      return {
+        items: record.items as T[],
+        total: Number(record.total ?? record.items.length)
+      }
+    }
   }
   return { items: [], total: 0 }
 }
 
-export function getErrorMessage(error: any): string {
-  if (error?.response) {
-    const data = error.response.data
+/** 从 Axios 错误或普通异常中提取可展示的中文错误信息 */
+export function getErrorMessage(error: unknown): string {
+  if (!error || typeof error !== 'object') return '请求失败'
+  const candidate = error as {
+    response?: {
+      status?: number
+      data?: { detail?: unknown; message?: unknown }
+    }
+    code?: string
+    request?: unknown
+    message?: string
+  }
+  if (candidate.response) {
+    const data = candidate.response.data
     const detail = data?.detail ?? data?.message
     if (typeof detail === 'string') return detail
     if (Array.isArray(detail)) {
-      return detail.map((item: any) => item?.msg || JSON.stringify(item)).join('；')
+      return detail
+        .map((item) => {
+          if (item && typeof item === 'object' && 'msg' in item) {
+            const msg = (item as { msg?: unknown }).msg
+            if (msg) return String(msg)
+          }
+          return JSON.stringify(item)
+        })
+        .join('；')
     }
     if (data && typeof data === 'object') {
       try {
         return JSON.stringify(data)
       } catch {
-        // ignore
+        // 不可序列化响应体时回退到 HTTP 状态提示
       }
     }
-    return `请求失败（HTTP ${error.response.status}）`
+    return `请求失败（HTTP ${candidate.response.status}）`
   }
-  if (error?.code === 'ECONNABORTED') return '请求超时，请稍后重试'
-  if (error?.request) return '网络异常，请检查后端服务是否已启动'
-  return error?.message || '请求失败'
+  if (candidate.code === 'ECONNABORTED') return '请求超时，请稍后重试'
+  if (candidate.request) return '网络异常，请检查后端服务是否已启动'
+  return candidate.message || '请求失败'
 }
 
 export async function downloadBlob(
   url: string,
   fallbackName: string,
-  params?: Record<string, any>
+  params?: Record<string, unknown>
 ): Promise<void> {
   const response = await client.get(url, {
     params,

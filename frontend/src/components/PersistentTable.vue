@@ -27,7 +27,33 @@ type ColumnMeta = {
 
 const MIN_COLUMN_WIDTH = 40
 
+// 同一路由下可能同时挂载多张列结构相同的表格（例如同页分组或弹窗表格）：
+// 按路由为每个实例分配稳定序号，第一个实例沿用旧缓存键兼容既有本地数据，
+// 后续实例追加 #2 / #3 区分，避免共享列宽缓存互相覆盖。
+const routeInstanceOrdinals = new Map<string, Set<number>>()
+
+function allocateInstanceOrdinal(scope: string): number {
+  let used = routeInstanceOrdinals.get(scope)
+  if (!used) {
+    used = new Set<number>()
+    routeInstanceOrdinals.set(scope, used)
+  }
+  let ordinal = 1
+  while (used.has(ordinal)) ordinal += 1
+  used.add(ordinal)
+  return ordinal
+}
+
+function releaseInstanceOrdinal(scope: string, ordinal: number): void {
+  const used = routeInstanceOrdinals.get(scope)
+  if (!used) return
+  used.delete(ordinal)
+  if (!used.size) routeInstanceOrdinals.delete(scope)
+}
+
 const route = useRoute()
+const routeScope = route.name ? String(route.name) : route.path
+const instanceOrdinal = allocateInstanceOrdinal(routeScope)
 // el-table 的组件类型为泛型函数组件，这里使用 any 保存内部实例以读取列配置
 const tableRef = ref<any>(null)
 // 记录列首次渲染时的原始宽度与是否为自适应列，避免恢复后重复计算基准值
@@ -86,8 +112,9 @@ function resolveTableMeta(columns: TableColumnLike[]): { key: string; keys: stri
     })
     .join('|')
   if (!structure) return null
-  const scope = route.name ? String(route.name) : route.path
-  return { key: `${scope}::${structure}`, keys }
+  // 第一个实例保持旧键 route::columns 以兼容既有本地保存数据；同页后续实例追加实例序号
+  const instanceSuffix = instanceOrdinal > 1 ? `#${instanceOrdinal}` : ''
+  return { key: `${routeScope}${instanceSuffix}::${structure}`, keys }
 }
 
 function getColumnOriginal(column: TableColumnLike): { baseWidth: number; wasFlex: boolean } {
@@ -323,28 +350,26 @@ watch(
   { flush: 'post' },
 )
 
+// 只用一个 post watcher 观察根节点：挂载、卸载与根节点替换时自动重建 ResizeObserver，
+// 避免与 onMounted 重复创建 observer
 watch(
   () => getTableEl(),
   (el) => {
     resizeObserver?.disconnect()
-    if (typeof ResizeObserver === 'undefined') return
+    resizeObserver = null
+    if (typeof ResizeObserver === 'undefined' || !el) return
     resizeObserver = new ResizeObserver(() => scheduleRestore())
-    if (el) resizeObserver.observe(el)
+    resizeObserver.observe(el)
   },
-  { flush: 'post' }
+  { immediate: true, flush: 'post' }
 )
 
 onMounted(() => {
   void restoreWidths()
-  const el = getTableEl()
-  if (typeof ResizeObserver !== 'undefined') {
-    resizeObserver?.disconnect()
-    resizeObserver = new ResizeObserver(() => scheduleRestore())
-    if (el) resizeObserver.observe(el)
-  }
 })
 
 onBeforeUnmount(() => {
+  releaseInstanceOrdinal(routeScope, instanceOrdinal)
   resizeObserver?.disconnect()
   resizeObserver = null
   if (restoreFrame !== null) {
@@ -374,7 +399,7 @@ defineExpose(exposed)
     :allow-drag-last-column="false"
     @header-dragend="handleHeaderDragend"
   >
-    <template v-for="(_, slotName) in $slots" #[slotName]="slotProps">
+    <template v-for="(_, slotName) in $slots" :key="slotName" #[slotName]="slotProps">
       <slot :name="slotName" v-bind="slotProps || {}" />
     </template>
   </ElementTable>
