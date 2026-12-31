@@ -1,4 +1,6 @@
 import logging
+import secrets
+import string
 
 from sqlalchemy.orm import Session
 
@@ -10,10 +12,28 @@ from app.models import ScheduledTask, SystemSetting, User
 
 logger = logging.getLogger(__name__)
 
-# 初始管理员账号固定为 admin/admin，仅首次初始化且账号不存在时创建；
-# 首次使用默认密码登录必须强制改密（不区分运行环境）
+# 初始管理员账号仅首次初始化且账号不存在时创建；
+# 初始口令随机生成且只输出一次，首次登录必须强制改密（不区分运行环境）
 INITIAL_ADMIN_USERNAME = "admin"
-DEFAULT_INITIAL_ADMIN_PASSWORD = "admin"
+_INITIAL_PASSWORD_LENGTH = 24
+_INITIAL_PASSWORD_CLASSES = (
+    string.ascii_uppercase,
+    string.ascii_lowercase,
+    string.digits,
+    "!@#$%^&*-_=+",
+)
+
+
+def generate_initial_admin_password(length: int = _INITIAL_PASSWORD_LENGTH) -> str:
+    """生成满足内置密码策略的高强度随机初始口令（至少包含四类字符）。"""
+    if length < len(_INITIAL_PASSWORD_CLASSES) + 8:
+        raise ValueError("初始口令长度不足")
+    alphabet = "".join(_INITIAL_PASSWORD_CLASSES)
+    chars = [secrets.choice(cls) for cls in _INITIAL_PASSWORD_CLASSES]
+    chars.extend(secrets.choice(alphabet) for _ in range(length - len(chars)))
+    secrets.SystemRandom().shuffle(chars)
+    return "".join(chars)
+
 
 _INSECURE_SECRETS = {
     "",
@@ -118,12 +138,13 @@ def ensure_admin() -> None:
             .first()
         )
         if exists is None:
-            # 初始管理员账号密码固定为 admin/admin，首次登录必须强制改密
+            # 初始管理员首次创建时生成随机一次性口令，仅本次启动日志输出一次，首次登录必须改密
+            initial_password = generate_initial_admin_password()
             db.add(
                 User(
                     username=INITIAL_ADMIN_USERNAME,
                     full_name="系统管理员",
-                    hashed_password=hash_password(DEFAULT_INITIAL_ADMIN_PASSWORD),
+                    hashed_password=hash_password(initial_password),
                     role="admin",
                     is_active=True,
                     must_change_password=True,
@@ -131,8 +152,9 @@ def ensure_admin() -> None:
             )
             db.commit()
             logger.warning(
-                "已创建初始管理员 %s，首次登录后必须修改密码",
+                "已创建初始管理员 %s，随机初始密码：%s（该口令仅本次输出一次，首次登录后必须立即修改）",
                 INITIAL_ADMIN_USERNAME,
+                initial_password,
             )
     finally:
         db.close()

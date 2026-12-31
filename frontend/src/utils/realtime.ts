@@ -45,6 +45,8 @@ let connectionGeneration = 0
 let hadDisconnect = false
 let wasHidden = false
 let listenersBound = false
+// 待改密账号会被后端拒绝建立 SSE 连接（403），此时暂停自动重连，避免持续轮询
+let passwordChangeBlocked = false
 
 // 服务器时钟偏移：serverClockOffsetMs = 服务器时间戳 - 浏览器 Date.now()
 let serverClockOffsetMs: number | null = null
@@ -148,6 +150,8 @@ function clearReconnectTimer(): void {
 function scheduleReconnect(): void {
   clearReconnectTimer()
   if (!shouldRun) return
+  // 待改密账号后端返回 403：停止自动重连，等待改密后令牌变化重新调用 connectRealtime
+  if (passwordChangeBlocked) return
   // 会话已失效（令牌被清理）时停止自动重连，待重新登录后由布局组件重新连接
   if (!getToken()) return
   const delay = Math.min(15000, 1000 * Math.pow(2, Math.min(reconnectAttempts, 4)))
@@ -244,6 +248,9 @@ async function connectNow(): Promise<void> {
         } catch {
           /* 会话失效由 authSession 统一清理并跳转登录页 */
         }
+      } else if (response.status === 403) {
+        // 待改密账号后端拒绝实时推送：暂停重连，改密成功后由布局重新建立连接
+        passwordChangeBlocked = true
       }
       throw new Error(`SSE HTTP ${response.status}`)
     }
@@ -317,6 +324,8 @@ function unbindGlobalListeners(): void {
 
 /** 登录后在主布局中调用：建立全局 SSE 连接（重复调用幂等）。 */
 export function connectRealtime(): void {
+  // 改密成功或重新登录后再次调用时解除 403 暂停标记
+  passwordChangeBlocked = false
   if (!shouldRun) {
     shouldRun = true
     bindGlobalListeners()
@@ -329,6 +338,7 @@ export function connectRealtime(): void {
 /** 退出登录 / 主布局卸载时调用：关闭连接、清理订阅与定时器。 */
 export function disconnectRealtime(): void {
   shouldRun = false
+  passwordChangeBlocked = false
   connectionGeneration += 1
   clearReconnectTimer()
   if (controller) {

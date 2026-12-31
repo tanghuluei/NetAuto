@@ -28,6 +28,7 @@ import AccountSettings from '../components/AccountSettings.vue'
 import { useAuthStore } from '../stores/auth'
 import { usePageHeaderStore } from '../stores/pageHeader'
 import { connectRealtime, disconnectRealtime } from '../utils/realtime'
+import { syncServerLayoutDefaults } from '../utils/uiLayoutDefaults'
 import type { Role } from '../types'
 
 const route = useRoute()
@@ -169,11 +170,23 @@ const menuRef = ref<{ open: (index: string) => void; close: (index: string) => v
 const forceChangePassword = computed(
   () => !!auth.user?.must_change_password && auth.user?.source !== 'ldap'
 )
+// 待改密期间后端会拒绝业务接口，先不渲染业务页面；改密完成并同步默认布局后再挂载
+const contentReady = ref(!forceChangePassword.value)
 
 watch(
   forceChangePassword,
   (force) => {
-    if (force) accountVisible.value = true
+    if (force) {
+      accountVisible.value = true
+      contentReady.value = false
+      return
+    }
+    if (contentReady.value) return
+    // 改密完成后先同步服务端默认布局，再渲染业务页面并恢复实时连接
+    void syncServerLayoutDefaults().finally(() => {
+      contentReady.value = true
+      if (auth.token) connectRealtime()
+    })
   },
   { immediate: true }
 )
@@ -225,7 +238,7 @@ async function handleCommand(command: string) {
 
 // 实时推送连接跟随主布局生命周期：登录后建立全局 SSE，退出 / 布局卸载时关闭
 onMounted(() => {
-  connectRealtime()
+  if (contentReady.value) connectRealtime()
 })
 onBeforeUnmount(() => {
   disconnectRealtime()
@@ -233,7 +246,8 @@ onBeforeUnmount(() => {
 watch(
   () => auth.token,
   (token) => {
-    if (token) connectRealtime()
+    // 待改密解除前不建立 SSE；由 forceChangePassword 监听在改密完成后统一恢复连接
+    if (token && contentReady.value) connectRealtime()
     else disconnectRealtime()
   }
 )
@@ -341,7 +355,7 @@ watch(
       </el-header>
 
       <el-main class="main">
-        <router-view />
+        <router-view v-if="contentReady" />
       </el-main>
     </el-container>
 

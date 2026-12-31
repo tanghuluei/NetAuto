@@ -4,8 +4,10 @@
     python -m scripts.smoke_test
 """
 
+import logging
 import os
 import pathlib
+import secrets
 import sys
 import time
 
@@ -42,6 +44,21 @@ def check(response, label: str):
     return response.json()
 
 
+class _InitialPasswordCapture(logging.Handler):
+    """捕获首次创建初始管理员时输出的一次性随机口令，供冒烟测试登录使用。"""
+
+    def __init__(self) -> None:
+        super().__init__(level=logging.WARNING)
+        self.password = ""
+
+    def emit(self, record: logging.LogRecord) -> None:
+        if not record.args or len(record.args) < 2:
+            return
+        message = str(record.msg)
+        if "已创建初始管理员" in message and "随机初始密码" in message:
+            self.password = str(record.args[1])
+
+
 def wait_batch_deploy(client, headers, task_id: int, timeout: float = 20.0) -> dict:
     deadline = time.time() + timeout
     while time.time() < deadline:
@@ -69,16 +86,41 @@ def wait_collection(client, headers, task_id: int, timeout: float = 20.0) -> dic
 
 
 def main() -> None:
+    password_capture = _InitialPasswordCapture()
+    logging.getLogger("app.services.bootstrap").addHandler(password_capture)
     with TestClient(app) as client:
+        initial_password = password_capture.password
+        assert initial_password and initial_password != "admin", "未捕获到随机初始管理员口令"
         login = check(
             client.post(
                 "/api/auth/login",
-                data={"username": "admin", "password": "admin"},
+                data={"username": "admin", "password": initial_password},
             ),
-            "登录",
+            "初始管理员登录",
         )
         headers = {"Authorization": "Bearer " + login["access_token"]}
-        print("[ok] 登录，角色:", login["user"]["role"])
+        assert login["user"]["must_change_password"] is True, login
+        # 待改密账号由后端强制限制：仅可访问本人信息与改密接口，业务接口返回 403
+        check(client.get("/api/auth/me", headers=headers), "待改密账号读取本人信息")
+        pending = client.get("/api/config/transfers", headers=headers)
+        assert pending.status_code == 403, pending.text
+        new_admin_password = f"Smoke-{secrets.token_urlsafe(12)}-9aA!"
+        changed = check(
+            client.post(
+                "/api/auth/change-password",
+                json={
+                    "old_password": initial_password,
+                    "new_password": new_admin_password,
+                },
+                headers=headers,
+            ),
+            "初始管理员首次改密",
+        )
+        old_headers = headers
+        headers = {"Authorization": "Bearer " + changed["access_token"]}
+        assert changed["user"]["must_change_password"] is False, changed
+        assert client.get("/api/auth/me", headers=old_headers).status_code == 401
+        print("[ok] 初始管理员随机口令登录并强制改密，旧令牌已失效，角色:", login["user"]["role"])
 
         device = check(
             client.post(
@@ -384,6 +426,7 @@ def main() -> None:
                     "password": "Smoke@123",
                     "full_name": "冒烟普通用户",
                     "role": "viewer",
+                    "must_change_password": False,
                 },
                 headers=headers,
             ),
@@ -397,6 +440,7 @@ def main() -> None:
                     "password": "Smoke@123",
                     "full_name": "冒烟审批用户",
                     "role": "approver",
+                    "must_change_password": False,
                 },
                 headers=headers,
             ),
@@ -436,6 +480,9 @@ def main() -> None:
             client.get("/api/dashboard/summary", headers=viewer_headers).status_code == 403
         )
         assert client.get("/api/system/logs", headers=viewer_headers).status_code == 403
+        assert (
+            client.get("/api/config/transfers", headers=viewer_headers).status_code == 403
+        )
 
         # 审批用户：只能访问工单审批相关接口，不能进入工单申请
         check(
@@ -457,6 +504,9 @@ def main() -> None:
         assert (
             client.get("/api/dashboard/summary", headers=approver_headers).status_code
             == 403
+        )
+        assert (
+            client.get("/api/config/transfers", headers=approver_headers).status_code == 403
         )
 
         # 管理员仍可查看执行记录，记录中保留创建人

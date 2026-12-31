@@ -21,7 +21,7 @@ if exist ".env" (
 chcp 936 >nul
 rem 以下默认值仅在外部未设置且 .env 未配置时生效。
 rem SECRET_KEY / CREDENTIAL_KEY：轮换后已加密保存的设备密码将无法解密；
-rem 初始管理员固定为 admin/admin，首次使用默认密码登录强制改密，重置密码见 scripts\reset_admin_password.py。
+rem 初始管理员账号为 admin，初始口令随机生成并仅在首次创建时输出一次，首次登录强制改密，重置密码见 scripts\reset_admin_password.py。
 if not defined SECRET_KEY set "SECRET_KEY=cm4R7tuB4gc61Yn-EUPz4aBRDshpwQamenZK7Sb-p7Sikuywog8Lj4YAy8omyxXA"
 if not defined CREDENTIAL_KEY set "CREDENTIAL_KEY=cJ59xlkRSyQN-TF4zzx7hhbUXuob_IkBydjkLld-Vsc="
 if not defined BACKEND_PORT set "BACKEND_PORT=8000"
@@ -139,7 +139,7 @@ echo [4/4] 正在启动本地服务看门狗...
 echo.
 echo 前端地址: http://localhost:%VITE_PORT%
 echo API 文档: http://localhost:%BACKEND_PORT%/api/docs
-echo 初始管理员: admin / admin（首次使用默认密码登录强制改密）。
+echo 初始管理员: admin（初始口令随机生成，仅首次创建时在启动日志输出一次，首次登录强制改密）。
 echo 重置管理员密码: 进入 backend 目录后执行 ..\.venv\Scripts\python.exe -m scripts.reset_admin_password --password ^<新密码^>
 echo 停止全部业务：运行 stop_windows.bat，或在 backend 目录执行 ..\.venv\Scripts\python.exe -m app.watchdog stop
 echo 单个服务异常时看门狗只自动拉起该服务（每服务 1 小时最多 2 次，稳定运行 24 小时重置计数）。

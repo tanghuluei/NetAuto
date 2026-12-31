@@ -1,6 +1,6 @@
 from typing import Any
 
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import OAuth2PasswordBearer
 import jwt
 from sqlalchemy.orm import Session
@@ -20,9 +20,41 @@ _CREDENTIALS_EXC = HTTPException(
     headers={"WWW-Authenticate": "Bearer"},
 )
 
+_PASSWORD_CHANGE_REQUIRED_EXC = HTTPException(
+    status_code=status.HTTP_403_FORBIDDEN,
+    detail="当前账号需先修改密码后再继续操作",
+)
+
+# 待改密状态下后端仅放行的认证接口（logout / refresh 不依赖本依赖，本身可调用）
+_PASSWORD_CHANGE_ALLOWED_SUFFIXES = ("/auth/me", "/auth/change-password")
+
+
+def requires_password_change(user: User) -> bool:
+    """本地账号处于待改密状态时返回 True；AD 域同步用户由域控管理，不参与强制改密。"""
+    source = getattr(user, "source", "local") or "local"
+    return bool(getattr(user, "must_change_password", False)) and source != "ldap"
+
+
+def is_password_change_allowed_path(path: str) -> bool:
+    """判断当前请求路径是否属于待改密状态下允许访问的白名单接口。
+
+    兼容两种传入形式：路由模板路径（如 /auth/me，可能不含 api_prefix）
+    与完整请求路径（如 /api/auth/me），仅做精确匹配防止后缀误放行。
+    """
+    prefix = (get_settings().api_prefix or "/api").rstrip("/")
+    normalized = path.rstrip("/") or "/"
+    allowed = {
+        candidate
+        for suffix in _PASSWORD_CHANGE_ALLOWED_SUFFIXES
+        for candidate in (f"{prefix}{suffix}", suffix)
+    }
+    return normalized in allowed
+
 
 def get_current_user(
-    token: str = Depends(oauth2_scheme), db: Session = Depends(get_db)
+    request: Request,
+    token: str = Depends(oauth2_scheme),
+    db: Session = Depends(get_db),
 ) -> User:
     try:
         payload = decode_token(token)
@@ -44,6 +76,12 @@ def get_current_user(
     if token_version != int(user.token_version or 0):
         # 修改密码或管理员重置密码后，旧 Token 立即失效
         raise _CREDENTIALS_EXC
+    if requires_password_change(user):
+        # 后端强制首次改密：仅允许查看本人信息和修改密码，其余业务接口一律拒绝
+        route = request.scope.get("route")
+        route_path = getattr(route, "path", None) or request.url.path
+        if not is_password_change_allowed_path(route_path):
+            raise _PASSWORD_CHANGE_REQUIRED_EXC
     return user
 
 

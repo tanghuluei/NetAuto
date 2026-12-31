@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 
 from app.api.serializers import transfer_job_dict
 from app.core.db import get_db
-from app.core.deps import get_current_user, get_or_404, require_admin
+from app.core.deps import get_or_404, require_admin
 from app.core.system_log import write_system_log
 from app.models import TransferJob, TransferTarget, User
 from app.schemas import TransferIn
@@ -30,6 +30,7 @@ from app.services.transfer_service import (
     update_transfer_job,
 )
 
+# 传输作业仅管理员可访问；所有管理员共享全部作业与下载权限，created_by 仅用于审计记录
 router = APIRouter(prefix="/transfers", tags=["配置管理-文件传输"])
 
 PROTOCOLS = ("ftp", "scp", "sftp", "tftp")
@@ -88,7 +89,7 @@ def list_transfers(
     page_size: int = Query(20, ge=1, le=500),
     q: str = "",
     status: str = "",
-    user: User = Depends(get_current_user),
+    user: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
     query = db.query(TransferJob)
@@ -193,7 +194,7 @@ def create_transfer(
 @router.get("/{job_id}")
 def get_transfer(
     job_id: int,
-    user: User = Depends(get_current_user),
+    user: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
     job = get_or_404(db, TransferJob, job_id, "传输记录不存在")

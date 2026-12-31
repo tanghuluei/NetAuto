@@ -27,7 +27,6 @@ from app.services.auth_session_service import (
     rotate_refresh_session,
     set_refresh_cookie,
 )
-from app.services.bootstrap import DEFAULT_INITIAL_ADMIN_PASSWORD
 from app.services.ldap_service import LdapSyncError, authenticate_ldap_user
 
 router = APIRouter(prefix="/auth", tags=["认证"])
@@ -115,12 +114,6 @@ def login(
         _audit_login(db, form.username, False, "用户名或密码错误")
         _write_web_login_log(request, form.username, False, "用户名或密码错误")
         raise HTTPException(status_code=401, detail="用户名或密码错误")
-    else:
-        # 无论运行环境，只要仍使用默认密码 admin 登录就标记待改密（兼容历史遗留账号）
-        if form.password == DEFAULT_INITIAL_ADMIN_PASSWORD and not user.must_change_password:
-            user.must_change_password = True
-            db.commit()
-            db.refresh(user)
     if not user.is_active:
         _audit_login(db, user.username, False, "账号已被禁用")
         _write_web_login_log(request, user.username, False, "账号已被禁用")

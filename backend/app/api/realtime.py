@@ -20,7 +20,7 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 from app.core.db import SessionLocal
-from app.core.deps import oauth2_scheme
+from app.core.deps import oauth2_scheme, requires_password_change
 from app.core.realtime import (
     make_event,
     register_subscriber,
@@ -47,6 +47,11 @@ _credential_exc = HTTPException(
     status_code=status.HTTP_401_UNAUTHORIZED,
     detail="登录状态无效或已过期",
     headers={"WWW-Authenticate": "Bearer"},
+)
+
+_password_change_exc = HTTPException(
+    status_code=status.HTTP_403_FORBIDDEN,
+    detail="当前账号需先修改密码后再继续操作",
 )
 
 _connection_lock = threading.Lock()
@@ -101,6 +106,9 @@ def _authenticate_stream(token: str) -> tuple[int, int, float]:
             or int(user.token_version or 0) != token_version
         ):
             raise _credential_exc
+        if requires_password_change(user):
+            # 待改密状态禁止建立实时推送连接，改密后由前端使用新令牌重连
+            raise _password_change_exc
         return int(user.id), token_version, expires_at
     finally:
         db.close()
@@ -115,6 +123,7 @@ def _stream_subject_valid(user_id: int, token_version: int) -> bool:
             user is not None
             and user.is_active
             and int(user.token_version or 0) == token_version
+            and not requires_password_change(user)
         )
     except Exception:
         # 数据库瞬时异常时保留连接，令牌过期与下次复查仍会兜底

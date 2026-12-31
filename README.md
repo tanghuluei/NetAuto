@@ -10,7 +10,7 @@
 - 后台任务支持 Celery + Redis，开发或降级场景由 `task_runner.py` 的本地回退 runner 执行。
 - 运行日志统一写入项目根目录 `logs/`（不入库），业务配置与运行期系统设置保存在数据库。
 
-平台不自动生成演示数据，也不提供“一键演示”。首次启动只创建初始管理员（账号 `admin`、初始密码 `admin`）。**无论生产还是非生产环境，使用默认密码 `admin` 登录都会强制改密**。Mock 驱动默认关闭，仅用于测试。
+平台不自动生成演示数据，也不提供“一键演示”。首次启动只创建初始管理员（账号 `admin`，初始口令随机生成并仅在首次创建时输出一次到启动日志 / 控制台）。**无论生产还是非生产环境，首次登录都必须先修改密码，后端在改密完成前仅放行本人信息与改密接口，其余业务接口与实时推送一律拒绝**。Mock 驱动默认关闭，仅用于测试。
 
 > 本文档侧重**项目原理、目录结构、主要逻辑、并发与部署运维**，便于快速了解并接手项目；逐步界面操作请参见 `NetAuto使用说明书.docx`。
 
@@ -69,7 +69,7 @@ chmod +x start_linux.sh && ./start_linux.sh
 # 修改端口示例：BACKEND_PORT=8001 FRONTEND_PORT=5174 ./start_linux.sh
 ```
 
-初始管理员账号为 `admin`、初始密码为 `admin`（首次使用默认密码登录强制改密）。`SECRET_KEY` / `CREDENTIAL_KEY` 修改或轮换后已登录令牌会失效、已加密设备密码将无法解密，请妥善保管。忘记管理员密码请使用下方重置脚本。
+初始管理员账号为 `admin`，初始口令随机生成并仅在首次创建时输出一次到启动日志 / 控制台（首次登录强制改密）。`SECRET_KEY` / `CREDENTIAL_KEY` 修改或轮换后已登录令牌会失效、已加密设备密码将无法解密，请妥善保管。忘记管理员密码请使用下方重置脚本。
 
 ### 1.2 方式 A：Docker Compose（生产推荐）
 
@@ -89,7 +89,7 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 
 2. 创建外部网络（已存在可跳过）：`docker network create netauto-net`
 3. 启动：`docker compose up -d --build`
-4. 访问前端 <http://localhost:8080>（`WEB_PORT` 可改）、API 文档 <http://localhost:8080/api/docs>；使用 `admin / admin` 登录，首次使用默认密码登录强制修改密码。
+4. 访问前端 <http://localhost:8080>（`WEB_PORT` 可改）、API 文档 <http://localhost:8080/api/docs>；使用账号 `admin` 与启动日志中输出的随机初始口令登录，首次登录强制修改密码。
 
 Compose 服务拓扑：`web`（Nginx）、`api`、`servers`（RADIUS + 文件服务器）、`worker`（`--pool=threads --concurrency=8`）、`beat`、`db`（PostgreSQL）、`redis`。`APP_ENV=production`、`RUNTIME_MODE=celery`。`api` / `servers` / `worker` / `beat` 共享 `./data/app` 与 `./logs`。Celery Beat 调度状态保存在 `./data/app/celerybeat-schedule`。备份时请同时备份 `./data`（PostgreSQL / Redis / 应用数据）和 `./logs`。
 
@@ -130,7 +130,7 @@ python -m scripts.reset_database --yes
 python -m scripts.reset_database --yes --clear-logs   # 同时清理 logs/
 ```
 
-脚本会删除全部表、重建并创建初始管理员 `admin/admin`（首次使用默认密码登录需修改），不会生成演示业务数据。
+脚本会删除全部表、重建并创建初始管理员 `admin`（随机初始口令仅在创建时输出一次，首次登录必须修改密码），不会生成演示业务数据。
 
 重置管理员密码（保留业务数据，账号固定为 `admin`）：
 
@@ -164,7 +164,7 @@ cd backend
 | 设备管理 | 设备台账（账号 / 密码 / 特权密码 Fernet 加密），区域 / 类型来自 `DEVICE_REGIONS` / `DEVICE_TYPES`；支持批量编辑 / 删除、Excel / CSV 导入、合并导出与分区域 zip 导出；设备自动发现仅通过定时任务配置，扫描成功后按任务内的多条分类策略顺序匹配（首个命中的启用策略决定区域 / 类型），未匹配策略的设备不写入并计入失败明细；跳过已存在 IP，重名自动加 `-重名` 后缀 |
 | 配置生成 | Jinja2 沙箱模板 + `StrictUndefined`，AST 自动识别变量，渲染预览与复制；保存模板时直接覆盖当前模板内容，不保留历史版本 |
 | 批量下发 | 创建即执行，按任务并发数（1~32，默认 20）逐台逐行原样下发；可配置失败即停与下发前自动备份（仅留档，不自动回滚）；列表操作详情 / 编辑（保存后重新执行）/ 删除，详情展开仅展示执行日志 |
-| 文件传输 | SFTP / SCP / FTP / TFTP 上传下载，按“设备 × 文件”展示进度、大小与速率；并发默认 5、范围 1~32；完成后校验文件大小；支持编辑重跑（上传未重选文件沿用原文件）、删除清理作业目录；中转文件由定时任务“传输文件清理”清理 |
+| 文件传输 | SFTP / SCP / FTP / TFTP 上传下载，按“设备 × 文件”展示进度、大小与速率；并发默认 5、范围 1~32；完成后校验文件大小；支持编辑重跑（上传未重选文件沿用原文件）、删除清理作业目录；中转文件由定时任务“传输文件清理”清理；传输作业全部接口仅管理员可访问，所有管理员共享全部作业与下载权限（`created_by` 仅用于审计） |
 | 信息采集 | 采集模板可按厂商维护“命令 + TextFSM”，保存前校验 TextFSM 语法；中英映射表自动汇总表头字段；结果仅导出 Excel；编辑保存后重新执行；删除模板保留历史结果 |
 | 配置检查 | 统一型规则（配置块分支 + 整份配置步骤）；配置块按起止条件提取并逐块判断分支，整份配置步骤仅检查未被配置块覆盖的文本；检查项使用序号组合表达式；来源支持实时抓取 / 最近备份并自动回退；并发 1~32、默认 20；无导出功能 |
 | 配置备份与对比 | 手动 / 下发前 / 定时备份，SHA256 变更标记；支持任意两份备份（可跨设备）并排差异对比与单份下载；备份保留天数 / 每设备份数由「系统设置 → 日志和备份」控制（默认 90 天 / 20 份） |
@@ -214,7 +214,7 @@ cd backend
 
 ### 2.7 文件传输与文件服务器
 
-- 文件传输支持 FTP / SCP / SFTP / TFTP 上传下载；SFTP / SCP 使用独立 Paramiko SSH 客户端（不占用 Netmiko shell 连接），连接前启用旧算法兼容。切换协议自动填入默认端口（FTP 21 / SCP、SFTP 22 / TFTP 69）。传输列表列顺序为：名称、协议、方向、远程路径、文件数、总大小、状态、进度、创建时间、创建人、操作，状态位于进度之前以优先展示传输结果。
+- 文件传输支持 FTP / SCP / SFTP / TFTP 上传下载；SFTP / SCP 使用独立 Paramiko SSH 客户端（不占用 Netmiko shell 连接），连接前启用旧算法兼容。切换协议自动填入默认端口（FTP 21 / SCP、SFTP 22 / TFTP 69）。传输列表列顺序为：名称、协议、方向、远程路径、文件数、总大小、状态、进度、创建时间、创建人、操作，状态位于进度之前以优先展示传输结果。传输作业全部接口（列表、详情、创建、编辑、删除、下载）在后端统一校验管理员权限，不依赖父路由挂载；所有管理员共享全部作业与下载权限，`created_by` 仅用于审计记录。
 - 远端路径原样透传，仅锐捷 RGOS 的 `flash:/` 路径自动转换为设备真实文件系统路径（依次尝试 `/data/flash/...`、`/data/...`、`flash/...`、相对路径和原始路径）；其他厂商不改写。
 - SFTP / SCP 通道设置空闲超时（默认 10 秒，可在系统设置调整）；登录账号密码可留空沿用设备凭据，填写时加密保存且不回显。
 - 完成后校验实际文件大小（SFTP / FTP SIZE / SCP / TFTP 各自校验），不一致标记 `incomplete`（前端“文件不完整”）并记录实际与预期字节数。
@@ -444,7 +444,7 @@ NetAuto/
 | 变量 | 作用 | 代码默认值 / 要求 |
 | --- | --- | --- |
 | `APP_NAME` | 平台名称（API 文档、健康检查、系统信息） | `NetAuto 网络自动化平台` |
-| `APP_ENV` | 运行环境：`development` / `production` / `test`；`production` 开启严格启动校验且初始管理员始终强制改密 | `development`；Compose 设为 `production` |
+| `APP_ENV` | 运行环境：`development` / `production` / `test`；`production` 开启严格启动校验 | `development`；Compose 设为 `production` |
 | `TIMEZONE` | 后端时区（导出时间、日志时间、定时任务 cron）；数据库存 UTC | `Asia/Shanghai` |
 | `DEBUG` | 后端调试日志 | `false` |
 | `SECRET_KEY` | JWT 签名密钥 | 开发默认值不安全；**生产必填**，>=32 位随机 |
@@ -470,7 +470,7 @@ NetAuto/
 
 **设备选项校验**：`DEVICE_REGIONS` / `DEVICE_TYPES` 至少一个选项、不可重复、每项不超过 31 字符，不能包含 `\ / * ? : [ ] < > " |` 或控制字符，不能以单引号开头 / 结尾；区域作为文件名不能以 `.` 结尾，不能使用 `CON / NUL / COM1` 等 Windows 保留名。不合法时后端拒绝启动并提示变量与选项。
 
-**生产启动校验**（`APP_ENV=production`）：`SECRET_KEY` 必须替换为至少 32 位随机值、`CREDENTIAL_KEY` 必须显式配置、`CORS_ORIGINS` 不能含 `*`、`ENABLE_MOCK_DRIVER` 必须关闭，否则拒绝启动；初始管理员固定为 `admin/admin`，不再校验初始密码。`SECRET_KEY`、`CREDENTIAL_KEY` 上线后不要随意修改。
+**生产启动校验**（`APP_ENV=production`）：`SECRET_KEY` 必须替换为至少 32 位随机值、`CREDENTIAL_KEY` 必须显式配置、`CORS_ORIGINS` 不能含 `*`、`ENABLE_MOCK_DRIVER` 必须关闭，否则拒绝启动；初始管理员口令随机生成且仅在首次创建时输出一次，不再提供固定初始口令。`SECRET_KEY`、`CREDENTIAL_KEY` 上线后不要随意修改。
 
 ### 6.2 Compose / 启动脚本 / 独立进程额外变量
 
@@ -577,12 +577,13 @@ logs/
 - **密码与令牌**：密码 PBKDF2-SHA256（260,000 次迭代）哈希；校验历史哈希迭代次数限制在 10,000~2,000,000。内置密码策略固定为至少 8 位且至少包含大写字母、小写字母、数字、特殊符号中的 3 种字符类型（前后端一致，不提供系统设置项）。修改 / 管理员改密 / 脚本重置递增 `token_version`，旧 Access Token 立即失效；账号禁用 / 删除后旧 Token 失效。
 - **登录保持与自动续期**：Access Token 为默认 15 分钟有效的短效 JWT（`type=access`，通过 `Authorization: Bearer` 携带）；Refresh Token 为不透明随机串，仅通过 `HttpOnly`、`SameSite=lax`、`Path=/api/auth` 的 Cookie `netauto_refresh_token` 下发（`Secure` 由 `AUTH_COOKIE_SECURE` 控制，默认 `auto`），响应 JSON 与 `localStorage` 均不保存 Refresh Token 原文，数据库仅存 SHA-256 哈希。每次刷新轮换令牌并滑动顺延「登录保持时长」（系统设置 `timeout.login_idle_hours`，默认 12 小时，范围 1~168；连续超过该时长无活动则失效）；同一会话族 `family_id` 在宽限窗口（30 秒）外的旧令牌重放会撤销整组会话并记录告警。窗口内并发刷新返回 409 并附带 `Retry-After`（剩余宽限秒数），不清理共享 Cookie；前端使用 Web Locks 串行化同源多标签页刷新、401 单飞刷新并重放原请求，刷新请求采用 `fetch(..., { keepalive: true })` 避免页面刷新中断响应丢失新 Cookie；遇到 409 在宽限窗口内轮询共享 Cookie / 对端标签页广播的新令牌，窗口结束后再探测一次，若仍冲突则按会话失效统一清理登录态回登录页，不把 409 当普通临时错误长期挂起。后端刷新失败返回 401 时通过异常响应头真正下发删除旧 Refresh Cookie 的 `Set-Cookie`，避免失效 Cookie 被反复携带重试。改密 / 管理员重置密码 / 禁用或删除用户 / LDAP 同步禁用或删除时撤销该用户 Refresh 会话；改密后当前浏览器重新签发会话，其他设备需重新登录；退出登录撤销当前会话并清除 Cookie。前端仅在页面可见且最近有用户操作时通过 30 秒心跳提前续期，应用启动 / 页面刷新由路由守卫等待单次 Cookie 恢复与 `fetchMe` 结果并统一处理重定向，不在守卫期间发起未等待的后台刷新，避免双重导航与 `redirect` 参数丢失。
 - **前端路由访问控制**：未登录（本地无有效 Access Token 且无法通过 HttpOnly Refresh Cookie 静默恢复）时，访问除登录页外的任意路径（含旧路径、不存在路径、尾斜杠写法）统一重定向到 `/login` 并携带 `redirect` 保留原地址；登录成功后再由路由守卫按目标路由的 `meta.roles` 判断角色是否可访问，无权访问或目标路径不存在时提示并回到当前角色默认首页；无权页面不会提前触发布局同步等加载逻辑。已登录访问登录页直接回到对应角色默认首页。登录页仅接受站内跳转路径，过滤外链、登录页自身与反斜杠等非法地址。后端接口仍按角色独立校验并返回 403。
-- **强制改密**：初始管理员固定为 `admin/admin`，无论生产还是非生产环境，使用默认密码 `admin` 登录都强制改密（兼容历史遗留的默认弱密码账号）；新增 / 编辑本地用户弹窗提供“首次登录改密”开关（对应 `must_change_password`，新增默认开启，编辑回显当前状态）：管理员编辑并填写新密码且未显式关闭开关时仍标记待改密并递增 `token_version`，显式开关值优先；`reset_admin_password.py` 清除 `must_change_password` 并递增 `token_version`（登录后不再强制改密）。AD 同步用户不触发强制改密弹窗。
+- **强制改密**：初始管理员 `admin` 首次创建时生成高强度随机一次性口令（24 位、含大写字母 / 小写字母 / 数字 / 特殊符号），仅本次启动日志 / 控制台输出一次，`must_change_password=True`，无论生产还是非生产环境首次登录都必须改密；后端在 `get_current_user` 统一强制校验并拦截 SSE 实时连接，待改密期间仅放行 `/api/auth/me`、`/api/auth/change-password`、`/api/auth/logout`、`/api/auth/refresh`，其余业务接口一律返回 403（前端弹窗仅作提示）；新增 / 编辑本地用户弹窗提供“首次登录改密”开关（对应 `must_change_password`，新增默认开启，编辑回显当前状态）：管理员编辑并填写新密码且未显式关闭开关时仍标记待改密并递增 `token_version`，显式开关值优先；`reset_admin_password.py` 清除 `must_change_password` 并递增 `token_version`（登录后不再强制改密）。AD 同步用户不触发强制改密弹窗。
+- **传输作业授权**：`/api/config/transfers` 全部接口（列表、详情、创建、编辑、删除、下载）在各自路由上统一使用 `require_admin` 后端校验，不依赖父路由挂载；所有管理员共享全部传输作业与下载权限，`created_by` 仅用于审计记录。
 - **沙箱与模板**：Jinja2 使用 `SandboxedEnvironment` + `StrictUndefined`，避免任意代码执行和未定义变量静默错误。
 - **设备操作防护**：每台设备操作前获取设备级互斥锁（见 4.3），并发上限 1~32，单进程全局 64 并发槽位；批量下发可选下发前自动备份 + 失败即停，**平台不提供自动回滚**，需回滚时通过配置比对后重新下发。高危命令检查为内置固定行为：设备执行命令与批量下发在提交前始终由后端扫描高危命令、前端二次确认，确认后后端按确认结果记录审计（不提供系统设置开关）。
-- **审计**：设备、模板、批量下发、备份、配置下载、系统设置、用户、AD 同步、RADIUS、业务工单、通知、报表、配置检查等均写系统日志；业务下发写业务日志；Web 登录成功 / 失败写系统日志（`login` / `user`，含结果、原因、来源 IP）；执行记录（批量下发、采集、传输、备份、定时运行等）仅管理员可见并记录创建人。
+- **审计**：设备、模板、批量下发、备份、配置下载、系统设置、用户、AD 同步、RADIUS、业务工单、通知、报表、配置检查等均写系统日志；业务下发写业务日志；Web 登录成功 / 失败写系统日志（`login` / `user`，含结果、原因、来源 IP）；执行记录（批量下发、采集、传输、备份、定时运行等）仅管理员可见并记录创建人（传输作业创建人仅用于审计，所有管理员共享全部作业）。
 - **来源 IP**：默认取直连地址，仅直连命中 `TRUSTED_PROXIES` 时采信 `X-Forwarded-For`。
-- **生产加固**：启动校验默认密钥、CORS、Mock 与初始管理员密码；`SECRET_KEY` / `CREDENTIAL_KEY` / `POSTGRES_PASSWORD` 使用强随机值，`CORS_ORIGINS` 限定来源；`docker-compose.yml` 限制访问权限；FTP/TFTP 仅在受控内网开放；RADIUS UDP 仅可信网络开放并为不同 NAS 配置独立密钥。
+- **生产加固**：启动校验默认密钥、CORS 与 Mock；初始管理员使用随机一次性口令并强制首次改密；`SECRET_KEY` / `CREDENTIAL_KEY` / `POSTGRES_PASSWORD` 使用强随机值，`CORS_ORIGINS` 限定来源；`docker-compose.yml` 限制访问权限；FTP/TFTP 仅在受控内网开放；RADIUS UDP 仅可信网络开放并为不同 NAS 配置独立密钥。
 - **可靠性机制**：任务记录心跳与僵尸回收（见 4.4）；Celery 统一任务模式降级 / 恢复与设备锁域隔离；日志多进程锁 + 原子替换；本地服务看门狗逐服务健康检查与自动拉起（每服务 1 小时最多 2 次，稳定运行 24 小时重置，超限后停止自动拉起；Docker 容器异常退出由 `restart: unless-stopped` 自动拉起）；`GET /health` 只检查 API 自身，不因数据库 / Redis 抖动触发整套停机。
 
 ---
@@ -661,7 +662,7 @@ API 以 `/api` 为前缀，按菜单分组：设备管理 `/api/automation/*`，
 - **Q14：为什么同步用户无法修改密码或资料？**
   AD 同步账号的资料与密码以 AD 域为准，平台只读，需在 AD 域修改；平台不允许其改密且不触发强制改密弹窗。
 - **Q15：初始管理员登录后为什么被要求改密？**
-  无论生产还是非生产环境，使用默认密码 `admin` 登录都强制改密；通过 `reset_admin_password.py` 重置后会清除待改密标记。AD 同步用户不受影响。
+  初始管理员首次创建时随机生成一次性口令并仅输出一次到启动日志 / 控制台，首次登录必须改密；待改密期间后端仅放行本人信息与改密接口，其余业务接口与 SSE 实时连接均返回 403；通过 `reset_admin_password.py` 重置后会清除待改密标记。AD 同步用户不受影响。
 - **Q16：登录保持时长如何计算，为什么一段时间没操作又要重新登录？**
   在「系统设置 → 超时设置 → 登录保持时长（小时）」配置（键 `timeout.login_idle_hours`，默认 12，范围 1~168）。登录后在时长内打开页面、切回标签页或有操作，前端会通过 `/api/auth/refresh` 轮换 Refresh Cookie 并重新顺延；连续超过该时长无任何活动则 Refresh Cookie 过期，需要重新登录。页面刷新（F5）时由路由守卫等待单次 Cookie 恢复与用户信息校验：Access Token 过期会先尝试刷新并重放原请求，成功则保留当前地址；Cookie 已失效时后端返回 401 并清除旧 Cookie，前端只执行一次导航回登录页并保留 `redirect` 参数。多标签页并发刷新由 Web Locks 串行化并由 BroadcastChannel / localStorage 同步新令牌，后端 30 秒宽限窗口内的 409 通过 `Retry-After` 控制轮询等待；窗口结束仍冲突则统一失效退出，不会出现页面刷新无效或需要反复刷新多次的情况。
 - **Q17：页面没有实时刷新 / 实时连接断开怎么办？**

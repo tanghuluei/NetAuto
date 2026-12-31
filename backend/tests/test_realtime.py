@@ -165,6 +165,38 @@ class TestRealtimeBus(unittest.TestCase):
             self.db.commit()
             self.assertFalse(realtime_api._stream_subject_valid(user_id, version))
 
+    def test_stream_rejects_must_change_password_user(self) -> None:
+        from fastapi import HTTPException
+
+        from app.core.security import create_access_token
+
+        user = User(
+            username="pending-user",
+            full_name="Pending User",
+            hashed_password="hash",
+            role="admin",
+            is_active=True,
+            must_change_password=True,
+            token_version=0,
+        )
+        self.db.add(user)
+        self.db.commit()
+        self.db.refresh(user)
+        token = create_access_token(user.username, user.role, user.token_version)
+        with mock.patch.object(realtime_api, "SessionLocal", self.SessionLocal):
+            # 待改密账号禁止建立实时推送连接，也不允许存量连接继续存活
+            with self.assertRaises(HTTPException) as ctx:
+                realtime_api._authenticate_stream(token)
+            self.assertEqual(ctx.exception.status_code, 403)
+            self.assertFalse(
+                realtime_api._stream_subject_valid(user.id, user.token_version)
+            )
+            # 完成改密清除标记后即可建立连接
+            user.must_change_password = False
+            self.db.commit()
+            user_id, version, _ = realtime_api._authenticate_stream(token)
+            self.assertEqual((user_id, version), (user.id, user.token_version))
+
 
 if __name__ == "__main__":
     unittest.main()

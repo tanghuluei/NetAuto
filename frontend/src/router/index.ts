@@ -243,8 +243,14 @@ router.beforeEach(async (to) => {
       return { path: homePath, replace: true }
     }
 
-    // 通过认证与越权校验后才同步全局默认布局，避免无权页面触发额外加载逻辑
-    await syncServerLayoutDefaults()
+    // 待改密账号后端仅放行本人信息与改密接口，跳过默认布局同步避免必然 403 的请求；
+    // 业务页面在 MainLayout 中等待改密完成后才渲染并同步默认布局
+    const mustChangePassword =
+      !!auth.user?.must_change_password && auth.user?.source !== 'ldap'
+    if (!mustChangePassword) {
+      // 通过认证与越权校验后才同步全局默认布局，避免无权页面触发额外加载逻辑
+      await syncServerLayoutDefaults()
+    }
     // 布局同步期间会话可能因刷新失败被清理，此时仍要兜底回登录页
     if (!auth.token) {
       return buildLoginLocation(to.fullPath)
