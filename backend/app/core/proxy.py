@@ -28,6 +28,13 @@ _PROXY_DNS_LOCK = threading.Lock()
 ProxyAddress = ipaddress.IPv4Address | ipaddress.IPv6Address
 
 
+def _client_host(request: Request) -> str:
+    """安全读取直连来源 IP；兼容测试桩等缺少 client 属性的请求对象。"""
+    client = getattr(request, "client", None)
+    host = getattr(client, "host", "") if client is not None else ""
+    return str(host or "")
+
+
 def trusted_proxy_list() -> list[str]:
     """返回 `TRUSTED_PROXIES` 拆分后的配置项列表。"""
     return [item.strip() for item in (get_settings().trusted_proxies or "").split(",") if item.strip()]
@@ -106,12 +113,13 @@ def resolve_client_ip(request: Request) -> str:
     `X-Forwarded-For`。从右向左跳过受信任代理，取最右侧非代理地址作为客户端，
     防止客户端在请求头中自带伪造地址（Nginx 应覆盖式写入 X-Forwarded-For）。
     """
-    client_host = request.client.host if request.client else ""
+    client_host = _client_host(request)
     if not client_host:
         return ""
     if not is_trusted_proxy(client_host):
         return client_host
-    forwarded = request.headers.get("x-forwarded-for", "")
+    headers = getattr(request, "headers", None)
+    forwarded = headers.get("x-forwarded-for", "") if headers is not None else ""
     parsed: list[ProxyAddress] = []
     for raw in forwarded.split(","):
         token = raw.strip()
@@ -135,11 +143,12 @@ def is_https_request(request: Request) -> bool:
     直连 scheme 为 https 时直接返回；否则当直连来源是受信任代理时采信
     `X-Forwarded-Proto`（多级代理取最左侧协议）。
     """
-    if request.url.scheme == "https":
+    if getattr(getattr(request, "url", None), "scheme", "") == "https":
         return True
-    client_host = request.client.host if request.client else ""
+    client_host = _client_host(request)
     if not client_host or not is_trusted_proxy(client_host):
         return False
-    proto = request.headers.get("x-forwarded-proto", "")
+    headers = getattr(request, "headers", None)
+    proto = headers.get("x-forwarded-proto", "") if headers is not None else ""
     first = proto.split(",")[0].strip().lower() if proto else ""
     return first == "https"

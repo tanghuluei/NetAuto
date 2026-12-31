@@ -72,6 +72,16 @@ from app.core.runtime_status import (
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 ROOT_DIR = BACKEND_DIR.parent
 
+
+def celerybeat_schedule_path() -> Path:
+    """返回本地 Celery Beat 调度文件路径，统一落在 DATA_DIR（默认根目录 data/）。
+
+    延迟导入配置模块，保证看门狗停止 / 状态检查等基础命令不依赖后端配置初始化。
+    """
+    from app.core.config import get_settings
+
+    return get_settings().data_path / "celerybeat-schedule"
+
 # 退出码约定：
 # 0：正常停止（用户按 Ctrl+C 或终端关闭，或正常清理后退出）
 # 2：看门狗自身配置或运行错误（异常退出）
@@ -1492,7 +1502,8 @@ class LocalStack:
                     "-l",
                     "info",
                     "--schedule",
-                    "data/celerybeat-schedule",
+                    # 调度文件统一落在 DATA_DIR（默认项目根目录 data/），与数据库及运行数据保持一致
+                    str(celerybeat_schedule_path()),
                 ],
                 BACKEND_DIR,
                 backend_service_log_path("celery-beat"),

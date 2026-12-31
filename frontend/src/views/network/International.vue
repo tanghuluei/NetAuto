@@ -1,31 +1,24 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { reactive, ref } from 'vue'
+import { ElMessage } from 'element-plus'
 import { Monitor, Plus, Refresh, Search } from '@element-plus/icons-vue'
 import {
-  batchDeleteNetworkRequests,
-  createNetworkRequest,
-  deleteNetworkRequest,
-  getErrorMessage,
   getNetworkDeviceBusinessTypes,
   getNetworkLocations,
-  getNetworkRequests,
-  getNetworkWifiNames,
-  exportNetworkData,
-  updateNetworkRequest
+  getNetworkWifiNames
 } from '../../api'
 import DeployDialog from '../../components/network/DeployDialog.vue'
 import DeployLogDialog from '../../components/network/DeployLogDialog.vue'
+import { useNetworkRequestPage } from '../../composables/useNetworkRequestPage'
 import { useAppSettingsStore } from '../../stores/appSettings'
 import { useAuthStore } from '../../stores/auth'
 import { formatTime, type NetworkRequest } from '../../types'
+import { PAGE_SIZE_OPTIONS } from '../../utils/pageSize'
 import {
   MAC_FORMAT_PLACEHOLDER,
   networkRowStatusLabel,
   networkRowStatusType
 } from '../../utils/network'
-import { PAGE_SIZE_OPTIONS, readPageSize, savePageSize } from '../../utils/pageSize'
-import { useRealtime } from '../../utils/realtime'
 
 interface InternationalForm {
   mac_address: string
@@ -45,56 +38,57 @@ const emit = defineEmits<{ changed: [] }>()
 const auth = useAuthStore()
 const appSettings = useAppSettingsStore()
 
-const loading = ref(false)
-const saving = ref(false)
-const list = ref<NetworkRequest[]>([])
-const total = ref(0)
-const page = ref(1)
-const pageSize = ref(readPageSize('network-international', 30, PAGE_SIZE_OPTIONS))
 const filters = reactive({ status: '', keyword: '' })
 const locations = ref<string[]>([])
 const wifiNames = ref<string[]>([])
 const bizTypes = ref<string[]>([])
-const selection = ref<NetworkRequest[]>([])
-const exporting = ref(false)
-
-const dialogVisible = ref(false)
-const editingId = ref<number | null>(null)
 const form = reactive<InternationalForm>(emptyForm())
-const deployVisible = ref(false)
-const deployRef = ref<InstanceType<typeof DeployDialog>>()
-const undoVisible = ref(false)
-const undoRef = ref<InstanceType<typeof DeployDialog>>()
-const logVisible = ref(false)
-const logRef = ref<InstanceType<typeof DeployLogDialog>>()
+
+const {
+  loading,
+  saving,
+  list,
+  total,
+  page,
+  pageSize,
+  selection,
+  exporting,
+  dialogVisible,
+  editingId,
+  deployVisible,
+  deployRef,
+  undoVisible,
+  undoRef,
+  logVisible,
+  logRef,
+  loadList,
+  search,
+  exportList,
+  resetFilters,
+  handlePageChange,
+  handleSizeChange,
+  openDeploy,
+  openUndo,
+  handleTaskFinished,
+  openLog,
+  removeRow,
+  batchDelete,
+  submitRequest
+} = useNetworkRequestPage({
+  module: 'international',
+  exportType: 'international',
+  pageSizeKey: 'network-international',
+  filters,
+  onChanged: () => emit('changed'),
+  loadMeta,
+  refreshMetaOnRealtime: true
+})
 
 function emptyForm(): InternationalForm {
   return { mac_address: '', biz_type: '', locations: [], wifi_name: '', reason: '' }
 }
 
-async function loadList(showLoading = true) {
-  // SSE 推送触发的静默刷新不显示加载遮罩
-  if (showLoading) loading.value = true
-  try {
-    const result = await getNetworkRequests('international', {
-      page: page.value,
-      page_size: pageSize.value,
-      status: filters.status || undefined,
-      keyword: filters.keyword.trim() || undefined
-    })
-    list.value = result.items
-    total.value = result.total
-  } catch (error) {
-    if (showLoading) {
-      list.value = []
-      total.value = 0
-      ElMessage.error(getErrorMessage(error))
-    }
-  } finally {
-    if (showLoading) loading.value = false
-  }
-}
-
+/** 加载下拉元数据：位置标签、WiFi 名称、业务类型，失败时允许手动输入 */
 async function loadMeta() {
   try {
     const [locationTags, wifiOptions, types] = await Promise.all([
@@ -108,45 +102,6 @@ async function loadMeta() {
   } catch {
     // 下拉选项来源于设备台账，加载失败时允许手动输入业务类型
   }
-}
-
-function search() {
-  page.value = 1
-  loadList()
-}
-
-async function exportList() {
-  if (exporting.value) return
-  exporting.value = true
-  try {
-    await exportNetworkData('international', {
-      status: filters.status || undefined,
-      keyword: filters.keyword.trim() || undefined
-    })
-    ElMessage.success('导出已开始')
-  } catch (error) {
-    ElMessage.error(getErrorMessage(error))
-  } finally {
-    exporting.value = false
-  }
-}
-
-function resetFilters() {
-  filters.status = ''
-  filters.keyword = ''
-  search()
-}
-
-function handlePageChange(value: number) {
-  page.value = value
-  loadList()
-}
-
-function handleSizeChange(value: number) {
-  pageSize.value = value
-  savePageSize('network-international', value)
-  page.value = 1
-  loadList()
 }
 
 function openDialog() {
@@ -178,129 +133,8 @@ async function submit() {
     ElMessage.warning('请填写必填项（MAC地址、业务类型、楼栋/位置、WiFi名称）')
     return
   }
-  saving.value = true
-  try {
-    const payload = { ...form }
-    if (editingId.value) {
-      const result = await updateNetworkRequest('international', editingId.value, payload)
-      ElMessage.success(result?.message || '修改成功, 已重新提交审批')
-    } else {
-      const result = await createNetworkRequest('international', payload)
-      if (result?.auto_deployed) {
-        ElMessage.success(result.message || '已自动下发')
-      } else if (result?.auto_deployed === false) {
-        ElMessage.warning(result.message || '已提交, 但自动下发失败')
-      } else {
-        ElMessage.success(
-          result?.message ||
-            (appSettings.networkApproval('international')
-              ? '已提交, 等待审批'
-              : '已提交, 进入待下发')
-        )
-      }
-    }
-    dialogVisible.value = false
-    editingId.value = null
-    await loadList()
-    emit('changed')
-  } catch (error) {
-    ElMessage.error(getErrorMessage(error))
-  } finally {
-    saving.value = false
-  }
+  await submitRequest({ ...form })
 }
-
-function openDeploy(id: number) {
-  deployRef.value?.open(id)
-}
-
-/** 打开独立撤销确认弹窗（预览撤销命令后再提交后台撤销任务） */
-function openUndo(id: number) {
-  undoRef.value?.open(id)
-}
-
-function handleTaskFinished() {
-  loadList()
-  emit('changed')
-}
-
-function openLog(row: NetworkRequest) {
-  logRef.value?.open(row.deploy_log || [])
-}
-
-async function removeRow(row: NetworkRequest) {
-  try {
-    await ElMessageBox.confirm(
-      '确认删除该工单？删除操作将记录系统日志且不可恢复。',
-      '删除确认',
-      { type: 'warning' }
-    )
-  } catch {
-    return
-  }
-  try {
-    const result = await deleteNetworkRequest('international', row.id)
-    ElMessage.success(result.message || '已删除')
-    await loadList()
-    emit('changed')
-  } catch (error) {
-    ElMessage.error(getErrorMessage(error))
-  }
-}
-
-async function batchDelete() {
-  if (!selection.value.length) return
-  if (selection.value.some((row) => row.needs_undo)) {
-    ElMessage.warning('选中工单中包含尚未完成撤销的工单，请先逐条完成撤销')
-    return
-  }
-  if (
-    selection.value.some(
-      (row) => row.status === 'deploying' || row.undo_status === 'undoing'
-    )
-  ) {
-    ElMessage.warning('选中工单中包含正在下发或撤销中的工单，请等待执行完成后再删除')
-    return
-  }
-  try {
-    await ElMessageBox.confirm(
-      `确认删除选中的 ${selection.value.length} 条工单？删除操作将记录日志且不可恢复。`,
-      '批量删除',
-      { type: 'warning' }
-    )
-  } catch {
-    return
-  }
-  try {
-    const result = await batchDeleteNetworkRequests(
-      'international',
-      selection.value.map((row) => row.id)
-    )
-    ElMessage.success(result.message || `已删除 ${result.deleted} 条`)
-    await loadList()
-    emit('changed')
-  } catch (error) {
-    ElMessage.error(getErrorMessage(error))
-  }
-}
-
-// 网络工单状态 / 下发进度变化时由 SSE 推送静默刷新列表并通知父页面更新计数
-useRealtime(
-  'network',
-  () => {
-    loadList(false)
-    loadMeta()
-    emit('changed')
-  },
-  { debounceMs: 600 }
-)
-
-onMounted(() => {
-  loadList()
-  loadMeta()
-  appSettings.load()
-})
-
 </script>
 
 <template>

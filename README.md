@@ -132,10 +132,11 @@ cd backend
 python -m unittest discover -s tests
 ```
 
-前端类型检查与构建：
+前端类型检查与构建（TypeScript 已开启 `strict`，`npm run type-check` 同时检查 `src` 与 `vite.config.ts`）：
 
 ```bash
 cd frontend
+npm ci
 npm run type-check
 npm run build
 ```
@@ -302,13 +303,13 @@ NetAuto/
 ├── backend/
 │   ├── app/
 │   │   ├── api/                 # REST 接口：auth、automation、config、users、system、network、server-manage、notifications、reports、dashboard、realtime（SSE）
-│   │   ├── core/                # 配置、数据库、JWT、密码哈希、凭据加密、日志设置与轮转、系统日志、实时推送事件总线（realtime.py）、依赖
+│   │   ├── core/                # 配置、数据库、JWT、密码哈希、凭据加密、受信任代理解析（proxy.py）、日志设置与轮转、系统日志、实时推送事件总线（realtime.py）、依赖
 │   │   ├── drivers/             # 设备驱动抽象、Netmiko 驱动、厂商注册表、SSH 旧算法兼容
 │   │   ├── models/              # SQLAlchemy 数据模型（自动化设备、业务工单、系统设置等）
 │   │   ├── schemas.py
 │   │   ├── radius/              # RADIUS 分层实现：protocol.py 协议向量、config.py 配置、builtin.py/auth.py 认证授权、accounting.py 计费、probe.py 探测、proxy.py 代理熔断、gateway.py 主备、dedup.py 去重、runtime.py 状态指标、sessions.py/audit.py/auth_test.py
 │   │   ├── servers/             # 独立服务器进程入口：radius_server.py（含 UDP 监听热重载、限流、去重与指标）、file_server.py
-│   │   ├── services/            # 批量下发、文件传输、采集、配置检查、备份、调度、任务分发、设置、初始化、radius_service.py/radius_protocol.py 兼容门面、network/（工单流程 / deploy_task_service 下发任务 / executor 执行器 / template_dsl 模板 DSL 安全渲染）、report 等
+│   │   ├── services/            # 批量下发、文件传输、采集、配置检查（config_check_service 调度执行 + config_check_engine 规则求值）、设备自动发现（discovery_service 扫描入库 + discovery_policies 策略校验匹配）、备份、调度、任务分发、设置、初始化、radius_service.py/radius_protocol.py 兼容门面、network/（工单流程 / deploy_task_service 下发任务 / executor 执行器 / template_dsl 模板 DSL 安全渲染）、report 等
 │   │   ├── workers/             # Celery 应用与任务（celery_app.py、tasks.py）
 │   │   ├── main.py              # FastAPI 入口（仅 API，含 colorama 初始化与启动校验）
 │   │   └── watchdog.py          # 本地服务看门狗（仅本地部署，python -m app.watchdog local|start|stop）
@@ -323,22 +324,24 @@ NetAuto/
 │   │   ├── test_loop_heartbeat.py
 │   │   ├── test_network_deploy_tasks.py
 │   │   ├── test_realtime.py
+│   │   ├── test_trusted_proxy.py    # 受信任代理 / XFF 来源解析测试
 │   │   ├── test_watchdog.py
 │   │   └── test_web_login_system_log.py
 │   ├── requirements.txt
 │   ├── Dockerfile               # 后端镜像（API / worker / beat / servers）
 │   ├── start_servers.sh         # 独立服务器进程统一启动脚本（Docker servers 容器 / Linux 手动）
-│   ├── .dockerignore
-│   └── data/                    # SQLite / 运行数据（不入库）
+│   └── .dockerignore
 ├── frontend/
 │   ├── src/
-│   │   ├── components/          # AccountSettings、ConfigDiff、描述表、下发弹窗等
+│   │   ├── api/                 # 按业务域拆分的接口模块：http（客户端/拦截器/下载/错误消息）、auth、devices、system、network、configCheck、radius、notifications；index.ts 统一导出
+│   │   ├── components/          # AccountSettings、ConfigDiff、描述表、下发弹窗、统一密码输入框（MaskedPasswordInput）等
+│   │   ├── composables/         # 跨页面复用逻辑：useNetworkRequestPage（三类业务工单页列表/分页/导出/删除/下发弹窗公共逻辑）
+│   │   ├── directives/          # labelClickGuard（表单标签空白区域点击拦截，替代原全局 DOM 观察）
 │   │   ├── layouts/             # 主布局与侧边菜单
 │   │   ├── router/              # 前端路由与角色守卫
 │   │   ├── stores/              # auth、appSettings（业务工单开关等）
 │   │   ├── views/               # 各功能页面：Devices、BatchDeploy、Transfers、Collectors、ConfigCheck、Settings、network/ 等
 │   │   ├── utils/               # 通用工具：认证会话与刷新、SSE 实时客户端（realtime.ts）、分页、Tab 参数、密码校验等
-│   │   ├── api/index.ts
 │   │   └── types.ts
 │   ├── nginx.conf
 │   ├── Dockerfile               # 前端镜像（Node 构建 + Nginx）
@@ -360,6 +363,8 @@ NetAuto/
 │   ├── task/<任务类型>/<YYYY-MM-DD_HH-mm-ss>/...
 │   ├── network/deploy.log
 │   └── system.log/system_logs.log
+├── data/                        # 本地 SQLite / 运行数据（自动创建；除 ui_layout_defaults.json 外不入库）
+│   └── ui_layout_defaults.json  # 全局默认表格列宽 / 分页配置
 ├── .env                         # 根目录环境变量（需手工创建，仓库未提供 .env.example）
 ├── docker-compose.yml
 ├── start_windows.bat
@@ -479,12 +484,12 @@ NetAuto/
 | `ACCESS_TOKEN_EXPIRE_MINUTES` | Access Token（JWT）有效期（分钟）；短效令牌，过期后前端自动用 HttpOnly Refresh Cookie 续期 | `15` |
 | `REFRESH_TOKEN_EXPIRE_HOURS` | Refresh Token 默认登录保持时长（小时）；可在系统设置「超时设置 → 登录保持时长（小时）」中覆盖（键 `timeout.login_idle_hours`，1~168） | `12` |
 | `AUTH_COOKIE_SECURE` | Refresh Cookie 的 `Secure` 属性：`auto` 按请求是否 HTTPS 自动决定（兼容当前纯 HTTP 与未来 HTTPS 反代），`true` 始终开启，`false` 关闭 | `auto` |
-| `DATABASE_URL` | 数据库连接串 | 本地 SQLite `backend/data/netauto.db`；Compose 覆盖为 PostgreSQL |
+| `DATABASE_URL` | 数据库连接串 | 本地 SQLite `./data/netauto.db`；Compose 覆盖为 PostgreSQL |
 | `REDIS_URL` | Celery 消息代理、设备锁与 SSE 跨进程事件广播 Redis 地址 | `redis://localhost:6379/0`；仅 `RUNTIME_MODE=celery` 使用 |
 | `REALTIME_REDIS_ENABLED` | SSE 事件是否通过 Redis Pub/Sub 跨进程广播；设为 `false` 时仅进程内推送（无 Redis 的单机部署可关闭） | `true` |
 | `RUNTIME_MODE` | 运行模式：`eager`（本地回退 runner：8 worker + 有界队列 128）/ `celery`（Worker + Beat，失联自动降级 `degraded_local`）；兼容旧环境变量 `TASK_MODE` | `eager`；Compose 用 `celery` |
 | `CELERY_DEGRADE_GRACE_SECONDS` | Celery 失联后设备锁宽限期（秒），0 表示立即降级 | `60`，范围 0~3600 |
-| `DATA_DIR` | 运行数据目录（上传 / 下载中转、FTP/TFTP 共享根目录、布局默认值、Celery Beat 调度文件） | `./backend/data`；Compose 为 `/app/data` |
+| `DATA_DIR` | 运行数据目录（上传 / 下载中转、FTP/TFTP 共享根目录、布局默认值、Celery Beat 调度文件） | `./data`；Compose 为 `/app/data` |
 | `CREDENTIAL_KEY` | 设备密码、网络设备密码、传输密码、渠道 / RADIUS / AD 等敏感字段的 Fernet 密钥 | 空；为空时开发环境从 `SECRET_KEY` 派生；**生产必填且必须显式配置** |
 | `AUTO_CREATE_TABLES` | 启动时自动建表、初始化管理员与业务种子数据 | `true` |
 | `ENABLE_MOCK_DRIVER` | 启用 Mock 设备驱动（仅测试） | `false`；生产禁止开启 |
@@ -603,7 +608,7 @@ logs/
 
 ## 8. 安全与可靠性
 
-- **凭据加密**：设备账号 / 密码 / 特权密码、业务网络设备密码、文件传输密码、AD 绑定密码、FTP 密码、RADIUS 共享密钥、通知渠道密钥等均用 `CREDENTIAL_KEY` 做 Fernet 对称加密存储；接口不回显密码明文（仅文件服务器 FTP 密码（默认 `ftp`）与 AD 绑定密码按接口设计供管理员页面掩码 + 按住眼睛查看，编辑留空保持原值）。全站密码输入框统一 `*` 掩码且不显示查看按钮。
+- **凭据加密**：设备账号 / 密码 / 特权密码、业务网络设备密码、文件传输密码、AD 绑定密码、FTP 密码、RADIUS 共享密钥、通知渠道密钥等均用 `CREDENTIAL_KEY` 做 Fernet 对称加密存储；接口不回显密码明文（仅文件服务器 FTP 密码（默认 `ftp`）与 AD 绑定密码按接口设计供管理员页面掩码 + 按住眼睛查看，编辑留空保持原值）。全站密码输入框统一使用原生 `type="password"` 语义（浏览器原生掩码、兼容密码管理器与自动填充，且不显示查看按钮）；仅文件服务器 FTP 密码与 AD 绑定密码按设计保留「按住眼睛临时查看」交互。
 - **密码与令牌**：密码 PBKDF2-SHA256（260,000 次迭代）哈希；校验历史哈希迭代次数限制在 10,000~2,000,000。内置密码策略固定为至少 8 位且至少包含大写字母、小写字母、数字、特殊符号中的 3 种字符类型（前后端一致，不提供系统设置项）。修改 / 管理员改密 / 脚本重置递增 `token_version`，旧 Access Token 立即失效；账号禁用 / 删除后旧 Token 失效。
 - **登录保持与自动续期**：Access Token 为默认 15 分钟有效的短效 JWT（`type=access`，通过 `Authorization: Bearer` 携带）；Refresh Token 为不透明随机串，仅通过 `HttpOnly`、`SameSite=lax`、`Path=/api/auth` 的 Cookie `netauto_refresh_token` 下发（`Secure` 由 `AUTH_COOKIE_SECURE` 控制，默认 `auto`），响应 JSON 与 `localStorage` 均不保存 Refresh Token 原文，数据库仅存 SHA-256 哈希。每次刷新轮换令牌并滑动顺延「登录保持时长」（系统设置 `timeout.login_idle_hours`，默认 12 小时，范围 1~168；连续超过该时长无活动则失效）；同一会话族 `family_id` 在宽限窗口（30 秒）外的旧令牌重放会撤销整组会话并记录告警。窗口内并发刷新返回 409 并附带 `Retry-After`（剩余宽限秒数），不清理共享 Cookie；前端使用 Web Locks 串行化同源多标签页刷新、401 单飞刷新并重放原请求，刷新请求采用 `fetch(..., { keepalive: true })` 避免页面刷新中断响应丢失新 Cookie；遇到 409 在宽限窗口内轮询共享 Cookie / 对端标签页广播的新令牌，窗口结束后再探测一次，若仍冲突则按会话失效统一清理登录态回登录页，不把 409 当普通临时错误长期挂起。后端刷新失败返回 401 时通过异常响应头真正下发删除旧 Refresh Cookie 的 `Set-Cookie`，避免失效 Cookie 被反复携带重试。改密 / 管理员重置密码 / 禁用或删除用户 / LDAP 同步禁用或删除时撤销该用户 Refresh 会话；改密后当前浏览器重新签发会话，其他设备需重新登录；退出登录撤销当前会话并清除 Cookie。前端仅在页面可见且最近有用户操作时通过 30 秒心跳提前续期，应用启动 / 页面刷新由路由守卫等待单次 Cookie 恢复与 `fetchMe` 结果并统一处理重定向，不在守卫期间发起未等待的后台刷新，避免双重导航与 `redirect` 参数丢失。
 - **前端路由访问控制**：未登录（本地无有效 Access Token 且无法通过 HttpOnly Refresh Cookie 静默恢复）时，访问除登录页外的任意路径（含旧路径、不存在路径、尾斜杠写法）统一重定向到 `/login` 并携带 `redirect` 保留原地址；登录成功后再由路由守卫按目标路由的 `meta.roles` 判断角色是否可访问，无权访问或目标路径不存在时提示并回到当前角色默认首页；无权页面不会提前触发布局同步等加载逻辑。已登录访问登录页直接回到对应角色默认首页。登录页仅接受站内跳转路径，过滤外链、登录页自身与反斜杠等非法地址。后端接口仍按角色独立校验并返回 403。
@@ -629,13 +634,13 @@ API 以 `/api` 为前缀，按菜单分组：设备管理 `/api/automation/*`，
 | 配置生成 | `GET/POST /api/config/templates`、`PUT .../{id}`、`POST .../{id}/render` |
 | 批量下发 | `POST /api/config/batch-deploy`、`POST .../check`、`GET /api/config/batch-deploy`、`GET/PUT/DELETE .../{id}`、`GET .../{id}/targets/{target_id}/log` |
 | 文件传输 | `GET/POST /api/config/transfers`、`GET/PUT/DELETE .../{id}`、`GET .../{id}/targets/{target_id}/download` |
-| 信息采集 | `GET/POST /api/config/collectors`、`PUT/DELETE .../{id}`、`POST .../validate-textfsm`、`POST .../extract-textfsm-headers`、`GET/PUT .../header-mapping`、`GET .../vendors`、`POST/GET .../tasks`、`GET/PUT/DELETE .../tasks/{id}`、`GET .../tasks/{id}/export`、`GET .../runs`、`GET .../{id}/runs`、`GET .../{id}/runs/{run_id}/log` |
+| 信息采集 | `GET/POST /api/config/collectors`、`PUT/DELETE .../{id}`、`POST .../validate-textfsm`、`GET/PUT .../header-mapping`、`POST/GET .../tasks`、`GET/PUT/DELETE .../tasks/{id}`、`GET .../tasks/{id}/export` |
 | 配置检查 | `GET/POST /api/config/config-check/rules`、`GET/PUT/DELETE .../rules/{id}`、`POST/GET .../runs`、`GET/PUT/DELETE .../runs/{id}` |
 | 用户管理 | `GET/POST /api/users/local`、`PUT/DELETE .../local/{id}`、`GET /api/users/sync`、`GET/PUT .../sync/config`、`GET .../sync/browse`、`POST .../sync/run`、`POST .../sync/batch-update`、`POST .../sync/batch-delete` |
 | 系统管理 | `GET/POST /api/system/scheduled-tasks`、`PUT/DELETE .../{id}`、`POST .../{id}/run`、`GET .../{id}/runs`、`POST /api/system/scheduled-tasks/discover-policies/preview`（自动发现策略匹配测试）；`GET/PUT /api/system/settings`、`GET .../public`、`GET .../system-info`、`GET/PUT .../layout-defaults`、`GET /api/system/log-files/info`、`GET /api/system/logs`、`GET /api/system/runtime-logs`（只读转换展示 `backend.log` 6 个服务当前活跃日志的关键信息） |
 | 文件服务器 | `GET/PUT /api/server-manage/file-server/config`、`GET .../status` |
 | RADIUS | `GET/PUT .../radius/builtin-config`、`GET .../radius/runtime-status`、`GET/PUT .../radius/failover-config`、`GET/POST .../radius/external-servers`、`PUT/DELETE .../external-servers/{id}`、`POST .../external-servers/{id}/probe`、`GET/POST .../radius/nas-clients`、`PUT/DELETE .../nas-clients/{id}`、`POST .../radius/auth-test`（支持 `test_mode=simulate|udp`）、`GET/POST .../radius/policies`、`PUT/DELETE .../policies/{id}`、`GET .../radius/sessions`、`GET .../radius/audit-logs` |
-| 业务工单 | `GET/POST /api/network/devices`（及 `{id}` 更新删除、`locations`、`wifi-names`、`business-types`）、`GET/POST .../dhcp-servers`（及 `campuses`、`business-types`）、`GET/POST .../command-templates`、`GET/POST .../mac-whitelist|ip-binding|international`、`GET .../{module}/pending-approval`、`POST .../{module}/{id}/approve`、`GET .../{module}/deploy-preview/{id}`（可选 `?action=undo` 预览撤销命令）、`POST .../deploy|retry|undo/{id}`（提交后台任务并返回 `task_id` / 任务快照）、`PUT/DELETE .../{module}/{id}`（删除前校验撤销状态）、`POST .../batch-delete`（含未完成撤销工单整批拒绝）、`POST .../ip-binding/resolve-scope`、`GET .../stats|my-requests|pending-tasks|business-logs`、`GET /api/network/deploy-tasks/{task_id}`（轮询下发任务 / 目标结果）、`POST .../import/{kind}`、`GET .../export/{kind}` |
+| 业务工单 | `GET/POST /api/network/devices`（及 `{id}` 更新删除、`locations`、`wifi-names`、`business-types`）、`GET/POST .../dhcp-servers`（及 `campuses`、`business-types`）、`GET/POST .../command-templates`、`GET/POST .../mac-whitelist|ip-binding|international`、`GET .../{module}/pending-approval`、`POST .../{module}/{id}/approve`、`GET .../{module}/deploy-preview/{id}`（可选 `?action=undo` 预览撤销命令）、`POST .../deploy|undo/{id}`（提交后台任务并返回 `task_id` / 任务快照；下发失败重试由再次 `deploy` 仅克隆最近任务失败目标完成）、`PUT/DELETE .../{module}/{id}`（删除前校验撤销状态）、`POST .../batch-delete`（含未完成撤销工单整批拒绝）、`POST .../ip-binding/resolve-scope`、`GET .../stats|business-logs`（仪表盘汇总 `/api/dashboard/summary` 内联 `my_requests` 与 `pending_tasks`）、`GET /api/network/deploy-tasks/{task_id}`（轮询下发任务 / 目标结果）、`POST .../import/{kind}`、`GET .../export/{kind}` |
 | 通知与报表 | `GET/POST /api/notifications/channels`、`PUT/DELETE .../{id}`、`POST .../{id}/send`、`GET .../logs`；`GET/POST /api/reports`、`GET/DELETE /api/reports/{id}`、`GET /api/reports/{id}/export` |
 | 实时推送 | `GET /api/realtime/events`（SSE，`Authorization: Bearer`，支持 `topics` 过滤，心跳携带 `server_time`） |
 | 仪表盘 | `GET /api/dashboard/summary` |

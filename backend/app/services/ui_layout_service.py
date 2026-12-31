@@ -1,6 +1,6 @@
 """前端表格列宽 / 分页大小的全局默认布局配置。
 
-配置保存在数据目录的 ui_layout_defaults.json 文件（默认 backend/data），
+配置保存在数据目录的 ui_layout_defaults.json 文件（默认 ./data），
 项目启动时读取并缓存在内存中，保存时同步落盘并更新缓存，不再写入数据库。
 """
 

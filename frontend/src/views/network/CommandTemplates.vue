@@ -407,7 +407,7 @@ onMounted(() => {
           <el-table-column prop="business_type" label="申请类型" width="130">
           <template #default="{ row }">
             <el-tag v-if="row.business_type" size="small" type="info" class="tag-gap">
-              {{ BIZ_LABELS[row.business_type] || row.business_type }}
+              {{ BIZ_LABELS[row.business_type as NetworkModule] || row.business_type }}
             </el-tag>
             <span v-else>-</span>
           </template>

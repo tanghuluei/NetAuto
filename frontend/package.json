@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "type-check": "vue-tsc --noEmit"
+    "type-check": "vue-tsc --noEmit && tsc -p tsconfig.node.json --noEmit"
   },
   "dependencies": {
     "@element-plus/icons-vue": "^2.3.1",
@@ -18,6 +18,7 @@
     "vue-router": "^4.4.0"
   },
   "devDependencies": {
+    "@types/node": "^22.20.8",
     "@vitejs/plugin-vue": "^5.0.4",
     "typescript": "^5.5.3",
     "vite": "^5.3.3",

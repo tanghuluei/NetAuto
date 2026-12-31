@@ -3,7 +3,9 @@ dist/
 logs/
 .venv/
 __pycache__/
-backend/data/
+# 根目录运行数据：运行期文件不入库，保留全局布局默认配置
+/data/*
+!/data/ui_layout_defaults.json
 # Office 临时锁文件（如 ~$NetAuto使用说明书.docx），不纳入版本管理
 ~$*
 

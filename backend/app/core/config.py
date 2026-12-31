@@ -124,7 +124,7 @@ class Settings(BaseSettings):
     # Refresh Cookie 的 Secure 策略：auto=按请求是否 HTTPS 自动决定，true=始终 Secure，false=关闭
     auth_cookie_secure: str = "auto"
 
-    database_url: str = f"sqlite:///{(PROJECT_ROOT / 'backend' / 'data' / 'netauto.db').as_posix()}"
+    database_url: str = f"sqlite:///{(PROJECT_ROOT / 'data' / 'netauto.db').as_posix()}"
     redis_url: str = "redis://localhost:6379/0"
     # 实时推送（SSE）跨进程事件是否通过 Redis Pub/Sub 广播；无 Redis 时可关闭，仅保留进程内推送
     realtime_redis_enabled: bool = True
@@ -135,7 +135,7 @@ class Settings(BaseSettings):
     )
     # Celery 运行中失联时，设备锁为在途任务保留的宽限期（秒），0 表示立即降级
     celery_degrade_grace_seconds: int = 60
-    data_dir: str = "./backend/data"
+    data_dir: str = "./data"
 
     credential_key: str = ""
     auto_create_tables: bool = True

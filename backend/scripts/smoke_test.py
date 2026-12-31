@@ -16,9 +16,9 @@ try:  # Windows 控制台默认 GBK，避免中文/符号输出报错
 except Exception:
     pass
 
-# 独立测试库固定放在 backend/data 下，避免污染正式库。
+# 独立测试库固定放在根目录 data 下，避免污染正式库。
 _project_root = pathlib.Path(__file__).resolve().parents[2]
-_db_file = _project_root / "backend" / "data" / "smoke_test.db"
+_db_file = _project_root / "data" / "smoke_test.db"
 _db_file.parent.mkdir(parents=True, exist_ok=True)
 
 os.environ.setdefault("DATABASE_URL", f"sqlite:///{_db_file.as_posix()}")

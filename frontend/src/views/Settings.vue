@@ -33,7 +33,7 @@ const liveServerTime = computed(() => formatTime(new Date(serverNow.value).toISO
 const liveUptimeText = computed(() => {
   const info = systemInfo.value
   if (!info) return '-'
-  const started = Date.parse(info.started_at)
+  const started = info.started_at ? Date.parse(info.started_at) : Number.NaN
   if (!Number.isFinite(started)) return formatDuration(info.uptime_seconds)
   return formatDuration(Math.max(0, Math.floor((serverNow.value - started) / 1000)))
 })
