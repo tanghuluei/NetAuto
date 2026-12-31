@@ -110,17 +110,6 @@ def _drop_table(connection, table: str, cascade: bool = False) -> None:
     connection.execute(text(f"DROP TABLE IF EXISTS {table}{suffix}"))
 
 
-def _unique_name(connection, base: str) -> str:
-    name = base
-    index = 2
-    while connection.execute(
-        text("SELECT 1 FROM collectors WHERE name = :name"), {"name": name}
-    ).first():
-        name = f"{base} ({index})"
-        index += 1
-    return name
-
-
 def _ensure_columns() -> None:
     """轻量兼容旧库：create_all 不会给已有表补列。"""
     with engine.begin() as connection:

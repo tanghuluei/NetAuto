@@ -213,34 +213,6 @@ def _build_request(
     return _tlv(0x30, message_body), request_id
 
 
-def build_get_request(oids, community: str, request_id: int | None = None) -> tuple[bytes, int]:
-    """构造 SNMP v2c GET 请求报文，返回报文字节与 request-id。"""
-    return _build_request(oids, community, _PDU_GET_REQUEST, request_id=request_id)
-
-
-def build_get_next_request(oids, community: str, request_id: int | None = None) -> tuple[bytes, int]:
-    """构造 SNMP v2c GETNEXT 请求报文。"""
-    return _build_request(oids, community, _PDU_GET_NEXT_REQUEST, request_id=request_id)
-
-
-def build_get_bulk_request(
-    oids,
-    community: str,
-    max_repetitions: int = _DEFAULT_BULK_REPETITIONS,
-    request_id: int | None = None,
-) -> tuple[bytes, int]:
-    """构造 SNMP v2c GETBULK 请求报文（non-repeaters=0，max-repetitions 取正整数）。"""
-    repetitions = max(1, int(max_repetitions))
-    return _build_request(
-        oids,
-        community,
-        _PDU_GET_BULK_REQUEST,
-        error_status=0,
-        error_index=repetitions,
-        request_id=request_id,
-    )
-
-
 def _parse_response_varbinds(data: bytes, request_id: int | None = None) -> list[tuple[str, int, str]]:
     """解析 SNMP 响应，按顺序返回 (OID, 值标签, 字符串值) 列表。"""
     tag, body, _ = _decode_tlv(data)
@@ -290,14 +262,6 @@ def _parse_response_varbinds(data: bytes, request_id: int | None = None) -> list
             continue
         result.append((oid, value_tag, _decode_varbind_value(value_tag, value_data)))
     return result
-
-
-def parse_get_response(data: bytes, request_id: int | None = None) -> dict[str, str]:
-    """解析 SNMP GET 响应，返回 {OID: 字符串值} 映射。"""
-    return {
-        oid: value
-        for oid, _tag, value in _parse_response_varbinds(data, request_id)
-    }
 
 
 def _snmp_request_once(
@@ -380,18 +344,6 @@ def _snmp_get_once(
         retries=retries,
     )
     return {oid: value for oid, _tag, value in varbinds}
-
-
-def snmp_get(
-    host: str,
-    community: str,
-    oids=DEFAULT_SNMP_OIDS,
-    port: int = 161,
-    timeout: float = 2.0,
-    retries: int = 1,
-) -> dict[str, str]:
-    """向目标发送 SNMP v2c GET 请求并解析响应。"""
-    return _snmp_get_once(host, community, oids, port=port, timeout=timeout, retries=retries)
 
 
 def snmp_get_available(

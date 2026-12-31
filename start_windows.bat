@@ -133,8 +133,8 @@ if not exist "frontend\node_modules" (
 echo ---------- 5. 通过看门狗启动整套本地业务 ----------
 echo 本地模式：看门狗在后台独立隐藏控制台运行，先拉起 API，健康后拉起文件服务器、RADIUS、Celery（可选）与前端；
 echo 看门狗与每个服务各自使用独立隐藏控制台，API 热重载不会影响看门狗或其他服务；
-echo 运行中逐服务监控，单个服务异常时只自动拉起该服务（每服务 1 小时最多 2 次，稳定 24 小时重置），
-echo 超限后停止自动拉起该服务；关闭本窗口不会停止服务，数据库与 Redis 不受管理。
+echo 运行中并发监控并逐服务自动拉起（每服务 1 小时最多 2 次，满额等待窗口释放后继续重试；连续失败按指数退避），
+echo 稳定运行 10 分钟重置退避层级、满 24 小时清空窗口计数；休眠恢复与 API 热重载有宽限期，关闭本窗口不会停止服务。
 echo [4/4] 正在启动本地服务看门狗...
 echo.
 echo 前端地址: http://localhost:%VITE_PORT%
@@ -142,8 +142,8 @@ echo API 文档: http://localhost:%BACKEND_PORT%/api/docs
 echo 初始管理员: admin（初始口令随机生成，仅首次创建时在启动日志输出一次，首次登录强制改密）。
 echo 重置管理员密码: 进入 backend 目录后执行 ..\.venv\Scripts\python.exe -m scripts.reset_admin_password --password ^<新密码^>
 echo 停止全部业务：运行 stop_windows.bat，或在 backend 目录执行 ..\.venv\Scripts\python.exe -m app.watchdog stop
-echo 单个服务异常时看门狗只自动拉起该服务（每服务 1 小时最多 2 次，稳定运行 24 小时重置计数）。
-echo 超过自动拉起上限的服务不再重启，请查看 logs\backend.log\watchdog\watchdog.log 并人工排查后重新运行本脚本。
+echo 单个服务异常时看门狗自动拉起该服务（每服务 1 小时最多 2 次，满额等待窗口释放自动重试；稳定运行 24 小时清空窗口计数）。
+echo 连续失败与拉起失败按指数退避重试；详情请查看 logs\backend.log\watchdog\watchdog.log。
 echo.
 
 pushd "%~dp0backend"

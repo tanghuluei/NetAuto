@@ -14,6 +14,7 @@ import {
 import { formatTime, type NotificationChannel, type NotificationLog } from '../types'
 import { PAGE_SIZE_OPTIONS, readPageSize, savePageSize } from '../utils/pageSize'
 import { useRealtime } from '../utils/realtime'
+import MaskedPasswordInput from '../components/MaskedPasswordInput.vue'
 
 type TagType = 'primary' | 'success' | 'info' | 'warning' | 'danger'
 type ChannelType = 'email' | 'webhook' | 'wecom' | 'dingtalk' | 'feishu'
@@ -501,7 +502,11 @@ onMounted(() => {
             <el-input v-model="channelForm.config.username" placeholder="可选" />
           </el-form-item>
           <el-form-item label="登录密码">
-            <el-input v-model="channelForm.config.password" type="password" show-password :placeholder="channelHasSecrets.password ? '留空表示保持原密码' : '请输入 SMTP 密码'" />
+            <!-- 统一使用 MaskedPasswordInput：原生密码框语义且不显示查看按钮 -->
+            <MaskedPasswordInput
+              v-model="channelForm.config.password"
+              :placeholder="channelHasSecrets.password ? '留空表示保持原密码' : '请输入 SMTP 密码'"
+            />
           </el-form-item>
           <el-form-item label="发件人">
             <el-input v-model="channelForm.config.sender" placeholder="sender@example.com" />
@@ -525,7 +530,10 @@ onMounted(() => {
             </el-select>
           </el-form-item>
           <el-form-item label="签名密钥">
-            <el-input v-model="channelForm.config.secret" type="password" show-password :placeholder="channelHasSecrets.secret ? '留空表示保持原密钥' : '可选，用于请求签名'" />
+            <MaskedPasswordInput
+              v-model="channelForm.config.secret"
+              :placeholder="channelHasSecrets.secret ? '留空表示保持原密钥' : '可选，用于请求签名'"
+            />
           </el-form-item>
           <el-form-item label="自定义请求头">
             <el-input v-model="channelForm.config.headers" type="textarea" :rows="3" placeholder='JSON 对象，例如 {"X-Token": "abc"}' />
@@ -538,7 +546,10 @@ onMounted(() => {
           </el-form-item>
           <template v-if="channelForm.channel_type === 'dingtalk' || channelForm.channel_type === 'feishu'">
             <el-form-item label="加签密钥">
-              <el-input v-model="channelForm.config.secret" type="password" show-password :placeholder="channelHasSecrets.secret ? '留空表示保持原密钥' : '可选，机器人加签密钥'" />
+              <MaskedPasswordInput
+                v-model="channelForm.config.secret"
+                :placeholder="channelHasSecrets.secret ? '留空表示保持原密钥' : '可选，机器人加签密钥'"
+              />
             </el-form-item>
           </template>
           <el-form-item v-if="channelForm.channel_type === 'dingtalk'" label="@ 手机号">

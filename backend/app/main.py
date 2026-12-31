@@ -15,6 +15,7 @@ from app.core.health_access_log import (
 )
 from app.core.log_setup import cleanup_old_logs, resolve_log_service, setup_logging
 from app.core.realtime import start_realtime_bridge, stop_realtime_bridge
+from app.core.runtime_status import clear_api_reload_marker, mark_api_reloading
 from app.drivers.ssh_compat import enable_legacy_ssh_algorithms
 from app.services.bootstrap import ensure_admin, validate_production_settings
 from app.services.network.seed import ensure_network_seed
@@ -45,6 +46,8 @@ setup_logging(service=API_LOG_SERVICE)
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    # 本地看门狗热重载宽限：新进程启动即清理重载标记（旧进程关闭阶段会重新写入）
+    clear_api_reload_marker()
     validate_production_settings()
     if settings.auto_create_tables:
         init_db()
@@ -100,6 +103,9 @@ async def lifespan(_: FastAPI):
     try:
         yield
     finally:
+        # 关闭阶段先写热重载标记：uvicorn --reload / 优雅停止时看门狗据此区分受控重载，
+        # 若后续异常崩溃未能启动新进程，标记超过宽限时间后会自然失效并由看门狗重启
+        mark_api_reloading()
         if settings.runtime_mode == "celery":
             stop_celery_fallback_monitor()
         stop_local_scheduler()

@@ -53,7 +53,7 @@ let serverClockOffsetMs: number | null = null
 const serverClockListeners = new Set<(offsetMs: number) => void>()
 
 /** 使用服务端下发的时间校准本地时钟偏移；心跳与 system-info 响应都会调用。 */
-export function syncServerClock(serverTime: string | number): void {
+function syncServerClock(serverTime: string | number): void {
   const parsed = typeof serverTime === 'number' ? serverTime : Date.parse(serverTime)
   if (!Number.isFinite(parsed)) return
   serverClockOffsetMs = parsed - Date.now()
@@ -67,7 +67,7 @@ export function syncServerClock(serverTime: string | number): void {
 }
 
 /** 返回按最近一次服务器时间校准后的当前时间戳（毫秒）。 */
-export function getServerNow(): number {
+function getServerNow(): number {
   return Date.now() + (serverClockOffsetMs ?? 0)
 }
 

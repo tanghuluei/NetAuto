@@ -39,7 +39,7 @@ const STATUS_TYPES: Record<string, TagType> = {
   rejected: 'info'
 }
 
-export function networkStatusLabel(status: string): string {
+function networkStatusLabel(status: string): string {
   return STATUS_LABELS[status] || status || '-'
 }
 
@@ -65,7 +65,7 @@ export function localizeNetworkLogText(text: string): string {
   })
 }
 
-export function networkStatusType(status: string): TagType {
+function networkStatusType(status: string): TagType {
   return STATUS_TYPES[status] || 'info'
 }
 

@@ -3,8 +3,11 @@
 所有隐藏运行期状态统一收进 logs/.state/，本模块管理的服务状态与主循环心跳文件位于
 logs/.state/heartbeat/<服务名>.json：独立服务（文件服务器、RADIUS）在启动并成功监听后
 把实际监听地址 / 端口写入该文件，供本地看门狗在不连接数据库与 Redis 的前提下做端口
-健康检查；Celery Worker / Beat 也在各自主循环内定期刷新同一目录下的 heartbeat_at 字段，
-看门狗据此判断进程是否卡死（不依赖 Redis 与 Broker）。
+健康检查；Celery Worker / Beat 也在各自主循环内定期刷新同一目录下的 heartbeat_at（墙钟，展示用）
+与 heartbeat_mono（单调时钟，看门狗主判定依据）字段，看门狗据此判断进程是否卡死
+（不依赖 Redis 与 Broker；单调时钟可避免 NTP / 手动改时间与系统休眠唤醒造成误判）。
+API 进程在 lifespan 关闭阶段写入 logs/.state/api.reloading 标记、启动阶段清理，供本地
+看门狗区分 uvicorn --reload 热重载停服与真实故障。
 本地看门狗为每次启动注入 NETAUTO_INSTANCE_TOKEN，子进程写入状态文件时自动记录
 instance_token；在 Windows 虚拟环境启动器 / Celery spawn 子进程中实际代码 PID 与
 看门狗托管 PID 不一致时，仍能准确判断状态文件属于当前托管实例。
@@ -70,6 +73,67 @@ def watchdog_pid_path(log_dir: Path | None = None) -> Path:
 def watchdog_stop_path(log_dir: Path | None = None) -> Path:
     """返回本地看门狗停止请求文件路径 logs/.state/watchdog.stop。"""
     return log_state_dir(log_dir) / "watchdog.stop"
+
+
+def api_reload_marker_path(log_dir: Path | None = None) -> Path:
+    """返回 API 热重载标记文件路径 logs/.state/api.reloading。"""
+    return log_state_dir(log_dir) / "api.reloading"
+
+
+def mark_api_reloading() -> None:
+    """API 进程关闭（含 uvicorn --reload 重载）时写入热重载标记。
+
+    标记只用于本地看门狗在热重载窗口内暂停健康失败计数；写入失败不影响 API 退出流程。
+    """
+    path = api_reload_marker_path()
+    temp_path = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temp_path.write_text(
+            json.dumps(
+                {"reloading_at": time.time(), "pid": os.getpid()},
+                ensure_ascii=False,
+                separators=(",", ":"),
+            ),
+            encoding="utf-8",
+        )
+        os.replace(temp_path, path)
+    except OSError:
+        pass
+    finally:
+        try:
+            temp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def clear_api_reload_marker() -> None:
+    """API 启动（含重载后新工作进程启动）时清理热重载标记。"""
+    try:
+        api_reload_marker_path().unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def api_reload_in_progress(max_age: float, *, now: float | None = None) -> bool:
+    """判断 API 是否处于有效热重载窗口内。
+
+    标记存在且记录时间距当前不超过 max_age 秒时返回 True；文件缺失、损坏或已过期返回
+    False，避免 API 重载失败卡死时被无限期当作“正在重载”而漏判故障。
+    """
+    try:
+        data = json.loads(api_reload_marker_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(data, dict):
+        return False
+    try:
+        reloading_at = float(data.get("reloading_at"))
+    except (TypeError, ValueError):
+        return False
+    current = time.time() if now is None else float(now)
+    age = current - reloading_at
+    return 0.0 <= age <= max(float(max_age), 0.0)
 
 
 def _normalize_service_name(service: str) -> str:
@@ -165,9 +229,14 @@ def write_service_heartbeat(
     extra: dict[str, Any] | None = None,
     interval: float = CELERY_HEARTBEAT_INTERVAL_SECONDS,
 ) -> Path:
-    """刷新服务主循环心跳：写入当前时间戳与间隔，供看门狗判断主循环是否卡死。"""
+    """刷新服务主循环心跳：同时写入墙钟时间与单调时钟，供看门狗判断主循环是否卡死。
+
+    heartbeat_at 使用 time.time() 便于日志/展示；heartbeat_mono 使用 time.monotonic()，
+    同机同一次启动内跨进程可比且不受系统时间调整影响，看门狗优先按它计算心跳年龄。
+    """
     payload = dict(extra or {})
     payload["heartbeat_at"] = time.time()
+    payload["heartbeat_mono"] = time.monotonic()
     payload["heartbeat_interval_seconds"] = float(interval)
     return write_service_status(service, payload)
 
@@ -196,9 +265,14 @@ def heartbeat_age_from_status(
     *,
     expected_token: str | None = None,
     now: float | None = None,
+    now_mono: float | None = None,
 ) -> float | None:
     """从已读取的状态字典计算心跳距今秒数；实例不匹配或时间无效时返回 None。
 
+    优先使用单调时钟（heartbeat_mono / now_mono）：本机跨进程同一次启动内单调时钟可比，
+    可避免墙钟被 NTP / 手动调整导致误判；调用方显式传入墙钟 now（旧测试或调试场景）
+    且未传 now_mono 时按墙钟时间基准计算。只有 heartbeat_mono 缺失/非法或单调差为负时
+    才回退 heartbeat_at 墙钟差值，保持对旧状态文件的兼容。
     供看门狗在一次读取结果上完成归属校验与超时判断，避免探测期间重复打开文件引入竞态。
     """
     if not status_matches_process(
@@ -206,6 +280,20 @@ def heartbeat_age_from_status(
     ):
         return None
     assert isinstance(status, dict)
+    # 单调时钟优先：仅在未显式指定墙钟 now 或显式指定 now_mono 时启用，避免破坏
+    # 以墙钟注入时钟的调用方语义。
+    if now_mono is not None or now is None:
+        raw_mono = status.get("heartbeat_mono")
+        if raw_mono is not None:
+            try:
+                heartbeat_mono = float(raw_mono)
+            except (TypeError, ValueError):
+                heartbeat_mono = None
+            if heartbeat_mono is not None:
+                current_mono = time.monotonic() if now_mono is None else float(now_mono)
+                mono_age = current_mono - heartbeat_mono
+                if mono_age >= 0.0:
+                    return mono_age
     try:
         heartbeat_at = float(status.get("heartbeat_at"))
     except (TypeError, ValueError):
@@ -220,6 +308,7 @@ def service_heartbeat_age(
     *,
     expected_token: str | None = None,
     now: float | None = None,
+    now_mono: float | None = None,
 ) -> float | None:
     """返回指定服务心跳距今秒数；文件缺失、实例不匹配或时间无效时返回 None。"""
     status = read_service_status(service)
@@ -228,6 +317,7 @@ def service_heartbeat_age(
         expected_pid,
         expected_token=expected_token,
         now=now,
+        now_mono=now_mono,
     )
 
 

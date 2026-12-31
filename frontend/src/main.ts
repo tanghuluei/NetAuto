@@ -7,7 +7,7 @@ import './styles.css'
 import App from './App.vue'
 import router from './router'
 import PersistentTable from './components/PersistentTable.vue'
-import { setupLabelTextWrapper } from './directives/labelTextWrapper'
+import { installLabelClickGuard } from './directives/labelClickGuard'
 
 const app = createApp(App)
 
@@ -36,7 +36,7 @@ try {
 // 全局覆盖 el-table，使所有表格支持拖拽列宽后持久化（存于浏览器 localStorage）
 app.component('ElTable', PersistentTable)
 
-// 标签文本包裹：修复 label 空白区域误触发，保持对齐美观
-setupLabelTextWrapper()
+// 表单标签点击守卫：仅点击文字区域触发聚焦，空白区域不误触发（替代原全局 DOM 监听）
+installLabelClickGuard()
 
 app.mount('#app')

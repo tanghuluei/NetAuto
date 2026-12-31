@@ -140,7 +140,8 @@ class Settings(BaseSettings):
     credential_key: str = ""
     auto_create_tables: bool = True
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
-    # 受信任的反向代理地址（逗号分隔，支持 CIDR）；仅这些地址的 X-Forwarded-For 会被采信
+    # 受信任的反向代理地址（逗号分隔，支持单个 IP、CIDR 网段与主机名）；
+    # 仅当直连来源命中这些地址时才采信 X-Forwarded-For / X-Forwarded-Proto
     trusted_proxies: str = ""
 
     # 日志文件目录：部署路径，可由环境变量覆盖（Docker 中为 /app/logs）

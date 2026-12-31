@@ -439,10 +439,6 @@ def celery_runtime_status(refresh: bool = False) -> tuple[bool, str]:
     return ready, reason
 
 
-def celery_runtime_ready(refresh: bool = False) -> bool:
-    return celery_runtime_status(refresh=refresh)[0]
-
-
 def _mark_celery_unavailable(reason: str = "Celery 任务投递失败") -> None:
     """投递失败后立即标记 Celery 不可用，并同步切换统一任务模式。"""
     global _celery_ready, _celery_checked_at, _celery_last_reason

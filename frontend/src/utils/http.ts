@@ -3,7 +3,7 @@ import axios, { type AxiosInstance } from 'axios'
 /** API 统一前缀：业务请求与认证刷新共用，避免两处维护漂移。 */
 export const API_BASE_URL = '/api'
 /** 普通业务请求默认超时（毫秒）。 */
-export const API_REQUEST_TIMEOUT_MS = 30_000
+const API_REQUEST_TIMEOUT_MS = 30_000
 
 /**
  * 创建统一基础配置的 axios 实例。

@@ -143,8 +143,9 @@ fi
 
 # ---------- 6. 通过看门狗启动整套本地业务 ----------
 # 本地模式：看门狗先拉起 API，健康后拉起文件服务器、RADIUS、Celery（可选）与前端；
-# 运行中逐服务监控，单个服务异常时只自动拉起该服务（每服务 1 小时最多 2 次，稳定 24 小时重置），
-# 超限后停止自动拉起该服务；按 Ctrl+C 停止全部业务进程并退出，数据库与 Redis 不受管理。
+# 运行中并发监控并逐服务自动拉起（每服务 1 小时最多 2 次，满额等待窗口释放后继续重试；
+# 连续失败按 3s→10s→30s→1min→2min→5min 指数退避，稳定运行 10 分钟重置退避层级、满 24 小时清空窗口计数），
+# 休眠恢复与 API 热重载有宽限期；按 Ctrl+C 停止全部业务进程并退出，数据库与 Redis 不受管理。
 mkdir -p logs
 
 echo ""
@@ -155,8 +156,8 @@ echo "独立服务器: RADIUS 与文件服务器（FTP/TFTP）由看门狗在 AP
 echo "初始管理员: admin（初始口令随机生成，仅首次创建时在启动日志输出一次，首次登录强制改密）"
 echo "重置管理员密码: cd backend && ../.venv/bin/python -m scripts.reset_admin_password --password <新密码>"
 echo "业务日志: 后端服务日志 logs/backend.log/<服务名>/<服务名>.log（api / file-server / radius-server / celery-worker / celery-beat / watchdog），前端日志 logs/frontend.log/frontend.log"
-echo "按 Ctrl+C 正常停止全部业务；单个服务异常时看门狗只自动拉起该服务（每服务 1 小时最多 2 次，稳定运行 24 小时重置计数）。"
-echo "超过自动拉起上限的服务不再重启，请查看 logs/backend.log/watchdog/watchdog.log 并人工排查后重新运行本脚本。"
+echo "按 Ctrl+C 正常停止全部业务；单个服务异常时看门狗自动拉起该服务（每服务 1 小时最多 2 次，满额等待窗口释放自动重试）。"
+echo "连续失败与拉起失败按指数退避重试；详情请查看 logs/backend.log/watchdog/watchdog.log。"
 echo ""
 
 cd backend

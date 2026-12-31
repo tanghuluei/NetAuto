@@ -36,7 +36,7 @@ import threading
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -1034,32 +1034,6 @@ def build_service_file_handler(service: str | None = None) -> logging.Handler:
     handler = _build_file_handler(_effective_settings(runtime=False), service)
     handler.setFormatter(build_log_formatter())
     setattr(handler, _SERVICE_HANDLER_FLAG, True)
-    return handler
-
-
-def ensure_service_file_handler(
-    logger_obj: logging.Logger,
-    service: str | None = None,
-    *,
-    handler: logging.Handler | None = None,
-) -> logging.Handler | None:
-    """确保日志器已挂载当前进程的服务文件处理器（幂等）。
-
-    看门狗管道捕获模式下子进程日志经控制台流由看门狗统一落盘，因此直接返回 None；
-    Docker 容器或手动启动（未设置捕获标记）时为日志器补挂服务文件处理器，供 Celery
-    接管 root 日志器后继续把日志写入当前服务文件。
-    """
-    if stdout_captured_to_log():
-        return None
-    for existing in logger_obj.handlers:
-        if getattr(existing, _SERVICE_HANDLER_FLAG, False):
-            existing.setFormatter(build_log_formatter())
-            return existing
-    if handler is None:
-        handler = build_service_file_handler(service)
-    handler.setFormatter(build_log_formatter())
-    setattr(handler, _SERVICE_HANDLER_FLAG, True)
-    logger_obj.addHandler(handler)
     return handler
 
 

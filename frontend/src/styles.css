@@ -426,17 +426,6 @@ select {
   opacity: 0;
 }
 
-/* 表单项标签：禁用整体点击代理，仅保留文本区域可点击
-   - pointer-events: none 禁用 label 整体的原生 <label for> 点击聚焦行为
-   - .label-text span 恢复 pointer-events: auto，点击文本仍能聚焦（无障碍访问）
-   - 标签宽度保持 label-width 设定，视觉对齐不变 */
-.el-form-item__label {
-  pointer-events: none;
-}
-.el-form-item__label .label-text {
-  pointer-events: auto;
-}
-
 /* 全局紧凑布局：纵向收紧、横向放松，避免旧页面四边紧贴 */
 .el-card__header {
   padding: 10px var(--na-panel-padding-x);

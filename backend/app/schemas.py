@@ -138,16 +138,6 @@ class TemplateUpdate(BaseModel):
     body: str | None = None
 
 
-class TemplateVersionIn(BaseModel):
-    body: str = ""
-    variables_schema: dict = Field(default_factory=dict)
-    changelog: str = ""
-
-    @field_validator("variables_schema", mode="before")
-    @classmethod
-    def _normalize_schema(cls, value):
-        return _coerce_schema(value)
-
 
 class RenderIn(BaseModel):
     version_id: int | None = None
@@ -198,14 +188,6 @@ class HeaderMappingIn(BaseModel):
     # 表头字段中文映射：键为 TextFSM 表头字段，值为中文名称
     textfsm_header_cn: dict = Field(default_factory=dict)
 
-
-class CollectorRunIn(BaseModel):
-    device_ids: list[int] = Field(default_factory=list)
-
-
-class CollectorBatchRunIn(BaseModel):
-    collector_ids: list[int] = Field(default_factory=list)
-    device_ids: list[int] = Field(default_factory=list)
 
 
 class CollectionTaskIn(BaseModel):

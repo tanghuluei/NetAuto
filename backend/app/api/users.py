@@ -392,25 +392,3 @@ def get_sync_run(
     if run is None:
         raise HTTPException(status_code=404, detail="同步运行记录不存在")
     return serialize_ldap_sync_run(run)
-
-
-@router.get("/sync/runs")
-def list_sync_runs(
-    page: int = Query(1, ge=1),
-    page_size: int = Query(20, ge=1, le=100),
-    _: User = Depends(require_admin),
-    db: Session = Depends(get_db),
-):
-    """分页查询 AD 域手动同步后台运行记录（最新在前）。"""
-    query = db.query(LdapSyncRun)
-    total = query.count()
-    runs = (
-        query.order_by(LdapSyncRun.id.desc())
-        .offset((page - 1) * page_size)
-        .limit(page_size)
-        .all()
-    )
-    return {
-        "items": [serialize_ldap_sync_run(run) for run in runs],
-        "total": total,
-    }

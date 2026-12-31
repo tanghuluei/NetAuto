@@ -1,9 +1,9 @@
 /** 内置密码策略：最小 8 位且至少包含 3 种不同字符类型（与后端保持一致）。 */
-export const PASSWORD_MIN_LENGTH = 8
-export const PASSWORD_MIN_CHARACTER_TYPES = 3
+const PASSWORD_MIN_LENGTH = 8
+const PASSWORD_MIN_CHARACTER_TYPES = 3
 
 /** 统计密码命中的字符类型数：大写字母 / 小写字母 / 数字 / 特殊符号。 */
-export function passwordCharacterTypeCount(password: string): number {
+function passwordCharacterTypeCount(password: string): number {
   let count = 0
   if (/[A-Z]/.test(password)) count += 1
   if (/[a-z]/.test(password)) count += 1

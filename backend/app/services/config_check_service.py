@@ -22,7 +22,6 @@ import re
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any
 
-from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.core.db import SessionLocal
@@ -620,13 +619,6 @@ def evaluate_steps(config: str, steps: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-def evaluate_config(config: str, steps: list[dict[str, Any]]) -> dict[str, Any]:
-    """整份配置检查：直接对完整配置文本执行步骤。"""
-    result = evaluate_steps(config, steps)
-    result["check_type"] = "text"
-    return result
-
-
 def _match_line(
     line: str,
     content: str,
@@ -848,29 +840,6 @@ def _residual_config(config: str, extracted: list[dict[str, Any]]) -> str:
     for item in extracted:
         covered.update(range(item["start_line"], item["end_line"]))
     return "\n".join(line for index, line in enumerate(lines) if index not in covered)
-
-
-def evaluate_blocks(
-    config: str, branches: list[dict[str, Any]], block: dict[str, str]
-) -> dict[str, Any]:
-    """兼容旧版纯配置块检查：提取所有匹配块，逐块按分支判断执行。"""
-    extracted = extract_blocks(config, block)
-    block_results, matched_count, failed_count = _evaluate_extracted_blocks(
-        extracted, branches
-    )
-    return {
-        "check_type": "block",
-        "passed": matched_count > 0 and failed_count == 0,
-        "matched_count": matched_count,
-        "failed_count": failed_count,
-        "block": {
-            "start_content": block.get("start_content", ""),
-            "start_mode": block.get("start_mode", "regex"),
-            "end_content": block.get("end_content", ""),
-            "end_mode": block.get("end_mode", "regex"),
-        },
-        "blocks": block_results,
-    }
 
 
 def evaluate_unified(

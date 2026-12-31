@@ -9,7 +9,6 @@ from sqlalchemy.orm import Session, selectinload
 from app.api.serializers import collection_task_dict, collector_dict, run_dict
 from app.core.db import get_db
 from app.core.deps import get_current_user, get_or_404, require_admin
-from app.core.log_setup import read_log
 from app.core.system_log import write_system_log
 from app.core.timeutil import now_local
 from app.drivers import VENDORS
@@ -23,10 +22,8 @@ from app.models import (
 )
 from app.models.base import utcnow
 from app.schemas import (
-    CollectorBatchRunIn,
     CollectionTaskIn,
     CollectorIn,
-    CollectorRunIn,
     CollectorUpdate,
     HeaderMappingIn,
     TextFSMValidateIn,
@@ -159,11 +156,6 @@ def list_collectors(
     return {"items": [collector_dict(c) for c in items], "total": len(items)}
 
 
-@router.get("/vendors")
-def list_vendors(_: User = Depends(get_current_user)):
-    return {"items": sorted(VENDORS.keys())}
-
-
 @router.post("/validate-textfsm")
 def validate_textfsm(
     payload: TextFSMValidateIn,
@@ -173,18 +165,6 @@ def validate_textfsm(
     template = (payload.textfsm_template or "").strip()
     _validate_textfsm_template(template)
     return {"valid": True}
-
-
-@router.post("/extract-textfsm-headers")
-def extract_textfsm_headers(
-    payload: TextFSMValidateIn,
-    _: User = Depends(require_admin),
-):
-    """解析 TextFSM 模板并返回表头字段列表，前端据此生成中英映射表单。"""
-    template = (payload.textfsm_template or "").strip()
-    if not template:
-        return {"headers": []}
-    return {"headers": _validate_textfsm_template(template)}
 
 
 @router.get("/header-mapping")
@@ -290,131 +270,6 @@ def delete_collector(
     db.commit()
     write_system_log(user, "collector.delete", "collector", {"name": name}, request)
     return {"ok": True}
-
-
-@router.post("/run")
-def run_collectors_batch(
-    payload: CollectorBatchRunIn,
-    request: Request,
-    user: User = Depends(require_admin),
-    db: Session = Depends(get_db),
-):
-    """一次选择多个采集模板和目标设备，批量创建采集运行记录。"""
-    if not payload.collector_ids:
-        raise HTTPException(status_code=400, detail="请至少选择一个采集模板")
-    if not payload.device_ids:
-        raise HTTPException(status_code=400, detail="请至少选择一台目标设备")
-    collectors = (
-        db.query(Collector)
-        .filter(Collector.id.in_(payload.collector_ids))
-        .order_by(Collector.id)
-        .all()
-    )
-    if not collectors:
-        raise HTTPException(status_code=404, detail="采集模板不存在")
-    runs = []
-    for collector in collectors:
-        runs.extend(create_runs(db, collector, payload.device_ids, user.username))
-    if not runs:
-        raise HTTPException(status_code=400, detail="没有匹配的目标设备")
-    dispatch_collector_runs([r.id for r in runs])
-    write_system_log(
-        user,
-        "collector.run.batch",
-        "collector",
-        {
-            "collector_ids": [c.id for c in collectors],
-            "device_ids": payload.device_ids,
-            "count": len(runs),
-        },
-        request,
-    )
-    return {"run_ids": [r.id for r in runs], "count": len(runs)}
-
-
-@router.post("/{collector_id}/run")
-def run_collector(
-    collector_id: int,
-    payload: CollectorRunIn,
-    request: Request,
-    user: User = Depends(require_admin),
-    db: Session = Depends(get_db),
-):
-    collector = _get_collector(db, collector_id)
-    runs = create_runs(
-        db,
-        collector,
-        payload.device_ids,
-        user.username,
-    )
-    if not runs:
-        raise HTTPException(status_code=400, detail="没有匹配的目标设备")
-    dispatch_collector_runs([r.id for r in runs])
-    write_system_log(
-        user,
-        "collector.run",
-        "collector",
-        {"count": len(runs)},
-        request,
-    )
-    return {"run_ids": [r.id for r in runs], "count": len(runs)}
-
-
-@router.get("/{collector_id}/runs")
-def list_runs(
-    collector_id: int,
-    page: int = Query(1, ge=1),
-    page_size: int = Query(20, ge=1, le=500),
-    user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
-):
-    _get_collector(db, collector_id)
-    query = db.query(CollectorRun).filter(CollectorRun.collector_id == collector_id)
-    total = query.count()
-    runs = (
-        query.order_by(CollectorRun.id.desc())
-        .offset((page - 1) * page_size)
-        .limit(page_size)
-        .all()
-    )
-    return {"items": [run_dict(r, with_result=True) for r in runs], "total": total}
-
-
-@router.get("/runs")
-def list_all_runs(
-    collector_id: int | None = None,
-    device_id: int | None = None,
-    status: str = "",
-    page: int = Query(1, ge=1),
-    page_size: int = Query(20, ge=1, le=500),
-    user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
-):
-    query = db.query(CollectorRun)
-    if collector_id:
-        query = query.filter(CollectorRun.collector_id == collector_id)
-    if device_id:
-        query = query.filter(CollectorRun.device_id == device_id)
-    if status:
-        query = query.filter(CollectorRun.status == status)
-    total = query.count()
-    runs = (
-        query.order_by(CollectorRun.id.desc())
-        .offset((page - 1) * page_size)
-        .limit(page_size)
-        .all()
-    )
-    return {"items": [run_dict(r, with_result=True) for r in runs], "total": total}
-
-
-@router.get("/runs/{run_id}")
-def get_run(
-    run_id: int,
-    user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
-):
-    run = get_or_404(db, CollectorRun, run_id, "采集记录不存在")
-    return run_dict(run, with_result=True)
 
 
 def _get_collection_task(db: Session, task_id: int) -> CollectionTask:
@@ -793,22 +648,3 @@ def delete_collection_task(
         user, "collection.delete", "collection_task", {"name": name}, request
     )
     return {"message": "已删除采集记录"}
-
-
-@router.get("/{collector_id}/runs/{run_id}/log")
-def download_run_log(
-    collector_id: int,
-    run_id: int,
-    user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
-):
-    run = get_or_404(db, CollectorRun, run_id, "采集记录不存在")
-    if run.collector_id != collector_id:
-        raise HTTPException(status_code=404, detail="采集记录不存在")
-    content = read_log(getattr(run, "log_path", "") or "") or run.raw or ""
-    filename = f"collector_{collector_id}_run_{run_id}.log"
-    return Response(
-        content=content,
-        media_type="text/plain; charset=utf-8",
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
-    )

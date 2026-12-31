@@ -15,7 +15,6 @@ import type {
   CollectionTask,
   CollectionTaskDetail,
   Collector,
-  CollectorRun,
   ConfigCheckRule,
   ConfigCheckRun,
   ConfigCheckRunDetail,
@@ -43,7 +42,6 @@ import type {
   NetworkModule,
   NetworkRequest,
   NetworkStats,
-  NetworkTaskItem,
   NotificationChannel,
   NotificationLog,
   Paginated,
@@ -353,11 +351,6 @@ export async function updateTemplate(id: number, payload: Record<string, any>): 
   return data
 }
 
-export async function createTemplateVersion(id: number, payload: Record<string, any>): Promise<any> {
-  const { data } = await client.post(`/config/templates/${id}/versions`, payload)
-  return data
-}
-
 export async function renderTemplate(
   id: number,
   payload: { version_id: number; variables: any }
@@ -508,16 +501,6 @@ export async function validateCollectorTextfsm(
   return data
 }
 
-/** 解析 TextFSM 模板表头字段。 */
-export async function extractTextfsmHeaders(
-  textfsm_template: string
-): Promise<{ headers: string[] }> {
-  const { data } = await client.post('/config/collectors/extract-textfsm-headers', {
-    textfsm_template
-  })
-  return data
-}
-
 /** 读取所有采集模板的 TextFSM 表头字段与已保存的中文映射（「中英映射表」）。 */
 export async function getCollectorHeaderMapping(): Promise<{
   headers: string[]
@@ -541,37 +524,8 @@ export async function deleteCollector(id: number): Promise<void> {
   await client.delete(`/config/collectors/${id}`)
 }
 
-export async function runCollector(
-  id: number,
-  payload: { device_ids: number[] }
-): Promise<{ run_ids: number[]; count: number }> {
-  const { data } = await client.post(`/config/collectors/${id}/run`, payload)
-  return data
-}
-
-export async function runCollectors(payload: {
-  collector_ids: number[]
-  device_ids: number[]
-}): Promise<{ run_ids: number[]; count: number }> {
-  const { data } = await client.post('/config/collectors/run', payload)
-  return data
-}
-
-export async function getCollectorVendors(): Promise<string[]> {
-  const { data } = await client.get('/config/collectors/vendors')
-  return Array.isArray(data?.items) ? data.items : []
-}
-
 export async function exportCollectionTask(id: number): Promise<void> {
   return downloadBlob(`/config/collectors/tasks/${id}/export`, `collect_${id}.xlsx`)
-}
-
-export async function getCollectorRuns(
-  id: number,
-  params: { page?: number; page_size?: number } = {}
-): Promise<Paginated<CollectorRun>> {
-  const { data } = await client.get(`/config/collectors/${id}/runs`, { params })
-  return toPage<CollectorRun>(data)
 }
 
 export async function createCollectionTask(payload: {
@@ -613,17 +567,6 @@ export async function updateCollectionTask(
 
 export async function deleteCollectionTask(id: number): Promise<void> {
   await client.delete(`/config/collectors/tasks/${id}`)
-}
-
-export async function getAllCollectorRuns(params: {
-  collector_id?: number
-  device_id?: number
-  status?: string
-  page?: number
-  page_size?: number
-} = {}): Promise<Paginated<CollectorRun>> {
-  const { data } = await client.get('/config/collectors/runs', { params })
-  return toPage<CollectorRun>(data)
 }
 
 // ---------- 备份 ----------
@@ -722,16 +665,6 @@ export async function getBatchDeployTargetLog(
     }
   )
   return typeof data === 'string' ? data : ''
-}
-
-export async function downloadCollectorRunLog(
-  collectorId: number,
-  runId: number
-): Promise<void> {
-  return downloadBlob(
-    `/config/collectors/${collectorId}/runs/${runId}/log`,
-    `collector_${collectorId}_run_${runId}.log`
-  )
 }
 
 // ---------- 看板 ----------
@@ -964,14 +897,9 @@ export async function getScheduledTaskRuns(
 
 // ---------- 业务工单 ----------
 
-export const NETWORK_MODULE_LABELS: Record<NetworkModule, string> = {
-  mac_whitelist: 'MAC白名单',
-  ip_binding: 'IP-MAC绑定',
-  international: '国际网权限'
-}
 
 /** 三类工单共用的 REST 前缀，页面按模块复用同一套接口 */
-export const NETWORK_MODULE_PATHS: Record<NetworkModule, string> = {
+const NETWORK_MODULE_PATHS: Record<NetworkModule, string> = {
   mac_whitelist: '/network/mac-whitelist',
   ip_binding: '/network/ip-binding',
   international: '/network/international'
@@ -1153,14 +1081,6 @@ export async function deployNetworkRequest(
   return data
 }
 
-export async function retryNetworkDeploy(
-  module: NetworkModule,
-  id: number
-): Promise<NetworkDeploySubmitResponse> {
-  const { data } = await client.post(`${NETWORK_MODULE_PATHS[module]}/retry/${id}`)
-  return data
-}
-
 export async function undoNetworkRequest(
   module: NetworkModule,
   id: number
@@ -1202,16 +1122,6 @@ export async function resolveNetworkScope(payload: {
 export async function getNetworkStats(): Promise<NetworkStats> {
   const { data } = await client.get('/network/stats')
   return data
-}
-
-export async function getNetworkMyRequests(limit = 20): Promise<NetworkTaskItem[]> {
-  const { data } = await client.get('/network/my-requests', { params: { limit } })
-  return Array.isArray(data) ? data : []
-}
-
-export async function getNetworkPendingTasks(limit = 50): Promise<NetworkTaskItem[]> {
-  const { data } = await client.get('/network/pending-tasks', { params: { limit } })
-  return Array.isArray(data) ? data : []
 }
 
 export async function getNetworkBusinessLogs(params: {

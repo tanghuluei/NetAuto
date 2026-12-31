@@ -40,11 +40,6 @@ _ACTIVE_DISCOVER_TASKS: set[int] = set()
 _ACTIVE_DISCOVER_LOCK = threading.Lock()
 
 
-def clamp_discover_concurrency(value: int | None) -> int:
-    """规范化自动发现并发数：非法值回退默认值，低于 1 自动取 1，高于 32 自动取 32。"""
-    return clamp_task_concurrency(value, default=DEFAULT_DISCOVER_CONCURRENCY)
-
-
 # 目标解析配置：IPv4 范围简写 192.168.1.1-20 与主机名格式
 _IP_RANGE_PATTERN = re.compile(
     r"\d{1,3}(?:\.\d{1,3}){3}-(?:\d{1,3}(?:\.\d{1,3}){3}|\d{1,3})"
@@ -147,11 +142,6 @@ def _count_discover_targets(text: str) -> int:
 def validate_discover_targets(text: str) -> None:
     """校验扫描目标配置语法并限制最大目标数量，防止误填超大网段。"""
     _count_discover_targets(text)
-
-
-def expand_discover_targets(text: str) -> list[str]:
-    """返回完整展开后的目标列表；执行任务时应使用 iter_discover_targets 惰性迭代。"""
-    return list(iter_discover_targets(text))
 
 
 def _parse_ip_key(host: str | None) -> str | None:

@@ -254,12 +254,6 @@ def shutdown_celery_heartbeat_summary() -> None:
         controller.stop()
 
 
-def get_celery_heartbeat_summary() -> CeleryHeartbeatSummary | None:
-    """返回当前全局心跳汇总控制器（未初始化时为 None）。"""
-    with _controller_lock:
-        return _controller
-
-
 def record_celery_heartbeat_result(ok: bool, reason: str = "") -> None:
     """记录一次 Celery Beat 心跳任务执行结果，首次调用时自动启动汇总线程。"""
     summary = install_celery_heartbeat_summary()

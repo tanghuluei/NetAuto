@@ -50,12 +50,3 @@ def scan_dangerous(text: str) -> list[dict]:
                 )
                 break
     return findings
-
-
-def format_findings(findings: list[dict], limit: int = 10) -> str:
-    parts = []
-    for item in findings[:limit]:
-        parts.append(f"第{item['line']}行 [{item['reason']}] {item['content']}")
-    if len(findings) > limit:
-        parts.append(f"... 共 {len(findings)} 处")
-    return "；".join(parts)

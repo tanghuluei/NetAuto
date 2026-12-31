@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
 from app.core.db import get_db
-from app.core.deps import require_admin, require_applicant, require_approver
+from app.core.deps import require_admin, require_applicant
 from app.models import User
 from app.services.network import dashboard as network_dashboard
 from app.services.network.deploy_log import read_deploy_log
@@ -17,24 +17,6 @@ def stats(
     db: Session = Depends(get_db), user: User = Depends(require_applicant)
 ):
     return network_dashboard.stats(db, user)
-
-
-@router.get("/my-requests")
-def my_requests(
-    limit: int = 20,
-    db: Session = Depends(get_db),
-    user: User = Depends(require_applicant),
-):
-    return network_dashboard.my_requests(db, user, limit=limit)
-
-
-@router.get("/pending-tasks")
-def pending_tasks(
-    limit: int = 50,
-    db: Session = Depends(get_db),
-    user: User = Depends(require_approver),
-):
-    return network_dashboard.pending_tasks(db, user, limit=limit)
 
 
 def _map_legacy_operators(db: Session, items: list[dict]) -> None:

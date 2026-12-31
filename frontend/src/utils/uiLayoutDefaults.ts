@@ -4,7 +4,7 @@ import { PAGE_SIZE_STORAGE_PREFIX } from './pageSize'
 import { TABLE_COLUMN_WIDTH_PREFIX } from './tableColumnWidth'
 
 /** 当前浏览器已应用过的全局默认布局版本号 */
-export const LAYOUT_DEFAULTS_VERSION_KEY = 'netauto.layout_defaults_version'
+const LAYOUT_DEFAULTS_VERSION_KEY = 'netauto.layout_defaults_version'
 
 function keysWithPrefix(prefix: string): string[] {
   const keys: string[] = []

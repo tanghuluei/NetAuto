@@ -1375,13 +1375,3 @@ def authenticate_ldap_user(db: Session, username: str, password: str) -> tuple[b
         result.get("message"),
     )
     return False, _ad_auth_failure_reason(result)
-
-
-def verify_ldap_user(db: Session, username: str, password: str) -> bool:
-    """兼容旧调用的布尔包装：任何异常都视为认证失败。"""
-    try:
-        ok, _ = authenticate_ldap_user(db, username, password)
-        return ok
-    except Exception as exc:
-        logger.warning("AD 域用户 %s 认证失败: %s", username, exc)
-        return False

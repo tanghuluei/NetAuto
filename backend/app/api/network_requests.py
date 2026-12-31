@@ -245,17 +245,6 @@ def _build_router(module: str, prefix: str, label: str, create_model, update_mod
     deploy_item.__name__ = f"network_{module}_deploy"
     router.add_api_route("/deploy/{item_id}", deploy_item, methods=["POST"], summary=f"下发{label}")
 
-    def retry_item(
-        item_id: int,
-        db: Session = Depends(get_db),
-        user: User = Depends(require_admin),
-    ):
-        # 重试只克隆最近一次下发任务的失败目标，已成功目标不重复执行
-        return workflow.retry_deploy(db, module, item_id, user)
-
-    retry_item.__name__ = f"network_{module}_retry"
-    router.add_api_route("/retry/{item_id}", retry_item, methods=["POST"], summary=f"重试{label}下发")
-
     def undo_item(
         item_id: int,
         db: Session = Depends(get_db),

@@ -48,17 +48,3 @@ export function saveTableColumnWidths(
     /* 浏览器禁用本地存储时静默忽略 */
   }
 }
-
-/** 保存单列拖拽后的宽度，与分页大小一样仅保存于当前浏览器 */
-export function saveTableColumnWidth(tableKey: string, columnKey: string, width: number): void {
-  if (!tableKey || !columnKey || !Number.isFinite(width) || width <= 0) return
-  try {
-    const widths = readTableColumnWidths(tableKey)
-    const next = Math.round(width)
-    if (widths[columnKey] === next) return
-    widths[columnKey] = next
-    window.localStorage.setItem(storageKey(tableKey), JSON.stringify(widths))
-  } catch {
-    /* 浏览器禁用本地存储时静默忽略 */
-  }
-}

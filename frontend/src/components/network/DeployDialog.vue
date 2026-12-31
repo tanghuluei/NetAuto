@@ -47,8 +47,13 @@ const taskStatus = ref('')
 const taskMessage = ref('')
 const taskId = ref<number | null>(null)
 
+// 轮询保护：连续失败达到上限或遇到鉴权/资源类 4xx 时停止，避免无限请求
+const MAX_POLL_FAILURES = 5
+const STOP_POLL_STATUSES = [400, 401, 403, 404, 405, 409, 410, 422]
+
 let pollTimer: number | undefined
 let pollToken = 0
+let pollFailures = 0
 
 const moduleLabel = computed(() => {
   if (props.module === 'mac_whitelist') return 'MAC白名单'
@@ -74,10 +79,17 @@ function isTerminal(status: string): boolean {
 
 function stopPolling() {
   pollToken += 1
+  pollFailures = 0
   if (pollTimer !== undefined) {
     window.clearTimeout(pollTimer)
     pollTimer = undefined
   }
+}
+
+/** 提取后端返回的 HTTP 状态码（网络异常 / 超时返回 undefined） */
+function errorStatus(error: unknown): number | undefined {
+  const status = (error as { response?: { status?: unknown } } | null)?.response?.status
+  return typeof status === 'number' ? status : undefined
 }
 
 /** 打开弹窗并加载预览；父页面通过 ref.open(id) 调用 */
@@ -129,6 +141,7 @@ async function pollTask(token: number, currentTaskId: number) {
   try {
     const task = await getNetworkDeployTask(currentTaskId)
     if (token !== pollToken) return
+    pollFailures = 0
     applyTask(task)
     if (isTerminal(task.status)) {
       finishTask(task)
@@ -137,6 +150,21 @@ async function pollTask(token: number, currentTaskId: number) {
   } catch (e) {
     if (token !== pollToken) return
     error.value = getErrorMessage(e)
+    const status = errorStatus(e)
+    if (status && STOP_POLL_STATUSES.includes(status)) {
+      // 401/403/404 等错误重试也不会恢复，立即停止轮询并提示
+      stopPolling()
+      deploying.value = false
+      ElMessage.error(error.value)
+      return
+    }
+    pollFailures += 1
+    if (pollFailures >= MAX_POLL_FAILURES) {
+      stopPolling()
+      deploying.value = false
+      ElMessage.error(`查询任务状态连续失败 ${MAX_POLL_FAILURES} 次，已停止轮询：${error.value}`)
+      return
+    }
   }
   if (token !== pollToken) return
   pollTimer = window.setTimeout(() => pollTask(token, currentTaskId), 1500)

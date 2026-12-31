@@ -33,13 +33,12 @@ from app.models import (
 )
 from app.services.network import executor, template_dsl
 from app.services.network.audit import audit
-from app.services.network.config import can_view_all, deploy_confirm_enabled, initial_status
+from app.services.network.config import deploy_confirm_enabled, initial_status
 from app.services.network.deploy_task_service import (
     ACTIVE_REQUEST_STATUSES,
     DEPLOY_ALLOWED_STATUSES,
     MODULE_LABELS,
     MODULE_MODELS,
-    TASK_TERMINAL_STATUSES,
     UNDO_STATUS_FAILED,
     UNDO_STATUS_NONE,
     UNDO_STATUS_UNDONE,
@@ -1153,10 +1152,6 @@ def batch_delete_requests(db: Session, module: str, ids: list[int], user: User) 
         "deleted": len(summaries),
         "undo_task_ids": [],
     }
-
-
-def can_view_request(user: User, item) -> bool:
-    return can_view_all(user) or item.applicant_id == user.id
 
 
 def auto_deploy_response(db: Session, module: str, item, user: User) -> dict[str, Any]:

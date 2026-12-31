@@ -50,6 +50,7 @@ import {
 } from '../types'
 import { LOG_PAGE_SIZE_OPTIONS, PAGE_SIZE_OPTIONS, readPageSize, savePageSize } from '../utils/pageSize'
 import { useRealtime } from '../utils/realtime'
+import MaskedPasswordInput from '../components/MaskedPasswordInput.vue'
 
 type TagType = 'primary' | 'success' | 'info' | 'warning' | 'danger'
 type TabName = 'overview' | 'server' | 'external' | 'nas' | 'policies' | 'test' | 'sessions' | 'audit'
@@ -1527,10 +1528,8 @@ onMounted(() => {
                 </el-form-item>
                 <el-form-item label="全局默认共享密钥" :required="!builtinConfig?.has_default_secret">
                   <div class="setting-row">
-                    <el-input
+                    <MaskedPasswordInput
                       v-model="configForm.default_secret"
-                      type="password"
-                      show-password
                       style="width: 260px"
                       :placeholder="
                         builtinConfig?.has_default_secret
@@ -2002,10 +2001,8 @@ onMounted(() => {
                   />
                 </el-form-item>
                 <el-form-item label="密码" prop="password">
-                  <el-input
+                  <MaskedPasswordInput
                     v-model="testForm.password"
-                    type="password"
-                    show-password
                     style="width: 420px"
                     placeholder="请输入待认证密码"
                   />
@@ -2263,10 +2260,8 @@ onMounted(() => {
           </el-select>
         </el-form-item>
         <el-form-item label="共享密钥" :required="!nasForm.id">
-          <el-input
+          <MaskedPasswordInput
             v-model="nasForm.shared_secret"
-            type="password"
-            show-password
             :placeholder="nasForm.id && nasHasSecret ? '留空表示保持原密钥' : '请输入独立共享密钥'"
           />
         </el-form-item>
@@ -2412,10 +2407,8 @@ onMounted(() => {
           <span class="ml-6 muted">UDP · Accounting</span>
         </el-form-item>
         <el-form-item label="共享密钥" :required="!externalForm.id">
-          <el-input
+          <MaskedPasswordInput
             v-model="externalForm.shared_secret"
-            type="password"
-            show-password
             :placeholder="externalForm.id && externalHasSecret ? '已配置，留空表示保持原密钥' : '请输入与外部 RADIUS 约定的共享密钥'"
           />
         </el-form-item>

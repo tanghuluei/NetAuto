@@ -168,13 +168,6 @@ def decode_ipaddr(value: bytes | None) -> str:
     return socket.inet_ntoa(bytes(value))
 
 
-def decode_chap_password(value: bytes | None) -> tuple[int, str] | None:
-    """解析 CHAP-Password(3)：1 字节 CHAP Ident + 16 字节 Response；仅用于诊断展示与校验。"""
-    if value is None or len(value) != 17:
-        return None
-    return value[0], bytes(value[1:]).hex()
-
-
 def verify_chap_password(
     chap_password: bytes | None, challenge: bytes, password: str
 ) -> bool:

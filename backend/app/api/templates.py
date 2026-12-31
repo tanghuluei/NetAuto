@@ -1,13 +1,12 @@
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from sqlalchemy import func
 from sqlalchemy.orm import Session, selectinload
 
-from app.api.serializers import template_dict, version_dict
+from app.api.serializers import template_dict
 from app.core.system_log import write_system_log
 from app.core.db import get_db
 from app.core.deps import get_current_user, require_admin
 from app.models import ConfigTemplate, TemplateVersion, User
-from app.schemas import RenderIn, TemplateIn, TemplateUpdate, TemplateVersionIn
+from app.schemas import RenderIn, TemplateIn, TemplateUpdate
 from app.services.template_service import TemplateRenderError, render_template
 
 router = APIRouter(prefix="/templates", tags=["配置管理-配置生成"])
@@ -115,38 +114,6 @@ def update_template(
     db.refresh(template)
     write_system_log(user, "template.update", "template", data, request)
     return template_dict(template, with_versions=True)
-
-
-@router.post("/{template_id}/versions")
-def add_version(
-    template_id: int,
-    payload: TemplateVersionIn,
-    request: Request,
-    user: User = Depends(require_admin),
-    db: Session = Depends(get_db),
-):
-    template = _get_template(db, template_id)
-    if not payload.body.strip():
-        raise HTTPException(status_code=400, detail="模板内容不能为空")
-    current = (
-        db.query(func.max(TemplateVersion.version))
-        .filter(TemplateVersion.template_id == template_id)
-        .scalar()
-        or 0
-    )
-    version = TemplateVersion(
-        template_id=template.id,
-        version=current + 1,
-        body=payload.body,
-        variables_schema=payload.variables_schema,
-        changelog=payload.changelog or f"版本 {current + 1}",
-        created_by=user.username,
-    )
-    db.add(version)
-    db.commit()
-    db.refresh(version)
-    write_system_log(user, "template.version.create", "template", {"version": version.version}, request)
-    return version_dict(version)
 
 
 @router.post("/{template_id}/render")

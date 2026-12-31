@@ -10,6 +10,7 @@ from sqlalchemy import delete, update
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
+from app.core.proxy import is_https_request
 from app.core.security import generate_refresh_token, hash_refresh_token
 from app.models import RefreshToken, User
 from app.services.settings_service import get_runtime_settings
@@ -89,8 +90,8 @@ def _cookie_secure(request: Request | None) -> bool:
         return False
     if request is None:
         return False
-    # Uvicorn --proxy-headers 会依据受信任代理的 X-Forwarded-Proto 更新 scheme
-    return request.url.scheme == "https"
+    # 仅当直连来源命中 TRUSTED_PROXIES 时才采信 X-Forwarded-Proto，避免客户端伪造协议
+    return is_https_request(request)
 
 
 def set_refresh_cookie(

@@ -220,13 +220,6 @@ def list_rules(_: User = Depends(get_current_user), db: Session = Depends(get_db
     return {"items": [config_check_rule_dict(rule) for rule in items], "total": len(items)}
 
 
-@router.get("/rules/{rule_id}")
-def get_rule(
-    rule_id: int, _: User = Depends(get_current_user), db: Session = Depends(get_db)
-):
-    return config_check_rule_dict(_get_rule(db, rule_id))
-
-
 @router.post("/rules")
 def create_rule(
     payload: ConfigCheckRuleIn,

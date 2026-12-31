@@ -3,10 +3,17 @@
 仅用于本地部署（Docker 部署不使用本模块）：由本地启动脚本拉起，先启动 API，
 API 健康后启动文件服务器、RADIUS、Celery Worker / Beat（RUNTIME_MODE=celery 时）与前端 Vite。
 运行期间逐服务监控业务进程：进程退出或端口 / 健康检查失败时只自动拉起该服务，
-不影响其他服务；每个服务在 1 小时滑动窗口内最多自动拉起 2 次，超过后不再拉起并写入
-watchdog.log，自动拉起后连续稳定运行满 24 小时则清空该服务的拉起计数。
+不影响其他服务；每个服务使用独立后台恢复线程执行“停止旧进程 → 指数退避 → 拉起”，
+主循环不被停止 / 拉起阻塞，探测并发执行。每个服务在 1 小时滑动窗口内最多自动拉起 2 次，
+窗口满额时记录告警并等待窗口释放后继续重试（不再永久停止自动拉起）；连续失败或拉起失败
+按 3s→10s→30s→1min→2min→5min 退避，稳定运行 10 分钟重置退避层级，稳定运行满 24 小时
+清空该服务的窗口拉起计数。
 Celery Worker / Beat 额外检查各自主循环写入的本地心跳文件（logs/.state/heartbeat/celery-*.json，
 每 5 秒刷新；看门狗每 3 秒检查一次，默认超过 15 秒未刷新记为一次失败，连续失败 2 次判定主循环挂死），
+心跳优先按单调时钟 heartbeat_mono 判定，避免系统时间调整与休眠唤醒误判；主循环检测到墙钟
+间隔远超探测周期（系统休眠恢复或看门狗被冻结）时为各服务开启恢复宽限，宽限期内不计健康失败
+（进程退出仍立即判定）；API lifespan 在关闭阶段写 logs/.state/api.reloading 标记，看门狗在
+reload 宽限内不因 uvicorn --reload 热重载窗口误判 API 故障。
 心跳读取失败时先间隔 500ms 复查一次，降低 Windows 下临时替换文件导致的误判；
 进程仍存活但事件循环 / 调度循环卡死时同样会触发单服务自动拉起。
 看门狗单实例锁与全部隐藏运行期状态统一位于 logs/.state/（单实例锁 logs/.state/watchdog.lock）。
@@ -42,12 +49,15 @@ import urllib.error
 import uuid
 import urllib.request
 from collections import deque
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
 from app.core.runtime_status import (
     INSTANCE_TOKEN_ENV,
+    api_reload_in_progress,
+    clear_api_reload_marker,
     heartbeat_age_from_status,
     read_service_status,
     resolve_log_dir,
@@ -252,6 +262,32 @@ def _env_int(env: Mapping[str, str], name: str, default: int, *, minimum: int = 
     return value
 
 
+def _env_positive_float_tuple(
+    env: Mapping[str, str],
+    name: str,
+    default: tuple[float, ...],
+) -> tuple[float, ...]:
+    """读取逗号分隔的正浮点序列环境变量，用于配置重启退避秒数序列。"""
+    raw = env.get(name)
+    if raw is None or raw.strip() == "":
+        return default
+    values: list[float] = []
+    for part in raw.split(","):
+        item = part.strip()
+        if not item:
+            continue
+        try:
+            value = float(item)
+        except ValueError as exc:
+            raise ValueError(f"{name} 必须是逗号分隔的数字，当前值：{raw!r}") from exc
+        if value <= 0:
+            raise ValueError(f"{name} 中每个值必须大于 0，当前值：{raw!r}")
+        values.append(value)
+    if not values:
+        raise ValueError(f"{name} 不能为空，当前值：{raw!r}")
+    return tuple(values)
+
+
 @dataclass(frozen=True)
 class WatchdogConfig:
     """看门狗运行参数，均支持通过 WATCHDOG_* 环境变量覆盖。"""
@@ -265,12 +301,23 @@ class WatchdogConfig:
     # Celery Worker / Beat 主循环心跳超时判定：5 秒写一次，3 秒轮询，超过 15 秒未刷新视为一次失败，
     # 连续失败达到 failure_threshold（默认 2 次）才判定挂死
     celery_heartbeat_timeout: float = 15.0
+    # 系统休眠 / 待机恢复或看门狗主循环被冻结检测：主循环墙钟间隔达到该阈值判定为恢复，
+    # 进入 resume_grace 秒恢复宽限（宽限内暂停健康失败计数，进程退出仍立即处理）
+    resume_detect_gap: float = 10.0
+    resume_grace: float = 30.0
+    # API 热重载宽限：lifespan 关闭阶段写入 logs/.state/api.reloading 后，
+    # 看门狗在该时长内把 /health 失败视为热重载窗口而不累计失败
+    reload_grace: float = 30.0
     # 启动宽限期：单服务启动后最多等待 20 秒健康检查通过，超时判定启动失败并拉起/报错
     startup_grace: float = 20.0
     stop_timeout: float = 20.0
-    # 单服务自动拉起配额：滑动窗口内最多 2 次，稳定运行 24 小时清空计数
+    # 单服务自动拉起滑动窗口限频：窗口内最多 2 次；满额时等待窗口释放后继续重试，不永久停用
     restart_limit: int = 2
     restart_window: float = 3600.0
+    # 连续失败 / 拉起失败指数退避序列与稳定运行后重置退避层级的时长
+    restart_backoff_seconds: tuple[float, ...] = (3.0, 10.0, 30.0, 60.0, 120.0, 300.0)
+    stable_backoff_reset: float = 600.0
+    # 稳定运行多久清空窗口内自动拉起计数
     stable_reset: float = 86400.0
 
     @classmethod
@@ -287,10 +334,19 @@ class WatchdogConfig:
             http_timeout=_env_float(env, "WATCHDOG_HTTP_TIMEOUT", 2.0),
             failure_threshold=_env_int(env, "WATCHDOG_FAILURE_THRESHOLD", 2, minimum=1),
             celery_heartbeat_timeout=_env_float(env, "WATCHDOG_CELERY_HEARTBEAT_TIMEOUT", 15.0),
+            resume_detect_gap=_env_float(env, "WATCHDOG_RESUME_DETECT_GAP", 10.0),
+            resume_grace=_env_float(env, "WATCHDOG_RESUME_GRACE", 30.0, allow_zero=True),
+            reload_grace=_env_float(env, "WATCHDOG_RELOAD_GRACE", 30.0, allow_zero=True),
             startup_grace=_env_float(env, "WATCHDOG_STARTUP_GRACE", 20.0),
             stop_timeout=_env_float(env, "WATCHDOG_STOP_TIMEOUT", 20.0),
             restart_limit=_env_int(env, "WATCHDOG_RESTART_LIMIT", 2, minimum=1),
             restart_window=_env_float(env, "WATCHDOG_RESTART_WINDOW", 3600.0),
+            restart_backoff_seconds=_env_positive_float_tuple(
+                env,
+                "WATCHDOG_RESTART_BACKOFF_SECONDS",
+                (3.0, 10.0, 30.0, 60.0, 120.0, 300.0),
+            ),
+            stable_backoff_reset=_env_float(env, "WATCHDOG_STABLE_BACKOFF_RESET", 600.0),
             stable_reset=_env_float(env, "WATCHDOG_STABLE_RESET", 86400.0),
         )
 
@@ -440,6 +496,32 @@ def probe_radius_health(
     return True
 
 
+def probe_frontend_health(
+    process_pid: int,
+    instance_token: str | None = None,
+    *,
+    timeout: float = 1.0,
+) -> bool:
+    """检查前端 Vite 运行时状态并对其实际监听端口发起本地 TCP 连接探测。
+
+    Vite 启动成功后由配置插件把 node 进程 PID / 实例令牌 / 实际端口原子写入
+    logs/.state/heartbeat/frontend.json；按实例令牌校验归属可避免旧进程占用默认端口
+    或端口自动顺延造成误判。
+    """
+    status = read_service_status("frontend")
+    if not status_matches_process(
+        status, expected_pid=process_pid, expected_token=instance_token
+    ):
+        return False
+    try:
+        port = int(status.get("port") or 0)
+    except (TypeError, ValueError):
+        return False
+    if port <= 0 or port > 65535:
+        return False
+    return probe_tcp_port("localhost", port, timeout)
+
+
 def celery_loop_heartbeat_status(
     key: str,
     process_pid: int,
@@ -447,13 +529,16 @@ def celery_loop_heartbeat_status(
     instance_token: str | None = None,
     timeout: float | None = None,
     now: float | None = None,
+    now_mono: float | None = None,
 ) -> tuple[bool, str]:
     """检查 Celery Worker / Beat 本地主循环心跳，返回 (是否健康, 失败原因)。
 
     状态文件位于 logs/.state/heartbeat/<服务>.json，由服务主循环每 5 秒刷新；
     文件缺失、实例令牌不匹配或心跳超过阈值未刷新都判定主循环异常。
-    读取失败（返回 None）时先间隔 500ms 再读一次，避免 Windows 下写端原子替换瞬间
-    或文件短暂占用造成单次误判；归属校验与心跳时长基于同一次读取结果计算，避免二次读文件。
+    心跳年龄优先按单调时钟 heartbeat_mono 计算，避开系统时间调整影响；旧状态文件
+    或显式注入墙钟 now 时回退墙钟 heartbeat_at。读取失败（返回 None）时先间隔 500ms
+    再读一次，避免 Windows 下写端原子替换瞬间或文件短暂占用造成单次误判；归属校验与
+    心跳时长基于同一次读取结果计算，避免二次读文件。
     """
     if key not in CELERY_SERVICE_KEYS:
         raise ValueError(f"不是 Celery 心跳服务：{key}")
@@ -477,6 +562,7 @@ def celery_loop_heartbeat_status(
         process_pid,
         expected_token=instance_token,
         now=now,
+        now_mono=now_mono,
     )
     if age is None:
         return False, f"{label} 主循环心跳时间无效（{path}）"
@@ -496,6 +582,7 @@ def probe_celery_loop_heartbeat(
     instance_token: str | None = None,
     timeout: float = 15.0,
     now: float | None = None,
+    now_mono: float | None = None,
 ) -> bool:
     """Celery Worker / Beat 主循环心跳健康检查布尔封装。"""
     return celery_loop_heartbeat_status(
@@ -504,6 +591,7 @@ def probe_celery_loop_heartbeat(
         instance_token=instance_token,
         timeout=timeout,
         now=now,
+        now_mono=now_mono,
     )[0]
 
 
@@ -545,6 +633,14 @@ class ApiGuard:
         )
         self.phase = self.PHASE_STARTING
         self._first_observed_at: float | None = None
+        self.consecutive_failures = 0
+
+    def reset_failures(self) -> None:
+        """清零连续失败计数并保留当前阶段。
+
+        用于系统休眠恢复宽限与 API 热重载宽限：避免宽限结束后的首次探测基于宽限前
+        残留的失败计数过早触发自动拉起。
+        """
         self.consecutive_failures = 0
 
     def observe(
@@ -592,11 +688,14 @@ class ApiGuard:
 
 
 class RestartBudget:
-    """单个服务的自动拉起配额状态。
+    """单个服务的自动拉起限频与指数退避状态。
 
     - 按服务独立统计，任意滑动窗口（默认 1 小时）内最多自动拉起 N 次（默认 2 次）；
-    - 超过上限时永久标记 exhausted，不再自动拉起；
-    - 自动拉起后连续健康运行达到稳定时长（默认 24 小时）时清空窗口计数。
+    - 窗口内达到上限时返回不允许，但不再永久停用，调用方按 window_retry_delay() 等待
+      窗口释放后继续重试；
+    - 每次确认失败或拉起失败推进退避层级，按 backoff_seconds 序列等待后再尝试，
+      稳定运行达到 stable_backoff_reset（默认 10 分钟）后清零退避层级；
+    - 稳定运行达到 stable_reset（默认 24 小时）后清空窗口内自动拉起计数。
     """
 
     def __init__(
@@ -605,14 +704,18 @@ class RestartBudget:
         window: float,
         stable_reset: float,
         *,
+        backoff_seconds: Sequence[float] = (3.0, 10.0, 30.0, 60.0, 120.0, 300.0),
+        stable_backoff_reset: float = 600.0,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.limit = max(1, int(limit))
         self.window = max(float(window), 0.0)
         self.stable_reset = max(float(stable_reset), 0.0)
+        self.backoff_seconds = tuple(max(float(v), 0.0) for v in backoff_seconds) or (0.0,)
+        self.stable_backoff_reset = max(float(stable_backoff_reset), 0.0)
         self._clock = clock
         self._restarts: deque[float] = deque()
-        self.exhausted = False
+        self._backoff_level = 0
         self.stable_since: float | None = None
 
     def _prune(self, now: float) -> None:
@@ -624,36 +727,77 @@ class RestartBudget:
     def restart_count(self) -> int:
         return len(self._restarts)
 
-    def request_restart(self, now: float | None = None) -> tuple[bool, int]:
-        """尝试占用一次自动拉起额度，返回 (是否允许, 当前窗口已使用次数)。
+    @property
+    def backoff_level(self) -> int:
+        return self._backoff_level
 
-        已耗尽时返回 (False, limit)；窗口内次数达到上限时本次不拉起并永久标记耗尽。
-        """
+    def peek_restart(self, now: float | None = None) -> tuple[bool, int]:
+        """只检查窗口额度（不占用），返回 (当前是否允许拉起, 窗口内已记录次数)。"""
         current = self._clock() if now is None else now
-        if self.exhausted:
-            return False, self.limit
         self._prune(current)
-        if len(self._restarts) >= self.limit:
-            self.exhausted = True
-            return False, self.limit
+        return len(self._restarts) < self.limit, len(self._restarts)
+
+    def record_restart(self, now: float | None = None) -> int:
+        """记录一次已实际执行的自动拉起，返回记录后的窗口内次数。"""
+        current = self._clock() if now is None else now
+        self._prune(current)
         self._restarts.append(current)
         self.stable_since = None
-        return True, len(self._restarts)
+        return len(self._restarts)
+
+    def request_restart(self, now: float | None = None) -> tuple[bool, int]:
+        """原子尝试占用一次自动拉起额度，返回 (是否允许, 当前窗口已使用次数)。
+
+        窗口内次数达到上限时返回 (False, limit)；窗口推进后额度会自动释放。
+        """
+        allowed, _ = self.peek_restart(now)
+        if not allowed:
+            return False, self.limit
+        return True, self.record_restart(now)
+
+    def window_retry_delay(self, now: float | None = None) -> float:
+        """返回窗口内额度已满时距离最早一次拉起滑出窗口的等待秒数（未满返回 0）。"""
+        current = self._clock() if now is None else now
+        self._prune(current)
+        if len(self._restarts) < self.limit or self.window <= 0:
+            return 0.0
+        return max(0.0, self._restarts[0] + self.window - current)
+
+    def register_failure(self) -> float:
+        """记录一次确认失败或拉起失败，推进退避层级并返回本次应等待的退避秒数。"""
+        self.stable_since = None
+        index = min(self._backoff_level, len(self.backoff_seconds) - 1)
+        delay = self.backoff_seconds[index]
+        self._backoff_level += 1
+        return delay
+
+    def current_backoff_delay(self) -> float:
+        """返回当前退避层级对应的等待秒数（尚未失败时为 0）。"""
+        if self._backoff_level <= 0:
+            return 0.0
+        index = min(self._backoff_level - 1, len(self.backoff_seconds) - 1)
+        return self.backoff_seconds[index]
 
     def note_healthy(self, now: float | None = None) -> bool:
-        """记录服务处于健康状态；连续稳定达到重置时长时清空计数并返回 True。"""
+        """记录服务健康；稳定达到重置时长时重置退避层级 / 清空窗口计数并返回 True。"""
         current = self._clock() if now is None else now
         if self.stable_since is None:
             self.stable_since = current
             return False
-        if self._restarts and current - self.stable_since >= self.stable_reset:
+        elapsed = current - self.stable_since
+        reset = False
+        if self._backoff_level > 0 and elapsed >= self.stable_backoff_reset:
+            self._backoff_level = 0
+            reset = True
+        if self._restarts and elapsed >= self.stable_reset:
             self._restarts.clear()
+            reset = True
+        if reset:
             self.stable_since = current
-            return True
-        return False
+        return reset
 
     def note_unhealthy(self) -> None:
-        """健康检查失败时中断稳定运行计时，重新健康后需重新累计。"""
+        """确认异常时中断稳定运行计时，重新健康后需重新累计。"""
         self.stable_since = None
 
 
@@ -1104,7 +1248,12 @@ def stop_managed_processes(
     """先并行广播优雅停止，统一等待超时后强杀仍存活的进程树并关闭句柄。"""
     if not processes:
         return
-    active = [proc for proc in processes if proc.is_active()]
+    # 已关闭句柄的进程不再重复停止：第二次兜底清理只处理恢复线程新拉起或尚未关闭的进程
+    active = [
+        proc
+        for proc in processes
+        if not getattr(proc, "_closed", False) and proc.is_active()
+    ]
     if not active:
         for proc in processes:
             proc.close()
@@ -1175,6 +1324,10 @@ class LocalStack:
         self.dependents: list[ManagedProcess] = []
         self.processes: dict[str, ManagedProcess] = {}
         self._all_processes: list[ManagedProcess] = []
+        # 已从托管集合分离、正在由后台恢复线程停止的旧进程；停止全部服务时避免并发重复清理
+        self._detached: list[ManagedProcess] = []
+        # 各服务后台恢复线程会并发启动 / 分离进程，状态容器修改统一加锁避免丢失更新
+        self._lock = threading.RLock()
 
     def _start(
         self,
@@ -1253,7 +1406,8 @@ class LocalStack:
         )
         proc.reader_thread = reader
         reader.start()
-        self._all_processes.append(proc)
+        with self._lock:
+            self._all_processes.append(proc)
         self.logger.info("已启动%s（PID=%s，日志=%s）", name, proc.pid, log_path)
         return proc
 
@@ -1280,8 +1434,9 @@ class LocalStack:
                     host,
                     "--port",
                     port,
+                    # 与看门狗 reload 宽限配合：缩短 SSE 长连接等待，避免热重载停服窗口过长
                     "--timeout-graceful-shutdown",
-                    "5",
+                    "2",
                     # Uvicorn 应用日志由 app.core.log_setup 在应用导入时统一配置为本地时间戳格式，
                     # 不再依赖额外的 --log-config 文件，避免相对路径缺失导致 API 启动失败
                 ],
@@ -1289,7 +1444,6 @@ class LocalStack:
                 backend_service_log_path("api"),
                 service="api",
             )
-            self.api = proc
         elif key == "file-server":
             proc = self._start(
                 label,
@@ -1356,19 +1510,28 @@ class LocalStack:
                 service=None,
             )
 
-        self.processes[key] = proc
-        if key != "api":
-            self.dependents.append(proc)
+        with self._lock:
+            self.processes[key] = proc
+            if key == "api":
+                self.api = proc
+            else:
+                self.dependents.append(proc)
         return proc
 
     def detach_service(self, key: str) -> ManagedProcess | None:
-        """从托管集合中移除指定服务（停止与重启前调用），保留已关闭进程记录。"""
-        proc = self.processes.pop(key, None)
-        if key == "api":
-            if self.api is proc:
-                self.api = None
-        elif proc is not None:
-            self.dependents = [item for item in self.dependents if item is not proc]
+        """从托管集合中移除指定服务（停止与重启前调用），保留已关闭进程记录。
+
+        分离出的进程记入 _detached，由后台恢复线程负责停止，避免统一停止时并发清理同一进程。
+        """
+        with self._lock:
+            proc = self.processes.pop(key, None)
+            if key == "api":
+                if self.api is proc:
+                    self.api = None
+            elif proc is not None:
+                self.dependents = [item for item in self.dependents if item is not proc]
+            if proc is not None and proc not in self._detached:
+                self._detached.append(proc)
         return proc
 
     def start_api(self) -> ManagedProcess:
@@ -1381,14 +1544,31 @@ class LocalStack:
             if key != "api":
                 self.start_service(key)
 
-    def stop_all(self, timeout: float) -> None:
-        """统一清理：先停依赖服务（倒序），最后停止 API。"""
+    def stop_all(self, timeout: float, *, include_detached: bool = True) -> None:
+        """统一清理：先停依赖服务（倒序），最后停止 API。
+
+        include_detached=False 时暂不处理已分离给后台恢复线程的旧进程，避免并发清理竞争；
+        调用方在恢复线程结束后应以 include_detached=True 再兜底清理一次。
+        """
+        with self._lock:
+            dependents = list(reversed(self.dependents))
+            api = self.api
+            all_processes = list(self._all_processes)
+            detached = list(self._detached)
         # 倒序即前端、Beat、Worker、RADIUS、文件服务器优先于 API
-        stop_managed_processes(list(reversed(self.dependents)), timeout, self.logger, label="依赖服务")
-        if self.api is not None:
-            stop_managed_processes([self.api], timeout, self.logger, label="API")
+        stop_managed_processes(dependents, timeout, self.logger, label="依赖服务")
+        if api is not None:
+            stop_managed_processes([api], timeout, self.logger, label="API")
         # 清理可能因启动失败尚未归类到 dependents 的进程
-        leftovers = [p for p in self._all_processes if not p._closed and p not in self.dependents and p is not self.api]
+        leftovers = [
+            p
+            for p in all_processes
+            if not p._closed
+            and p not in dependents
+            and p not in self.dependents
+            and p is not api
+            and (include_detached or p not in detached)
+        ]
         if leftovers:
             stop_managed_processes(leftovers, timeout, self.logger, label="残余进程")
         # 立即把缓冲中的日志刷新到头插文件，确保停止后仍能马上看到最新日志
@@ -1452,8 +1632,82 @@ class SingleInstanceLock:
             self._handle = None
 
 
-def _read_watchdog_pid(path: Path) -> int | None:
-    """读取看门狗 PID 记录文件，缺失或内容非法时返回 None。"""
+def _process_creation_time(pid: int) -> int | str | None:
+    """返回进程创建时间标识，用于避免 PID 复用后误把其他进程当作看门狗。
+
+    Windows 使用 GetProcessTimes 的 FILETIME（100ns 整数）；Linux 读取 /proc/<pid>/stat
+    的 starttime 字段；其他 POSIX 退化到 ps -o lstart= 文本。无法获取时返回 None。
+    """
+    if pid <= 0:
+        return None
+    if os.name == "nt":
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        open_process = kernel32.OpenProcess
+        open_process.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        open_process.restype = wintypes.HANDLE
+        get_process_times = kernel32.GetProcessTimes
+        get_process_times.argtypes = [
+            wintypes.HANDLE,
+            ctypes.POINTER(wintypes.FILETIME),
+            ctypes.POINTER(wintypes.FILETIME),
+            ctypes.POINTER(wintypes.FILETIME),
+            ctypes.POINTER(wintypes.FILETIME),
+        ]
+        get_process_times.restype = wintypes.BOOL
+        close_handle = kernel32.CloseHandle
+        close_handle.argtypes = [wintypes.HANDLE]
+        close_handle.restype = wintypes.BOOL
+        # PROCESS_QUERY_LIMITED_INFORMATION 足以读取 GetProcessTimes
+        handle = open_process(0x1000, False, int(pid))
+        if not handle:
+            return None
+        try:
+            creation = wintypes.FILETIME()
+            exit_time = wintypes.FILETIME()
+            kernel_time = wintypes.FILETIME()
+            user_time = wintypes.FILETIME()
+            if not get_process_times(
+                handle,
+                ctypes.byref(creation),
+                ctypes.byref(exit_time),
+                ctypes.byref(kernel_time),
+                ctypes.byref(user_time),
+            ):
+                return None
+            return (int(creation.dwHighDateTime) << 32) | int(creation.dwLowDateTime)
+        finally:
+            close_handle(handle)
+    stat_path = Path(f"/proc/{pid}/stat")
+    try:
+        raw = stat_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        raw = ""
+    if raw:
+        try:
+            # 进程名可能包含空格与右括号，从最后一个 ')' 之后按字段拆分；starttime 为第 22 字段
+            fields = raw.rsplit(")", 1)[1].split()
+            return int(fields[19])
+        except (IndexError, ValueError):
+            pass
+    try:
+        result = subprocess.run(
+            ["ps", "-o", "lstart=", "-p", str(pid)],
+            capture_output=True,
+            text=True,
+            timeout=2,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode == 0 and result.stdout.strip():
+        return result.stdout.strip()
+    return None
+
+
+def _read_watchdog_pid_record(path: Path) -> dict[str, Any] | None:
+    """读取看门狗 PID 记录（包含 pid 与进程创建时间标识），无效时返回 None。"""
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -1464,14 +1718,56 @@ def _read_watchdog_pid(path: Path) -> int | None:
         pid = int(data.get("pid"))
     except (TypeError, ValueError):
         return None
-    return pid if pid > 0 else None
+    if pid <= 0:
+        return None
+    record = dict(data)
+    record["pid"] = pid
+    return record
+
+
+def _read_watchdog_pid(path: Path) -> int | None:
+    """读取看门狗 PID 记录文件，缺失或内容非法时返回 None。"""
+    record = _read_watchdog_pid_record(path)
+    return int(record["pid"]) if record is not None else None
+
+
+def _watchdog_record_alive(record: dict[str, Any] | None) -> bool:
+    """校验 PID 记录是否仍指向记录中的看门狗进程（防 PID 被复用后误判 / 误发信号）。
+
+    旧版 PID 文件没有 process_created_at 字段时退化为仅检查进程是否存活；
+    新版本如记录创建时间则必须与当前同 PID 进程创建时间一致。
+    """
+    if not record:
+        return False
+    try:
+        pid = int(record.get("pid"))
+    except (TypeError, ValueError):
+        return False
+    if not _process_alive(pid):
+        return False
+    expected = record.get("process_created_at")
+    if expected is None:
+        return True
+    actual = _process_creation_time(pid)
+    return actual is not None and str(actual) == str(expected)
+
+
+def _read_live_watchdog_pid(path: Path) -> int | None:
+    """返回仍存活的看门狗 PID；记录过期、PID 被复用或不存在时返回 None。"""
+    record = _read_watchdog_pid_record(path)
+    if record is None or not _watchdog_record_alive(record):
+        return None
+    return int(record["pid"])
 
 
 def _write_watchdog_pid(path: Path) -> None:
-    """原子写入当前看门狗 PID 记录文件，供停止命令定位进程。"""
+    """原子写入当前看门狗 PID 与进程创建时间标识，供停止命令安全定位进程。"""
     path.parent.mkdir(parents=True, exist_ok=True)
     temp_path = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    payload = {"pid": os.getpid(), "started_at": time.time()}
+    created = _process_creation_time(os.getpid())
+    payload: dict[str, Any] = {"pid": os.getpid(), "started_at": time.time()}
+    if created is not None:
+        payload["process_created_at"] = created
     try:
         temp_path.write_text(
             json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
@@ -1542,15 +1838,17 @@ def start_watchdog_detached(*, startup_timeout: float = 10.0) -> int:
     log_dir = get_log_dir()
     pid_path = watchdog_pid_path(log_dir)
     stop_request_path = watchdog_stop_path(log_dir)
-    existing_pid = _read_watchdog_pid(pid_path)
-    if existing_pid is not None:
-        if _process_alive(existing_pid):
+    existing_record = _read_watchdog_pid_record(pid_path)
+    if existing_record is not None:
+        existing_pid = int(existing_record["pid"])
+        if _watchdog_record_alive(existing_record):
             print(
                 f"[watchdog] 已有看门狗实例在运行（PID={existing_pid}），"
                 "如需重启请先执行停止命令",
                 file=sys.stderr,
             )
             return EXIT_WATCHDOG_ERROR
+        # 进程已退出或 PID 已被复用（创建时间不匹配）：清理过期记录后继续启动
         _remove_watchdog_pid(pid_path, existing_pid)
     try:
         stop_request_path.unlink(missing_ok=True)
@@ -1579,8 +1877,8 @@ def start_watchdog_detached(*, startup_timeout: float = 10.0) -> int:
 
     deadline = time.monotonic() + max(startup_timeout, 0.1)
     while time.monotonic() < deadline:
-        pid = _read_watchdog_pid(pid_path)
-        if pid is not None and _process_alive(pid):
+        pid = _read_live_watchdog_pid(pid_path)
+        if pid is not None:
             print(f"[watchdog] 看门狗已在后台独立隐藏控制台启动（PID={pid}）")
             print(f"[watchdog] 看门狗日志：{backend_service_log_path('watchdog')}")
             print(
@@ -1593,8 +1891,8 @@ def start_watchdog_detached(*, startup_timeout: float = 10.0) -> int:
         # venv 启动器可能单独退出：先检查 PID 文件是否已由真实看门狗进程写入
         exit_code = child.poll()
         if exit_code is not None:
-            pid = _read_watchdog_pid(pid_path)
-            if pid is not None and _process_alive(pid):
+            pid = _read_live_watchdog_pid(pid_path)
+            if pid is not None:
                 continue
             print(
                 f"[watchdog] 看门狗启动失败（退出码={exit_code}），"
@@ -1622,11 +1920,13 @@ def stop_watchdog(*, timeout: float = 60.0) -> int:
     log_dir = get_log_dir()
     pid_path = watchdog_pid_path(log_dir)
     stop_request_path = watchdog_stop_path(log_dir)
-    pid = _read_watchdog_pid(pid_path)
-    if pid is None:
+    record = _read_watchdog_pid_record(pid_path)
+    if record is None:
         print("[watchdog] 看门狗未运行")
         return EXIT_OK
-    if not _process_alive(pid):
+    pid = int(record["pid"])
+    if not _watchdog_record_alive(record):
+        # PID 已退出或已被其他进程复用（创建时间不一致）：不要向无关进程发送控制台信号
         print(f"[watchdog] 看门狗未运行（清理残留 PID 记录：{pid}）")
         _remove_watchdog_pid(pid_path, pid)
         try:
@@ -1653,7 +1953,8 @@ def stop_watchdog(*, timeout: float = 60.0) -> int:
 
     deadline = time.monotonic() + max(timeout, 0.1)
     while time.monotonic() < deadline:
-        if not _process_alive(pid):
+        # 每轮同时校验 PID 存活与创建时间，避免看门狗退出后 PID 被复用导致空等超时
+        if not _watchdog_record_alive(record):
             _remove_watchdog_pid(pid_path, pid)
             try:
                 stop_request_path.unlink(missing_ok=True)
@@ -1686,7 +1987,19 @@ class _ServiceRuntime:
     activated: bool = True
     started_once: bool = False
     process: ManagedProcess | None = None
-    # 所有服务统一使用全局连续失败阈值（默认 2 次）
+    # 是否已有后台恢复线程在负责停止旧进程 → 退避 / 窗口判断 → 拉起；主循环期间跳过该服务
+    recovering: bool = False
+    last_failure_reason: str = ""
+    reloading_noted: bool = False
+
+
+def _resume_gap_detected(
+    previous_wall: float | None, current_wall: float, detect_gap: float
+) -> bool:
+    """判断主循环相邻两轮的墙钟间隔是否达到休眠恢复 / 主循环冻结阈值。"""
+    if previous_wall is None or detect_gap <= 0:
+        return False
+    return current_wall - previous_wall >= detect_gap
 
 
 def _probe_service_health(
@@ -1696,12 +2009,15 @@ def _probe_service_health(
     *,
     api_probe: Callable[[str, float], bool] = probe_health,
 ) -> bool:
-    """按服务类型执行健康检查：API 检查 /health，其余检查端口或进程存活。"""
+    """按服务类型执行健康检查：API 检查 /health，其余检查端口、状态文件或主循环心跳。"""
     if key == "api":
         return api_probe(config.api_health_url, config.http_timeout)
-    if key == "frontend":
-        return probe_tcp_port("localhost", _frontend_port(), config.http_timeout)
     instance_token = getattr(process, "instance_token", None)
+    if key == "frontend":
+        # 按 Vite 写入的运行时状态（实例令牌 + 实际端口）探测，避免旧进程占用端口假健康
+        return probe_frontend_health(
+            process.pid, instance_token, timeout=config.http_timeout
+        )
     if key == "file-server":
         return probe_file_server_health(process.pid, instance_token)
     if key == "radius-server":
@@ -1717,6 +2033,31 @@ def _probe_service_health(
     return True
 
 
+def _probe_service_with_detail(
+    key: str,
+    process: ManagedProcess,
+    config: WatchdogConfig,
+    api_probe: Callable[[str, float], bool],
+) -> tuple[bool, str | None]:
+    """在探测线程内执行健康检查，并在 Celery 心跳失败时补充详细原因。
+
+    该函数在探测线程池中运行，可能涉及网络超时与状态文件读取重试，不阻塞看门狗主循环。
+    """
+    healthy = _probe_service_health(key, process, config, api_probe=api_probe)
+    detail: str | None = None
+    if not healthy and key in CELERY_SERVICE_KEYS:
+        try:
+            _, detail = celery_loop_heartbeat_status(
+                key,
+                process.pid,
+                instance_token=getattr(process, "instance_token", None),
+                timeout=config.celery_heartbeat_timeout,
+            )
+        except Exception:  # noqa: BLE001 - 详情读取失败不影响主判定
+            detail = None
+    return healthy, detail
+
+
 def _log_local_commands(logger: logging.Logger) -> None:
     """输出本地模式启动摘要，提示日志位置与停止行为。"""
     port = os.environ.get("BACKEND_PORT", "8000")
@@ -1730,7 +2071,8 @@ def _log_local_commands(logger: logging.Logger) -> None:
     logger.info(
         "正常停止全部服务：后台模式执行 python -m app.watchdog stop（Windows 也可运行 stop_windows.bat），"
         "前台运行 local 时可按 Ctrl+C；各服务异常时由看门狗单独自动拉起（每服务默认 1 小时内最多 2 次，"
-        "稳定运行满 24 小时重置计数；超过上限不再拉起并写入 watchdog.log）"
+        "超过后等待窗口释放自动重试；连续失败按指数退避 3s→10s→30s→1min→2min→5min，"
+        "稳定运行 10 分钟重置退避层级、满 24 小时清空窗口计数；系统休眠恢复与 API 热重载有宽限期）"
     )
     if os.name == "nt":
         logger.info(
@@ -1745,7 +2087,7 @@ def run_local(
     *,
     probe: Callable[[str, float], bool] = probe_health,
 ) -> int:
-    """本地部署主循环：逐服务监控，异常时按配额独立拉起，直到收到停止信号或自身异常。"""
+    """本地部署主循环：并发探测、每服务独立后台恢复，直到收到停止信号或自身异常。"""
     log_dir = get_log_dir()
     # 单实例锁统一位于 logs/.state/watchdog.lock
     lock = SingleInstanceLock(watchdog_lock_path(log_dir))
@@ -1763,6 +2105,9 @@ def run_local(
     except OSError:
         pass
     _write_watchdog_pid(pid_path)
+    # 清理上一轮看门狗停止时 API 优雅关闭遗留的热重载标记，避免本轮 API 预热阶段
+    # 被误判为旧重载窗口而延后故障判定；本轮 API 运行期产生的新标记不受影响
+    clear_api_reload_marker()
 
     stop_event = threading.Event()
     install_stop_handlers(stop_event)
@@ -1781,14 +2126,160 @@ def run_local(
                 config.restart_limit,
                 config.restart_window,
                 config.stable_reset,
+                backoff_seconds=config.restart_backoff_seconds,
+                stable_backoff_reset=config.stable_backoff_reset,
             ),
             guard=ApiGuard(config, service_name=label),
             activated=(key == "api"),
         )
     dependents_activated = False
+    recovery_threads: list[threading.Thread] = []
+    recovery_threads_lock = threading.Lock()
+
+    def _wait_interruptible(seconds: float) -> bool:
+        """等待指定秒数；期间收到停止事件立即返回 False（继续执行返回 True）。"""
+        if seconds <= 0:
+            return not stop_event.is_set()
+        return not stop_event.wait(seconds)
+
+    def _recovery_worker(
+        runtime: _ServiceRuntime,
+        reason: str,
+        is_restart: bool,
+        old_proc: ManagedProcess | None,
+        initial_delay: float,
+    ) -> None:
+        """单服务后台恢复线程：停止旧进程 → 退避 / 窗口等待 → 拉起，直到成功或收到停止信号。
+
+        - 运行期故障（is_restart=True）消耗滑动窗口配额，失败后按指数退避继续重试；
+        - 首次启动 / 启动失败重试（is_restart=False）只按退避重试，不计入自动拉起配额；
+        - 窗口满额时按窗口释放剩余时间等待，不永久停止自动拉起；
+        - 等待使用 stop_event.wait 可中断，停止时不会遗留刚拉起的进程。
+        """
+        try:
+            if old_proc is not None:
+                try:
+                    stop_managed_processes(
+                        [old_proc],
+                        config.stop_timeout,
+                        logger,
+                        label=f"{runtime.label}旧进程",
+                    )
+                except Exception:  # noqa: BLE001 - 清理旧进程失败仍需继续恢复流程
+                    logger.exception("停止%s旧进程时发生错误", runtime.label)
+            if stop_event.is_set():
+                return
+            if initial_delay > 0 and not _wait_interruptible(initial_delay):
+                return
+            if is_restart:
+                # 确认异常后的首次退避（默认 3 秒），后续拉起失败继续推进退避层级
+                delay = runtime.budget.register_failure()
+                logger.warning(
+                    "%s 异常：%s；将在 %.1f 秒后尝试自动拉起",
+                    runtime.label,
+                    reason,
+                    delay,
+                )
+                if not _wait_interruptible(delay):
+                    return
+            while not stop_event.is_set():
+                used = 0
+                if is_restart:
+                    # 滑动窗口满额时等待最早一次拉起滑出窗口（不永久停用）
+                    while not stop_event.is_set():
+                        now_mono = time.monotonic()
+                        allowed, _ = runtime.budget.peek_restart(now_mono)
+                        if allowed:
+                            break
+                        window_delay = runtime.budget.window_retry_delay(now_mono)
+                        if window_delay <= 0:
+                            window_delay = 0.05
+                        logger.error(
+                            "%s 在 %.0f 秒滑动窗口内自动拉起次数已达上限 %d 次（原因：%s）；"
+                            "将在 %.0f 秒后窗口释放自动重试，看门狗继续监控其他服务",
+                            runtime.label,
+                            config.restart_window,
+                            config.restart_limit,
+                            reason,
+                            window_delay,
+                        )
+                        if not _wait_interruptible(window_delay):
+                            return
+                    if stop_event.is_set():
+                        return
+                    used = runtime.budget.record_restart(time.monotonic())
+                    logger.warning(
+                        "%s 异常：%s；开始第 %d/%d 次自动拉起（窗口 %.0f 秒）",
+                        runtime.label,
+                        reason,
+                        used,
+                        config.restart_limit,
+                        config.restart_window,
+                    )
+                # 每次启动尝试使用全新健康状态机，避免继承旧进程的连续失败计数
+                runtime.guard = ApiGuard(config, service_name=runtime.label)
+                try:
+                    proc = stack.start_service(runtime.key)
+                except Exception as exc:  # noqa: BLE001 - 启动失败进入退避重试
+                    runtime.process = None
+                    action = f"第 {used} 次自动拉起" if is_restart else "启动"
+                    logger.exception("%s %s失败：%s", runtime.label, action, exc)
+                    delay = runtime.budget.register_failure()
+                    logger.warning(
+                        "%s 将在 %.1f 秒后重试%s",
+                        runtime.label,
+                        delay,
+                        "自动拉起" if is_restart else "启动",
+                    )
+                    if not _wait_interruptible(delay):
+                        return
+                    continue
+                if stop_event.is_set():
+                    # 启动与停止信号竞争：立即清理刚拉起的进程，避免看门狗退出后残留服务
+                    try:
+                        stop_managed_processes(
+                            [proc],
+                            config.stop_timeout,
+                            logger,
+                            label=f"{runtime.label}新进程",
+                        )
+                    except Exception:  # noqa: BLE001
+                        logger.exception("停止%s新进程时发生错误", runtime.label)
+                    runtime.process = None
+                    return
+                runtime.process = proc
+                runtime.started_once = True
+                runtime.last_failure_reason = ""
+                return
+        except Exception:  # noqa: BLE001 - 后台恢复线程异常不能拖垮主循环
+            logger.exception("%s 后台恢复线程异常", runtime.label)
+        finally:
+            runtime.recovering = False
+
+    def _start_recovery_worker(
+        runtime: _ServiceRuntime,
+        reason: str,
+        *,
+        is_restart: bool,
+        old_proc: ManagedProcess | None = None,
+        initial_delay: float = 0.0,
+    ) -> None:
+        """为指定服务启动（或继续）后台恢复线程；同一服务同时最多一个恢复线程。"""
+        if stop_event.is_set() or runtime.recovering:
+            return
+        runtime.recovering = True
+        thread = threading.Thread(
+            target=_recovery_worker,
+            args=(runtime, reason, is_restart, old_proc, initial_delay),
+            name=f"netauto-watchdog-recover-{runtime.key}",
+            daemon=True,
+        )
+        with recovery_threads_lock:
+            recovery_threads.append(thread)
+        thread.start()
 
     def activate_dependents() -> None:
-        """API 首次健康后启动全部依赖服务；失败由后续监控循环按配额自动重试。"""
+        """API 首次健康后启动全部依赖服务；失败由各服务后台恢复线程按退避自动重试。"""
         nonlocal dependents_activated
         if dependents_activated:
             return
@@ -1799,64 +2290,57 @@ def run_local(
                 continue
             runtime = runtimes[key]
             runtime.activated = True
-            runtime.started_once = True
-            try:
-                runtime.process = stack.start_service(key)
-            except Exception as exc:  # noqa: BLE001 - 单个依赖启动失败不影响其他服务启动
-                logger.exception("启动%s失败：%s", runtime.label, exc)
-                runtime.process = None
+            _start_recovery_worker(runtime, "首次启动", is_restart=False)
 
-    def handle_service_failure(runtime: _ServiceRuntime, reason: str, now: float) -> None:
-        """停止异常服务并按配额尝试重新拉起；超限后永久停止该服务自动拉起。"""
+    def handle_service_failure(
+        runtime: _ServiceRuntime,
+        reason: str,
+        proc: ManagedProcess | None,
+    ) -> None:
+        """确认服务异常：在后台线程完成旧进程停止、退避 / 窗口等待与自动拉起。
+
+        主循环只负责分离旧进程并启动恢复线程，不在主线程阻塞等待停止或拉起结果。
+        """
         # 用户已按 Ctrl+C / 关闭终端时只交给 finally 统一停止，绝不再触发自动拉起
-        if stop_event.is_set():
+        if stop_event.is_set() or runtime.recovering:
             return
-        proc = stack.detach_service(runtime.key)
-        if proc is not None:
-            try:
-                stop_managed_processes(
-                    [proc],
-                    config.stop_timeout,
-                    logger,
-                    label=f"{runtime.label}旧进程",
-                )
-            except Exception:  # noqa: BLE001 - 清理旧进程失败仍需继续处理配额与日志
-                logger.exception("停止%s旧进程时发生错误", runtime.label)
+        detached = stack.detach_service(runtime.key) if proc is not None else None
         runtime.process = None
-        runtime.guard = ApiGuard(config, service_name=runtime.label)
-        allowed, used = runtime.budget.request_restart(now)
-        if not allowed:
-            logger.error(
-                "%s 在 %.0f 秒滑动窗口内自动拉起次数已达上限 %d 次，不再自动拉起（原因：%s）；"
-                "看门狗继续监控其他服务，数据库和 Redis 不受影响；请人工排查后重新运行本地启动脚本",
-                runtime.label,
-                config.restart_window,
-                config.restart_limit,
-                reason,
-            )
-            return
-        logger.warning(
-            "%s 异常：%s；开始第 %d/%d 次自动拉起（窗口 %.0f 秒）",
-            runtime.label,
+        runtime.last_failure_reason = reason
+        runtime.reloading_noted = False
+        runtime.budget.note_unhealthy()
+        _start_recovery_worker(
+            runtime,
             reason,
-            used,
-            config.restart_limit,
-            config.restart_window,
+            is_restart=True,
+            old_proc=detached,
         )
-        try:
-            runtime.process = stack.start_service(runtime.key)
-        except Exception as exc:  # noqa: BLE001 - 拉起失败下次监控循环继续按配额处理
-            logger.exception("%s 第 %d 次自动拉起失败：%s", runtime.label, used, exc)
-            runtime.process = None
+
+    probe_executor = ThreadPoolExecutor(
+        max_workers=max(1, len(service_keys)),
+        thread_name_prefix="netauto-watchdog-probe",
+    )
+    resume_grace_until = 0.0
+    last_loop_wall = time.time()
+    probe_wait_timeout = max(5.0, config.http_timeout + 3.0)
 
     try:
         api_runtime = runtimes["api"]
-        api_runtime.started_once = True
+        api_runtime.activated = True
         try:
             api_runtime.process = stack.start_service("api")
-        except Exception as exc:  # noqa: BLE001 - 初始启动失败由监控循环按配额处理
+            api_runtime.started_once = True
+        except Exception as exc:  # noqa: BLE001 - 初始启动失败进入后台退避重试
             logger.exception("初始启动 API 失败：%s", exc)
             api_runtime.process = None
+            delay = api_runtime.budget.register_failure()
+            logger.warning("API 初始启动失败，将在 %.1f 秒后重试启动", delay)
+            _start_recovery_worker(
+                api_runtime,
+                "初始启动 API 失败",
+                is_restart=False,
+                initial_delay=delay,
+            )
 
         while not stop_event.is_set():
             # 后台模式通过 watchdog.stop 请求文件兜底触发停止（控制台信号不可用时仍可停止）
@@ -1867,55 +2351,127 @@ def run_local(
                     break
             except OSError:
                 pass
+
+            now_wall = time.time()
+            if _resume_gap_detected(
+                last_loop_wall, now_wall, config.resume_detect_gap
+            ):
+                now_mono = time.monotonic()
+                if config.resume_grace > 0:
+                    resume_grace_until = max(
+                        resume_grace_until, now_mono + config.resume_grace
+                    )
+                # 休眠唤醒或主循环冻结后清零所有服务连续失败计数，避免把冻结时间误判为主循环卡死
+                for runtime in runtimes.values():
+                    runtime.guard.reset_failures()
+                    runtime.budget.note_unhealthy()
+                logger.warning(
+                    "检测到系统休眠恢复或看门狗主循环被冻结（墙钟间隔 %.1f 秒），"
+                    "清零连续失败计数并开启 %.0f 秒恢复宽限",
+                    now_wall - last_loop_wall,
+                    config.resume_grace,
+                )
+            last_loop_wall = now_wall
             now = time.monotonic()
+
+            # 第一轮：进程退出立即判定（任何宽限期都不豁免），存活服务并发提交健康探测
+            futures: dict[Future[tuple[bool, str | None]], tuple[_ServiceRuntime, ManagedProcess]] = {}
             for key in service_keys:
                 if stop_event.is_set():
                     break
                 runtime = runtimes[key]
-                if not runtime.activated or runtime.budget.exhausted:
+                if not runtime.activated or runtime.recovering:
                     continue
                 proc = runtime.process
                 if proc is None:
                     if runtime.started_once:
-                        handle_service_failure(runtime, f"{runtime.label} 未在运行", now)
+                        handle_service_failure(
+                            runtime,
+                            runtime.last_failure_reason or f"{runtime.label} 未在运行",
+                            None,
+                        )
                     continue
                 exit_code = proc.poll()
                 if exit_code is not None:
                     handle_service_failure(
                         runtime,
                         f"{runtime.label} 进程已退出（退出码={exit_code}）",
-                        now,
+                        proc,
                     )
                     continue
-                healthy = _probe_service_health(key, proc, config, api_probe=probe)
-                if healthy:
-                    decision = runtime.guard.observe(True, now=now)
-                    if decision.just_became_healthy:
-                        logger.info("%s 健康检查通过", runtime.label)
-                        if key == "api" and not dependents_activated:
-                            activate_dependents()
-                    if runtime.budget.note_healthy(now):
-                        logger.info(
-                            "%s 已连续稳定运行满 %.0f 秒，自动拉起计数已重置",
-                            runtime.label,
-                            config.stable_reset,
-                        )
-                else:
-                    runtime.budget.note_unhealthy()
-                    decision = runtime.guard.observe(False, now=now)
-                    if decision.failure_reason:
-                        failure_reason = decision.failure_reason
-                        if key in CELERY_SERVICE_KEYS:
-                            # 补充主循环心跳超时原因，便于在 watchdog.log 直接定位
-                            _, heartbeat_detail = celery_loop_heartbeat_status(
-                                key,
-                                proc.pid,
-                                instance_token=getattr(proc, "instance_token", None),
-                                timeout=config.celery_heartbeat_timeout,
+                future = probe_executor.submit(
+                    _probe_service_with_detail, key, proc, config, probe
+                )
+                futures[future] = (runtime, proc)
+
+            if futures and not stop_event.is_set():
+                pending = set(futures)
+                done: set[Future[tuple[bool, str | None]]] = set()
+                deadline = time.monotonic() + probe_wait_timeout
+                while pending and not stop_event.is_set():
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    completed, pending = wait(
+                        pending,
+                        timeout=min(0.1, remaining),
+                        return_when=FIRST_COMPLETED,
+                    )
+                    done.update(completed)
+                for future, (runtime, proc) in futures.items():
+                    if stop_event.is_set():
+                        break
+                    if runtime.recovering or runtime.process is not proc:
+                        continue
+                    if future in done:
+                        try:
+                            healthy, detail = future.result()
+                        except Exception as exc:  # noqa: BLE001 - 单服务探测异常按失败处理
+                            logger.exception("%s 健康探测执行异常", runtime.label)
+                            healthy, detail = False, f"{runtime.label} 健康探测异常：{exc}"
+                    else:
+                        # 探测超过等待上限：取消未开始的 future，本次按失败处理；线程受超时约束不会无限挂起
+                        future.cancel()
+                        healthy, detail = False, f"{runtime.label} 健康探测超时"
+                    now = time.monotonic()
+                    if healthy:
+                        runtime.reloading_noted = False
+                        decision = runtime.guard.observe(True, now=now)
+                        if decision.just_became_healthy:
+                            logger.info("%s 健康检查通过", runtime.label)
+                            if runtime.key == "api" and not dependents_activated:
+                                activate_dependents()
+                        if runtime.budget.note_healthy(now):
+                            logger.info(
+                                "%s 已连续稳定运行，自动拉起退避层级 / 窗口计数已重置",
+                                runtime.label,
                             )
-                            if heartbeat_detail:
-                                failure_reason = heartbeat_detail
-                        handle_service_failure(runtime, failure_reason, now)
+                    else:
+                        # 休眠恢复宽限：暂停累计健康失败（进程退出已在上面立即判定）
+                        if now < resume_grace_until:
+                            runtime.guard.reset_failures()
+                            continue
+                        # API 热重载宽限：lifespan 关闭阶段写入标记，/health 暂时失败不计故障
+                        if runtime.key == "api" and api_reload_in_progress(
+                            config.reload_grace
+                        ):
+                            runtime.guard.reset_failures()
+                            if not runtime.reloading_noted:
+                                logger.info(
+                                    "API 正在热重载（检测到 logs/.state/api.reloading），"
+                                    "%.0f 秒宽限内暂停累计健康失败",
+                                    config.reload_grace,
+                                )
+                                runtime.reloading_noted = True
+                            continue
+                        runtime.reloading_noted = False
+                        decision = runtime.guard.observe(False, now=now)
+                        if decision.failure_reason:
+                            failure_reason = decision.failure_reason
+                            if runtime.key in CELERY_SERVICE_KEYS and detail:
+                                # 补充主循环心跳超时原因，便于在 watchdog.log 直接定位
+                                failure_reason = detail
+                            handle_service_failure(runtime, failure_reason, proc)
             stop_event.wait(config.poll_interval)
 
         if stop_event.is_set():
@@ -1925,10 +2481,25 @@ def run_local(
         logger.exception("本地看门狗运行失败：%s", exc)
         exit_code = EXIT_WATCHDOG_ERROR
     finally:
+        stop_event.set()
         try:
-            stack.stop_all(config.stop_timeout)
+            # 先停止当前托管服务（暂跳过恢复线程正在停止的旧进程），同时等待后台恢复线程退出
+            stack.stop_all(config.stop_timeout, include_detached=False)
         except Exception:  # noqa: BLE001
             logger.exception("清理本地业务进程时发生错误")
+        with recovery_threads_lock:
+            threads = list(recovery_threads)
+        for thread in threads:
+            thread.join(timeout=config.stop_timeout + 6.0)
+        try:
+            # 恢复线程退出后兜底清理竞争期间可能新拉起或遗留的进程
+            stack.stop_all(config.stop_timeout, include_detached=True)
+        except Exception:  # noqa: BLE001
+            logger.exception("兜底清理本地业务进程时发生错误")
+        try:
+            probe_executor.shutdown(wait=False, cancel_futures=True)
+        except Exception:  # noqa: BLE001
+            pass
         try:
             stop_request_path.unlink(missing_ok=True)
         except OSError:
@@ -1995,17 +2566,23 @@ def main(argv: Sequence[str] | None = None) -> int:
     logger = setup_logging(args.mode)
     logger.info(
         "启动参数：url=%s interval=%gs timeout=%gs threshold=%d celery_heartbeat_timeout=%gs "
-        "startup_grace=%gs stop_timeout=%gs restart_limit=%d restart_window=%gs stable_reset=%gs",
+        "resume_detect_gap=%gs resume_grace=%gs reload_grace=%gs startup_grace=%gs stop_timeout=%gs "
+        "restart_limit=%d restart_window=%gs stable_reset=%gs restart_backoff=%s stable_backoff_reset=%gs",
         config.api_health_url,
         config.poll_interval,
         config.http_timeout,
         config.failure_threshold,
         config.celery_heartbeat_timeout,
+        config.resume_detect_gap,
+        config.resume_grace,
+        config.reload_grace,
         config.startup_grace,
         config.stop_timeout,
         config.restart_limit,
         config.restart_window,
         config.stable_reset,
+        ",".join(f"{v:g}" for v in config.restart_backoff_seconds),
+        config.stable_backoff_reset,
     )
     return run_local(config, logger)
 

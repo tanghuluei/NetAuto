@@ -163,7 +163,7 @@ function markActivity() {
 }
 
 /** 读取 JWT 的 iat 与 exp（毫秒），解析失败返回 null；仅用于前端定时保活，后端仍严格校验。 */
-export function getTokenExpiry(token: string): { iat: number; exp: number } | null {
+function getTokenExpiry(token: string): { iat: number; exp: number } | null {
   if (!token) return null
   try {
     const parts = token.split('.')
@@ -272,17 +272,12 @@ export function activateAuthSession(token: string, user?: LoginResponse['user'])
   scheduleHeartbeat()
 }
 
-/** 主动退出或会话失效：清空登录态、通知其他标签页并停止保活。 */
-export function expireAuthSession() {
-  endAuthSession()
-}
-
 /** 本地退出（不发请求）：清空令牌、通知其他标签页并停止保活；默认回到登录页。 */
 export function clearAuthSession(options: { navigate?: boolean } = {}) {
   endAuthSession({ broadcast: true, navigate: options.navigate !== false })
 }
 
-export function broadcastLogout() {
+function broadcastLogout() {
   if (tokenSync) {
     try {
       tokenSync.postMessage({ type: 'logout' })
@@ -473,7 +468,7 @@ export async function restoreAccessTokenFromCookie(): Promise<string | null> {
 }
 
 /** 用户操作 / 打开页面时触发：更新活跃时间；若 Access Token 已临近过期则立即刷新。 */
-export function noteUserActivity() {
+function noteUserActivity() {
   markActivity()
   if (!getToken()) return
   void ensureFreshAccessToken(true).catch(() => {
@@ -482,7 +477,7 @@ export function noteUserActivity() {
 }
 
 /** 若当前 Access Token 已临近过期则主动刷新；force 用于用户操作事件即时检查。 */
-export async function ensureFreshAccessToken(force = false): Promise<string | null> {
+async function ensureFreshAccessToken(force = false): Promise<string | null> {
   const token = getToken()
   if (!token) return null
   const payload = getTokenExpiry(token)

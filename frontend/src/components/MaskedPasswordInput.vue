@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref } from 'vue'
+import { computed, onBeforeUnmount, ref } from 'vue'
 import { Hide, View } from '@element-plus/icons-vue'
 
 defineOptions({ inheritAttrs: false })
@@ -7,7 +7,7 @@ defineOptions({ inheritAttrs: false })
 const props = withDefaults(
   defineProps<{
     modelValue?: string
-    /** 仅 FTP 密码使用：按住眼睛显示明文，松开恢复为 * 掩码 */
+    /** 仅 FTP 密码使用：按住眼睛显示明文，松开恢复为浏览器原生密码掩码 */
     holdReveal?: boolean
   }>(),
   {
@@ -25,67 +25,13 @@ const inputRef = ref<PasswordInputExpose | null>(null)
 const revealing = ref(false)
 
 const actualValue = computed(() => String(props.modelValue ?? ''))
-const displayValue = computed(() =>
-  revealing.value ? actualValue.value : '*'.repeat(actualValue.value.length)
-)
+// 使用原生 type="password"：浏览器与密码管理器可识别为密码框（自动填充 / 保存密码 /
+// 不启用输入法），同时不启用 Element Plus 的 show-password 眼睛按钮。
+// 仅 FTP 密码按住眼睛时临时切换为 text 显示明文。
+const inputType = computed(() => (revealing.value ? 'text' : 'password'))
 
-function maskValue(value: string): string {
-  return '*'.repeat(value.length)
-}
-
-// 掩码输入时根据显示值、旧明文和光标位置回写真实密码，并把输入框恢复为等长 * 展示
-function applyMaskedEdit(previous: string, displayed: string, cursor: number): string {
-  const previousMask = maskValue(previous)
-  if (displayed === previousMask) return previous
-  if (/^\*+$/.test(displayed)) {
-    if (displayed.length > previousMask.length) {
-      const insertedCount = displayed.length - previousMask.length
-      const start = Math.max(0, Math.min(cursor - insertedCount, previous.length))
-      return previous.slice(0, start) + '*'.repeat(insertedCount) + previous.slice(start)
-    }
-    const removedCount = previousMask.length - displayed.length
-    const start = Math.max(0, Math.min(cursor, previous.length))
-    return previous.slice(0, start) + previous.slice(start + removedCount)
-  }
-  let start = 0
-  while (
-    start < previousMask.length &&
-    start < displayed.length &&
-    previousMask[start] === displayed[start]
-  ) {
-    start += 1
-  }
-  let previousEnd = previousMask.length
-  let displayedEnd = displayed.length
-  while (
-    previousEnd > start &&
-    displayedEnd > start &&
-    previousMask[previousEnd - 1] === displayed[displayedEnd - 1]
-  ) {
-    previousEnd -= 1
-    displayedEnd -= 1
-  }
-  return previous.slice(0, start) + displayed.slice(start, displayedEnd) + previous.slice(previousEnd)
-}
-
-function onUpdate(value: string) {
-  const displayed = String(value ?? '')
-  const cursor = inputRef.value?.input?.selectionStart ?? displayed.length
-  const next = revealing.value
-    ? displayed
-    : applyMaskedEdit(actualValue.value, displayed, cursor)
-  if (next !== actualValue.value) {
-    emit('update:modelValue', next)
-  }
-  // 密码长度不变时模型值不变，需主动把原生输入框恢复为掩码，避免短暂露出明文
-  const targetDisplay = revealing.value ? next : maskValue(next)
-  nextTick(() => {
-    const input = inputRef.value?.input
-    if (!input) return
-    if (input.value !== targetDisplay) input.value = targetDisplay
-    const position = Math.min(cursor, targetDisplay.length)
-    input.setSelectionRange(position, position)
-  })
+function onUpdate(value: string | number) {
+  emit('update:modelValue', String(value ?? ''))
 }
 
 function removeRevealListeners() {
@@ -99,7 +45,7 @@ function releaseReveal() {
   if (!revealing.value) return
   revealing.value = false
   removeRevealListeners()
-  nextTick(() => inputRef.value?.focus?.())
+  inputRef.value?.focus?.()
 }
 
 function startReveal() {
@@ -121,8 +67,9 @@ onBeforeUnmount(() => {
   <el-input
     ref="inputRef"
     v-bind="$attrs"
-    :model-value="displayValue"
-    type="text"
+    :model-value="actualValue"
+    :type="inputType"
+    :show-password="false"
     @update:model-value="onUpdate"
   >
     <template v-if="holdReveal" #suffix>
@@ -140,6 +87,12 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+/* 隐藏部分浏览器（如 Edge）在原生密码框上自带的查看/清除按钮，保持“不显示查看按钮”约定 */
+:deep(input[type='password']::-ms-reveal),
+:deep(input[type='password']::-ms-clear) {
+  display: none;
+}
+
 .password-hold-eye {
   cursor: pointer;
   color: var(--el-text-color-secondary);

@@ -185,6 +185,32 @@ class TestConfigAndGuard(unittest.TestCase):
         # 在宽限期边界刚好恢复时按健康处理，不误判超时
         self.assertTrue(guard.observe(True, now=1.0).just_became_healthy)
 
+    def test_resume_gap_detection_and_new_config_env(self) -> None:
+        from app.watchdog import _resume_gap_detected
+
+        self.assertFalse(_resume_gap_detected(None, 100.0, 10.0))
+        self.assertFalse(_resume_gap_detected(100.0, 109.9, 10.0))
+        self.assertTrue(_resume_gap_detected(100.0, 110.0, 10.0))
+        cfg = WatchdogConfig.from_env(
+            "http://127.0.0.1:8000/health",
+            {
+                "WATCHDOG_RESUME_DETECT_GAP": "12",
+                "WATCHDOG_RESUME_GRACE": "25",
+                "WATCHDOG_RELOAD_GRACE": "0",
+                "WATCHDOG_RESTART_BACKOFF_SECONDS": "1,5,20",
+                "WATCHDOG_STABLE_BACKOFF_RESET": "300",
+            },
+        )
+        self.assertEqual(cfg.resume_detect_gap, 12.0)
+        self.assertEqual(cfg.resume_grace, 25.0)
+        self.assertEqual(cfg.reload_grace, 0.0)
+        self.assertEqual(cfg.restart_backoff_seconds, (1.0, 5.0, 20.0))
+        self.assertEqual(cfg.stable_backoff_reset, 300.0)
+        with self.assertRaises(ValueError):
+            WatchdogConfig.from_env(
+                "http://x/health", {"WATCHDOG_RESTART_BACKOFF_SECONDS": "1,0,3"}
+            )
+
 
 class _HealthHandler(BaseHTTPRequestHandler):
     """可控的假 /health 服务，用于验证 probe_health 的响应解析。"""
@@ -212,14 +238,24 @@ class _HealthHandler(BaseHTTPRequestHandler):
 
 
 class TestRestartBudget(unittest.TestCase):
-    def test_max_two_restarts_in_window_then_permanently_exhausted(self) -> None:
-        budget = RestartBudget(limit=2, window=3600, stable_reset=86400)
+    def test_max_two_restarts_in_window_then_waits_for_slot_without_permanent_exhaustion(self) -> None:
+        budget = RestartBudget(
+            limit=2,
+            window=3600,
+            stable_reset=86400,
+            backoff_seconds=(3.0, 10.0, 30.0),
+            stable_backoff_reset=600.0,
+        )
         self.assertEqual(budget.request_restart(0.0), (True, 1))
         self.assertEqual(budget.request_restart(10.0), (True, 2))
-        # 1 小时内第 3 次失败：不再拉起并永久耗尽
+        # 1 小时内第 3 次：窗口额度已满，但不再永久停用；距离最早一次滑出窗口还有 3590 秒
         self.assertEqual(budget.request_restart(20.0), (False, 2))
-        self.assertTrue(budget.exhausted)
-        self.assertEqual(budget.request_restart(100000.0), (False, 2))
+        self.assertFalse(hasattr(budget, "exhausted"))
+        self.assertEqual(budget.window_retry_delay(20.0), 3580.0)
+        # 窗口滑过 3600 秒后最早一次拉起已过期，额度释放后可继续自动拉起
+        self.assertEqual(budget.request_restart(3600.0), (True, 2))
+        # 窗口边界（now - window 恰好等于旧记录时间）按已滑出处理，再拉起一次记录为 2
+        self.assertEqual(budget.request_restart(3610.0), (True, 2))
 
     def test_window_slides_and_expired_restarts_do_not_count(self) -> None:
         budget = RestartBudget(limit=2, window=3600, stable_reset=86400)
@@ -227,7 +263,27 @@ class TestRestartBudget(unittest.TestCase):
         self.assertEqual(budget.request_restart(10.0), (True, 2))
         # 3605 秒时 0/10 秒的两次拉起均已滑出 1 小时窗口
         self.assertEqual(budget.request_restart(3615.0), (True, 1))
-        self.assertFalse(budget.exhausted)
+        self.assertEqual(budget.backoff_level, 0)
+
+    def test_register_failure_advances_exponential_backoff_and_healthy_resets(self) -> None:
+        budget = RestartBudget(
+            limit=2,
+            window=3600,
+            stable_reset=86400,
+            backoff_seconds=(3.0, 10.0, 30.0),
+            stable_backoff_reset=600.0,
+        )
+        self.assertEqual(budget.register_failure(), 3.0)
+        self.assertEqual(budget.register_failure(), 10.0)
+        self.assertEqual(budget.register_failure(), 30.0)
+        # 超过序列长度后封顶在最后一个退避值
+        self.assertEqual(budget.register_failure(), 30.0)
+        self.assertEqual(budget.backoff_level, 4)
+        self.assertFalse(budget.note_healthy(100.0))
+        # 稳定运行满 stable_backoff_reset 后清零退避层级
+        self.assertTrue(budget.note_healthy(700.0))
+        self.assertEqual(budget.backoff_level, 0)
+        self.assertEqual(budget.register_failure(), 3.0)
 
     def test_stable_run_24h_resets_count(self) -> None:
         budget = RestartBudget(limit=2, window=3600, stable_reset=86400)
@@ -248,7 +304,6 @@ class TestRestartBudget(unittest.TestCase):
         self.assertFalse(budget.note_healthy(50.0))
         self.assertFalse(budget.note_healthy(149.0))
         self.assertTrue(budget.note_healthy(150.0))
-
 
 class TestPortHealthProbes(unittest.TestCase):
     def test_tcp_port_listener_and_connect_probe(self) -> None:
@@ -546,8 +601,93 @@ class TestPortHealthProbes(unittest.TestCase):
             self.assertFalse(probe_radius_health(456, "token-b"))
 
 
+class TestRuntimeHeartbeatAndMarkers(unittest.TestCase):
+    def test_heartbeat_age_prefers_monotonic_clock_and_falls_back(self) -> None:
+        from app.core.runtime_status import heartbeat_age_from_status
+
+        status = {"pid": 1, "heartbeat_at": 1000.0, "heartbeat_mono": 500.0}
+        # 墙钟大幅跳变不影响按单调时钟计算的心跳年龄
+        self.assertAlmostEqual(
+            heartbeat_age_from_status(status, 1, now_mono=504.5) or 0.0, 4.5, places=3
+        )
+        # 显式传入墙钟 now 且未传 now_mono 时保持旧调用语义
+        self.assertAlmostEqual(
+            heartbeat_age_from_status(status, 1, now=1004.0) or 0.0, 4.0, places=3
+        )
+        # 旧状态文件没有 heartbeat_mono 时回退墙钟
+        legacy = {"pid": 1, "heartbeat_at": 1000.0}
+        self.assertAlmostEqual(
+            heartbeat_age_from_status(legacy, 1, now=1004.0) or 0.0, 4.0, places=3
+        )
+
+    def test_write_service_heartbeat_includes_monotonic_timestamp(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(
+            os.environ, {"LOG_DIR": tmp}
+        ):
+            write_service_heartbeat("celery-worker", extra={"loop": "test"})
+            status = read_service_status("celery-worker")
+            assert status is not None
+            self.assertIn("heartbeat_at", status)
+            self.assertIn("heartbeat_mono", status)
+            self.assertIsInstance(status["heartbeat_mono"], float)
+            self.assertAlmostEqual(
+                service_heartbeat_age(
+                    "celery-worker",
+                    os.getpid(),
+                    now_mono=float(status["heartbeat_mono"]) + 2.5,
+                )
+                or 0.0,
+                2.5,
+                places=3,
+            )
+
+    def test_api_reload_marker_tracks_reload_window(self) -> None:
+        from app.core.runtime_status import (
+            api_reload_in_progress,
+            clear_api_reload_marker,
+            mark_api_reloading,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(
+            os.environ, {"LOG_DIR": tmp}
+        ):
+            self.assertFalse(api_reload_in_progress(30.0))
+            mark_api_reloading()
+            self.assertTrue(api_reload_in_progress(30.0))
+            marker = Path(tmp) / ".state" / "api.reloading"
+            self.assertTrue(marker.exists())
+            self.assertFalse(api_reload_in_progress(0.0))
+            # 过期标记不无限期掩盖 API 故障
+            marker.write_text(
+                json.dumps({"reloading_at": time.time() - 100, "pid": 1}),
+                encoding="utf-8",
+            )
+            self.assertFalse(api_reload_in_progress(30.0))
+            mark_api_reloading()
+            clear_api_reload_marker()
+            self.assertFalse(marker.exists())
+            self.assertFalse(api_reload_in_progress(30.0))
+
+    def test_frontend_probe_checks_instance_token_and_actual_port(self) -> None:
+        from app.watchdog import probe_frontend_health
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(
+            os.environ, {"LOG_DIR": tmp, INSTANCE_TOKEN_ENV: "token-fe"}
+        ):
+            write_service_status(
+                "frontend", {"port": 5188, "bind_host": "127.0.0.1"}
+            )
+            with mock.patch(
+                "app.watchdog.probe_tcp_port", return_value=True
+            ) as tcp:
+                self.assertTrue(probe_frontend_health(123, "token-fe"))
+                tcp.assert_called_once_with("localhost", 5188, 1.0)
+            with mock.patch("app.watchdog.probe_tcp_port", return_value=True):
+                self.assertFalse(probe_frontend_health(123, "token-other"))
+
+
 class TestRunLocalSupervision(unittest.TestCase):
-    def test_only_failed_service_restarts_and_quota_exhaustion(self) -> None:
+    def test_only_failed_service_restarts_and_window_release_retries(self) -> None:
         import logging
 
         import app.watchdog as watchdog_mod
@@ -597,7 +737,7 @@ class TestRunLocalSupervision(unittest.TestCase):
             def start_service(self, key: str) -> _FakeProc:
                 self._seq += 1
                 self.started[key] = self.started.get(key, 0) + 1
-                # 文件服务器每次拉起后立即退出，API 持续存活
+                # 文件服务器每次启动后立即退出，API 持续存活
                 proc = _FakeProc(key, self._seq, 0 if key == "file-server" else 10**9)
                 self.procs[key] = proc
                 return proc
@@ -605,7 +745,7 @@ class TestRunLocalSupervision(unittest.TestCase):
             def detach_service(self, key: str) -> _FakeProc | None:
                 return self.procs.pop(key, None)
 
-            def stop_all(self, timeout: float) -> None:
+            def stop_all(self, timeout: float, *, include_detached: bool = True) -> None:
                 self.stopped = True
                 self.procs.clear()
 
@@ -634,7 +774,9 @@ class TestRunLocalSupervision(unittest.TestCase):
             startup_grace=5.0,
             stop_timeout=0.05,
             restart_limit=2,
-            restart_window=3600.0,
+            restart_window=0.3,
+            restart_backoff_seconds=(0.01,),
+            stable_backoff_reset=0.05,
             stable_reset=86400.0,
         )
         result: list[int] = []
@@ -662,11 +804,14 @@ class TestRunLocalSupervision(unittest.TestCase):
                 thread.start()
                 deadline = time.monotonic() + 5.0
                 while time.monotonic() < deadline:
-                    if any("不再自动拉起" in item for item in messages):
+                    stack = instances[0] if instances else None
+                    if (
+                        any("窗口释放自动重试" in item for item in messages)
+                        and isinstance(stack, _FakeStack)
+                        and stack.started.get("file-server", 0) >= 4
+                    ):
                         break
                     time.sleep(0.01)
-                # 超限后继续等待几轮监控，确认不会再拉起文件服务器
-                time.sleep(0.08)
                 self.assertTrue(stop_events, "未捕获到停止事件")
                 stop_events[0].set()
                 thread.join(timeout=5.0)
@@ -674,19 +819,18 @@ class TestRunLocalSupervision(unittest.TestCase):
                 self.assertEqual(result, [0])
                 stack = instances[0]
                 assert isinstance(stack, _FakeStack)
-                # 初始启动 1 次 + 自动拉起 2 次，超限后不再拉起
-                self.assertEqual(stack.started.get("file-server"), 3)
+                # 初始启动 1 次 + 窗口内自动拉起 2 次 + 窗口释放后继续自动拉起（不永久停用）
+                self.assertGreaterEqual(stack.started.get("file-server", 0), 4)
                 # API 健康且未受影响，只初始启动 1 次
                 self.assertEqual(stack.started.get("api"), 1)
                 self.assertTrue(stack.stopped)
                 joined = "\n".join(messages)
                 self.assertIn("开始第 1/2 次自动拉起", joined)
                 self.assertIn("开始第 2/2 次自动拉起", joined)
-                self.assertIn("不再自动拉起", joined)
+                self.assertIn("窗口释放自动重试", joined)
         finally:
             logger.handlers = []
             logger.propagate = True
-
 
     def test_stop_request_file_stops_watchdog_and_cleans_pid(self) -> None:
         import logging
@@ -720,7 +864,7 @@ class TestRunLocalSupervision(unittest.TestCase):
             def detach_service(self, _key: str) -> None:
                 return None
 
-            def stop_all(self, _timeout: float) -> None:
+            def stop_all(self, _timeout: float, *, include_detached: bool = True) -> None:
                 self.stopped = True
 
         class _FakeLock:
@@ -785,6 +929,146 @@ class TestRunLocalSupervision(unittest.TestCase):
             self.assertTrue(stop_events and stop_events[0].is_set())
             self.assertFalse(pid_path.exists())
             self.assertFalse(stop_path.exists())
+
+
+    def test_api_reload_marker_grace_defers_restart_until_marker_cleared(self) -> None:
+        import logging
+
+        import app.watchdog as watchdog_mod
+        from app.core.runtime_status import clear_api_reload_marker, mark_api_reloading
+
+        messages: list[str] = []
+
+        class _CaptureHandler(logging.Handler):
+            def emit(self, record: logging.LogRecord) -> None:
+                messages.append(self.format(record))
+
+        class _AliveProc:
+            name = "API"
+            pid = 2222
+
+            def __init__(self) -> None:
+                self.exit_code: int | None = None
+
+            def poll(self) -> int | None:
+                return self.exit_code
+
+            def is_active(self) -> bool:
+                return self.exit_code is None
+
+            def request_stop(self) -> None:
+                self.exit_code = 0
+
+            def force_kill(self) -> None:
+                self.exit_code = -9
+
+            def close(self) -> None:
+                return None
+
+        instances: list[object] = []
+
+        class _FakeStack:
+            def __init__(self, logger: logging.Logger) -> None:
+                self.started = 0
+                self.procs: dict[str, _AliveProc] = {}
+                instances.append(self)
+                messages.append("stack-init")
+
+            def start_service(self, key: str) -> _AliveProc:
+                self.started += 1
+                proc = _AliveProc()
+                self.procs[key] = proc
+                return proc
+
+            def detach_service(self, key: str) -> _AliveProc | None:
+                return self.procs.pop(key, None)
+
+            def stop_all(self, timeout: float, *, include_detached: bool = True) -> None:
+                self.procs.clear()
+
+        class _FakeLock:
+            def __init__(self, _path: Path) -> None:
+                return None
+
+            def acquire(self) -> None:
+                return None
+
+            def release(self) -> None:
+                return None
+
+        stop_events: list[threading.Event] = []
+        logger = logging.getLogger("netauto.test.run_local_reload_grace")
+        handler = _CaptureHandler()
+        handler.setFormatter(logging.Formatter("%(message)s"))
+        logger.handlers = [handler]
+        logger.propagate = False
+        logger.setLevel(logging.INFO)
+        healthy = {"value": True}
+        config = WatchdogConfig(
+            "http://127.0.0.1:18999/health",
+            poll_interval=0.005,
+            http_timeout=0.05,
+            failure_threshold=1,
+            startup_grace=5.0,
+            stop_timeout=0.05,
+            reload_grace=0.5,
+            restart_limit=2,
+            restart_window=60.0,
+            restart_backoff_seconds=(0.01,),
+            stable_reset=86400.0,
+        )
+        result: list[int] = []
+        try:
+            with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(
+                os.environ,
+                {"LOG_DIR": tmp, "RUNTIME_MODE": "eager", "BACKEND_PORT": "18999"},
+            ), mock.patch.object(
+                watchdog_mod, "available_service_keys", return_value=("api",)
+            ), mock.patch.object(
+                watchdog_mod,
+                "install_stop_handlers",
+                side_effect=lambda ev: stop_events.append(ev),
+            ), mock.patch.object(
+                watchdog_mod,
+                "_probe_service_health",
+                side_effect=lambda *args, **kwargs: healthy["value"],
+            ), mock.patch.object(
+                watchdog_mod, "LocalStack", _FakeStack
+            ), mock.patch.object(
+                watchdog_mod, "SingleInstanceLock", _FakeLock
+            ):
+                thread = threading.Thread(
+                    target=lambda: result.append(watchdog_mod.run_local(config, logger)),
+                    daemon=True,
+                )
+                thread.start()
+                deadline = time.monotonic() + 3.0
+                while time.monotonic() < deadline and "API 健康检查通过" not in messages:
+                    time.sleep(0.005)
+                self.assertIn("API 健康检查通过", messages)
+                stack = instances[0]
+                assert isinstance(stack, _FakeStack)
+                self.assertEqual(stack.started, 1)
+                # 模拟 API 进入 uvicorn --reload 重载窗口：/health 暂时不可用但进程存活
+                mark_api_reloading()
+                healthy["value"] = False
+                time.sleep(0.12)
+                self.assertEqual(stack.started, 1)
+                self.assertTrue(any("API 正在热重载" in item for item in messages))
+                # 重载完成后标记清理；若 /health 仍失败则按正常故障判定并自动拉起
+                clear_api_reload_marker()
+                deadline = time.monotonic() + 3.0
+                while time.monotonic() < deadline and stack.started < 2:
+                    time.sleep(0.005)
+                self.assertGreaterEqual(stack.started, 2)
+                self.assertTrue(stop_events)
+                stop_events[0].set()
+                thread.join(timeout=5.0)
+                self.assertFalse(thread.is_alive())
+                self.assertEqual(result, [0])
+        finally:
+            logger.handlers = []
+            logger.propagate = True
 
 
 class TestWindowsBatchScripts(unittest.TestCase):
@@ -1070,6 +1354,52 @@ class TestWindowsIndependentConsole(unittest.TestCase):
                 if child.poll() is None:
                     child.kill()
                 child.wait(timeout=5)
+
+
+class TestWatchdogPidRecord(unittest.TestCase):
+    def test_write_pid_includes_creation_time_and_rejects_reused_pid(self) -> None:
+        import app.watchdog as watchdog_mod
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pid_path = Path(tmp) / "watchdog.pid"
+            self.assertIsNotNone(watchdog_mod._process_creation_time(os.getpid()))
+            watchdog_mod._write_watchdog_pid(pid_path)
+            record = watchdog_mod._read_watchdog_pid_record(pid_path)
+            assert record is not None
+            self.assertEqual(record["pid"], os.getpid())
+            self.assertIn("process_created_at", record)
+            self.assertTrue(watchdog_mod._watchdog_record_alive(record))
+            stale = dict(record)
+            stale["process_created_at"] = "stale-creation-time"
+            self.assertFalse(watchdog_mod._watchdog_record_alive(stale))
+            pid_path.write_text(json.dumps(stale), encoding="utf-8")
+            self.assertIsNone(watchdog_mod._read_live_watchdog_pid(pid_path))
+
+    def test_stop_watchdog_does_not_signal_when_pid_reused(self) -> None:
+        import app.watchdog as watchdog_mod
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(
+            os.environ, {"LOG_DIR": tmp}
+        ):
+            pid_path = watchdog_mod.watchdog_pid_path()
+            pid_path.parent.mkdir(parents=True, exist_ok=True)
+            pid_path.write_text(
+                json.dumps(
+                    {
+                        "pid": os.getpid(),
+                        "started_at": time.time(),
+                        "process_created_at": "not-matching",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with mock.patch.object(
+                watchdog_mod, "_send_windows_console_break"
+            ) as send_break, mock.patch.object(watchdog_mod.os, "kill") as kill:
+                self.assertEqual(watchdog_mod.stop_watchdog(timeout=0.2), 0)
+            send_break.assert_not_called()
+            kill.assert_not_called()
+            self.assertFalse(pid_path.exists())
 
 
 class TestSingleInstanceLock(unittest.TestCase):

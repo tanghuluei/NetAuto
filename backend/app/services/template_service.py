@@ -105,20 +105,3 @@ def render_template(
         return template.render(**variables)
     except Exception as exc:
         raise TemplateRenderError(f"模板渲染失败: {exc}") from exc
-
-
-def parse_schema_text(text: str | None) -> dict:
-    """兼容旧版本接口：前端可能直接传 JSON 字符串，统一转成 dict。"""
-    if not text:
-        return {}
-    if isinstance(text, dict):
-        return text
-    import json
-
-    try:
-        parsed = json.loads(text)
-    except json.JSONDecodeError as exc:
-        raise TemplateRenderError(f"变量 Schema 不是合法 JSON: {exc}") from exc
-    if not isinstance(parsed, dict):
-        raise TemplateRenderError("变量 Schema 必须是 JSON 对象")
-    return parsed

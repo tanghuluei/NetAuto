@@ -127,18 +127,6 @@ def unregister_subscriber(token: int) -> None:
         _subscribers.pop(token, None)
 
 
-def local_subscriber_count(topic: str | None = None) -> int:
-    """返回本进程当前订阅者数量，可按主题过滤；供调试 / 测试使用。"""
-    with _lock:
-        if topic is None:
-            return len(_subscribers)
-        return sum(
-            1
-            for sub in _subscribers.values()
-            if sub.topics is None or topic in sub.topics
-        )
-
-
 def _dispatch_local(envelope: dict[str, Any]) -> None:
     """把事件投递到本进程所有匹配主题的 SSE 连接。"""
     topic = envelope.get("topic")
@@ -261,12 +249,6 @@ def publish_realtime(topic: str, data: Any = None) -> None:
         _enqueue_redis(envelope)
     except Exception:  # noqa: BLE001 - 实时推送失败不能影响业务主流程
         logger.exception("发布实时事件失败: topic=%s", topic)
-
-
-def publish_realtime_many(topics: list[str] | set[str] | tuple[str, ...], data: Any = None) -> None:
-    """一次发布多个主题事件；用于一次事务同时影响多个页面订阅主题的场景。"""
-    for topic in sorted(set(topics)):
-        publish_realtime(topic, data)
 
 
 # ---------------------------------------------------------------------------
