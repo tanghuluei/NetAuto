@@ -5,13 +5,14 @@ from __future__ import annotations
 import io
 import json
 import logging
-from collections import Counter
+from collections import Counter, deque
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
-from sqlalchemy.orm import Session
+from sqlalchemy import case, func
+from sqlalchemy.orm import Session, selectinload
 
 from app.core.db import SessionLocal
 from app.core.timeutil import format_local, now_local
@@ -28,6 +29,7 @@ from app.models import (
     ReportRecord,
     ScheduledTask,
     ScheduledTaskRun,
+    TemplateVersion,
 )
 from app.models.base import utcnow
 
@@ -102,22 +104,55 @@ def _config_check_rule_scope(rule: ConfigCheckRule) -> str:
 
 def _generate_config_report(db: Session, params: dict[str, Any]) -> dict[str, Any]:
     devices = db.query(Device).order_by(Device.name.asc()).all()
-    backup_counts = Counter()
-    latest_backups: dict[int, Backup] = {}
-    backups = db.query(Backup).order_by(Backup.created_at.desc()).all()
-    changed_backups = 0
-    for backup in backups:
-        if backup.device_id is not None:
-            backup_counts[backup.device_id] += 1
-            if backup.device_id not in latest_backups:
-                latest_backups[backup.device_id] = backup
-        if backup.is_changed:
-            changed_backups += 1
+    # 只做 SQL 聚合统计，避免把 Backups.content 等大字段全量载入内存
+    backup_stats = {
+        device_id: (int(count or 0), int(changed or 0))
+        for device_id, count, changed in (
+            db.query(
+                Backup.device_id,
+                func.count(Backup.id),
+                func.sum(case((Backup.is_changed.is_(True), 1), else_=0)),
+            )
+            .filter(Backup.device_id.isnot(None))
+            .group_by(Backup.device_id)
+            .all()
+        )
+    }
+    total_backups = int(db.query(func.count(Backup.id)).scalar() or 0)
+    changed_backups = int(
+        db.query(func.count(Backup.id)).filter(Backup.is_changed.is_(True)).scalar() or 0
+    )
+    # 用窗口函数取每台设备最新一条备份的时间与变更标记，不再加载全部备份记录
+    ranked_backups = (
+        db.query(
+            Backup.device_id.label("device_id"),
+            Backup.created_at.label("created_at"),
+            Backup.is_changed.label("is_changed"),
+            func.row_number()
+            .over(
+                partition_by=Backup.device_id,
+                order_by=(Backup.created_at.desc(), Backup.id.desc()),
+            )
+            .label("row_no"),
+        )
+        .filter(Backup.device_id.isnot(None))
+        .subquery()
+    )
+    latest_backups = {
+        row.device_id: row
+        for row in db.query(
+            ranked_backups.c.device_id,
+            ranked_backups.c.created_at,
+            ranked_backups.c.is_changed,
+        )
+        .filter(ranked_backups.c.row_no == 1)
+        .all()
+    }
     device_rows = []
     without_backup = 0
     for device in devices:
         latest = latest_backups.get(device.id)
-        count = backup_counts.get(device.id, 0)
+        count, _ = backup_stats.get(device.id, (0, 0))
         if count == 0:
             without_backup += 1
         device_rows.append(
@@ -134,18 +169,52 @@ def _generate_config_report(db: Session, params: dict[str, Any]) -> dict[str, An
             ]
         )
     templates = db.query(ConfigTemplate).order_by(ConfigTemplate.name.asc()).all()
+    # 模板版本数与最新版本时间同样在 SQL 层聚合，不加载版本正文与版本集合
+    version_counts = dict(
+        db.query(TemplateVersion.template_id, func.count(TemplateVersion.id))
+        .group_by(TemplateVersion.template_id)
+        .all()
+    )
+    ranked_versions = (
+        db.query(
+            TemplateVersion.template_id.label("template_id"),
+            TemplateVersion.created_at.label("created_at"),
+            func.row_number()
+            .over(
+                partition_by=TemplateVersion.template_id,
+                order_by=(TemplateVersion.version.desc(), TemplateVersion.id.desc()),
+            )
+            .label("row_no"),
+        ).subquery()
+    )
+    latest_template_versions = {
+        row.template_id: row.created_at
+        for row in db.query(
+            ranked_versions.c.template_id, ranked_versions.c.created_at
+        )
+        .filter(ranked_versions.c.row_no == 1)
+        .all()
+    }
     template_rows = []
     for template in templates:
-        versions = template.versions or []
-        latest_version = versions[0] if versions else None
+        version_count = int(version_counts.get(template.id, 0) or 0)
+        latest_created_at = latest_template_versions.get(template.id)
         template_rows.append(
             [
                 template.name,
-                len(versions),
-                _format_time(latest_version.created_at) if latest_version else "",
+                version_count,
+                _format_time(latest_created_at) if latest_created_at else "",
             ]
         )
-    rules = db.query(ConfigCheckRule).order_by(ConfigCheckRule.name.asc()).all()
+    rules = (
+        db.query(ConfigCheckRule)
+        .options(
+            selectinload(ConfigCheckRule.steps),
+            selectinload(ConfigCheckRule.branches),
+        )
+        .order_by(ConfigCheckRule.name.asc())
+        .all()
+    )
     rule_rows = [
         [
             rule.name,
@@ -157,7 +226,7 @@ def _generate_config_report(db: Session, params: dict[str, Any]) -> dict[str, An
     ]
     summary = {
         "设备总数": len(devices),
-        "备份总数": len(backups),
+        "备份总数": total_backups,
         "无备份设备数": without_backup,
         "配置发生变更的备份数": changed_backups,
         "配置模板数": len(templates),
@@ -259,16 +328,6 @@ def _generate_compliance_report(db: Session, params: dict[str, Any]) -> dict[str
     }
 
 
-def _load_platform_logs() -> list[dict[str, Any]]:
-    try:
-        from app.api.system_logs import _load_system_logs
-
-        return _load_system_logs()
-    except Exception:
-        logger.exception("读取平台系统日志失败")
-        return []
-
-
 def _parse_log_time(value: Any) -> datetime | None:
     if not value:
         return None
@@ -285,30 +344,48 @@ def _parse_log_time(value: Any) -> datetime | None:
 def _generate_audit_report(db: Session, params: dict[str, Any]) -> dict[str, Any]:
     days = _parse_days(params)
     cutoff = _cutoff(days)
-    logs = []
-    for item in _load_platform_logs():
-        parsed = _parse_log_time(item.get("timestamp"))
-        if parsed is not None and parsed < cutoff:
-            continue
-        logs.append(item)
-    action_counter = Counter(str(item.get("action") or "") for item in logs)
-    users = {str(item.get("username") or "") for item in logs if item.get("username")}
-    login_failures = 0
+    # 平台日志逐行流式读取并按时间过滤，仅保留最近 1000 条用于明细，避免全量载入内存
+    logs_count = 0
+    action_counter: Counter[str] = Counter()
+    usernames: set[str] = set()
+    recent_logs: deque[dict[str, Any]] = deque(maxlen=1000)
     try:
-        from app.models import RadiusAuditLog
+        from app.api.system_logs import iter_system_log_records
 
+        for item in iter_system_log_records():
+            parsed = _parse_log_time(item.get("timestamp"))
+            if parsed is not None and parsed < cutoff:
+                continue
+            logs_count += 1
+            action_counter[str(item.get("action") or "")] += 1
+            username = item.get("username")
+            if username:
+                usernames.add(str(username))
+            recent_logs.append(item)
+    except Exception:
+        logger.exception("读取平台系统日志失败")
+    logs = list(reversed(recent_logs))
+    login_failures = 0
+    radius_total = 0
+    radius_logs = []
+    try:
+        radius_query = db.query(RadiusAuditLog).filter(
+            RadiusAuditLog.created_at >= cutoff
+        )
+        # 统计使用 SQL COUNT，不再受明细 limit(1000) 截断影响
+        radius_total = int(radius_query.count() or 0)
+        login_failures = int(
+            radius_query.filter(
+                RadiusAuditLog.event_type == "platform",
+                RadiusAuditLog.status == "failed",
+            ).count()
+            or 0
+        )
         radius_logs = (
-            db.query(RadiusAuditLog)
-            .filter(RadiusAuditLog.created_at >= cutoff)
-            .order_by(RadiusAuditLog.created_at.desc())
-            .limit(1000)
-            .all()
+            radius_query.order_by(RadiusAuditLog.created_at.desc()).limit(1000).all()
         )
     except Exception:
-        radius_logs = []
-    for log in radius_logs:
-        if log.event_type == "platform" and log.status == "failed":
-            login_failures += 1
+        logger.exception("读取 RADIUS 审计日志失败")
     login_events = action_counter.get("login", 0)
     summary_rows = [
         [action or "-", count] for action, count in action_counter.most_common()
@@ -343,11 +420,11 @@ def _generate_audit_report(db: Session, params: dict[str, Any]) -> dict[str, Any
     ]
     summary = {
         "统计周期（天）": days,
-        "平台审计日志数": len(logs),
-        "涉及用户数": len(users),
+        "平台审计日志数": logs_count,
+        "涉及用户数": len(usernames),
         "登录操作数": login_events,
         "平台登录失败数": login_failures,
-        "RADIUS 审计记录数": len(radius_logs),
+        "RADIUS 审计记录数": radius_total,
         "生成时间": _format_time(utcnow()),
     }
     return {

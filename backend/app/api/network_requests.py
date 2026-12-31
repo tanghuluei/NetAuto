@@ -57,21 +57,33 @@ def _list_filters(module: str, model, query, status: str, keyword: str, location
     elif status:
         query = query.filter(model.status == status, model.undo_status != "undone")
     if keyword:
+        # 关键词统一覆盖证件字段、事由与申请人，列表与待审批搜索保持一致
         if module == "ip_binding":
             query = query.filter(
                 or_(
                     model.ip_address.contains(keyword),
                     model.mac_address.contains(keyword),
                     model.user_name.contains(keyword),
+                    model.reason.contains(keyword),
+                    model.applicant_name.contains(keyword),
                 )
             )
         elif module == "international":
             query = query.filter(
-                or_(model.mac_address.contains(keyword), model.reason.contains(keyword))
+                or_(
+                    model.mac_address.contains(keyword),
+                    model.reason.contains(keyword),
+                    model.applicant_name.contains(keyword),
+                )
             )
         else:
             query = query.filter(
-                or_(model.mac_address.contains(keyword), model.user_name.contains(keyword))
+                or_(
+                    model.mac_address.contains(keyword),
+                    model.user_name.contains(keyword),
+                    model.reason.contains(keyword),
+                    model.applicant_name.contains(keyword),
+                )
             )
     if location and module in ("mac_whitelist", "international"):
         query = query.filter(model.locations.contains(location))
@@ -108,7 +120,7 @@ def _build_router(module: str, prefix: str, label: str, create_model, update_mod
             .all()
         )
         return {
-            "items": [workflow.request_dict(item, module, db) for item in items],
+            "items": workflow.batch_request_dict(items, module, db),
             "total": total,
             "page": page,
             "page_size": page_size,
@@ -118,17 +130,30 @@ def _build_router(module: str, prefix: str, label: str, create_model, update_mod
     router.add_api_route("", list_items, methods=["GET"], summary=f"{label}列表")
 
     def pending_approval(
-        db: Session = Depends(get_db), user: User = Depends(require_approver)
+        keyword: str = "",
+        page: int = Query(1, ge=1),
+        page_size: int = Query(20, ge=1, le=200),
+        db: Session = Depends(get_db),
+        user: User = Depends(require_approver),
     ):
         if not can_approve(db, module, user):
             raise HTTPException(status_code=403, detail=f"您没有被授权审批{label}申请")
+        query = _list_filters(
+            module, model, db.query(model), "pending", keyword, "", ""
+        )
+        total = query.count()
         items = (
-            db.query(model)
-            .filter(model.status == "pending")
-            .order_by(model.id.desc())
+            query.order_by(model.id.desc())
+            .offset((page - 1) * page_size)
+            .limit(page_size)
             .all()
         )
-        return [workflow.request_dict(item, module, db) for item in items]
+        return {
+            "items": workflow.batch_request_dict(items, module, db),
+            "total": total,
+            "page": page,
+            "page_size": page_size,
+        }
 
     pending_approval.__name__ = f"network_{module}_pending_approval"
     router.add_api_route(

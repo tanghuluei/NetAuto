@@ -260,6 +260,17 @@ cd backend
 - **策略匹配测试**：`POST /api/system/scheduled-tasks/discover-policies/preview`（管理员）接收未保存的策略列表与可选的目标 IP / 设备名称 / 厂商 / 型号，复用同一套校验与匹配函数返回是否命中、命中策略序号 / 名称及写入区域 / 类型；只做模拟匹配，不扫描设备、不写库。前端策略弹窗支持新增 / 编辑 / 启停 / 上移下移 / 删除，表单内提供“策略匹配测试”。
 - **历史数据迁移**：启动初始化时 `_migrate_discover_policies` 将旧库仍带 `discover_region` / `discover_device_type` 的自动发现任务迁移为一条启用、`match_all=True` 的“历史默认策略”（区域 / 类型沿用旧值），已存在策略的任务不覆盖，随后删除旧列；`_ensure_columns` 不再补建旧列。SQLite 与 PostgreSQL 均兼容。
 
+### 2.11 性能、稳定性与前端交付优化（P3）
+
+- **SSE 有界队列**：`realtime.py` 进程内订阅队列设置容量上限 256（`_LOCAL_QUEUE_MAXSIZE`），慢消费者事件按最旧丢弃，防止异常标签页长期积压耗尽 API 内存。
+- **工单列表消除 N+1**：`workflow.requests_needing_undo` 批量查询一次计算需撤销工单集合，工单列表与待审批统一走 `batch_request_dict`；`pending-approval` 改为后端分页并支持关键词搜索，返回 `{items,total,page,page_size}`。
+- **批量下发日志按需加载**：批量下发详情 `GET /api/config/batch-deploy/{id}` 默认不再内联目标执行日志（`with_logs=true` 可显式兼容旧调用），前端展开目标行时调用 `GET .../targets/{target_id}/log` 只读取目标日志；业务工单下发任务序列化默认同样不内联目标日志。
+- **传输清理 SQL 化与分批**：`cleanup_expired_transfer_files` 在 SQL 层按终态与完成时间过滤、`selectinload(TransferJob.targets)` 预加载并按 ID 每批 500 条处理，避免全表加载与逐作业提交。
+- **报表聚合与审计统计修正**：配置报表改用 SQL 分组聚合与窗口函数取每台设备最新备份 / 每个模板最新版本，规则明细预加载避免 N+1；审计报表平台日志逐行流式读取并保留最近 1000 条明细，RADIUS 记录数 / 平台登录失败数使用 SQL `COUNT`，不再被明细 `limit(1000)` 截断。
+- **系统日志尾部读取**：系统日志接口只读取活跃日志文件尾部窗口（默认最多 4MB / 20000 行）并按文件 mtime/size 缓存，响应增加 `truncated` 标识窗口是否被截断；报表统计仍通过流式遍历完整日志文件，不受窗口限制。
+- **前端交付与交互**：业务与认证请求复用统一 axios 基础配置（`utils/http.ts`），`downloadBlob` 延迟释放 ObjectURL；待审批改后端分页、设备备份与比对改逐页全量拉取、批量下发展开按需加载日志；配置检查 / 采集 / 定时任务 / RADIUS 探测增加请求序号或定时器卸载清理防止竞态；路由默认布局同步增加 60 秒缓存与保存后失效；`main.ts` 不再全量注册图标库（各页面已按需具名导入）；`frontend/nginx.conf` 增加安全响应头、`index.html` 不缓存与带 hash 静态资源长期缓存。
+- **未纳入本轮**：模型 JSON 字段约束与历史数据规范化需配合 Alembic 迁移，延后到数据库迁移专项处理。
+
 ---
 
 ## 3. 目录结构
@@ -552,7 +563,7 @@ logs/
 - **Celery Beat 心跳日志与状态**：`beat.heartbeat` 每 10 秒投递 / 接收的 INFO 逐条日志被过滤（WARNING 及以上仍实时输出，不影响其他任务日志）；执行结果在 Worker 进程的 `record_celery_beat_heartbeat()` 累计，每小时由后台线程通过 `app.celery_heartbeat` 输出汇总：`[最近 1 小时] 探测 N 次，正常 X 次，异常 Y 次；异常时间：...`，独立写入 `logs/backend.log/celery-worker/celery-worker.log`，不受 Celery 接管 root 日志器影响；Celery Beat 自身日志写入 `logs/backend.log/celery-beat/celery-beat.log`。该 Redis 链路心跳（Beat 投递 → Broker → Worker 消费执行 → 写 Redis 键 `netauto:celery:beat:heartbeat`，TTL 30 秒 → API 查询键存在）与本地主循环心跳 `logs/.state/heartbeat/celery-beat.json` 是两套独立机制：任一链路环节异常最终都会使系统信息页 Celery Beat 显示“未检测到心跳”，但悬停标签可通过 `beat_detail` 区分是键缺失 / 过期还是 Redis 读取失败，并了解整条链路可能故障点；主循环心跳则供本地看门狗独立于 Redis / Broker 判断 Beat 调度循环是否卡死。
 - **业务日志**：`network/deploy.log`，最新置顶，通过统一写入器固定每天 00:00 按天轮转（多进程锁 + 原子替换，备份文件 `deploy_<YYYY-MM-DD_HH-MM-SS>.log`）；系统日志页“业务日志”标签支持关键词搜索、告警级别筛选（全部 / 仅错误 / 仅信息）与分页，共 8 列：时间、级别、模块、操作人、设备、状态、命令、信息。
 - **运行日志**：系统日志页“运行日志”标签（仅管理员可见）以只读方式转换展示 `logs/backend.log/<服务名>/<服务名>.log` 下 6 个后端服务（API 服务、文件服务器、RADIUS 服务器、Celery Worker、Celery Beat、看门狗）的**当前活跃日志**，不读取 `<服务名>_YYYY-MM-DD_HH-MM-SS.log` 轮转备份、不写数据库、不新增表字段、不复制日志文件，也不改变现有日志写入与轮转逻辑。仅保留智能关键事件：全部 WARNING / ERROR / CRITICAL 及多行异常堆栈合并展示；纳入服务启停、应用启动 / 关闭、运行模式切换与 Celery 恢复、看门狗启停 / 自动拉起 / 配额超限 / 稳定运行计数重置、任务失败 / 重试等关键 INFO；过滤 HTTP 访问日志、正常健康检查 / Celery 心跳小时汇总、Celery 任务逐条 received / succeeded、Beat 逐条 Sending due task、普通调试与启动横幅等刷屏噪音。页面支持共用关键词搜索、服务筛选（全部 + 6 服务）、级别筛选（全部关键 / 警告 / 错误）、查询 / 重置 / 手动刷新与分页，表格列为时间、服务、级别、关键信息（多行堆栈保留换行并在单元格内滚动查看，单条超长截断）。后端 `GET /api/system/runtime-logs`（仅管理员）按文件 `mtime` / 大小做内存缓存，文件未变化不重复解析；运行日志不做 SSE 自动刷新，由用户手动刷新，避免无关事件覆盖当前查看内容。
-- **系统日志**：记录平台操作审计（含 Web 登录成功 / 失败结果、账号、原因与来源 IP），统一写入 `system.log/system_logs.log`，最新记录置顶。
+- **系统日志**：记录平台操作审计（含 Web 登录成功 / 失败结果、账号、原因与来源 IP），统一写入 `system.log/system_logs.log`，最新记录置顶。列表接口只读取文件尾部窗口（默认最多 4MB / 20000 行）并按 mtime/size 缓存，响应携带 `truncated` 标识是否被截断；报表中心统计通过流式遍历完整日志文件，不受该窗口限制。
 - **任务日志**：统一归档到 `task/<任务类型>/<执行时间>/...`（精确到秒，使用系统配置时区）：批量下发 `task/batch_deploy/<时间>/task_<id>/target_<id>.log`（同一任务所有目标共用开始时间目录），业务工单下发 `task/network_deploy/<时间>/task_<id>/target_<id>.log`，信息采集 `task/collector/<时间>/collector_<id>/run_<id>.log`；数据库只存 `log_path`，前端详情按需读取。单设备下发日志、单次采集日志均可直接下载。
 - **清理**：所有类型日志统一按“保留日志天数”（默认 90 天，范围 90~720 天）清理：启动时一次、运行期间每小时一次，Celery Beat 投递 `logs.cleanup` 任务；运行日志按文件修改时间删除超过天数的轮转备份（`backend.log/<服务名>/<服务名>_*.log`、`frontend.log/frontend_*.log`、`network/deploy_*.log`，并兼容清理旧目录 `backend/app_*.log`、`frontend/frontend_*.log`），始终保留当前活跃文件；`task/`、`system.log/` 及旧版 `tasks/`、`collectors/` 目录同样按文件修改时间清理超期文件（系统日志活跃文件 `system_logs.log` 始终保留），任务日志删除后同步清理 `task/` 下已空的任务类型 / 时间 / 任务目录。清理时会删除 `logs/.state/locks/` 中没有对应目标日志的孤儿锁（宽限 5 分钟内、仍被进程占用或对应日志仍存在的锁不会删除）。
 - **性能**：系统日志列表按文件 `mtime` / 大小缓存读取与 JSON 解析，运行日志按各服务活跃日志文件 `mtime` / 大小缓存关键事件解析结果，文件未变化不重复解析；模板、采集模板、定时任务、配置检查规则等列表预加载关联数据避免 N+1 查询。

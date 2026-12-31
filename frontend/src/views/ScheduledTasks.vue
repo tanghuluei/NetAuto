@@ -215,24 +215,28 @@ function targetText(row: ScheduledTask) {
   return row.device_ids?.length ? `设备 ${row.device_ids.length} 台` : '未设置'
 }
 
+let loadAllRequestSeq = 0
 async function loadAll(showLoading = true) {
+  const seq = ++loadAllRequestSeq
   if (showLoading) loading.value = true
   try {
     const [taskPage, collectorPage] = await Promise.all([
       getScheduledTasks({ page: page.value, page_size: pageSize.value }),
       getCollectors()
     ])
+    // 丢弃过期响应，避免 SSE 刷新与翻页/筛选同时进行时旧数据覆盖新数据
+    if (seq !== loadAllRequestSeq) return
     scheduledTasks.value = taskPage.items
     total.value = taskPage.total
     collectors.value = collectorPage.items
   } catch (error) {
-    if (showLoading) {
+    if (seq === loadAllRequestSeq && showLoading) {
       scheduledTasks.value = []
       total.value = 0
       ElMessage.error(getErrorMessage(error))
     }
   } finally {
-    if (showLoading) loading.value = false
+    if (seq === loadAllRequestSeq && showLoading) loading.value = false
   }
 }
 
@@ -1025,6 +1029,7 @@ async function toggleEnabled(row: ScheduledTask) {
 }
 
 async function runNow(row: ScheduledTask) {
+  if (runningId.value != null) return
   try {
     await ElMessageBox.confirm(
       `确定立即执行定时任务「${row.name}」吗？`,
@@ -1053,23 +1058,26 @@ async function runNow(row: ScheduledTask) {
   }
 }
 
+let runsRequestSeq = 0
 async function loadRuns(row: ScheduledTask, showLoading = true) {
+  const seq = ++runsRequestSeq
   if (showLoading) runsLoading.value = true
   try {
     const result = await getScheduledTaskRuns(row.id, {
       page: runsPage.value,
       page_size: runsPageSize.value
     })
+    if (seq !== runsRequestSeq || runsTarget.value?.id !== row.id) return
     runs.value = result.items
     runsTotal.value = result.total
   } catch (error) {
-    if (showLoading) {
+    if (seq === runsRequestSeq && showLoading) {
       runs.value = []
       runsTotal.value = 0
       ElMessage.error(getErrorMessage(error))
     }
   } finally {
-    if (showLoading) runsLoading.value = false
+    if (seq === runsRequestSeq && showLoading) runsLoading.value = false
   }
 }
 

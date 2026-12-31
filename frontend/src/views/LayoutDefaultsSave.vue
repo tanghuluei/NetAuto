@@ -3,7 +3,7 @@ import { onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { getErrorMessage, saveLayoutDefaults } from '../api'
 import type { UiLayoutDefaults } from '../types'
-import { applyLayoutDefaults, collectCurrentLayout } from '../utils/uiLayoutDefaults'
+import { applyLayoutDefaults, collectCurrentLayout, invalidateLayoutDefaultsCache } from '../utils/uiLayoutDefaults'
 
 // 隐藏的管理员地址：不在菜单显示，访问后自动把当前浏览器里的全部列宽和分页大小保存为全局默认值
 const loading = ref(true)
@@ -27,8 +27,9 @@ async function saveCurrentLayout(): Promise<void> {
       )
     }
     const result = await saveLayoutDefaults(payload)
-    // 保存成功后同步本浏览器的版本号与布局，避免再次进入页面时重复覆盖
+    // 保存成功后同步本浏览器的版本号与布局，并清空路由层的布局接口缓存
     applyLayoutDefaults(result)
+    invalidateLayoutDefaultsCache()
     saved.value = result
     pageSizeCount.value = Object.keys(result.page_sizes || {}).length
     tableCount.value = Object.keys(result.table_widths || {}).length

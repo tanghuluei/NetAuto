@@ -1,5 +1,6 @@
-import axios, { type AxiosError, type AxiosResponse, type InternalAxiosRequestConfig } from 'axios'
+import type { AxiosError, AxiosResponse, InternalAxiosRequestConfig } from 'axios'
 import { clearToken, getToken, setToken, TOKEN_KEY } from './tokenStorage'
+import { API_BASE_URL, createHttpClient } from './http'
 import type { LoginResponse } from '../types'
 
 /**
@@ -15,15 +16,11 @@ import type { LoginResponse } from '../types'
  */
 
 // API 统一前缀；认证刷新改用原生 fetch（keepalive）避免页面刷新/跳转中断响应导致新 Cookie 丢失
-const API_BASE_URL = '/api'
 const REFRESH_URL = `${API_BASE_URL}/auth/refresh`
 
-// 认证接口独立实例：不经过业务拦截器，避免递归与 401 循环
-const authClient = axios.create({
-  baseURL: API_BASE_URL,
-  timeout: 30000,
-  withCredentials: true
-})
+// 认证接口独立实例：不经过业务拦截器，避免递归与 401 循环；
+// 基础配置与业务客户端统一由 utils/http.ts 维护
+const authClient = createHttpClient()
 
 // 提前于 Access Token 过期时间前刷新（毫秒）
 const PROACTIVE_REFRESH_LEAD_MS = 60_000

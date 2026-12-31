@@ -22,6 +22,8 @@ import {
   downloadDeviceImportTemplate,
   execDevice,
   exportDevices,
+  getAllBackups,
+  getAllDevices,
   getBackupDiff,
   getBackups,
   getDeviceConfig,
@@ -491,12 +493,8 @@ async function loadBackupRows() {
   if (backupTargetId.value == null) return
   backupLoading.value = true
   try {
-    const result = await getBackups({
-      device_id: backupTargetId.value,
-      page: 1,
-      page_size: 200
-    })
-    backupRows.value = result.items
+    // 逐页拉取该设备全部备份，避免单次固定 200 条导致历史备份被截断
+    backupRows.value = await getAllBackups({ device_id: backupTargetId.value })
     const maxPage = Math.max(1, Math.ceil(backupRows.value.length / backupPageSize.value))
     if (backupPage.value > maxPage) backupPage.value = maxPage
   } catch (error) {
@@ -583,15 +581,16 @@ async function openCompareDialog() {
 async function loadCompareRows() {
   compareLoading.value = true
   try {
-    const [result, devicePage] = await Promise.all([
-      getBackups({ page: 1, page_size: 500 }),
-      getDevices()
+    // 逐页拉全量备份与设备，避免固定 page_size=500 在数据量增长后截断
+    const [backups, devices] = await Promise.all([
+      getAllBackups(),
+      getAllDevices()
     ])
     const deviceMap = new Map<number, Device>()
-    for (const item of devicePage.items || []) {
+    for (const item of devices || []) {
       deviceMap.set(item.id, item)
     }
-    compareRows.value = (result.items || []).map((row) => {
+    compareRows.value = (backups || []).map((row) => {
       const device = deviceMap.get(row.device_id)
       return {
         ...row,

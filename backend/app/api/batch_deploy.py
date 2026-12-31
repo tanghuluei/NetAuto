@@ -87,10 +87,13 @@ def list_batch_deploy(
 @router.get("/{task_id}")
 def get_batch_deploy(
     task_id: int,
+    with_logs: bool = Query(False, description="是否内联目标执行日志（默认按需走日志接口）"),
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    return batch_deploy_dict(_get_task(db, task_id), with_targets=True)
+    return batch_deploy_dict(
+        _get_task(db, task_id), with_targets=True, with_logs=with_logs
+    )
 
 
 @router.get("/{task_id}/targets/{target_id}/log")

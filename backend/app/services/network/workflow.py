@@ -162,20 +162,63 @@ def request_needs_undo(db: Session, module: str, item) -> bool:
     )
 
 
-def request_can_delete(db: Session, module: str, item) -> bool:
-    """只有不在执行中且不存在待撤销配置的工单才允许删除。"""
+def request_can_delete(
+    db: Session, module: str, item, needs_undo: bool | None = None
+) -> bool:
+    """只有不在执行中且不存在待撤销配置的工单才允许删除。
+
+    needs_undo 可由列表层批量预计算后传入，避免逐行重复查询下发目标。
+    """
     if item.status == "deploying":
         return False
     if (getattr(item, "undo_status", "") or "") == UNDO_STATUS_UNDOING:
         return False
-    return not request_needs_undo(db, module, item)
+    if needs_undo is None:
+        needs_undo = request_needs_undo(db, module, item)
+    return not needs_undo
 
 
-def request_dict(item, module: str, db: Session | None = None) -> dict[str, Any]:
+def requests_needing_undo(db: Session, module: str, items) -> set[int]:
+    """批量计算一组工单中仍需撤销设备配置的工单 ID 集合（避免列表 N+1 查询）。"""
+    undoing: set[int] = set()
+    failed_ids: list[int] = []
+    for item in items:
+        undo_status = (getattr(item, "undo_status", "") or "").strip()
+        if undo_status == UNDO_STATUS_UNDONE:
+            continue
+        if undo_status in (UNDO_STATUS_UNDOING, UNDO_STATUS_FAILED) or item.status == "deployed":
+            undoing.add(item.id)
+            continue
+        if item.status == "failed":
+            failed_ids.append(item.id)
+    if failed_ids:
+        rows = (
+            db.query(NetworkDeployTask.request_id)
+            .join(NetworkDeployTarget, NetworkDeployTarget.task_id == NetworkDeployTask.id)
+            .filter(
+                NetworkDeployTask.module == module,
+                NetworkDeployTask.request_id.in_(failed_ids),
+                NetworkDeployTask.action == "deploy",
+                NetworkDeployTarget.status == "success",
+            )
+            .distinct()
+            .all()
+        )
+        undoing.update(int(row[0]) for row in rows if row[0] is not None)
+    return undoing
+
+
+def request_dict(
+    item,
+    module: str,
+    db: Session | None = None,
+    needs_undo: bool | None = None,
+) -> dict[str, Any]:
     undo_status = getattr(item, "undo_status", "") or ""
-    needs_undo = request_needs_undo(db, module, item) if db is not None else False
+    if needs_undo is None:
+        needs_undo = request_needs_undo(db, module, item) if db is not None else False
     can_delete = (
-        request_can_delete(db, module, item)
+        request_can_delete(db, module, item, needs_undo)
         if db is not None
         else (
             item.status != "deploying"
@@ -241,6 +284,18 @@ def request_dict(item, module: str, db: Session | None = None) -> dict[str, Any]
             }
         )
     return data
+
+
+def batch_request_dict(items, module: str, db: Session) -> list[dict[str, Any]]:
+    """列表/待审批接口批量组装工单字典：一次查询补齐 `needs_undo`，消除逐行 N+1。"""
+    item_list = list(items)
+    if not item_list:
+        return []
+    needs_undo_ids = requests_needing_undo(db, module, item_list)
+    return [
+        request_dict(item, module, db, needs_undo=item.id in needs_undo_ids)
+        for item in item_list
+    ]
 
 
 # -------------------------------------------------------------- 校验与目标 ----

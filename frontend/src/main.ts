@@ -2,7 +2,6 @@ import { createApp } from 'vue'
 import { createPinia } from 'pinia'
 import ElementPlus from 'element-plus'
 import zhCn from 'element-plus/es/locale/lang/zh-cn'
-import * as ElementPlusIconsVue from '@element-plus/icons-vue'
 import 'element-plus/dist/index.css'
 import './styles.css'
 import App from './App.vue'
@@ -12,10 +11,7 @@ import { setupLabelTextWrapper } from './directives/labelTextWrapper'
 
 const app = createApp(App)
 
-for (const [key, component] of Object.entries(ElementPlusIconsVue)) {
-  app.component(key, component as any)
-}
-
+// 图标均在页面 / 组件内按需具名导入，不再全量注册图标库，显著减小入口包体积
 app.use(createPinia())
 app.use(router)
 

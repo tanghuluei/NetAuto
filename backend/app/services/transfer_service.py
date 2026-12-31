@@ -21,7 +21,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from sqlalchemy import case, func
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from app.core.config import get_settings
 from app.core.crypto import decrypt_value, encrypt_value
@@ -42,6 +42,8 @@ DEFAULT_TRANSFER_IO_TIMEOUT = 10
 # 上传 / 下载任务完成后，服务端作业目录中的中转文件保留天数
 TRANSFER_FILE_RETENTION_DAYS = 3
 TRANSFER_FINISHED_STATUSES = ("success", "partial", "incomplete", "failed", "cancelled")
+# 中转文件清理每批处理作业数：按 ID 分批避免一次性加载全部历史作业
+TRANSFER_CLEANUP_BATCH_SIZE = 500
 
 logger = logging.getLogger(__name__)
 
@@ -95,33 +97,47 @@ def cleanup_expired_transfer_files(
     try:
         current = _as_utc(now or utcnow())
         cutoff = current - timedelta(days=retention_days)
-        jobs = (
-            db.query(TransferJob)
-            .filter(
-                TransferJob.finished_at.isnot(None),
-                TransferJob.status.in_(TRANSFER_FINISHED_STATUSES),
+        # 在 SQL 层按完成时间与终态过滤并按 ID 分批，selectinload 预加载目标消除 N+1；
+        # 每批最多提交一次，避免历史作业增多后清理变慢或长时间持有写事务。
+        last_id = 0
+        while True:
+            jobs = (
+                db.query(TransferJob)
+                .options(selectinload(TransferJob.targets))
+                .filter(
+                    TransferJob.id > last_id,
+                    TransferJob.finished_at.isnot(None),
+                    TransferJob.finished_at < cutoff,
+                    TransferJob.status.in_(TRANSFER_FINISHED_STATUSES),
+                )
+                .order_by(TransferJob.id)
+                .limit(TRANSFER_CLEANUP_BATCH_SIZE)
+                .all()
             )
-            .all()
-        )
-        for job in jobs:
-            if _as_utc(job.finished_at) > cutoff:
-                continue
-            root = transfer_root() / str(job.id)
-            if root.exists():
-                try:
-                    shutil.rmtree(root)
-                    cleaned += 1
-                except OSError:
-                    logger.exception("清理传输中转目录失败: job=%s path=%s", job.id, root)
-                    continue
-            # 无论目录是否已不存在，都清空数据库中的本地路径，保持历史记录与磁盘一致
-            has_local_path = bool(job.local_dir) or any(
-                bool(target.local_path) for target in job.targets or []
-            )
-            if has_local_path:
-                job.local_dir = ""
-                for target in job.targets or []:
-                    target.local_path = ""
+            if not jobs:
+                break
+            last_id = jobs[-1].id
+            batch_changed = False
+            for job in jobs:
+                root = transfer_root() / str(job.id)
+                if root.exists():
+                    try:
+                        shutil.rmtree(root)
+                        cleaned += 1
+                    except OSError:
+                        logger.exception("清理传输中转目录失败: job=%s path=%s", job.id, root)
+                        continue
+                # 无论目录是否已不存在，都清空数据库中的本地路径，保持历史记录与磁盘一致
+                targets = job.targets or []
+                has_local_path = bool(job.local_dir) or any(
+                    bool(target.local_path) for target in targets
+                )
+                if has_local_path:
+                    job.local_dir = ""
+                    for target in targets:
+                        target.local_path = ""
+                    batch_changed = True
+            if batch_changed:
                 db.commit()
         return cleaned
     finally:

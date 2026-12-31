@@ -108,10 +108,36 @@ export function applyLayoutDefaults(defaults: UiLayoutDefaults | null | undefine
   }
 }
 
+// 布局默认值短时间内不会变化：路由每次切换都请求接口会增加无谓延迟，
+// 因此缓存最近一次结果并在短暂 TTL 内复用；并发导航共用同一个在途请求。
+const LAYOUT_DEFAULTS_CACHE_TTL_MS = 60_000
+let cachedLayoutDefaults: UiLayoutDefaults | null = null
+let cachedAt = 0
+let inflightLayoutDefaults: Promise<UiLayoutDefaults> | null = null
+
+/** 保存默认布局或退出登录后清空缓存，确保下次导航立即拉取最新版本。 */
+export function invalidateLayoutDefaultsCache(): void {
+  cachedLayoutDefaults = null
+  cachedAt = 0
+  inflightLayoutDefaults = null
+}
+
 /** 路由切换 / 页面刷新时拉取服务端默认布局，版本更新则强制覆盖本地记录 */
-export async function syncServerLayoutDefaults(): Promise<void> {
+export async function syncServerLayoutDefaults(force = false): Promise<void> {
   try {
-    const defaults = await getLayoutDefaults()
+    const now = Date.now()
+    if (!force && cachedLayoutDefaults && now - cachedAt < LAYOUT_DEFAULTS_CACHE_TTL_MS) {
+      applyLayoutDefaults(cachedLayoutDefaults)
+      return
+    }
+    if (!inflightLayoutDefaults) {
+      inflightLayoutDefaults = getLayoutDefaults().finally(() => {
+        inflightLayoutDefaults = null
+      })
+    }
+    const defaults = await inflightLayoutDefaults
+    cachedLayoutDefaults = defaults
+    cachedAt = Date.now()
     applyLayoutDefaults(defaults)
   } catch {
     /* 接口异常时不影响正常页面与已有本地记录 */

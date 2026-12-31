@@ -1,4 +1,4 @@
-import axios from 'axios'
+import { createHttpClient } from '../utils/http'
 import { getToken, TOKEN_KEY } from '../utils/tokenStorage'
 import {
   clearAuthSession,
@@ -77,12 +77,8 @@ import type {
 
 export { TOKEN_KEY }
 
-const client = axios.create({
-  baseURL: '/api',
-  timeout: 30000,
-  // 跨源部署（CORS 白名单）时也携带 HttpOnly Refresh Cookie 与 Authorization
-  withCredentials: true
-})
+// 跨源部署（CORS 白名单）时也携带 HttpOnly Refresh Cookie 与 Authorization
+const client = createHttpClient()
 
 client.interceptors.request.use((config) => {
   const token = getToken()
@@ -203,6 +199,21 @@ export async function getDevices(params: {
 } = {}): Promise<Paginated<Device>> {
   const { data } = await client.get('/automation/devices', { params })
   return toPage<Device>(data)
+}
+
+/** 按页拉取全部设备（用于备份比对等需要设备地址映射的场景），避免固定 page_size 被截断。 */
+export async function getAllDevices(pageSize = 1000): Promise<Device[]> {
+  const size = Math.min(Math.max(1, pageSize), 1000)
+  const items: Device[] = []
+  let page = 1
+  while (true) {
+    const result = await getDevices({ page, page_size: size })
+    items.push(...result.items)
+    if (items.length >= result.total || result.items.length < size) break
+    page += 1
+    if (page > 1000) break
+  }
+  return items
 }
 
 export async function getDeviceIds(params: {
@@ -625,6 +636,24 @@ export async function getBackups(params: {
   return toPage<Backup>(data)
 }
 
+/** 按页拉取全部备份记录（可按设备过滤），避免备份弹窗与比对列表固定分页被截断。 */
+export async function getAllBackups(
+  params: { device_id?: number } = {},
+  pageSize = 500
+): Promise<Backup[]> {
+  const size = Math.min(Math.max(1, pageSize), 500)
+  const items: Backup[] = []
+  let page = 1
+  while (true) {
+    const result = await getBackups({ ...params, page, page_size: size })
+    items.push(...result.items)
+    if (items.length >= result.total || result.items.length < size) break
+    page += 1
+    if (page > 1000) break
+  }
+  return items
+}
+
 export async function getBackupDiff(leftId: number, rightId: number): Promise<BackupDiff> {
   const { data } = await client.get('/automation/backups/diff', {
     params: { left_id: leftId, right_id: rightId }
@@ -666,7 +695,8 @@ async function downloadBlob(
   document.body.appendChild(link)
   link.click()
   link.remove()
-  URL.revokeObjectURL(objectUrl)
+  // 部分浏览器在 click 事件同步撤销 blob URL 会中断下载，延迟释放更稳妥
+  window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000)
 }
 
 export async function downloadBatchDeployTargetLog(
@@ -677,6 +707,21 @@ export async function downloadBatchDeployTargetLog(
     `/config/batch-deploy/${taskId}/targets/${targetId}/log`,
     `batch_deploy_${taskId}_target_${targetId}.log`
   )
+}
+
+/** 按需读取批量下发单个目标执行日志文本（详情接口不再内联日志）。 */
+export async function getBatchDeployTargetLog(
+  taskId: number,
+  targetId: number
+): Promise<string> {
+  const { data } = await client.get(
+    `/config/batch-deploy/${taskId}/targets/${targetId}/log`,
+    {
+      responseType: 'text',
+      transformResponse: [(value) => value]
+    }
+  )
+  return typeof data === 'string' ? data : ''
 }
 
 export async function downloadCollectorRunLog(
@@ -1051,10 +1096,13 @@ export async function getNetworkRequests(
 }
 
 export async function getPendingNetworkRequests(
-  module: NetworkModule
-): Promise<NetworkRequest[]> {
-  const { data } = await client.get(`${NETWORK_MODULE_PATHS[module]}/pending-approval`)
-  return Array.isArray(data) ? data : []
+  module: NetworkModule,
+  params: { keyword?: string; page?: number; page_size?: number } = {}
+): Promise<Paginated<NetworkRequest>> {
+  const { data } = await client.get(`${NETWORK_MODULE_PATHS[module]}/pending-approval`, {
+    params
+  })
+  return toPage<NetworkRequest>(data)
 }
 
 export async function createNetworkRequest(

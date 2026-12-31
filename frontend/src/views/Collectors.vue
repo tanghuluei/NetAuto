@@ -677,7 +677,9 @@ async function submitRun() {
   }
 }
 
+let collDetailRequestSeq = 0
 async function openCollDetail(row: CollectionTask) {
+  const seq = ++collDetailRequestSeq
   collDetailId.value = row.id
   detailVisible.value = true
   detailLoading.value = true
@@ -685,11 +687,13 @@ async function openCollDetail(row: CollectionTask) {
   detailRunPage.value = 1
   try {
     const result = await getCollectionTask(row.id)
-    if (collDetailId.value === row.id) collDetail.value = result
+    if (seq === collDetailRequestSeq && collDetailId.value === row.id) {
+      collDetail.value = result
+    }
   } catch (error) {
-    ElMessage.error(getErrorMessage(error))
+    if (seq === collDetailRequestSeq) ElMessage.error(getErrorMessage(error))
   } finally {
-    detailLoading.value = false
+    if (seq === collDetailRequestSeq) detailLoading.value = false
   }
 }
 

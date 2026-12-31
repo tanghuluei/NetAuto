@@ -1,5 +1,7 @@
 import json
+import logging
 import threading
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -10,6 +12,8 @@ from app.core.deps import require_admin
 from app.core.log_setup import SYSTEM_LOG_DIR_NAME, SYSTEM_LOG_FILENAME
 from app.models import User
 
+logger = logging.getLogger(__name__)
+
 router = APIRouter(prefix="/logs", tags=["系统管理-系统日志"])
 
 
@@ -19,7 +23,25 @@ def _system_log_files() -> list[Path]:
     return [path] if path.is_file() else []
 
 
-# 系统日志按文件 mtime/size 缓存，避免页面手动刷新时反复读取解析全部历史日志
+# 单次仅解析文件尾部窗口，避免日志长期增长后每个请求都把整份日志解析进内存；
+# 页面对更早历史仍可通过日志文件/归档查看，响应中的 truncated 标识窗口是否被截断。
+SYSTEM_LOG_TAIL_MAX_BYTES = 4 * 1024 * 1024
+SYSTEM_LOG_TAIL_MAX_LINES = 20_000
+
+
+def _parse_system_log_line(line: str) -> dict[str, Any] | None:
+    """解析单行 JSONL 系统日志，空行或非法行返回 None。"""
+    text = line.strip()
+    if not text:
+        return None
+    try:
+        record = json.loads(text)
+    except json.JSONDecodeError:
+        return None
+    return record if isinstance(record, dict) else None
+
+
+# 系统日志按文件 mtime/size 缓存，避免页面手动刷新时反复读取解析尾部日志
 def _file_signature(path: Path) -> tuple[int, int] | None:
     try:
         stat = path.stat()
@@ -28,40 +50,80 @@ def _file_signature(path: Path) -> tuple[int, int] | None:
     return stat.st_mtime_ns, stat.st_size
 
 
-_log_file_cache: dict[str, tuple[tuple[int, int], list[dict[str, Any]]]] = {}
+_log_file_cache: dict[str, tuple[tuple[int, int], list[dict[str, Any]], bool]] = {}
 _log_load_signature: tuple[tuple[str, int, int], ...] | None = None
 _log_load_records: list[dict[str, Any]] = []
+_log_load_truncated = False
 _log_cache_lock = threading.Lock()
 
 
-def _read_system_log_file(path: Path) -> list[dict[str, Any]]:
+def _read_tail_lines(path: Path, max_bytes: int, max_lines: int) -> tuple[list[str], bool]:
+    """从文件尾部读取最多 max_bytes / max_lines 行，返回 (文本行列表, 是否截断)。"""
+    size = path.stat().st_size
+    start = max(0, size - max_bytes)
+    truncated = start > 0
+    with path.open("rb") as handle:
+        handle.seek(start)
+        raw = handle.read()
+    if start > 0:
+        # 丢弃从行中间开始的残留片段，保证后续按完整行解析
+        newline = raw.find(b"\n")
+        raw = raw[newline + 1 :] if newline >= 0 else b""
+    lines = raw.splitlines()
+    if len(lines) > max_lines:
+        lines = lines[-max_lines:]
+        truncated = True
+    texts: list[str] = []
+    for raw_line in lines:
+        try:
+            texts.append(raw_line.decode("utf-8"))
+        except UnicodeDecodeError:
+            # 尾部窗口从多字节字符中间截断时跳过该残行
+            continue
+    return texts, truncated
+
+
+def _read_system_log_file(path: Path) -> tuple[list[dict[str, Any]], bool]:
     signature = _file_signature(path)
     if signature is None:
-        return []
+        return [], False
     key = str(path)
     with _log_cache_lock:
         cached = _log_file_cache.get(key)
         if cached is not None and cached[0] == signature:
-            return cached[1]
+            return cached[1], cached[2]
+    try:
+        lines, truncated = _read_tail_lines(
+            path, SYSTEM_LOG_TAIL_MAX_BYTES, SYSTEM_LOG_TAIL_MAX_LINES
+        )
+    except OSError:
+        logger.exception("读取系统日志文件失败: %s", path)
+        return [], False
     records: list[dict[str, Any]] = []
-    with path.open("r", encoding="utf-8") as handle:
-        for line in handle:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                record = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if isinstance(record, dict):
-                records.append(record)
+    for line in lines:
+        record = _parse_system_log_line(line)
+        if record is not None:
+            records.append(record)
     with _log_cache_lock:
-        _log_file_cache[key] = (signature, records)
-    return records
+        _log_file_cache[key] = (signature, records, truncated)
+    return records, truncated
 
 
-def _load_system_logs() -> list[dict[str, Any]]:
-    global _log_load_signature, _log_load_records
+def iter_system_log_records() -> Iterator[dict[str, Any]]:
+    """逐行流式遍历全部系统日志，供报表按时间范围统计且不构建整份内存缓存。"""
+    for path in _system_log_files():
+        try:
+            with path.open("r", encoding="utf-8") as handle:
+                for line in handle:
+                    record = _parse_system_log_line(line)
+                    if record is not None:
+                        yield record
+        except OSError:
+            logger.exception("读取系统日志文件失败: %s", path)
+
+
+def _load_system_logs() -> tuple[list[dict[str, Any]], bool]:
+    global _log_load_signature, _log_load_records, _log_load_truncated
     paths = _system_log_files()
     signature_parts: list[tuple[str, int, int]] = []
     for path in paths:
@@ -71,20 +133,24 @@ def _load_system_logs() -> list[dict[str, Any]]:
     signature = tuple(signature_parts)
     with _log_cache_lock:
         if signature == _log_load_signature:
-            return list(_log_load_records)
+            return list(_log_load_records), _log_load_truncated
     logs: list[dict[str, Any]] = []
+    truncated = False
     for path in paths:
-        logs.extend(_read_system_log_file(path))
+        file_records, file_truncated = _read_system_log_file(path)
+        logs.extend(file_records)
+        truncated = truncated or file_truncated
     # 新记录在前
     logs.sort(key=lambda item: str(item.get("timestamp") or ""), reverse=True)
     active_keys = {item[0] for item in signature}
     with _log_cache_lock:
         _log_load_signature = signature
         _log_load_records = logs
+        _log_load_truncated = truncated
         for key in list(_log_file_cache):
             if key not in active_keys:
                 _log_file_cache.pop(key, None)
-    return list(logs)
+    return list(logs), truncated
 
 
 def _system_log_item(record: dict[str, Any], seq: int) -> dict[str, Any]:
@@ -229,7 +295,7 @@ def list_system_logs(
     username: str = "",
     _: User = Depends(require_admin),
 ):
-    logs = _load_system_logs()
+    logs, truncated = _load_system_logs()
     if q.strip():
         # 空格分隔多个关键词，所有关键词都命中才算匹配（可同时搜索操作、用户、详情等）
         keywords = [item for item in q.strip().lower().split() if item]
@@ -248,4 +314,4 @@ def list_system_logs(
     start = (page - 1) * page_size
     paged = logs[start : start + page_size]
     items = [_system_log_item(log, index + 1) for index, log in enumerate(paged)]
-    return {"items": items, "total": total}
+    return {"items": items, "total": total, "truncated": truncated}

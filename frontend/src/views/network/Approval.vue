@@ -10,6 +10,7 @@ import {
 import { useAppSettingsStore } from '../../stores/appSettings'
 import { useTabQuery } from '../../utils/tabQuery'
 import { useRealtime } from '../../utils/realtime'
+import { PAGE_SIZE_OPTIONS, readPageSize, savePageSize } from '../../utils/pageSize'
 import { formatTime, type NetworkModule, type NetworkRequest } from '../../types'
 
 const appSettings = useAppSettingsStore()
@@ -24,6 +25,18 @@ const pending = ref<Record<NetworkModule, NetworkRequest[]>>({
   ip_binding: [],
   international: []
 })
+// 各模块单独维护总数与当前页，切换页签不会丢失分页位置
+const totals = reactive<Record<NetworkModule, number>>({
+  mac_whitelist: 0,
+  ip_binding: 0,
+  international: 0
+})
+const pages = reactive<Record<NetworkModule, number>>({
+  mac_whitelist: 1,
+  ip_binding: 1,
+  international: 1
+})
+const pageSize = ref(readPageSize('network-approval', 30, PAGE_SIZE_OPTIONS))
 
 const dialogVisible = ref(false)
 const comment = ref('')
@@ -43,46 +56,68 @@ const tabs = computed(() => {
 const filters = reactive({ keyword: '' })
 const appliedKeyword = ref('')
 
-// 待审批列表由后端按状态返回，关键词过滤在前端完成，切换标签后仍保留查询条件
-const currentRows = computed(() => {
-  const rows = pending.value[activeTab.value] || []
-  const keyword = appliedKeyword.value.trim().toLowerCase()
-  if (!keyword) return rows
-  return rows.filter((row) =>
-    [row.mac_address, row.ip_address, row.user_name, row.applicant_name, row.reason]
-      .filter(Boolean)
-      .some((value) => String(value).toLowerCase().includes(keyword))
-  )
-})
+// 待审批列表由后端分页并按关键词过滤，切换标签/翻页保持查询条件
+const currentRows = computed(() => pending.value[activeTab.value] || [])
+
+async function loadModule(module: NetworkModule): Promise<void> {
+  const keyword = appliedKeyword.value.trim()
+  const result = await getPendingNetworkRequests(module, {
+    keyword: keyword || undefined,
+    page: pages[module],
+    page_size: pageSize.value
+  })
+  pending.value[module] = result.items
+  totals[module] = result.total
+  const maxPage = Math.max(1, Math.ceil(result.total / pageSize.value))
+  if (pages[module] > maxPage) {
+    pages[module] = maxPage
+    // 审批后当前页可能已无数据，回退到最后一页并重新拉取
+    if (result.total > 0) await loadModule(module)
+  }
+}
+
+function resetAllPages() {
+  pages.mac_whitelist = 1
+  pages.ip_binding = 1
+  pages.international = 1
+}
 
 function search() {
   appliedKeyword.value = filters.keyword.trim()
+  resetAllPages()
+  loadAll()
 }
 
 function resetFilters() {
   filters.keyword = ''
   appliedKeyword.value = ''
+  resetAllPages()
+  loadAll()
+}
+
+function handlePageChange(module: NetworkModule, value: number) {
+  pages[module] = value
+  loading.value = true
+  loadModule(module)
+    .catch((error) => ElMessage.error(getErrorMessage(error)))
+    .finally(() => {
+      loading.value = false
+    })
+}
+
+function handleSizeChange(value: number) {
+  pageSize.value = value
+  savePageSize('network-approval', value)
+  resetAllPages()
+  loadAll()
 }
 
 async function loadAll(showLoading = true) {
   if (showLoading) loading.value = true
   try {
-    const modules: NetworkModule[] = ['mac_whitelist', 'ip_binding', 'international']
+    const modules = tabs.value.map((tab) => tab.module)
     // allSettled: 某模块无审批权限(403)时不影响其它模块
-    const results = await Promise.allSettled(
-      modules.map((module) => getPendingNetworkRequests(module))
-    )
-    const next: Record<NetworkModule, NetworkRequest[]> = {
-      mac_whitelist: [],
-      ip_binding: [],
-      international: []
-    }
-    results.forEach((result, index) => {
-      if (result.status === 'fulfilled') {
-        next[modules[index]] = result.value
-      }
-    })
-    pending.value = next
+    const results = await Promise.allSettled(modules.map((module) => loadModule(module)))
     if (showLoading && results.some((result) => result.status === 'rejected')) {
       ElMessage.warning('部分模块无审批权限或加载失败')
     }
@@ -185,7 +220,7 @@ onMounted(async () => {
       <el-tab-pane
         v-for="tab in tabs"
         :key="tab.module"
-        :label="`${tab.label} (${pending[tab.module].length})`"
+        :label="`${tab.label} (${totals[tab.module]})`"
         :name="tab.module"
       >
         <!-- 每个页签：表格区 → 底部统计 -->
@@ -263,9 +298,18 @@ onMounted(async () => {
               </template>
             </el-table>
         </div>
-        <!-- 底部：统计当前页签待审批数量 -->
+        <!-- 底部：统计当前页签待审批数量并提供后端分页 -->
         <div class="wb-footer">
-          <span class="wb-footer-info">共 {{ currentRows.length }} 条待审批申请</span>
+          <span class="wb-footer-info">共 {{ totals[tab.module] }} 条待审批申请</span>
+          <el-pagination
+            :current-page="pages[tab.module]"
+            :page-size="pageSize"
+            :page-sizes="PAGE_SIZE_OPTIONS"
+            :total="totals[tab.module]"
+            layout="total, sizes, prev, pager, next, jumper"
+            @current-change="(value: number) => handlePageChange(tab.module, value)"
+            @size-change="handleSizeChange"
+          />
         </div>
       </el-tab-pane>
       </el-tabs>

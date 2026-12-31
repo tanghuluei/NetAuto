@@ -9,6 +9,7 @@ import {
   downloadBatchDeployTargetLog,
   getBatchDeploy,
   getBatchDeploys,
+  getBatchDeployTargetLog,
   getErrorMessage,
   updateBatchDeploy
 } from '../api'
@@ -77,7 +78,37 @@ const pagedTargets = computed(() => {
   return targets.slice(start, start + targetPageSize.value)
 })
 const targetTableRef = ref()
-const handleTargetExpandChange = useSingleExpand(targetTableRef)
+const handleSingleExpand = useSingleExpand(targetTableRef)
+// 执行日志按目标展开时按需加载，详情接口不再内联大块日志文本
+const targetLogs = reactive<Record<number, string>>({})
+const targetLogLoading = reactive<Record<number, boolean>>({})
+const targetLogLoaded = reactive<Record<number, boolean>>({})
+
+async function loadTargetLog(target: { id: number }) {
+  if (!detail.value || targetLogLoaded[target.id] || targetLogLoading[target.id]) return
+  targetLogLoading[target.id] = true
+  try {
+    targetLogs[target.id] = await getBatchDeployTargetLog(detail.value.id, target.id)
+    targetLogLoaded[target.id] = true
+  } catch (error) {
+    ElMessage.error(getErrorMessage(error))
+  } finally {
+    targetLogLoading[target.id] = false
+  }
+}
+
+function handleTargetExpandChange(row: any, expandedRows: any[]) {
+  handleSingleExpand(row, expandedRows)
+  if (Array.isArray(expandedRows) && expandedRows.some((item) => item?.id === row?.id)) {
+    loadTargetLog(row)
+  }
+}
+
+function resetTargetLogs() {
+  for (const key of Object.keys(targetLogs)) delete targetLogs[Number(key)]
+  for (const key of Object.keys(targetLogLoading)) delete targetLogLoading[Number(key)]
+  for (const key of Object.keys(targetLogLoaded)) delete targetLogLoaded[Number(key)]
+}
 
 const statusMap: Record<string, { label: string; type: TagType }> = {
   pending: { label: '等待中', type: 'info' },
@@ -290,6 +321,7 @@ async function openDetail(row: BatchDeployTask) {
   detailLoading.value = true
   detail.value = null
   targetPage.value = 1
+  resetTargetLogs()
   try {
     detail.value = await getBatchDeploy(row.id)
   } catch (error) {
@@ -323,6 +355,7 @@ async function handleDelete(row: BatchDeployTask) {
     if (detail.value?.id === row.id) {
       detailVisible.value = false
       detail.value = null
+      resetTargetLogs()
     }
     await loadTasks()
   } catch (error: any) {
@@ -577,8 +610,8 @@ onMounted(() => {
             >
               <el-table-column type="expand">
                 <template #default="{ row }">
-                  <div class="target-expand">
-                    <div v-if="row.log" class="expand-section">
+                  <div class="target-expand" v-loading="!!targetLogLoading[row.id]">
+                    <div v-if="targetLogs[row.id]" class="expand-section">
                       <div class="expand-head">
                         <h4>执行日志</h4>
                         <el-button link type="primary" @click="downloadTargetLog(row)">
@@ -587,7 +620,7 @@ onMounted(() => {
                       </div>
                       <div class="pre-block log-view">
                         <div
-                          v-for="(line, index) in logLines(row.log)"
+                          v-for="(line, index) in logLines(targetLogs[row.id])"
                           :key="index"
                           :class="[
                             'log-line',
@@ -602,7 +635,7 @@ onMounted(() => {
                       </div>
                     </div>
                     <el-empty
-                      v-if="!row.log"
+                      v-else-if="targetLogLoaded[row.id]"
                       description="暂无执行日志"
                       :image-size="50"
                     />

@@ -87,7 +87,9 @@ def template_dict(template, with_versions: bool = False) -> dict[str, Any]:
     return data
 
 
-def batch_deploy_dict(task, with_targets: bool = False) -> dict[str, Any]:
+def batch_deploy_dict(
+    task, with_targets: bool = False, with_logs: bool = False
+) -> dict[str, Any]:
     data = {
         "id": task.id,
         "name": task.name,
@@ -109,20 +111,24 @@ def batch_deploy_dict(task, with_targets: bool = False) -> dict[str, Any]:
         "message": task.message,
     }
     if with_targets:
+        # 默认不内联执行日志：日志可能达数百 KB/目标，统一按需走目标日志接口读取
         data["targets"] = [
-            batch_deploy_target_dict(t) for t in sorted(task.targets, key=lambda x: x.id)
+            batch_deploy_target_dict(t, with_log=with_logs)
+            for t in sorted(task.targets, key=lambda x: x.id)
         ]
     return data
 
 
-def batch_deploy_target_dict(target) -> dict[str, Any]:
+def batch_deploy_target_dict(target, with_log: bool = False) -> dict[str, Any]:
     log_path = getattr(target, "log_path", "") or ""
-    if log_path:
-        from app.core.log_setup import read_log
+    log = ""
+    if with_log:
+        if log_path:
+            from app.core.log_setup import read_log
 
-        log = read_log(log_path, 200_000)
-    else:
-        log = target.log
+            log = read_log(log_path, 200_000)
+        else:
+            log = target.log or ""
     return {
         "id": target.id,
         "device_id": target.device_id,
@@ -169,7 +175,9 @@ def network_deploy_target_dict(target, with_log: bool = False) -> dict[str, Any]
     return data
 
 
-def network_deploy_task_dict(task, with_targets: bool = False) -> dict[str, Any]:
+def network_deploy_task_dict(
+    task, with_targets: bool = False, with_logs: bool = False
+) -> dict[str, Any]:
     """业务工单下发/撤销任务字典；with_targets=True 时附带目标明细与展开结果。"""
     data = {
         "id": task.id,
@@ -193,8 +201,9 @@ def network_deploy_task_dict(task, with_targets: bool = False) -> dict[str, Any]
     }
     if with_targets:
         targets = sorted(task.targets or [], key=lambda item: item.id)
+        # 默认不内联目标日志，避免多设备任务详情响应膨胀；需要时显式传 with_logs=True
         data["targets"] = [
-            network_deploy_target_dict(target, with_log=True) for target in targets
+            network_deploy_target_dict(target, with_log=with_logs) for target in targets
         ]
         from app.services.network.deploy_task_service import flatten_target_results
 

@@ -193,7 +193,9 @@ function runPercent(run: ConfigCheckRun): number {
   return Math.min(100, Math.round(((run.passed + run.failed) / run.total) * 100))
 }
 
+let runsRequestSeq = 0
 async function loadRuns(showLoading = true) {
+  const seq = ++runsRequestSeq
   if (showLoading) runLoading.value = true
   try {
     const result = await getConfigCheckRuns({
@@ -202,12 +204,14 @@ async function loadRuns(showLoading = true) {
       status: runStatus.value || undefined,
       keyword: runKeyword.value.trim() || undefined
     })
+    // 只应用最后一次请求结果，避免快速翻页/筛选时旧响应覆盖新数据
+    if (seq !== runsRequestSeq) return
     runs.value = result.items
     runTotal.value = result.total
   } catch (error) {
-    if (showLoading) ElMessage.error(getErrorMessage(error))
+    if (seq === runsRequestSeq && showLoading) ElMessage.error(getErrorMessage(error))
   } finally {
-    if (showLoading) runLoading.value = false
+    if (seq === runsRequestSeq && showLoading) runLoading.value = false
   }
 }
 
@@ -245,14 +249,18 @@ function handleRunSizeChange(value: number) {
   loadRuns()
 }
 
+let detailRequestSeq = 0
 async function loadDetail(id: number, showLoading = true) {
+  const seq = ++detailRequestSeq
   if (showLoading) detailLoading.value = true
   try {
-    detail.value = await getConfigCheckRun(id)
+    const result = await getConfigCheckRun(id)
+    if (seq !== detailRequestSeq || detailId.value !== id) return
+    detail.value = result
   } catch (error) {
-    if (showLoading) ElMessage.error(getErrorMessage(error))
+    if (seq === detailRequestSeq && showLoading) ElMessage.error(getErrorMessage(error))
   } finally {
-    if (showLoading) detailLoading.value = false
+    if (seq === detailRequestSeq && showLoading) detailLoading.value = false
   }
 }
 
@@ -315,15 +323,18 @@ const filteredRules = computed(() => {
   return rules.value.filter((rule) => rule.name.toLowerCase().includes(text))
 })
 
+let rulesRequestSeq = 0
 async function loadRules(showLoading = true) {
+  const seq = ++rulesRequestSeq
   if (showLoading) rulesLoading.value = true
   try {
     const result = await getConfigCheckRules()
+    if (seq !== rulesRequestSeq) return
     rules.value = result.items
   } catch (error) {
-    if (showLoading) ElMessage.error(getErrorMessage(error))
+    if (seq === rulesRequestSeq && showLoading) ElMessage.error(getErrorMessage(error))
   } finally {
-    if (showLoading) rulesLoading.value = false
+    if (seq === rulesRequestSeq && showLoading) rulesLoading.value = false
   }
 }
 

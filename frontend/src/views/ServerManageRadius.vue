@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'element-plus'
 import {
   Connection,
@@ -335,14 +335,25 @@ async function handleDeleteExternal(row: RadiusExternalServer) {
 }
 
 const probingId = ref<number | null>(null)
+let probeRefreshTimer: number | null = null
+
+function clearProbeRefreshTimer() {
+  if (probeRefreshTimer !== null) {
+    window.clearTimeout(probeRefreshTimer)
+    probeRefreshTimer = null
+  }
+}
 
 async function handleProbeExternal(row: RadiusExternalServer) {
   probingId.value = row.id
   try {
     const res = await probeRadiusExternalServer(row.id)
     ElMessage.success(res.message || '已提交后台心跳探测')
-    // 主动探测在后台线程 / Celery 执行，稍后刷新列表与在线统计
-    window.setTimeout(() => {
+    // 主动探测在后台线程 / Celery 执行，稍后刷新列表与在线统计；
+    // 复用单个定时器并在页面卸载时清理，避免连续点击堆积请求或卸载后仍触发刷新
+    clearProbeRefreshTimer()
+    probeRefreshTimer = window.setTimeout(() => {
+      probeRefreshTimer = null
       loadExternalServers()
       loadFailoverConfig()
     }, 1200)
@@ -352,6 +363,10 @@ async function handleProbeExternal(row: RadiusExternalServer) {
     probingId.value = null
   }
 }
+
+onBeforeUnmount(() => {
+  clearProbeRefreshTimer()
+})
 
 function externalStatusLabel(row: RadiusExternalServer) {
   if (!row.enabled) return '已停用'

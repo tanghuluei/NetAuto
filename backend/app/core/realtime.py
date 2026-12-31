@@ -111,7 +111,9 @@ def register_subscriber(
 ) -> tuple[int, "asyncio.Queue[dict[str, Any]]"]:
     """注册 SSE 连接，返回 (订阅 token, 异步事件队列)。"""
     global _subscriber_seq
-    target: "asyncio.Queue[dict[str, Any]]" = asyncio.Queue()
+    # 队列必须有界：慢消费者（如休眠标签页）迟到的事件由 _offer_event 丢弃最旧消息，
+    # 避免无界积压耗尽 API 进程内存。容量与跨进程 Redis 发布队列保持同一数量级。
+    target: "asyncio.Queue[dict[str, Any]]" = asyncio.Queue(maxsize=_LOCAL_QUEUE_MAXSIZE)
     with _lock:
         _subscriber_seq += 1
         token = _subscriber_seq
