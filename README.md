@@ -505,7 +505,7 @@ NetAuto/
 | `DEVICE_REGIONS` | 设备区域下拉选项（英文 / 中文逗号分隔，分区域导出作文件名） | `华东,华南,华北`；至少一个合法选项 |
 | `DEVICE_TYPES` | 设备类型下拉选项（分区域导出作 sheet 名） | `核心交换机,接入交换机,路由器`；至少一个合法选项 |
 | `CORS_ORIGINS` | 允许跨域的前端来源，逗号分隔 | `http://localhost:5173,http://127.0.0.1:5173`；生产须为实际地址且不能含 `*` |
-| `TRUSTED_PROXIES` | 受信任反向代理地址（逗号分隔，支持单个 IP、CIDR 网段与主机名，如 Compose 服务名 `web`）；仅直连来源命中时采信 `X-Forwarded-For` / `X-Forwarded-Proto`（主机名解析结果带 60 秒缓存，解析失败 5 秒后重试） | 空 |
+| `TRUSTED_PROXIES` | 受信任反向代理地址（逗号分隔，支持单个 IP、CIDR 网段与主机名，如 Compose 服务名 `web`）；仅直连来源命中时采信 `X-Forwarded-For` / `X-Forwarded-Proto`。优先比对 IP / CIDR；仅配置主机名且未命中时才在后台解析，请求最多等待 200 毫秒，慢 DNS 不阻塞请求；成功结果按完成时刻缓存 60 秒，失败结果按完成时刻负缓存 5 秒后重试 | 空 |
 | `POSTGRES_PASSWORD` | Compose 中 PostgreSQL 密码 | Compose 默认 `netauto`；仅首次初始化数据目录时生效 |
 | `LOG_DIR` | 日志目录 | `./logs`；Compose 为 `/app/logs` |
 | `API_PREFIX` | API 路径前缀（一般不改） | `/api` |
@@ -626,7 +626,7 @@ logs/
 - **沙箱与模板**：Jinja2 使用 `SandboxedEnvironment` + `StrictUndefined`，避免任意代码执行和未定义变量静默错误。
 - **设备操作防护**：每台设备操作前获取设备级互斥锁（见 4.3），并发上限 1~32，单进程全局 64 并发槽位；批量下发可选下发前自动备份 + 失败即停，**平台不提供自动回滚**，需回滚时通过配置比对后重新下发。高危命令检查为内置固定行为：设备执行命令与批量下发在提交前始终由后端扫描高危命令、前端二次确认，确认后后端按确认结果记录审计（不提供系统设置开关）。
 - **审计**：设备、模板、批量下发、备份、配置下载、系统设置、用户、AD 同步、RADIUS、业务工单、通知、报表、配置检查等均写系统日志；业务下发写业务日志；Web 登录成功 / 失败写系统日志（`login` / `user`，含结果、原因、来源 IP）；执行记录（批量下发、采集、传输、备份、定时运行等）仅管理员可见并记录创建人（传输作业创建人仅用于审计，所有管理员共享全部作业）。
-- **来源 IP**：默认取直连地址，仅直连命中 `TRUSTED_PROXIES`（IP / CIDR / 主机名）时采信 `X-Forwarded-For`，从右向左跳过受信任代理取最右侧客户端地址；`frontend/nginx.conf` 以 `$remote_addr` 覆盖式写入 `X-Forwarded-For` 防止客户端伪造；后端容器关闭 Uvicorn 代理头信任（`--no-proxy-headers`），统一由应用层解析来源 IP 与 HTTPS 协议。
+- **来源 IP**：默认取直连地址，仅直连命中 `TRUSTED_PROXIES`（IP / CIDR / 主机名）时采信 `X-Forwarded-For`，从右向左跳过受信任代理取最右侧客户端地址；`frontend/nginx.conf` 以 `$remote_addr` 覆盖式写入 `X-Forwarded-For` 防止客户端伪造；后端容器关闭 Uvicorn 代理头信任（`--no-proxy-headers`），统一由应用层解析来源 IP 与 HTTPS 协议。IP / CIDR 字面量优先匹配；主机名解析在后台守护线程执行，请求线程最多等待 200 毫秒，DNS 慢或解析失败时安全按未命中处理，不会阻塞登录 / 刷新等认证请求；正 / 负缓存 TTL 均从解析完成时刻起算。
 - **前端安全响应头**：`frontend/nginx.conf` 为静态页与 `/api` 代理响应统一添加 `Content-Security-Policy`（默认仅同源；`style-src` 保留 `'unsafe-inline'` 以兼容 Vue / Element Plus 运行时内联样式；禁用对象嵌入并限制 `base-uri` / `frame-ancestors` / `form-action`）与 `Strict-Transport-Security`（HTTPS 访问时浏览器缓存一年，含子域；纯 HTTP 内网访问时浏览器忽略该头），并继续保留 `X-Content-Type-Options`、`X-Frame-Options`、`Referrer-Policy`、`Permissions-Policy`。
 - **生产加固**：启动校验默认密钥、CORS 与 Mock；初始管理员使用随机一次性口令并强制首次改密；`SECRET_KEY` / `CREDENTIAL_KEY` / `POSTGRES_PASSWORD` 使用强随机值，`CORS_ORIGINS` 限定来源；`docker-compose.yml` 限制访问权限；FTP/TFTP 仅在受控内网开放；RADIUS UDP 仅可信网络开放并为不同 NAS 配置独立密钥。
 - **可靠性机制**：任务记录心跳与僵尸回收（见 4.4）；Celery 统一任务模式降级 / 恢复与设备锁域隔离；日志多进程锁 + 原子替换；本地服务看门狗并发健康探测与逐服务后台自动拉起（每服务 1 小时最多 2 次，满额等待窗口释放后继续重试；指数退避 3s→10s→30s→1min→2min→5min，稳定运行 10 分钟重置退避、24 小时清空窗口计数；休眠唤醒与 API 热重载有宽限期；Docker 容器异常退出由 `restart: unless-stopped` 自动拉起）；`GET /health` 只检查 API 自身，不因数据库 / Redis 抖动触发整套停机。

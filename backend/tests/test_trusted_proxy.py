@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import socket
 import sys
+import threading
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -102,6 +104,87 @@ class TestTrustedProxy(unittest.TestCase):
     def test_invalid_forwarded_header_falls_back_to_peer(self) -> None:
         request = _make_request("10.0.0.8", forwarded_for="unknown")
         self.assertEqual(proxy.resolve_client_ip(request), "10.0.0.8")
+
+    def test_ip_and_cidr_matching_does_not_resolve_hostname(self) -> None:
+        """IP / CIDR 字面量命中与非 IP 来源都不应触发主机名 DNS 解析。"""
+        with mock.patch.object(
+            proxy.socket,
+            "getaddrinfo",
+            side_effect=AssertionError("不应解析主机名"),
+        ) as resolver:
+            self.assertTrue(proxy.is_trusted_proxy("10.0.0.8"))
+            self.assertTrue(proxy.is_trusted_proxy("192.168.1.5"))
+            self.assertFalse(proxy.is_trusted_proxy("not-an-ip"))
+            self.assertEqual(resolver.call_count, 0)
+
+    def test_slow_hostname_resolution_does_not_block_request_thread(self) -> None:
+        """慢 DNS 只让首个请求等待有界时间，后续请求立即返回并在完成后命中缓存。"""
+        release = threading.Event()
+        started = threading.Event()
+
+        def slow_resolve(*_args, **_kwargs):
+            started.set()
+            release.wait(3.0)
+            return _addrinfo("172.18.0.5")
+
+        with mock.patch.object(
+            proxy.socket, "getaddrinfo", side_effect=slow_resolve
+        ) as resolver, mock.patch.object(proxy, "_PROXY_DNS_WAIT_SECONDS", 0.15):
+            try:
+                begin = time.monotonic()
+                self.assertFalse(proxy.is_trusted_proxy("172.18.0.5"))
+                first_elapsed = time.monotonic() - begin
+                self.assertTrue(started.wait(0.5))
+                self.assertLess(first_elapsed, 1.0)
+
+                # 同一主机名解析仍在进行中：后续请求不再等待，也不重复启动解析
+                begin = time.monotonic()
+                self.assertFalse(proxy.is_trusted_proxy("172.18.0.5"))
+                second_elapsed = time.monotonic() - begin
+                self.assertLess(second_elapsed, 0.1)
+                self.assertEqual(resolver.call_count, 1)
+
+                # 后台解析完成后写入正缓存，后续请求直接命中
+                release.set()
+                deadline = time.monotonic() + 1.0
+                resolved = False
+                while time.monotonic() < deadline:
+                    if proxy.is_trusted_proxy("172.18.0.5"):
+                        resolved = True
+                        break
+                    time.sleep(0.005)
+                self.assertTrue(resolved)
+                self.assertEqual(resolver.call_count, 1)
+            finally:
+                release.set()
+
+    def test_negative_cache_ttl_starts_at_resolution_completion(self) -> None:
+        """解析耗时超过负缓存 TTL 时，失败结果仍按解析完成时刻重新计时。"""
+        clock = [100.0]
+
+        def fake_monotonic() -> float:
+            return clock[0]
+
+        def slow_failure(*_args, **_kwargs):
+            # 模拟 DNS 阻塞 10 秒后失败（大于 5 秒负缓存）
+            clock[0] += 10.0
+            raise socket.gaierror("dns timeout")
+
+        with mock.patch.object(
+            proxy.time, "monotonic", side_effect=fake_monotonic
+        ), mock.patch.object(
+            proxy.socket, "getaddrinfo", side_effect=slow_failure
+        ) as resolver, mock.patch.object(proxy, "_PROXY_DNS_WAIT_SECONDS", 1.0):
+            self.assertFalse(proxy.is_trusted_proxy("172.18.0.5"))
+            self.assertEqual(resolver.call_count, 1)
+            # 解析在 110 完成，负缓存应到 115；111 时命中缓存不重复解析
+            clock[0] = 111.0
+            self.assertFalse(proxy.is_trusted_proxy("172.18.0.5"))
+            self.assertEqual(resolver.call_count, 1)
+            # 115 过期后（116.5）才重新解析
+            clock[0] = 116.5
+            self.assertFalse(proxy.is_trusted_proxy("172.18.0.5"))
+            self.assertEqual(resolver.call_count, 2)
 
     def test_hostname_resolution_failure_returns_false(self) -> None:
         with mock.patch.object(
