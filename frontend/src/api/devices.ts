@@ -270,13 +270,13 @@ function buildTransferForm(payload: TransferPayload): FormData {
   return form
 }
 
-export async function createTransfer(payload: TransferPayload): Promise<TransferJob> {
+export async function createTransfer(payload: TransferPayload): Promise<TransferDetail> {
   const form = buildTransferForm(payload)
   const { data } = await client.post('/config/transfers', form, { timeout: 190000 })
   return data
 }
 
-export async function updateTransfer(id: number, payload: TransferPayload): Promise<TransferJob> {
+export async function updateTransfer(id: number, payload: TransferPayload): Promise<TransferDetail> {
   const form = buildTransferForm(payload)
   const { data } = await client.put(`/config/transfers/${id}`, form, { timeout: 190000 })
   return data
@@ -299,6 +299,18 @@ export async function getTransfers(params: {
 export async function getTransfer(id: number): Promise<TransferDetail> {
   const { data } = await client.get(`/config/transfers/${id}`)
   return data
+}
+
+/** 下载下载方向的目标文件（前端在目标传输成功后自动调用） */
+export async function downloadTransferTarget(
+  jobId: number,
+  targetId: number,
+  fallbackName?: string
+): Promise<void> {
+  return downloadBlob(
+    `/config/transfers/${jobId}/targets/${targetId}/download`,
+    fallbackName || `transfer_${jobId}_${targetId}.bin`
+  )
 }
 
 // ---------- 采集模板 ----------

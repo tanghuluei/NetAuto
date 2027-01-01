@@ -88,6 +88,7 @@ const SYSTEM_LOG_WHITELIST = [
   'transfer.create',
   'transfer.edit',
   'transfer.delete',
+  'transfer.download',
   'transfer.cancel',
   'transfer.retry',
   'config_check.run',
@@ -432,6 +433,8 @@ function formatSystemLogDetail(action: string, detail: SystemLogDetail | string 
         : '编辑文件传输'
     case 'transfer.delete':
       return detail.name ? `删除文件传输 ${detail.name}` : '删除文件传输'
+    case 'transfer.download':
+      return detail.file ? `下载文件 ${detail.file}` : '下载传输文件'
     case 'transfer.cancel':
       return '取消文件传输'
     case 'transfer.retry':

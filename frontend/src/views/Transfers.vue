@@ -6,6 +6,7 @@ import { Plus, Refresh, Search, UploadFilled, VideoPlay } from '@element-plus/ic
 import {
   createTransfer,
   deleteTransfer,
+  downloadTransferTarget,
   getErrorMessage,
   getTransfer,
   getTransfers,
@@ -142,6 +143,7 @@ async function loadJobs(showLoading = true) {
     })
     jobs.value = result.items
     total.value = result.total
+    syncTrackedDownloadJobs()
   } catch (error) {
     if (showLoading) ElMessage.error(getErrorMessage(error))
   } finally {
@@ -154,6 +156,109 @@ async function refreshDetail(id: number) {
     detail.value = await getTransfer(id)
   } catch {
     // SSE 静默刷新失败不打断页面
+  }
+}
+
+// 下载方向目标自动回传：记录当前页面跟踪中的下载作业与已处理目标，避免重复下载
+const trackedDownloadJobIds = new Set<number>()
+const baselinedDownloadJobIds = new Set<number>()
+const handledDownloadTargetIds = new Set<number>()
+let downloadSyncRunning = false
+let downloadSyncPending = false
+
+/** 把列表中处于执行中的下载作业纳入自动下载跟踪（历史已完成作业不自动下载） */
+function syncTrackedDownloadJobs() {
+  for (const job of jobs.value) {
+    if (job.direction !== 'download') continue
+    if (!['pending', 'running'].includes(job.status)) continue
+    trackedDownloadJobIds.add(job.id)
+  }
+}
+
+/**
+ * 新创建或编辑重新执行的下载作业：以接口返回的目标明细作为初始基线，
+ * 后续仅对基线之后新成功的目标触发自动下载。
+ */
+function seedTrackedDownloadJob(job: TransferDetail) {
+  if (job.direction !== 'download') {
+    trackedDownloadJobIds.delete(job.id)
+    baselinedDownloadJobIds.delete(job.id)
+    return
+  }
+  trackedDownloadJobIds.add(job.id)
+  baselinedDownloadJobIds.add(job.id)
+  for (const target of job.targets || []) {
+    if (target.status === 'success') handledDownloadTargetIds.add(target.id)
+  }
+}
+
+/** 自动回传单个成功目标文件；失败只提示一次，不重试避免重复弹窗 */
+async function autoDownloadTarget(jobId: number, target: TransferTarget) {
+  try {
+    await downloadTransferTarget(jobId, target.id, target.file_name)
+  } catch (error) {
+    ElMessage.warning(`自动下载「${target.file_name}」失败：${getErrorMessage(error)}`)
+  }
+}
+
+/** 逐个检查跟踪中的下载作业：目标从非成功变为成功后自动触发浏览器下载 */
+async function runDownloadSyncPass() {
+  for (const jobId of Array.from(trackedDownloadJobIds)) {
+    if (!trackedDownloadJobIds.has(jobId)) continue
+    let record: TransferDetail
+    if (detailVisible.value && detail.value && detail.value.id === jobId) {
+      // 详情抽屉已随 SSE 刷新，直接复用同一份明细，避免重复请求
+      record = detail.value
+    } else {
+      try {
+        record = await getTransfer(jobId)
+      } catch {
+        // 作业已被删除或无法访问：停止跟踪
+        trackedDownloadJobIds.delete(jobId)
+        baselinedDownloadJobIds.delete(jobId)
+        continue
+      }
+    }
+    const targets = record.targets || []
+    const hasActiveTarget = targets.some((target) =>
+      ['pending', 'running'].includes(target.status)
+    )
+    const baselineReady = baselinedDownloadJobIds.has(jobId)
+    if (!baselineReady) {
+      // 首次观察到的作业：把此前已成功的目标视为历史文件，不重复下载
+      for (const target of targets) {
+        if (target.status === 'success') handledDownloadTargetIds.add(target.id)
+      }
+      baselinedDownloadJobIds.add(jobId)
+    } else {
+      for (const target of targets) {
+        if (target.status !== 'success') continue
+        if (handledDownloadTargetIds.has(target.id)) continue
+        handledDownloadTargetIds.add(target.id)
+        await autoDownloadTarget(jobId, target)
+      }
+    }
+    if (!hasActiveTarget) {
+      trackedDownloadJobIds.delete(jobId)
+      baselinedDownloadJobIds.delete(jobId)
+    }
+  }
+}
+
+/** 串行执行下载同步，SSE 事件重叠时合并补跑，避免同一目标并发重复下载 */
+async function processTrackedDownloads() {
+  if (downloadSyncRunning) {
+    downloadSyncPending = true
+    return
+  }
+  downloadSyncRunning = true
+  try {
+    do {
+      downloadSyncPending = false
+      await runDownloadSyncPass()
+    } while (downloadSyncPending)
+  } finally {
+    downloadSyncRunning = false
   }
 }
 
@@ -286,17 +391,22 @@ async function submit() {
       password: form.protocol === 'tftp' ? '' : form.password,
       files: form.direction === 'upload' ? files : []
     }
+    const saved =
+      editJobId.value != null
+        ? await updateTransfer(editJobId.value, payload)
+        : await createTransfer(payload)
     if (editJobId.value != null) {
-      await updateTransfer(editJobId.value, payload)
       ElMessage.success('已保存并重新开始传输')
     } else {
-      await createTransfer(payload)
       ElMessage.success('传输已开始')
     }
+    // 以本次创建 / 编辑返回的目标明细建立自动下载基线
+    seedTrackedDownloadJob(saved)
     resetForm()
     formVisible.value = false
     page.value = 1
     await loadJobs()
+    void processTrackedDownloads()
   } catch (error) {
     ElMessage.error(getErrorMessage(error))
   } finally {
@@ -343,7 +453,8 @@ async function handleDelete(row: TransferJob) {
   }
 }
 
-// 传输任务进度与目标状态变化时由 SSE 推送静默刷新列表与已打开详情
+// 传输任务进度与目标状态变化时由 SSE 推送静默刷新列表与已打开详情；
+// 下载方向目标成功后自动拉取文件回传浏览器
 useRealtime(
   'transfers',
   async () => {
@@ -351,12 +462,14 @@ useRealtime(
     if (detailVisible.value && detail.value?.id != null) {
       await refreshDetail(detail.value.id)
     }
+    await processTrackedDownloads()
   },
   { debounceMs: 500 }
 )
 
-onMounted(() => {
-  loadJobs()
+onMounted(async () => {
+  await loadJobs()
+  await processTrackedDownloads()
 })
 </script>
 
