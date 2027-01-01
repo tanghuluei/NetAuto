@@ -21,7 +21,7 @@ import DevicePicker from '../components/DevicePicker.vue'
 import MaskedPasswordInput from '../components/MaskedPasswordInput.vue'
 import PaginationBar from '../components/PaginationBar.vue'
 import { useListPagination } from '../composables/useListPagination'
-import { DIALOG_PAGE_SIZE_OPTIONS, PAGE_SIZE_OPTIONS } from '../utils/pageSize'
+import { DRAWER_PAGE_SIZE_OPTIONS, PAGE_SIZE_OPTIONS } from '../utils/pageSize'
 import { useSingleExpand } from '../utils/singleExpand'
 import { useRealtime } from '../utils/realtime'
 
@@ -1071,7 +1071,7 @@ async function loadRuns(row: ScheduledTask, showLoading = true) {
   }
 }
 
-// 执行记录抽屉分页：使用弹窗 / 抽屉分页预设（原误用主列表 30/100/200 预设）
+// 执行记录抽屉分页：使用抽屉统一预设 50/100/200/500，默认每页 50 条
 const {
   page: runsPage,
   pageSize: runsPageSize,
@@ -1079,8 +1079,8 @@ const {
   handleSizeChange: handleRunsSize
 } = useListPagination({
   storageKey: 'scheduled-tasks.runs',
-  defaultPageSize: 20,
-  pageSizeOptions: DIALOG_PAGE_SIZE_OPTIONS,
+  defaultPageSize: 50,
+  pageSizeOptions: DRAWER_PAGE_SIZE_OPTIONS,
   load: () => (runsTarget.value ? loadRuns(runsTarget.value) : undefined)
 })
 
@@ -1981,12 +1981,12 @@ onMounted(() => {
         </template>
       </el-table>
 
-      <!-- 抽屉内统一使用公共分页组件（dialog 预设 / dialog 容器样式） -->
+      <!-- 抽屉内统一使用公共分页组件（drawer 预设 50/100/200/500 / dialog 容器样式） -->
       <PaginationBar
         v-model:page="runsPage"
         v-model:page-size="runsPageSize"
         :total="runsTotal"
-        preset="dialog"
+        preset="drawer"
         variant="dialog"
         @page-change="handleRunsPage"
         @size-change="handleRunsSize"

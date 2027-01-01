@@ -1,9 +1,20 @@
 export const PAGE_SIZE_STORAGE_PREFIX = 'netauto.page_size.'
 
-// 主列表统一分页选项与默认值；弹窗内明细表沿用 DIALOG_PAGE_SIZE_OPTIONS，日志表使用 LOG_PAGE_SIZE_OPTIONS
+// 分页预设：主列表 30/100/200、弹窗 10/20/50/100、抽屉 50/100/200/500、日志 30/100/200/500
 export const PAGE_SIZE_OPTIONS = [30, 100, 200]
 export const DIALOG_PAGE_SIZE_OPTIONS = [10, 20, 50, 100]
+export const DRAWER_PAGE_SIZE_OPTIONS = [50, 100, 200, 500]
 export const LOG_PAGE_SIZE_OPTIONS = [30, 100, 200, 500]
+
+export type PageSizePreset = 'list' | 'dialog' | 'drawer' | 'log'
+
+/** 预设名称到选项列表的统一映射，供分页组件复用，避免组件与页面各维护一份 */
+export const PAGE_SIZE_OPTIONS_BY_PRESET: Record<PageSizePreset, number[]> = {
+  list: PAGE_SIZE_OPTIONS,
+  dialog: DIALOG_PAGE_SIZE_OPTIONS,
+  drawer: DRAWER_PAGE_SIZE_OPTIONS,
+  log: LOG_PAGE_SIZE_OPTIONS
+}
 
 const PREFIX = PAGE_SIZE_STORAGE_PREFIX
 
@@ -17,8 +28,7 @@ export function readPageSize(
     const raw = window.localStorage.getItem(PREFIX + key)
     const value = Number(raw)
     if (Number.isFinite(value) && value > 0) {
-      if (!options || options.includes(value)) return value
-      return fallback
+      return options && !options.includes(value) ? fallback : value
     }
     return fallback
   } catch {

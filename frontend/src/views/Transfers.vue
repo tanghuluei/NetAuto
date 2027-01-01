@@ -17,7 +17,7 @@ import DevicePicker from '../components/DevicePicker.vue'
 import MaskedPasswordInput from '../components/MaskedPasswordInput.vue'
 import { useListPagination } from '../composables/useListPagination'
 import { useLocalPagination } from '../composables/useLocalPagination'
-import { DIALOG_PAGE_SIZE_OPTIONS, PAGE_SIZE_OPTIONS } from '../utils/pageSize'
+import { DRAWER_PAGE_SIZE_OPTIONS, PAGE_SIZE_OPTIONS } from '../utils/pageSize'
 import PaginationBar from '../components/PaginationBar.vue'
 import { useRealtime } from '../utils/realtime'
 
@@ -93,8 +93,8 @@ const {
 } = useLocalPagination({
   storageKey: 'transfers.targets',
   source: () => detail.value?.targets,
-  defaultPageSize: 20,
-  pageSizeOptions: DIALOG_PAGE_SIZE_OPTIONS
+  defaultPageSize: 50,
+  pageSizeOptions: DRAWER_PAGE_SIZE_OPTIONS
 })
 
 const statusMap: Record<string, { label: string; type: TagType }> = {
@@ -739,12 +739,12 @@ onMounted(() => {
               <el-empty description="暂无传输明细" :image-size="56" />
             </template>
           </el-table>
-          <!-- 抽屉内统一使用公共分页组件（dialog 预设 / dialog 容器样式） -->
+          <!-- 抽屉内统一使用公共分页组件（drawer 预设 50/100/200/500 / dialog 容器样式） -->
           <PaginationBar
             v-model:page="targetPage"
             v-model:page-size="targetPageSize"
             :total="targetTotal"
-            preset="dialog"
+            preset="drawer"
             variant="dialog"
             @size-change="handleTargetSizeChange"
           />

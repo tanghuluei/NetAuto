@@ -26,7 +26,7 @@ import MappingDescriptionsTable, { type MappingCell } from '../components/Mappin
 import PaginationBar from '../components/PaginationBar.vue'
 import { useListPagination } from '../composables/useListPagination'
 import { useLocalPagination } from '../composables/useLocalPagination'
-import { DIALOG_PAGE_SIZE_OPTIONS, PAGE_SIZE_OPTIONS } from '../utils/pageSize'
+import { DRAWER_PAGE_SIZE_OPTIONS, PAGE_SIZE_OPTIONS } from '../utils/pageSize'
 import { useSingleExpand } from '../utils/singleExpand'
 import { useTabQuery } from '../utils/tabQuery'
 import { useRealtime } from '../utils/realtime'
@@ -468,8 +468,8 @@ const {
 } = useLocalPagination({
   storageKey: 'collectors.runs',
   source: () => collDetail.value?.runs,
-  defaultPageSize: 20,
-  pageSizeOptions: DIALOG_PAGE_SIZE_OPTIONS
+  defaultPageSize: 50,
+  pageSizeOptions: DRAWER_PAGE_SIZE_OPTIONS
 })
 const handleDetailExpandChange = (row: CollectorRun, expandedRows: CollectorRun[]) => {
   expandedDetailRunId.value = expandedRows.length ? row.id : null
@@ -1202,12 +1202,12 @@ onMounted(async () => {
               <el-empty description="暂无采集记录" :image-size="56" />
             </template>
           </el-table>
-          <!-- 抽屉内统一使用公共分页组件（dialog 预设 / dialog 容器样式） -->
+          <!-- 抽屉内统一使用公共分页组件（drawer 预设 50/100/200/500 / dialog 容器样式） -->
           <PaginationBar
             v-model:page="detailRunPage"
             v-model:page-size="detailRunPageSize"
             :total="detailRunTotal"
-            preset="dialog"
+            preset="drawer"
             variant="dialog"
             @page-change="handleDetailRunPageChange"
             @size-change="handleDetailRunSizeChange"
