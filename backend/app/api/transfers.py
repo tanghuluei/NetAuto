@@ -13,14 +13,13 @@ from fastapi import (
     Request,
     UploadFile,
 )
-from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
 from app.api.serializers import transfer_job_dict
 from app.core.db import get_db
 from app.core.deps import get_or_404, require_admin
 from app.core.system_log import write_system_log
-from app.models import TransferJob, TransferTarget, User
+from app.models import TransferJob, User
 from app.schemas import TransferIn
 from app.services.concurrency import clamp_task_concurrency
 from app.services.task_runner import dispatch_transfer
@@ -30,7 +29,7 @@ from app.services.transfer_service import (
     update_transfer_job,
 )
 
-# 传输作业仅管理员可访问；所有管理员共享全部作业与下载权限，created_by 仅用于审计记录
+# 传输作业仅管理员可访问；所有管理员共享全部作业，created_by 仅用于审计记录
 from app.core.pagination import paginate
 router = APIRouter(prefix="/transfers", tags=["配置管理-文件传输"])
 
@@ -296,29 +295,3 @@ def delete_transfer(
     write_system_log(user, "transfer.delete", "transfer", {"name": name}, request)
     return {"message": "已删除传输记录"}
 
-
-@router.get("/{job_id}/targets/{target_id}/download")
-def download_target_file(
-    job_id: int,
-    target_id: int,
-    request: Request,
-    user: User = Depends(require_admin),
-    db: Session = Depends(get_db),
-):
-    job = get_or_404(db, TransferJob, job_id, "传输记录不存在")
-    target = db.get(TransferTarget, target_id)
-    if target is None or target.job_id != job.id:
-        raise HTTPException(status_code=404, detail="传输记录不存在")
-    path = target.local_path or ""
-    if not path or not os.path.isfile(path):
-        raise HTTPException(
-            status_code=404, detail="本地文件不存在，可能尚未下载完成或已超期自动清理"
-        )
-    write_system_log(
-        user,
-        "transfer.download",
-        "transfer_target",
-        {"job_id": job_id, "file": target.file_name},
-        request,
-    )
-    return FileResponse(path, filename=target.file_name or os.path.basename(path))

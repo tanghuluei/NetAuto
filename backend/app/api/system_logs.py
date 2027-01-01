@@ -200,7 +200,6 @@ _SYSTEM_LOG_ACTION_LABELS = {
     "transfer.create": "创建文件传输",
     "transfer.edit": "编辑文件传输",
     "transfer.delete": "删除文件传输",
-    "transfer.download": "下载传输文件",
     "config_check.run": "发起配置检查",
     "config_check.run_edit": "编辑配置检查",
     "config_check.run_delete": "删除检查记录",

@@ -187,7 +187,7 @@ cd backend
 | 设备管理 | 设备台账（账号 / 密码 / 特权密码 Fernet 加密），区域 / 类型来自 `DEVICE_REGIONS` / `DEVICE_TYPES`；支持批量编辑 / 删除、Excel / CSV 导入、合并导出与分区域 zip 导出；设备自动发现仅通过定时任务配置，扫描成功后按任务内的多条分类策略顺序匹配（首个命中的启用策略决定区域 / 类型），未匹配策略的设备不写入并计入失败明细；跳过已存在 IP，重名自动加 `-重名` 后缀 |
 | 配置生成 | Jinja2 沙箱模板 + `StrictUndefined`，AST 自动识别变量，渲染预览与复制；保存模板时直接覆盖当前模板内容，不保留历史版本 |
 | 批量下发 | 创建即执行，按任务并发数（1~32，默认 20）逐台逐行原样下发；可配置失败即停与下发前自动备份（仅留档，不自动回滚）；列表操作详情 / 编辑（保存后重新执行）/ 删除，详情展开仅展示执行日志 |
-| 文件传输 | SFTP / SCP / FTP / TFTP 上传下载，按“设备 × 文件”展示进度、大小与速率；并发默认 5、范围 1~32；完成后校验文件大小；支持编辑重跑（上传未重选文件沿用原文件）、删除清理作业目录；中转文件由定时任务“传输文件清理”清理；传输作业全部接口仅管理员可访问，所有管理员共享全部作业与下载权限（`created_by` 仅用于审计） |
+| 文件传输 | SFTP / SCP / FTP / TFTP 上传下载，按“设备 × 文件”展示进度、大小与速率；并发默认 5、范围 1~32；完成后校验文件大小；支持编辑重跑（上传未重选文件沿用原文件）、删除清理作业目录；中转文件由定时任务“传输文件清理”清理；传输作业全部接口仅管理员可访问，所有管理员共享全部作业（`created_by` 仅用于审计） |
 | 信息采集 | 采集模板可按厂商维护“命令 + TextFSM”，保存前校验 TextFSM 语法；中英映射表自动汇总表头字段；结果仅导出 Excel；编辑保存后重新执行；删除模板保留历史结果 |
 | 配置检查 | 统一型规则（配置块分支 + 整份配置步骤）；配置块按起止条件提取并逐块判断分支，整份配置步骤仅检查未被配置块覆盖的文本；检查项使用序号组合表达式；来源支持实时抓取 / 最近备份并自动回退；并发 1~32、默认 20；无导出功能 |
 | 配置备份与对比 | 手动 / 下发前 / 定时备份，SHA256 变更标记；支持任意两份备份（可跨设备）并排差异对比与单份下载；备份保留天数 / 每设备份数由「系统设置 → 日志和备份」控制（默认 90 天 / 20 份） |
@@ -237,7 +237,7 @@ cd backend
 
 ### 2.7 文件传输与文件服务器
 
-- 文件传输支持 FTP / SCP / SFTP / TFTP 上传下载；SFTP / SCP 使用独立 Paramiko SSH 客户端（不占用 Netmiko shell 连接），连接前启用旧算法兼容。切换协议自动填入默认端口（FTP 21 / SCP、SFTP 22 / TFTP 69）。传输列表列顺序为：名称、协议、方向、远程路径、文件数、总大小、状态、进度、创建时间、创建人、操作，状态位于进度之前以优先展示传输结果。传输作业全部接口（列表、详情、创建、编辑、删除、下载）在后端统一校验管理员权限，不依赖父路由挂载；所有管理员共享全部作业与下载权限，`created_by` 仅用于审计记录。
+- 文件传输支持 FTP / SCP / SFTP / TFTP 上传下载；SFTP / SCP 使用独立 Paramiko SSH 客户端（不占用 Netmiko shell 连接），连接前启用旧算法兼容。切换协议自动填入默认端口（FTP 21 / SCP、SFTP 22 / TFTP 69）。传输列表列顺序为：名称、协议、方向、远程路径、文件数、总大小、状态、进度、创建时间、创建人、操作，状态位于进度之前以优先展示传输结果。传输作业全部接口（列表、详情、创建、编辑、删除）在后端统一校验管理员权限，不依赖父路由挂载；所有管理员共享全部作业，`created_by` 仅用于审计记录。
 - 远端路径原样透传，仅锐捷 RGOS 的 `flash:/` 路径自动转换为设备真实文件系统路径（依次尝试 `/data/flash/...`、`/data/...`、`flash/...`、相对路径和原始路径）；其他厂商不改写。
 - SFTP / SCP 通道设置空闲超时（默认 10 秒，可在系统设置调整）；登录账号密码可留空沿用设备凭据，填写时加密保存且不回显。
 - 完成后校验实际文件大小（SFTP / FTP SIZE / SCP / TFTP 各自校验），不一致标记 `incomplete`（前端“文件不完整”）并记录实际与预期字节数。
@@ -623,7 +623,7 @@ logs/
 - **登录保持与自动续期**：Access Token 为默认 15 分钟有效的短效 JWT（`type=access`，通过 `Authorization: Bearer` 携带）；Refresh Token 为不透明随机串，仅通过 `HttpOnly`、`SameSite=lax`、`Path=/api/auth` 的 Cookie `netauto_refresh_token` 下发（`Secure` 由 `AUTH_COOKIE_SECURE` 控制，默认 `auto`），响应 JSON 与 `localStorage` 均不保存 Refresh Token 原文，数据库仅存 SHA-256 哈希。每次刷新轮换令牌并滑动顺延「登录保持时长」（系统设置 `timeout.login_idle_hours`，默认 12 小时，范围 1~168；连续超过该时长无活动则失效）；同一会话族 `family_id` 在宽限窗口（30 秒）外的旧令牌重放会撤销整组会话并记录告警。窗口内并发刷新返回 409 并附带 `Retry-After`（剩余宽限秒数），不清理共享 Cookie；前端使用 Web Locks 串行化同源多标签页刷新、401 单飞刷新并重放原请求，刷新请求采用 `fetch(..., { keepalive: true })` 避免页面刷新中断响应丢失新 Cookie；遇到 409 在宽限窗口内轮询共享 Cookie / 对端标签页广播的新令牌，窗口结束后再探测一次，若仍冲突则按会话失效统一清理登录态回登录页，不把 409 当普通临时错误长期挂起。后端刷新失败返回 401 时通过异常响应头真正下发删除旧 Refresh Cookie 的 `Set-Cookie`，避免失效 Cookie 被反复携带重试。改密 / 管理员重置密码 / 禁用或删除用户 / LDAP 同步禁用或删除时撤销该用户 Refresh 会话；改密后当前浏览器重新签发会话，其他设备需重新登录；退出登录撤销当前会话并清除 Cookie。前端仅在页面可见且最近有用户操作时通过 30 秒心跳提前续期，应用启动 / 页面刷新由路由守卫等待单次 Cookie 恢复与 `fetchMe` 结果并统一处理重定向，不在守卫期间发起未等待的后台刷新，避免双重导航与 `redirect` 参数丢失。
 - **前端路由访问控制**：未登录（本地无有效 Access Token 且无法通过 HttpOnly Refresh Cookie 静默恢复）时，访问除登录页外的任意路径（含旧路径、不存在路径、尾斜杠写法）统一重定向到 `/login` 并携带 `redirect` 保留原地址；登录成功后先由路由守卫按目标路由的 `meta.roles` 判断角色是否可访问，无权访问已有页面时提示“当前账号无权访问该页面”并回到当前角色默认首页；已登录访问不存在路径（含旧路径）时直接展示 `NotFound.vue` 404 页面，可点击按钮返回当前角色首页，不再弹出错误提示并强制跳回首页；无权页面不会提前触发布局同步等加载逻辑。已登录访问登录页直接回到对应角色默认首页。登录页仅接受站内跳转路径，过滤外链、登录页自身与反斜杠等非法地址。后端接口仍按角色独立校验并返回 403。
 - **强制改密**：初始管理员 `admin` 首次创建时生成高强度随机一次性口令（24 位、含大写字母 / 小写字母 / 数字 / 特殊符号），仅本次启动日志 / 控制台输出一次，`must_change_password=True`，无论生产还是非生产环境首次登录都必须改密；后端在 `get_current_user` 统一强制校验并拦截 SSE 实时连接，待改密期间仅放行 `/api/auth/me`、`/api/auth/change-password`、`/api/auth/logout`、`/api/auth/refresh`，其余业务接口一律返回 403（前端弹窗仅作提示）；新增 / 编辑本地用户弹窗提供“首次登录改密”开关（对应 `must_change_password`，新增默认开启，编辑回显当前状态）：管理员编辑并填写新密码且未显式关闭开关时仍标记待改密并递增 `token_version`，显式开关值优先；`reset_admin_password.py` 清除 `must_change_password` 并递增 `token_version`（登录后不再强制改密）。AD 同步用户不触发强制改密弹窗。
-- **传输作业授权**：`/api/config/transfers` 全部接口（列表、详情、创建、编辑、删除、下载）在各自路由上统一使用 `require_admin` 后端校验，不依赖父路由挂载；所有管理员共享全部传输作业与下载权限，`created_by` 仅用于审计记录。
+- **传输作业授权**：`/api/config/transfers` 全部接口（列表、详情、创建、编辑、删除）在各自路由上统一使用 `require_admin` 后端校验，不依赖父路由挂载；所有管理员共享全部传输作业，`created_by` 仅用于审计记录。
 - **沙箱与模板**：Jinja2 使用 `SandboxedEnvironment` + `StrictUndefined`，避免任意代码执行和未定义变量静默错误。
 - **设备操作防护**：每台设备操作前获取设备级互斥锁（见 4.3），并发上限 1~32，单进程全局 64 并发槽位；批量下发可选下发前自动备份 + 失败即停，**平台不提供自动回滚**，需回滚时通过配置比对后重新下发。高危命令检查为内置固定行为：设备执行命令与批量下发在提交前始终由后端扫描高危命令、前端二次确认，确认后后端按确认结果记录审计（不提供系统设置开关）。
 - **审计**：设备、模板、批量下发、备份、配置下载、系统设置、用户、AD 同步、RADIUS、业务工单、通知、报表、配置检查等均写系统日志；业务下发写业务日志；Web 登录成功 / 失败写系统日志（`login` / `user`，含结果、原因、来源 IP）；执行记录（批量下发、采集、传输、备份、定时运行等）仅管理员可见并记录创建人（传输作业创建人仅用于审计，所有管理员共享全部作业）。
@@ -644,7 +644,7 @@ API 以 `/api` 为前缀，按菜单分组：设备管理 `/api/automation/*`，
 | 设备管理 | `GET/POST /api/automation/devices`、`POST .../batch-update`、`POST .../batch-delete`、`GET .../options`、`GET .../ids`、`GET .../export?mode=merge|region`、`GET .../import-template`、`POST .../import`、`POST .../danger-check`、`POST .../{id}/exec`、`GET .../{id}/config`、`POST .../{id}/backup`；备份 `GET /api/automation/backups`、`GET /api/automation/backups/diff`、`GET /api/automation/backups/{id}/download` |
 | 配置生成 | `GET/POST /api/config/templates`、`PUT .../{id}`、`POST .../{id}/render` |
 | 批量下发 | `POST /api/config/batch-deploy`、`POST .../check`、`GET /api/config/batch-deploy`、`GET/PUT/DELETE .../{id}`、`GET .../{id}/targets/{target_id}/log` |
-| 文件传输 | `GET/POST /api/config/transfers`、`GET/PUT/DELETE .../{id}`、`GET .../{id}/targets/{target_id}/download` |
+| 文件传输 | `GET/POST /api/config/transfers`、`GET/PUT/DELETE .../{id}` |
 | 信息采集 | `GET/POST /api/config/collectors`、`PUT/DELETE .../{id}`、`POST .../validate-textfsm`、`GET/PUT .../header-mapping`、`POST/GET .../tasks`、`GET/PUT/DELETE .../tasks/{id}`、`GET .../tasks/{id}/export` |
 | 配置检查 | `GET/POST /api/config/config-check/rules`、`GET/PUT/DELETE .../rules/{id}`、`POST/GET .../runs`、`GET/PUT/DELETE .../runs/{id}` |
 | 用户管理 | `GET/POST /api/users/local`、`PUT/DELETE .../local/{id}`、`GET /api/users/sync`、`GET/PUT .../sync/config`、`GET .../sync/browse`、`POST .../sync/run`、`POST .../sync/batch-update`、`POST .../sync/batch-delete` |

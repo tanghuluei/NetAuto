@@ -85,7 +85,7 @@ def cleanup_expired_transfer_files(
     """定期清理任务完成超过保留期的上传 / 下载中转文件。
 
     返回本次清理的作业目录数量；同时清空作业 local_dir 与目标 local_path，
-    前端据此隐藏已过期下载按钮，避免点击后 404。
+    保持数据库中的本地路径与磁盘一致。
     """
     db = SessionLocal()
     cleaned = 0

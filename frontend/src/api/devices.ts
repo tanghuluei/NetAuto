@@ -301,17 +301,6 @@ export async function getTransfer(id: number): Promise<TransferDetail> {
   return data
 }
 
-export async function downloadTransferTarget(
-  jobId: number,
-  targetId: number,
-  fallbackName?: string
-): Promise<void> {
-  return downloadBlob(
-    `/config/transfers/${jobId}/targets/${targetId}/download`,
-    fallbackName || `transfer_${jobId}_${targetId}.bin`
-  )
-}
-
 // ---------- 采集模板 ----------
 export async function getCollectors(): Promise<Paginated<Collector>> {
   const { data } = await client.get('/config/collectors')

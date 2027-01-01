@@ -2,11 +2,10 @@
 import { formatBytes } from '../utils/format'
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox, type UploadUserFile } from 'element-plus'
-import { Download, Plus, Refresh, Search, UploadFilled, VideoPlay } from '@element-plus/icons-vue'
+import { Plus, Refresh, Search, UploadFilled, VideoPlay } from '@element-plus/icons-vue'
 import {
   createTransfer,
   deleteTransfer,
-  downloadTransferTarget,
   getErrorMessage,
   getTransfer,
   getTransfers,
@@ -326,7 +325,7 @@ async function handleDelete(row: TransferJob) {
   }
   try {
     await ElMessageBox.confirm(
-      `确定删除传输记录「${row.name}」吗？已保存的下载文件和中转文件会一并清理。`,
+      `确定删除传输记录「${row.name}」吗？相关中转文件会一并清理。`,
       '删除确认',
       { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' }
     )
@@ -341,15 +340,6 @@ async function handleDelete(row: TransferJob) {
     if (error !== 'cancel' && error !== 'close') {
       ElMessage.error(getErrorMessage(error))
     }
-  }
-}
-
-async function handleDownloadTarget(target: TransferTarget) {
-  if (!detail.value) return
-  try {
-    await downloadTransferTarget(detail.value.id, target.id, target.file_name)
-  } catch (error) {
-    ElMessage.error(getErrorMessage(error))
   }
 }
 
@@ -624,7 +614,7 @@ onMounted(() => {
         </el-form-item>
       </el-form>
       <div class="form-tip">
-        每个「设备 × 文件」独立记录进度、速率与结果，多账号之间互不影响；上传 / 下载中转文件由「定时任务」中的「传输文件清理」定时清理（可配置保留天数），下载文件请及时导出，清理后不可再下载。
+        每个「设备 × 文件」独立记录进度、速率与结果，多账号之间互不影响；上传 / 下载中转文件由「定时任务」中的「传输文件清理」定时清理（可配置保留天数）。
       </div>
       <template #footer>
         <el-button @click="formVisible = false">取消</el-button>
@@ -710,25 +700,6 @@ onMounted(() => {
               </el-table-column>
               <el-table-column prop="message" label="消息" min-width="180" show-overflow-tooltip>
                 <template #default="{ row }">{{ row.message || '-' }}</template>
-              </el-table-column>
-              <el-table-column label="操作" width="90">
-                <template #default="{ row }">
-                  <el-button
-                    v-if="detail.direction === 'download' && row.status === 'success' && row.local_path"
-                    link
-                    type="primary"
-                    :icon="Download"
-                    @click="handleDownloadTarget(row)"
-                  >
-                    下载
-                  </el-button>
-                  <span
-                    v-else-if="detail.direction === 'download' && row.status === 'success'"
-                    class="muted"
-                  >
-                    文件已清理
-                  </span>
-                </template>
               </el-table-column>
               <template #empty>
                 <el-empty description="暂无传输明细" :image-size="56" />

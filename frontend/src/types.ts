@@ -255,7 +255,6 @@ export interface TransferTarget {
   device_name: string
   device_host?: string
   file_name: string
-  local_path?: string
   remote_path?: string
   file_size?: number
   transferred?: number
@@ -273,7 +272,6 @@ export interface TransferJob {
   protocol: string
   direction: string
   remote_path: string
-  local_dir?: string
   port?: number | null
   concurrency: number
   username?: string
