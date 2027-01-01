@@ -234,7 +234,7 @@ FILE_SERVER_SETTING_DEFINITIONS: list[dict[str, Any]] = [
         "label": "启用 FTP 服务器",
         "type": "bool",
         "default": True,
-        "description": "独立文件服务器进程中的 FTP 服务，默认开启，强制账号密码登录，禁止匿名访问；默认账号密码 ftp/ftp，建议首次使用后修改；保存后由进程自动检测并重启。",
+        "description": "独立文件服务器进程中的 FTP 服务，强制账号密码登录，禁止匿名访问；建议首次使用后修改账号密码；保存后由进程自动检测并重启。",
     },
     {
         "key": "server_manage.file_server.ftp_port",
@@ -254,7 +254,7 @@ FILE_SERVER_SETTING_DEFINITIONS: list[dict[str, Any]] = [
         "label": "FTP 账号",
         "type": "str",
         "default": "ftp",
-        "description": "FTP 登录账号，默认 ftp；启用 FTP 时不能为空。",
+        "description": "FTP 登录账号；启用 FTP 时不能为空。",
     },
     {
         "key": "server_manage.file_server.ftp_password",
@@ -263,7 +263,7 @@ FILE_SERVER_SETTING_DEFINITIONS: list[dict[str, Any]] = [
         "label": "FTP 密码",
         "type": "password",
         "default": "ftp",
-        "description": "FTP 登录密码，默认 ftp；启用 FTP 前不能为空，恢复默认并保存会恢复为默认密码 ftp。",
+        "description": "FTP 登录密码；启用 FTP 前不能为空，点击「恢复默认」并保存后恢复为初始密码。",
     },
     {
         "key": "server_manage.file_server.ftp_passive_ports",
@@ -281,7 +281,7 @@ FILE_SERVER_SETTING_DEFINITIONS: list[dict[str, Any]] = [
         "label": "启用 TFTP 服务器",
         "type": "bool",
         "default": True,
-        "description": "独立文件服务器进程中的 TFTP 服务（UDP，协议本身无认证），默认开启，文件访问范围限制在共享根目录内；保存后由进程自动检测并重启。",
+        "description": "独立文件服务器进程中的 TFTP 服务（UDP，协议本身无认证），文件访问范围限制在共享根目录内；保存后由进程自动检测并重启。",
     },
     {
         "key": "server_manage.file_server.tftp_port",
