@@ -531,15 +531,15 @@ onMounted(() => {
               <div class="network-setting-section-title">{{ section.label }}</div>
               <div class="network-setting-list">
                 <div v-for="item in section.items" :key="item.key" class="network-setting-item">
-                  <!-- 布尔开关采用单行布局：标签 + 说明 + 开关 + 恢复默认，压缩分组高度 -->
-                  <div
-                    v-if="item.type === 'bool'"
-                    class="network-setting-row network-setting-row--inline"
-                  >
+                  <!-- 统一单行布局：标签 + 说明 + 控件 + 恢复默认，说明文字同行换行，避免另起一行占用纵向空间 -->
+                  <div class="network-setting-row network-setting-row--inline">
                     <span class="network-setting-label">{{ item.label }}</span>
                     <span class="network-setting-desc" :title="item.description">
                       {{ item.description }}
-                      <span class="muted">（默认 {{ item.default }}）</span>
+                      <span v-if="item.type !== 'password' || item.default" class="muted">
+                        （默认 {{ item.default }}）
+                      </span>
+                      <span v-else class="muted">（默认未设置）</span>
                     </span>
                     <div class="network-setting-controls">
                       <SettingFieldControl
@@ -552,29 +552,6 @@ onMounted(() => {
                       </el-button>
                     </div>
                   </div>
-                  <!-- 下拉 / 数字等其他控件：上行标签与控件、下行说明，说明文字允许换行避免被省略截断 -->
-                  <template v-else>
-                    <div class="network-setting-row">
-                      <span class="network-setting-label">{{ item.label }}</span>
-                      <div class="network-setting-controls">
-                        <SettingFieldControl
-                          :item="item"
-                          :model-value="form[item.key]"
-                          @update:model-value="updateSettingValue(item, $event)"
-                        />
-                        <el-button link type="primary" @click="resetItem(item)">
-                          恢复默认
-                        </el-button>
-                      </div>
-                    </div>
-                    <div class="network-setting-desc" :title="item.description">
-                      {{ item.description }}
-                      <span v-if="item.type !== 'password' || item.default" class="muted">
-                        （默认 {{ item.default }}）
-                      </span>
-                      <span v-else class="muted">（默认未设置）</span>
-                    </div>
-                  </template>
                 </div>
               </div>
             </section>
@@ -745,22 +722,17 @@ onMounted(() => {
   color: var(--el-text-color-regular);
 }
 
+/* 说明文字与标签同行展示：占据剩余宽度并可完整换行，不再另起一行占高度 */
 .network-setting-desc {
   display: block;
-  margin-top: 2px;
+  flex: 1;
+  min-width: 120px;
   font-size: 12px;
   line-height: 1.45;
   color: var(--el-text-color-secondary);
   white-space: normal;
   overflow: visible;
   text-overflow: clip;
-}
-
-/* 单行布尔项的说明紧跟标签之后，可完整换行展示，不再使用单行省略 */
-.network-setting-row--inline .network-setting-desc {
-  flex: 1;
-  min-width: 0;
-  margin-top: 0;
 }
 
 .network-setting-controls {
