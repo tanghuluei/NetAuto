@@ -166,6 +166,21 @@ def _ensure_columns() -> None:
                     " WHERE (device_ip IS NULL OR device_ip = '') AND device_id IS NOT NULL"
                 )
             )
+        if "config_check_results" in tables:
+            # 配置检查结果增加设备 IP 快照，旧记录从设备表回填
+            _add_column(
+                connection,
+                "config_check_results",
+                "device_ip",
+                "device_ip VARCHAR(128) NOT NULL DEFAULT ''",
+            )
+            connection.execute(
+                text(
+                    "UPDATE config_check_results SET device_ip = COALESCE("
+                    "(SELECT host FROM devices WHERE devices.id = config_check_results.device_id), '')"
+                    " WHERE (device_ip IS NULL OR device_ip = '') AND device_id IS NOT NULL"
+                )
+            )
         if "collector_runs" in tables:
             _add_column(
                 connection,

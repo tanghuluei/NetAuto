@@ -129,7 +129,7 @@ def create_config_check_run(
     username: str = "",
     max_concurrency: int = 20,
 ) -> ConfigCheckRun:
-    """创建执行记录，并为每台设备预生成待检查结果；保存本次检查并发数（1~32）。"""
+    """创建执行记录，并为每台设备预生成待检查结果（保存设备名称与 IP 快照）；保存本次检查并发数（1~32）。"""
     devices = (
         db.query(Device).filter(Device.id.in_(device_ids)).order_by(Device.id).all()
         if device_ids
@@ -153,6 +153,8 @@ def create_config_check_run(
                 run_id=run.id,
                 device_id=device.id,
                 device_name=device.name,
+                # 保存设备 IP 快照，列表详情不依赖设备表实时查询
+                device_ip=device.host,
                 status="pending",
             )
         )

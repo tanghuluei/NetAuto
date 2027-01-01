@@ -1,14 +1,15 @@
 {
-  "version": 1798787850723,
+  "version": 1798801388645,
   "page_sizes": {
     "collectors.mapping": 200,
     "templates": 200,
     "devices": 200,
-    "scheduled-tasks.runs": 200,
+    "scheduled-tasks.runs": 100,
     "runtime-logs": 500,
     "config_check_runs": 200,
     "transfers": 200,
     "business-logs": 500,
+    "config_check_results": 500,
     "batch-deploy": 200,
     "scheduled-tasks": 200,
     "users.sync": 200,
@@ -65,6 +66,15 @@
       "default:ldap_dn": 720,
       "default:创建时间": 257
     },
+    "batch-deploy::default:设备|default:设备IP|default:状态|default:message|default:开始时间|default:结束时间": {
+      "expand:column": 48,
+      "default:设备": 89,
+      "default:设备IP": 135,
+      "default:状态": 100,
+      "default:message": 220,
+      "default:开始时间": 160,
+      "default:结束时间": 160
+    },
     "collectors::default:name|default:支持厂商|default:description|default:创建时间|default:操作": {
       "default:name": 498,
       "default:支持厂商": 472,
@@ -87,17 +97,17 @@
       "default:操作": 220
     },
     "transfers::default:name|default:协议|default:方向|default:remote_path|default:文件数|default:总大小|default:状态|default:进度|default:创建时间|default:创建人|default:操作": {
-      "default:name": 296,
-      "default:协议": 76,
-      "default:方向": 64,
-      "default:remote_path": 316,
-      "default:文件数": 68,
-      "default:总大小": 92,
-      "default:状态": 88,
-      "default:进度": 305,
-      "default:创建时间": 149,
+      "default:name": 266,
+      "default:协议": 77,
+      "default:方向": 63,
+      "default:remote_path": 297,
+      "default:文件数": 64,
+      "default:总大小": 78,
+      "default:状态": 74,
+      "default:进度": 335,
+      "default:创建时间": 159,
       "default:创建人": 100,
-      "default:操作": 124
+      "default:操作": 165
     },
     "devices::default:name|default:地址|default:vendor|default:设备区域|default:设备类型|default:protocol|default:型号|default:账号|default:操作": {
       "selection:column": 46,
@@ -144,15 +154,15 @@
       "default:时间": 198
     },
     "collectors::default:name|default:采集模板|default:状态|default:进度|default:创建时间|default:创建人|default:操作": {
-      "default:name": 220,
-      "default:采集模板": 505,
+      "default:name": 217,
+      "default:采集模板": 488,
       "default:状态": 83,
-      "default:进度": 353,
-      "default:创建时间": 177,
-      "default:创建人": 152,
+      "default:进度": 363,
+      "default:创建时间": 171,
+      "default:创建人": 136,
       "default:操作": 220
     }
   },
   "updated_by": "admin",
-  "updated_at": "2027-01-01T07:17:30.723054+00:00"
+  "updated_at": "2027-01-01T11:03:08.645214+00:00"
 }

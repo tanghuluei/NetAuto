@@ -630,6 +630,8 @@ class ConfigCheckResult(Base, TimestampMixin):
         ForeignKey("devices.id", ondelete="SET NULL"), nullable=True
     )
     device_name: Mapped[str] = mapped_column(String(128), default="")
+    # 设备 IP 快照：创建 / 编辑检查记录时保存，设备删除或修改地址后仍可追溯
+    device_ip: Mapped[str] = mapped_column(String(128), default="")
     status: Mapped[str] = mapped_column(String(16), default="pending", index=True)
     message: Mapped[str] = mapped_column(Text, default="")
     detail: Mapped[dict] = mapped_column(JSON, default=dict)

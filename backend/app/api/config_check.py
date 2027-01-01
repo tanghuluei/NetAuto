@@ -478,6 +478,8 @@ def update_run(
                 run_id=run.id,
                 device_id=device.id,
                 device_name=device.name,
+                # 编辑重跑时刷新设备 IP 快照
+                device_ip=device.host,
                 status="pending",
             )
         )

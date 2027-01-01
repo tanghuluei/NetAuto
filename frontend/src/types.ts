@@ -477,6 +477,8 @@ export interface ConfigCheckResult {
   run_id: number
   device_id?: number | null
   device_name: string
+  /** 设备 IP 快照，旧记录由后端启动迁移从设备表回填 */
+  device_ip?: string
   status: string
   message?: string
   detail?: ConfigCheckDetail | null

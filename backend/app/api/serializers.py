@@ -534,6 +534,7 @@ def config_check_result_dict(result) -> dict[str, Any]:
         "run_id": result.run_id,
         "device_id": result.device_id,
         "device_name": result.device_name,
+        "device_ip": getattr(result, "device_ip", "") or "",
         "status": result.status,
         "message": result.message or "",
         "detail": result.detail or {},

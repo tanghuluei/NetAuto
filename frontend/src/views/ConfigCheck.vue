@@ -1474,6 +1474,10 @@ onMounted(() => {
                 </template>
               </el-table-column>
               <el-table-column prop="device_name" label="设备" min-width="160" show-overflow-tooltip />
+              <!-- 详情结果表展示设备 IP 快照，与批量下发详情保持一致 -->
+              <el-table-column label="设备IP" min-width="130">
+                <template #default="{ row }">{{ row.device_ip || '-' }}</template>
+              </el-table-column>
               <el-table-column label="实际来源" width="120">
                 <template #default="{ row }">
                   <el-tooltip
