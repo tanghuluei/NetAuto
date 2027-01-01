@@ -531,18 +531,32 @@ onMounted(() => {
               <div class="network-setting-section-title">{{ section.label }}</div>
               <div class="network-setting-list">
                 <div v-for="item in section.items" :key="item.key" class="network-setting-item">
-                  <!-- 统一单行布局：标签 + 说明 + 控件 + 恢复默认，说明文字同行换行，避免另起一行占用纵向空间 -->
+                  <!-- 布尔开关：标签 + 同行说明 + 开关；输入 / 下拉控件：说明直接作为控件占位文字放进框内，行更紧凑 -->
                   <div class="network-setting-row network-setting-row--inline">
                     <span class="network-setting-label">{{ item.label }}</span>
-                    <span class="network-setting-desc" :title="item.description">
+                    <span
+                      v-if="item.type === 'bool'"
+                      class="network-setting-desc"
+                      :title="item.description"
+                    >
                       {{ item.description }}
-                      <span v-if="item.type !== 'password' || item.default" class="muted">
-                        （默认 {{ item.default }}）
-                      </span>
-                      <span v-else class="muted">（默认未设置）</span>
+                      <span class="muted">（默认 {{ item.default }}）</span>
                     </span>
                     <div class="network-setting-controls">
+                      <span
+                        v-if="item.type !== 'bool'"
+                        class="setting-control-wrap"
+                        :title="item.description"
+                      >
+                        <SettingFieldControl
+                          :item="item"
+                          :model-value="form[item.key]"
+                          :placeholder="item.description"
+                          @update:model-value="updateSettingValue(item, $event)"
+                        />
+                      </span>
                       <SettingFieldControl
+                        v-else
                         :item="item"
                         :model-value="form[item.key]"
                         @update:model-value="updateSettingValue(item, $event)"
@@ -752,6 +766,11 @@ onMounted(() => {
 
 .network-setting-controls :deep(.setting-control) {
   max-width: 100%;
+}
+
+.network-setting-controls .setting-control-wrap {
+  display: inline-flex;
+  min-width: 0;
 }
 
 /* 窄屏 / 平板自动降为单列，避免两列卡片挤压控件 */

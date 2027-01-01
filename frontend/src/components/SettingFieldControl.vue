@@ -10,6 +10,8 @@ defineOptions({ name: 'SettingFieldControl' })
 const props = defineProps<{
   item: SystemSettingItem
   modelValue: any
+  /** 控件框内占位说明文字：业务工单分组将配置项说明直接放进输入 / 下拉框，节省行内空间 */
+  placeholder?: string
 }>()
 
 const emit = defineEmits<{
@@ -36,6 +38,7 @@ const passwordPlaceholder = computed(() =>
     :min="item.min"
     :max="item.max"
     controls-position="right"
+    :placeholder="placeholder"
     class="setting-control"
     style="width: 120px"
   />
@@ -47,7 +50,7 @@ const passwordPlaceholder = computed(() =>
     clearable
     collapse-tags
     collapse-tags-tooltip
-    placeholder="留空表示全部审批用户可审批"
+    :placeholder="placeholder || '留空表示全部审批用户可审批'"
     class="setting-control"
     style="width: 240px"
   >
@@ -61,6 +64,7 @@ const passwordPlaceholder = computed(() =>
   <el-select
     v-else-if="item.type === 'select'"
     v-model="value"
+    :placeholder="placeholder"
     class="setting-control"
     style="width: 160px"
   >
@@ -83,6 +87,7 @@ const passwordPlaceholder = computed(() =>
   <el-input
     v-else
     v-model="value"
+    :placeholder="placeholder"
     class="setting-control"
     style="width: 260px"
   />
