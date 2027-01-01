@@ -1,15 +1,16 @@
 <script setup lang="ts">
 import { formatBytes, formatTime } from '../utils/format'
-import { computed, onMounted, reactive, ref, watch } from 'vue'
-import { ElMessage } from 'element-plus'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { useRoute, useRouter } from 'vue-router'
-import { Refresh } from '@element-plus/icons-vue'
+import { Refresh, RefreshRight } from '@element-plus/icons-vue'
 import SettingFieldControl from '../components/SettingFieldControl.vue'
 import {
   getErrorMessage,
   getLogInfo,
   getSystemInfo,
   getSystemSettings,
+  restartSystemServices,
   saveSystemSettings
 } from '../api'
 import { useAppSettingsStore } from '../stores/appSettings'
@@ -21,6 +22,7 @@ const route = useRoute()
 const router = useRouter()
 const loading = ref(false)
 const saving = ref(false)
+const restarting = ref(false)
 const items = ref<SystemSettingItem[]>([])
 const systemInfo = ref<SystemInfo | null>(null)
 // 服务器时钟：SSE 心跳中的 server_time 持续校准，每秒本地推进，不产生额外接口请求
@@ -160,6 +162,104 @@ async function save() {
     ElMessage.error(getErrorMessage(error))
   } finally {
     saving.value = false
+  }
+}
+
+// 重启服务等待恢复期间组件卸载（如退出登录 / 切页）时停止轮询，避免后台定时器继续请求
+let restartWaitCancelled = false
+
+/** 固定延迟，用于重启后轮询服务恢复状态 */
+function wait(ms: number): Promise<void> {
+  return new Promise((resolve) => window.setTimeout(resolve, ms))
+}
+
+/** 前端 Vite 实例标识：PID + 监听启动时间，重启后至少一项会变化 */
+function frontendInstanceKey(info: SystemInfo | null | undefined): string {
+  if (!info?.frontend_started_at) return ''
+  return `${info.frontend_pid ?? ''}:${info.frontend_started_at}`
+}
+
+/**
+ * 等待 Web 与 API 重启完成，成功后整页刷新加载最新前端资源。
+ *
+ * 第一阶段轮询系统信息接口：以启动时间变化判定新 API 已就绪（未取到旧启动时间时
+ * 以运行时长回到 30 秒内判定）；第二阶段继续轮询前端 Vite 心跳状态（PID / 监听启动
+ * 时间变化），确认前端新进程已就绪后再刷新，避免在旧前端仍存活或新前端未监听时刷新。
+ */
+async function waitForServicesRestarted(
+  previousStartedAt?: string,
+  previousFrontendKey = ''
+): Promise<boolean> {
+  const deadline = Date.now() + 60000
+  let apiRecovered = false
+  while (!restartWaitCancelled && Date.now() < deadline) {
+    await wait(1000)
+    if (restartWaitCancelled) return false
+    try {
+      const info = await getSystemInfo()
+      const restarted = previousStartedAt
+        ? info.started_at !== previousStartedAt
+        : (info.uptime_seconds ?? 999) <= 30
+      if (restarted) {
+        apiRecovered = true
+        break
+      }
+    } catch {
+      // API 正在停止或启动中，继续等待下一轮
+    }
+  }
+  if (!apiRecovered || restartWaitCancelled) return false
+  while (!restartWaitCancelled && Date.now() < deadline) {
+    await wait(800)
+    if (restartWaitCancelled) return false
+    try {
+      const info = await getSystemInfo()
+      const currentFrontendKey = frontendInstanceKey(info)
+      if (currentFrontendKey && currentFrontendKey !== previousFrontendKey) {
+        if (!restartWaitCancelled) {
+          window.location.reload()
+          return true
+        }
+        return false
+      }
+    } catch {
+      // API 或前端重启过渡期，继续等待下一轮
+    }
+  }
+  return false
+}
+
+/** 页头「重启服务」：二次确认后提交看门狗重启请求，并等待 Web / API 恢复后自动刷新 */
+async function restartServices() {
+  if (restarting.value || saving.value) return
+  try {
+    await ElMessageBox.confirm(
+      '确定重启前端 Web 与后端 API 服务吗？重启期间页面会短暂无法访问，完成后将自动刷新页面。',
+      '重启服务',
+      {
+        confirmButtonText: '确认重启',
+        cancelButtonText: '取消',
+        type: 'warning'
+      }
+    )
+  } catch {
+    return
+  }
+  const previousStartedAt = systemInfo.value?.started_at
+  const previousFrontendKey = frontendInstanceKey(systemInfo.value)
+  restarting.value = true
+  restartWaitCancelled = false
+  try {
+    await restartSystemServices()
+    ElMessage.info('已提交重启请求，正在等待 Web 与 API 服务恢复...')
+    const restored = await waitForServicesRestarted(previousStartedAt, previousFrontendKey)
+    if (!restored && !restartWaitCancelled) {
+      restarting.value = false
+      ElMessage.warning('服务重启等待超时，请稍后手动刷新页面查看服务状态')
+    }
+  } catch (error) {
+    restarting.value = false
+    ElMessage.error(getErrorMessage(error))
   }
 }
 
@@ -390,16 +490,31 @@ useRealtime('system_info', refreshSystemInfo, { debounceMs: 500 })
 onMounted(() => {
   load()
 })
+
+onBeforeUnmount(() => {
+  restartWaitCancelled = true
+})
 </script>
 
 <template>
   <div class="page page-fill" v-loading="loading">
     <div class="page-header">
       <div class="header-filters">
-        <span class="muted">运行参数修改后立即生效，无需重启服务</span>
+        <span class="muted">运行参数修改后立即生效，仅前端 / API 更新后需重启服务</span>
       </div>
       <div class="header-actions">
         <el-button :icon="Refresh" @click="load()">刷新</el-button>
+        <el-button
+          type="warning"
+          plain
+          :icon="RefreshRight"
+          :loading="restarting"
+          :disabled="saving"
+          title="重启前端 Web 与后端 API 服务"
+          @click="restartServices"
+        >
+          {{ restarting ? '重启中...' : '重启服务' }}
+        </el-button>
         <el-button type="primary" :loading="saving" @click="save">保存设置</el-button>
       </div>
     </div>

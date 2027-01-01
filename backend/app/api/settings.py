@@ -9,6 +9,11 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.orm import Session
 
 from app import __version__
+from app.core.runtime_status import (
+    INSTANCE_TOKEN_ENV,
+    read_service_status,
+    write_watchdog_restart_request,
+)
 from app.core.system_log import write_system_log
 from app.core.config import get_settings
 from app.core.db import engine, get_db
@@ -42,6 +47,7 @@ from app.services.ui_layout_service import (
     get_layout_defaults,
     save_layout_defaults,
 )
+from app.watchdog import live_watchdog_pid
 
 router = APIRouter(prefix="/settings", tags=["系统管理-系统设置"])
 
@@ -139,6 +145,57 @@ def save_settings(
     return {"items": items}
 
 
+@router.post("/restart-services", status_code=202)
+def restart_services(
+    request: Request,
+    admin: User = Depends(require_admin),
+):
+    """提交 Web 与 API 手动重启请求（仅本地看门狗托管模式支持）。
+
+    接口只负责原子写入 logs/.state/watchdog.restart 请求文件并立即返回 202；
+    实际停止与拉起由本地看门狗后台恢复线程执行，不占用自动拉起配额，也不影响
+    数据库、文件服务器、RADIUS 与 Celery。Docker 部署无本地看门狗，返回 409。
+    """
+    if not os.environ.get(INSTANCE_TOKEN_ENV, "").strip():
+        raise HTTPException(
+            status_code=409,
+            detail="当前部署未使用本地看门狗，无法通过页面重启 Web 与 API 服务",
+        )
+    if live_watchdog_pid() is None:
+        raise HTTPException(
+            status_code=503,
+            detail="未检测到运行中的本地看门狗，无法重启 Web 与 API 服务",
+        )
+    try:
+        restart_request = write_watchdog_restart_request(
+            ("api", "frontend"),
+            requested_by=admin.username,
+            delay_seconds=0.5,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(
+            status_code=500, detail=f"写入重启请求失败：{exc}"
+        ) from exc
+    write_system_log(
+        admin,
+        "settings.restart_services",
+        "system_setting",
+        {
+            "request_id": restart_request["request_id"],
+            "services": restart_request["services"],
+        },
+        request,
+    )
+    return {
+        "accepted": True,
+        "request_id": restart_request["request_id"],
+        "services": restart_request["services"],
+        "message": "重启请求已提交，看门狗将重启 Web 与 API 服务",
+    }
+
+
 @router.get("/layout-defaults")
 def read_layout_defaults(_: User = Depends(get_current_user)):
     """所有登录用户读取全局默认布局，用于启动 / 切换页面时同步本地记录。"""
@@ -198,6 +255,22 @@ def system_info(
     )
     beat_alive = beat_info.get("alive")
     beat_detail = beat_info.get("detail")
+    # 前端 Vite 监听状态（PID / 监听启动时间）：供设置页「重启服务」确认前端已换成新实例
+    frontend_status = read_service_status("frontend")
+    frontend_pid: int | None = None
+    frontend_started_at: str | None = None
+    if isinstance(frontend_status, dict):
+        try:
+            frontend_pid = int(frontend_status.get("pid"))
+        except (TypeError, ValueError):
+            frontend_pid = None
+        try:
+            updated_at = float(frontend_status.get("updated_at"))
+            frontend_started_at = datetime.fromtimestamp(
+                updated_at, tz=timezone.utc
+            ).isoformat()
+        except (TypeError, ValueError, OSError):
+            frontend_started_at = None
     # 启动时间与运行时长同一时刻计算，避免前端时钟偏差
     now = datetime.now(timezone.utc)
     disk_total, disk_free = _data_disk_usage()
@@ -248,6 +321,8 @@ def system_info(
         # 运行环境：宿主与进程基础信息（全部标准库采集，无敏感信息）
         "hostname": socket.gethostname(),
         "pid": os.getpid(),
+        "frontend_pid": frontend_pid,
+        "frontend_started_at": frontend_started_at,
         "os_info": f"{platform.system()} {platform.release()}".strip(),
         "python_version": platform.python_version(),
         "started_at": _PROCESS_STARTED_AT.isoformat(),

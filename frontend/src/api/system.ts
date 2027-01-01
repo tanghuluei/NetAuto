@@ -12,6 +12,7 @@ import type {
   LogInfo,
   Paginated,
   PublicSettings,
+  RestartServicesResult,
   Role,
   RuntimeLogItem,
   ScheduledTask,
@@ -46,6 +47,14 @@ export async function saveSystemSettings(
   values: Record<string, unknown>
 ): Promise<{ items: SystemSettingItem[] }> {
   const { data } = await client.put('/system/settings', { values })
+  return data
+}
+
+/** 管理员提交重启 Web 与 API 服务请求（仅本地看门狗托管模式支持，接口立即返回 202） */
+export async function restartSystemServices(): Promise<RestartServicesResult> {
+  const { data } = await client.post('/system/settings/restart-services', undefined, {
+    timeout: 10000
+  })
   return data
 }
 

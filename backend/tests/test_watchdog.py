@@ -29,8 +29,10 @@ from app.core.runtime_status import (  # noqa: E402
     service_heartbeat_age,
     service_status_path,
     status_matches_process,
+    watchdog_restart_path,
     write_service_heartbeat,
     write_service_status,
+    write_watchdog_restart_request,
 )
 from app.watchdog import (  # noqa: E402
     CREATE_NEW_CONSOLE,
@@ -668,6 +670,28 @@ class TestRuntimeHeartbeatAndMarkers(unittest.TestCase):
             self.assertFalse(marker.exists())
             self.assertFalse(api_reload_in_progress(30.0))
 
+    def test_watchdog_restart_request_written_under_state_dir(self) -> None:
+        # 页面重启服务请求原子写入 logs/.state/watchdog.restart，仅允许 api / frontend
+        with tempfile.TemporaryDirectory() as tmp:
+            payload = write_watchdog_restart_request(
+                ["frontend", "api", "api"],
+                requested_by="admin",
+                delay_seconds=0.5,
+                log_dir=Path(tmp),
+            )
+            self.assertEqual(payload["services"], ["frontend", "api"])
+            path = watchdog_restart_path(Path(tmp))
+            self.assertEqual(path.parent.name, ".state")
+            self.assertTrue(path.exists())
+            stored = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(stored["request_id"], payload["request_id"])
+            self.assertEqual(stored["requested_by"], "admin")
+            self.assertGreaterEqual(stored["not_before"], stored["requested_at"])
+            with self.assertRaises(ValueError):
+                write_watchdog_restart_request(["db"], log_dir=Path(tmp))
+            with self.assertRaises(ValueError):
+                write_watchdog_restart_request([], log_dir=Path(tmp))
+
     def test_frontend_probe_checks_instance_token_and_actual_port(self) -> None:
         from app.watchdog import probe_frontend_health
 
@@ -828,6 +852,161 @@ class TestRunLocalSupervision(unittest.TestCase):
                 self.assertIn("开始第 1/2 次自动拉起", joined)
                 self.assertIn("开始第 2/2 次自动拉起", joined)
                 self.assertIn("窗口释放自动重试", joined)
+        finally:
+            logger.handlers = []
+            logger.propagate = True
+
+    def test_manual_restart_file_restarts_only_api_and_frontend(self) -> None:
+        import logging
+
+        import app.watchdog as watchdog_mod
+
+        messages: list[str] = []
+
+        class _CaptureHandler(logging.Handler):
+            def emit(self, record: logging.LogRecord) -> None:
+                messages.append(self.format(record))
+
+        class _AliveProc:
+            name = "API"
+
+            def __init__(self, pid: int) -> None:
+                self.pid = pid
+                self.exit_code: int | None = None
+                self._closed = False
+
+            def poll(self) -> int | None:
+                return self.exit_code
+
+            def is_active(self) -> bool:
+                return self.exit_code is None
+
+            def request_stop(self) -> None:
+                self.exit_code = 0
+
+            def force_kill(self) -> None:
+                self.exit_code = -9
+
+            def close(self) -> None:
+                self._closed = True
+
+        instances: list[object] = []
+
+        class _FakeStack:
+            def __init__(self, logger: logging.Logger) -> None:
+                self.started: dict[str, int] = {}
+                self.procs: dict[str, _AliveProc] = {}
+                self.stopped = False
+                self._seq = 0
+                instances.append(self)
+
+            def start_service(self, key: str) -> _AliveProc:
+                self._seq += 1
+                self.started[key] = self.started.get(key, 0) + 1
+                proc = _AliveProc(1000 + self._seq)
+                proc.name = key
+                self.procs[key] = proc
+                return proc
+
+            def detach_service(self, key: str) -> _AliveProc | None:
+                return self.procs.pop(key, None)
+
+            def stop_all(self, timeout: float, *, include_detached: bool = True) -> None:
+                self.stopped = True
+                self.procs.clear()
+
+        class _FakeLock:
+            def __init__(self, _path: Path) -> None:
+                return None
+
+            def acquire(self) -> None:
+                return None
+
+            def release(self) -> None:
+                return None
+
+        stop_events: list[threading.Event] = []
+        logger = logging.getLogger("netauto.test.run_local_manual_restart")
+        handler = _CaptureHandler()
+        handler.setFormatter(logging.Formatter("%(message)s"))
+        logger.handlers = [handler]
+        logger.propagate = False
+        logger.setLevel(logging.INFO)
+        config = WatchdogConfig(
+            "http://127.0.0.1:18999/health",
+            poll_interval=0.01,
+            http_timeout=0.05,
+            failure_threshold=1,
+            startup_grace=5.0,
+            stop_timeout=0.05,
+            restart_limit=2,
+            restart_window=60.0,
+            restart_backoff_seconds=(0.01,),
+            stable_reset=86400.0,
+        )
+        result: list[int] = []
+        try:
+            with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(
+                os.environ,
+                {"LOG_DIR": tmp, "RUNTIME_MODE": "eager", "BACKEND_PORT": "18999"},
+            ), mock.patch.object(
+                watchdog_mod,
+                "available_service_keys",
+                return_value=("api", "file-server", "frontend"),
+            ), mock.patch.object(
+                watchdog_mod,
+                "install_stop_handlers",
+                side_effect=lambda ev: stop_events.append(ev),
+            ), mock.patch.object(
+                watchdog_mod, "_probe_service_health", return_value=True
+            ), mock.patch.object(
+                watchdog_mod, "LocalStack", _FakeStack
+            ), mock.patch.object(
+                watchdog_mod, "SingleInstanceLock", _FakeLock
+            ):
+                thread = threading.Thread(
+                    target=lambda: result.append(watchdog_mod.run_local(config, logger)),
+                    daemon=True,
+                )
+                thread.start()
+                deadline = time.monotonic() + 5.0
+                while time.monotonic() < deadline:
+                    stack = instances[0] if instances else None
+                    if (
+                        isinstance(stack, _FakeStack)
+                        and stack.started.get("api", 0) >= 1
+                        and stack.started.get("frontend", 0) >= 1
+                        and stack.started.get("file-server", 0) >= 1
+                    ):
+                        break
+                    time.sleep(0.01)
+                stack = instances[0]
+                assert isinstance(stack, _FakeStack)
+                # 模拟系统设置页提交「重启服务」请求：只重启 API 与前端 Web
+                request = write_watchdog_restart_request(
+                    ["api", "frontend"], delay_seconds=0.0
+                )
+                restart_path = watchdog_restart_path()
+                deadline = time.monotonic() + 5.0
+                while time.monotonic() < deadline:
+                    if stack.started.get("api", 0) >= 2 and stack.started.get("frontend", 0) >= 2:
+                        break
+                    time.sleep(0.01)
+                self.assertTrue(stop_events, "未捕获到停止事件")
+                stop_events[0].set()
+                thread.join(timeout=5.0)
+                self.assertFalse(thread.is_alive())
+                self.assertEqual(result, [0])
+                self.assertEqual(stack.started.get("api"), 2)
+                self.assertEqual(stack.started.get("frontend"), 2)
+                # 文件服务器等其他服务不参与手动重启
+                self.assertEqual(stack.started.get("file-server"), 1)
+                self.assertFalse(restart_path.exists())
+                self.assertTrue(request["request_id"])
+                joined = "\n".join(messages)
+                self.assertIn("检测到手动重启请求（服务=api、frontend）", joined)
+                self.assertIn("API 手动重启完成", joined)
+                self.assertIn("前端 Vite 手动重启完成", joined)
         finally:
             logger.handlers = []
             logger.propagate = True

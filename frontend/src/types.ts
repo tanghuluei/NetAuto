@@ -561,6 +561,14 @@ export interface BackupDiff {
   right_created_at?: string
 }
 
+/** 系统设置页手动重启 Web 与 API 服务响应 */
+export interface RestartServicesResult {
+  accepted: boolean
+  request_id: string
+  services: string[]
+  message?: string
+}
+
 export interface SystemSettingItem {
   key: string
   group: string
@@ -782,6 +790,9 @@ export interface SystemInfo {
   /** 宿主与进程运行环境信息 */
   hostname?: string
   pid?: number
+  /** 前端 Vite 进程 PID 与监听启动时间（本地看门狗模式写入心跳文件，供重启服务确认前端已更新） */
+  frontend_pid?: number | null
+  frontend_started_at?: string | null
   os_info?: string
   python_version?: string
   started_at?: string

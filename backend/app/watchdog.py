@@ -17,6 +17,8 @@ reload 宽限内不因 uvicorn --reload 热重载窗口误判 API 故障。
 心跳读取失败时先间隔 500ms 复查一次，降低 Windows 下临时替换文件导致的误判；
 进程仍存活但事件循环 / 调度循环卡死时同样会触发单服务自动拉起。
 看门狗单实例锁与全部隐藏运行期状态统一位于 logs/.state/（单实例锁 logs/.state/watchdog.lock）。
+系统设置页「重启服务」由 API 原子写入 logs/.state/watchdog.restart 请求文件，看门狗主循环
+消费后只重启 API 与前端 Web（后台恢复线程执行，不占自动拉起配额，不影响其他服务）。
 数据库和 Redis 不在看门狗监控与拉起范围内。
 
 看门狗核心逻辑只依赖 Python 标准库，便于在本地虚拟环境中直接运行；
@@ -68,6 +70,7 @@ from app.core.runtime_status import (
     status_matches_process,
     watchdog_lock_path,
     watchdog_pid_path,
+    watchdog_restart_path,
     watchdog_stop_path,
 )
 
@@ -1771,6 +1774,11 @@ def _read_live_watchdog_pid(path: Path) -> int | None:
     return int(record["pid"])
 
 
+def live_watchdog_pid(log_dir: Path | None = None) -> int | None:
+    """返回当前仍存活的本地看门狗 PID；供 API 判断是否支持页面手动重启。"""
+    return _read_live_watchdog_pid(watchdog_pid_path(log_dir))
+
+
 def _write_watchdog_pid(path: Path) -> None:
     """原子写入当前看门狗 PID 与进程创建时间标识，供停止命令安全定位进程。"""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -2069,6 +2077,40 @@ def _probe_service_with_detail(
     return healthy, detail
 
 
+# 页面手动重启允许的服务集合：只重启后端 API 与前端 Web，不波及数据库 / 独立服务器 / Celery
+_MANUAL_RESTART_SERVICES = ("api", "frontend")
+
+
+def _read_manual_restart_request(path: Path) -> tuple[str, list[str], float] | None:
+    """读取并校验手动重启请求文件，返回 (request_id, services, not_before)。
+
+    文件缺失、损坏、服务列表为空或仅包含不支持的服务时返回 None，由调用方按
+    非法请求清理，避免坏文件在看门狗主循环内反复触发。
+    """
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    raw_services = data.get("services")
+    if not isinstance(raw_services, list):
+        return None
+    services: list[str] = []
+    for item in raw_services:
+        key = str(item or "").strip().lower()
+        if key in _MANUAL_RESTART_SERVICES and key not in services:
+            services.append(key)
+    if not services:
+        return None
+    request_id = str(data.get("request_id") or "").strip() or path.name
+    try:
+        not_before = float(data.get("not_before") or 0.0)
+    except (TypeError, ValueError):
+        not_before = 0.0
+    return request_id, services, not_before
+
+
 def _log_local_commands(logger: logging.Logger) -> None:
     """输出本地模式启动摘要，提示日志位置与停止行为。"""
     port = os.environ.get("BACKEND_PORT", "8000")
@@ -2110,11 +2152,13 @@ def run_local(
 
     pid_path = watchdog_pid_path(log_dir)
     stop_request_path = watchdog_stop_path(log_dir)
-    # 清理上次异常退出可能遗留的停止请求文件，避免本次启动后立即退出
-    try:
-        stop_request_path.unlink(missing_ok=True)
-    except OSError:
-        pass
+    restart_request_path = watchdog_restart_path(log_dir)
+    # 清理上次异常退出可能遗留的停止 / 手动重启请求文件，避免本次启动后立即退出或误重启
+    for stale_request_path in (stop_request_path, restart_request_path):
+        try:
+            stale_request_path.unlink(missing_ok=True)
+        except OSError:
+            pass
     _write_watchdog_pid(pid_path)
     # 清理上一轮看门狗停止时 API 优雅关闭遗留的热重载标记，避免本轮 API 预热阶段
     # 被误判为旧重载窗口而延后故障判定；本轮 API 运行期产生的新标记不受影响
@@ -2261,6 +2305,8 @@ def run_local(
                 runtime.process = proc
                 runtime.started_once = True
                 runtime.last_failure_reason = ""
+                if reason == "手动重启":
+                    logger.info("%s 手动重启完成（PID=%s）", runtime.label, proc.pid)
                 return
         except Exception:  # noqa: BLE001 - 后台恢复线程异常不能拖垮主循环
             logger.exception("%s 后台恢复线程异常", runtime.label)
@@ -2303,6 +2349,33 @@ def run_local(
             runtime.activated = True
             _start_recovery_worker(runtime, "首次启动", is_restart=False)
 
+    def handle_manual_restart(services: Sequence[str]) -> None:
+        """处理页面手动重启请求：在独立后台恢复线程重启 API / 前端 Web。
+
+        手动重启不计入自动拉起滑动窗口配额，也不触发退避等待；其他服务与恢复中
+        的服务保持原状，避免并发恢复线程操作同一服务。
+        """
+        for key in services:
+            runtime = runtimes.get(key)
+            if runtime is None or not runtime.activated:
+                logger.warning("手动重启忽略未启用或未启动的服务：%s", key)
+                continue
+            if runtime.recovering:
+                logger.warning("%s 正在恢复中，忽略本次手动重启请求", runtime.label)
+                continue
+            old_proc = stack.detach_service(key) if runtime.process is not None else None
+            runtime.process = None
+            runtime.last_failure_reason = ""
+            runtime.reloading_noted = False
+            runtime.guard = ApiGuard(config, service_name=runtime.label)
+            logger.info("收到手动重启请求，开始重启%s（不计入自动拉起配额）", runtime.label)
+            _start_recovery_worker(
+                runtime,
+                "手动重启",
+                is_restart=False,
+                old_proc=old_proc,
+            )
+
     def handle_service_failure(
         runtime: _ServiceRuntime,
         reason: str,
@@ -2334,6 +2407,7 @@ def run_local(
     resume_grace_until = 0.0
     last_loop_wall = time.time()
     probe_wait_timeout = max(5.0, config.http_timeout + 3.0)
+    last_manual_restart_id = ""
 
     try:
         api_runtime = runtimes["api"]
@@ -2360,6 +2434,36 @@ def run_local(
                     logger.info("检测到看门狗停止请求，开始停止本地业务进程")
                     stop_event.set()
                     break
+            except OSError:
+                pass
+
+            # 页面「重启服务」请求：API 原子写入 watchdog.restart，看门狗到达 not_before 后消费
+            try:
+                if restart_request_path.exists():
+                    parsed_request = _read_manual_restart_request(restart_request_path)
+                    if parsed_request is None:
+                        logger.warning(
+                            "检测到非法手动重启请求文件，已忽略并清理：%s",
+                            restart_request_path,
+                        )
+                        restart_request_path.unlink(missing_ok=True)
+                    else:
+                        request_id, restart_services, not_before = parsed_request
+                        if time.time() >= not_before:
+                            if request_id == last_manual_restart_id:
+                                # 上次已处理但文件因 Windows 占用未删除成功，本次只补清理不重复重启
+                                restart_request_path.unlink(missing_ok=True)
+                            else:
+                                last_manual_restart_id = request_id
+                                try:
+                                    restart_request_path.unlink(missing_ok=True)
+                                except OSError:
+                                    pass
+                                logger.info(
+                                    "检测到手动重启请求（服务=%s），交由后台线程重启",
+                                    "、".join(restart_services),
+                                )
+                                handle_manual_restart(restart_services)
             except OSError:
                 pass
 
@@ -2511,10 +2615,11 @@ def run_local(
             probe_executor.shutdown(wait=False, cancel_futures=True)
         except Exception:  # noqa: BLE001
             pass
-        try:
-            stop_request_path.unlink(missing_ok=True)
-        except OSError:
-            pass
+        for request_path in (stop_request_path, restart_request_path):
+            try:
+                request_path.unlink(missing_ok=True)
+            except OSError:
+                pass
         _remove_watchdog_pid(pid_path, os.getpid())
         lock.release()
 

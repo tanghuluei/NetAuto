@@ -21,8 +21,9 @@ from __future__ import annotations
 import json
 import os
 import time
+import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 # 日志根目录下统一的隐藏运行期状态目录名：策略快照、进程间锁、服务心跳、看门狗单实例锁均收纳于此
 STATE_DIR_NAME = ".state"
@@ -86,6 +87,11 @@ def watchdog_pid_path(log_dir: Path | None = None) -> Path:
 def watchdog_stop_path(log_dir: Path | None = None) -> Path:
     """返回本地看门狗停止请求文件路径 logs/.state/watchdog.stop。"""
     return log_state_dir(log_dir) / "watchdog.stop"
+
+
+def watchdog_restart_path(log_dir: Path | None = None) -> Path:
+    """返回本地看门狗手动重启请求文件路径 logs/.state/watchdog.restart。"""
+    return log_state_dir(log_dir) / "watchdog.restart"
 
 
 def api_reload_marker_path(log_dir: Path | None = None) -> Path:
@@ -348,3 +354,57 @@ def remove_service_status(service: str, *, pid: int | None = None) -> None:
             pass
     except (OSError, ValueError):
         return
+
+
+def write_watchdog_restart_request(
+    services: Sequence[str],
+    *,
+    requested_by: str = "",
+    delay_seconds: float = 0.5,
+    log_dir: Path | None = None,
+) -> dict[str, Any]:
+    """原子写入手动重启请求，供本地看门狗消费后重启指定服务。
+
+    仅允许 api（后端 API）与 frontend（前端 Web），避免页面请求波及数据库、
+    文件服务器、RADIUS 或 Celery；not_before 延迟看门狗执行时间，确保当前
+    HTTP 响应先返回客户端。写入方式与状态文件一致：临时文件 + 原子替换，
+    Windows 目标文件短暂占用时短退避重试一次。
+    """
+    normalized: list[str] = []
+    for item in services:
+        key = str(item or "").strip().lower()
+        if key not in ("api", "frontend"):
+            raise ValueError(f"不支持手动重启的服务：{item!r}")
+        if key not in normalized:
+            normalized.append(key)
+    if not normalized:
+        raise ValueError("手动重启服务列表不能为空")
+    now = time.time()
+    payload: dict[str, Any] = {
+        "request_id": f"{int(now * 1000)}-{os.getpid()}-{uuid.uuid4().hex[:8]}",
+        "services": normalized,
+        "requested_by": str(requested_by or ""),
+        "requested_at": now,
+        "not_before": now + max(0.0, float(delay_seconds)),
+    }
+    path = watchdog_restart_path(log_dir)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp_path = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    try:
+        temp_path.write_text(
+            json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
+            encoding="utf-8",
+        )
+        try:
+            os.replace(temp_path, path)
+        except OSError as exc:
+            if not _is_retryable_status_io_error(exc):
+                raise
+            time.sleep(STATUS_WRITE_RETRY_DELAY_SECONDS)
+            os.replace(temp_path, path)
+    finally:
+        try:
+            temp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+    return payload
