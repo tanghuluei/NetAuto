@@ -29,7 +29,7 @@ SETTING_DEFINITIONS: list[dict[str, Any]] = [
         "default": 16,
         "min": 1,
         "max": 300,
-        "description": "SSH 建立连接的超时时间，默认 16 秒。",
+        "description": "SSH 建立连接的超时时间",
     },
     {
         "key": "device.telnet_connect_timeout",
@@ -40,7 +40,7 @@ SETTING_DEFINITIONS: list[dict[str, Any]] = [
         "default": 2,
         "min": 1,
         "max": 300,
-        "description": "Telnet 建立连接的超时时间，默认 2 秒。",
+        "description": "Telnet 建立连接的超时时间",
     },
     {
         "key": "device.command_timeout",
@@ -51,7 +51,7 @@ SETTING_DEFINITIONS: list[dict[str, Any]] = [
         "default": 60,
         "min": 1,
         "max": 1800,
-        "description": "单条命令的读取超时时间，覆盖查看、读取完整配置、配置下发、提交与保存。",
+        "description": "单条命令的读取超时时间，覆盖查看、读取完整配置、配置下发、提交与保存",
     },
     {
         "key": "device.transfer_io_timeout",
@@ -62,7 +62,7 @@ SETTING_DEFINITIONS: list[dict[str, Any]] = [
         "default": 10,
         "min": 1,
         "max": 300,
-        "description": "SCP / SFTP 通道空闲超时，超过该时间无任何收发即判定设备无响应，默认 10 秒。",
+        "description": "SCP / SFTP 通道空闲超时，超过该时间无任何收发即判定设备无响应",
     },
     {
         "key": "device.discover_max_duration_hours",
@@ -73,7 +73,7 @@ SETTING_DEFINITIONS: list[dict[str, Any]] = [
         "default": 12,
         "min": 0,
         "max": 168,
-        "description": "单次设备自动发现任务的最长运行时长（小时），默认 12 小时；超时后停止提交新目标并等待已开始的目标结束，0 表示不限制时长。",
+        "description": "单次设备自动发现任务的最长运行时长（小时）；超时后停止提交新目标并等待已开始的目标结束，0 表示不限制时长",
     },
     {
         "key": "timeout.login_idle_hours",
@@ -84,7 +84,7 @@ SETTING_DEFINITIONS: list[dict[str, Any]] = [
         "default": 12,
         "min": 1,
         "max": 168,
-        "description": "用户登录后，在该时长内打开页面或有操作会自动顺延；连续超过该时长无活动则登录失效，需要重新登录。",
+        "description": "用户登录后，在该时长内打开页面或有操作会自动顺延；连续超过该时长无活动则登录失效，需要重新登录",
     },
     {
         "key": "log.retention_days",
@@ -106,7 +106,7 @@ SETTING_DEFINITIONS: list[dict[str, Any]] = [
         "default": 90,
         "min": 0,
         "max": 3650,
-        "description": "默认 90 天；0 表示不按天数清理；超过天数的备份会自动删除。",
+        "description": "0 表示不按天数清理；超过天数的备份会自动删除",
     },
     {
         "key": "backup.retention_count",
@@ -117,7 +117,7 @@ SETTING_DEFINITIONS: list[dict[str, Any]] = [
         "default": 20,
         "min": 0,
         "max": 10000,
-        "description": "默认 20 份；0 表示不按份数清理；每台设备只保留最近的 N 份备份。",
+        "description": "0 表示不按份数清理；每台设备只保留最近的 N 份备份",
     },
     {
         "key": "network.mac_whitelist_require_approval",
