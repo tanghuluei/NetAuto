@@ -187,6 +187,15 @@ function updateSettingValue(item: SystemSettingItem, value: unknown) {
   form[item.key] = value
 }
 
+// 默认值展示文案：布尔项显示“开启 / 关闭”，避免页面出现 true / false
+function formatSettingDefault(item: SystemSettingItem) {
+  if (item.type === 'bool') {
+    if (item.default === true || item.default === 'true' || item.default === 1) return '开启'
+    if (item.default === false || item.default === 'false' || item.default === 0) return '关闭'
+  }
+  return item.default
+}
+
 function settingToFormValue(item: SystemSettingItem, value: unknown): unknown {
   // 密码类配置由管理员设置接口返回明文，页面默认以 * 掩码展示，按住眼睛图标查看明文
   if (item.type === 'password') return value == null ? '' : String(value)
@@ -526,9 +535,12 @@ onMounted(() => {
             <section
               v-for="section in networkSections"
               :key="section.key"
-              class="network-setting-section"
+              :class="['network-setting-section', `network-setting-section--${section.key}`]"
             >
-              <div class="network-setting-section-title">{{ section.label }}</div>
+              <div class="network-setting-section-title">
+                <span>{{ section.label }}</span>
+                <span class="network-setting-section-count">{{ section.items.length }} 项</span>
+              </div>
               <div class="network-setting-list">
                 <div v-for="item in section.items" :key="item.key" class="network-setting-item">
                   <!-- 布尔开关：标签 + 同行说明 + 开关；输入 / 下拉控件：说明直接作为控件占位文字放进框内，行更紧凑 -->
@@ -540,7 +552,7 @@ onMounted(() => {
                       :title="item.description"
                     >
                       {{ item.description }}
-                      <span class="muted">（默认 {{ item.default }}）</span>
+                      <span class="muted">（默认 {{ formatSettingDefault(item) }}）</span>
                     </span>
                     <div class="network-setting-controls">
                       <span
@@ -588,7 +600,7 @@ onMounted(() => {
                 <span class="setting-tip" :title="item.description">
                   {{ item.description }}
                   <span v-if="item.type !== 'password' || item.default" class="muted">
-                    （默认 {{ item.default }}）
+                    （默认 {{ formatSettingDefault(item) }}）
                   </span>
                   <span v-else class="muted">（默认未设置）</span>
                 </span>
@@ -663,52 +675,75 @@ onMounted(() => {
   padding-right: 2px;
 }
 
-/* 业务工单分组：四个子分组按两列卡片排布，整体可纵向滚动兼容窄屏与矮屏 */
+/* 业务工单分组：顶部两列展示开关类子分组，审批人 / 其他设置各占整行，整体可纵向滚动兼容窄屏与矮屏 */
 .network-settings {
   flex: 1;
   min-height: 0;
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   align-content: start;
-  gap: 10px 12px;
-  padding: 10px 16px 12px;
+  gap: 12px 14px;
+  padding: 12px 16px 14px;
   overflow-y: auto;
 }
 
 .network-setting-section {
   min-width: 0;
-  padding: 8px 12px 6px;
   border: 1px solid var(--el-border-color-lighter);
-  border-radius: 8px;
-  background: var(--el-fill-color-blank);
+  border-radius: 10px;
+  background: var(--el-bg-color);
+  box-shadow: 0 1px 2px rgba(31, 45, 61, 0.04);
+  overflow: hidden;
 }
 
+/* 审批人（三列下拉）与其他设置（单个超时项）横向空间充足，占满整行避免卡片被拉高留白 */
+.network-setting-section--approvers,
+.network-setting-section--other {
+  grid-column: 1 / -1;
+}
+
+/* 子分组标题条：浅色底 + 主色竖条 + 右侧项目数，层次更清晰 */
 .network-setting-section-title {
   display: flex;
   align-items: center;
   gap: 6px;
-  margin-bottom: 4px;
-  font-size: 12.5px;
+  padding: 7px 12px;
+  font-size: 13px;
   font-weight: 600;
-  color: var(--el-text-color-secondary);
+  color: var(--el-text-color-primary);
+  background: var(--el-fill-color-light);
+  border-bottom: 1px solid var(--el-border-color-lighter);
 }
 
-/* 子分组标题前的小竖条，沿用页面主色方便快速区分分组 */
 .network-setting-section-title::before {
   content: '';
   width: 3px;
-  height: 12px;
+  height: 13px;
   border-radius: 2px;
   background: var(--el-color-primary);
+}
+
+.network-setting-section-count {
+  margin-left: auto;
+  font-size: 11.5px;
+  font-weight: 400;
+  color: var(--el-text-color-placeholder);
 }
 
 .network-setting-list {
   display: flex;
   flex-direction: column;
+  padding: 2px 12px 4px;
 }
 
 .network-setting-item {
-  padding: 5px 0;
+  padding: 7px 4px;
+  border-radius: 6px;
+  transition: background-color 0.15s;
+}
+
+.network-setting-item:hover {
+  background: var(--el-fill-color-light);
 }
 
 .network-setting-item + .network-setting-item {
@@ -719,13 +754,14 @@ onMounted(() => {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
-  min-height: 28px;
+  gap: 8px 10px;
+  min-height: 30px;
 }
 
 .network-setting-label {
   flex-shrink: 0;
   font-size: 13px;
+  font-weight: 500;
   color: var(--el-text-color-regular);
 }
 
@@ -733,9 +769,9 @@ onMounted(() => {
 .network-setting-desc {
   display: block;
   flex: 1;
-  min-width: 120px;
+  min-width: 140px;
   font-size: 12px;
-  line-height: 1.45;
+  line-height: 1.5;
   color: var(--el-text-color-secondary);
   white-space: normal;
   overflow: visible;
@@ -748,13 +784,20 @@ onMounted(() => {
   flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
-  gap: 6px;
+  gap: 8px;
   max-width: 100%;
   margin-left: auto;
 }
 
 .network-setting-controls :deep(.el-button) {
   margin-left: 0 !important;
+  padding: 0 2px;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+}
+
+.network-setting-controls :deep(.el-button:hover) {
+  color: var(--el-color-primary);
 }
 
 .network-setting-controls :deep(.setting-control) {
@@ -766,9 +809,63 @@ onMounted(() => {
   min-width: 0;
 }
 
+/* 审批人子分组：三个审批人下拉横向三列并排，每项“标签在上、下拉 + 恢复默认在下”，下拉自适应铺满列宽 */
+.network-setting-section--approvers .network-setting-list {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px 16px;
+  padding: 10px 12px 12px;
+}
+
+.network-setting-section--approvers .network-setting-item {
+  padding: 0;
+}
+
+.network-setting-section--approvers .network-setting-item:hover {
+  background: transparent;
+}
+
+.network-setting-section--approvers .network-setting-item + .network-setting-item {
+  border-top: 0;
+}
+
+.network-setting-section--approvers .network-setting-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.network-setting-section--approvers .network-setting-controls {
+  width: 100%;
+  margin-left: 0;
+  flex-wrap: nowrap;
+  justify-content: flex-start;
+}
+
+.network-setting-section--approvers .setting-control-wrap {
+  flex: 1;
+  min-width: 0;
+}
+
+.network-setting-section--approvers :deep(.setting-control) {
+  width: 100% !important;
+}
+
 /* 窄屏 / 平板自动降为单列，避免两列卡片挤压控件 */
 @media (max-width: 1100px) {
   .network-settings {
+    grid-template-columns: 1fr;
+  }
+
+  .network-setting-section--approvers,
+  .network-setting-section--other {
+    grid-column: auto;
+  }
+}
+
+/* 更窄屏幕下审批人三列降为单列，保证下拉框可读 */
+@media (max-width: 820px) {
+  .network-setting-section--approvers .network-setting-list {
     grid-template-columns: 1fr;
   }
 }
