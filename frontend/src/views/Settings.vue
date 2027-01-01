@@ -447,8 +447,8 @@ onMounted(() => {
         <el-descriptions-item label="服务器时间">{{ liveServerTime }}</el-descriptions-item>
         <el-descriptions-item label="启动时间">{{ formatTime(systemInfo.started_at) }}</el-descriptions-item>
       </el-descriptions>
-      <!-- 路径 / 磁盘信息使用两列布局并单行省略 + 悬停标题，避免长路径在每列约 150px 时被强制拆行 -->
-      <el-descriptions :column="2" border size="small" class="system-info-path-table">
+      <!-- 路径 / 磁盘信息单行四列展示，紧接运行环境表并保持列线对齐；长路径 / 容量单行省略，悬停标题查看完整内容 -->
+      <el-descriptions :column="4" border size="small" class="system-info-path-table">
         <el-descriptions-item label="日志目录">
           <span class="path-value" :title="logInfo?.log_dir || '-'">{{ logInfo?.log_dir || '-' }}</span>
         </el-descriptions-item>
@@ -580,7 +580,7 @@ onMounted(() => {
   padding: 0;
 }
 
-/* 三组描述表共用固定列宽：首列标签定宽、其余 4 个值列等宽，table-layout: fixed 保证跨表列线纵向对齐 */
+/* 各描述表共用固定列宽：标签列定宽、其余值列等宽，table-layout: fixed 保证跨表列线纵向对齐 */
 .system-info-card :deep(.el-descriptions__table) {
   width: 100%;
   table-layout: fixed;
