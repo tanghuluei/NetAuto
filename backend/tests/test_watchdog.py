@@ -1398,7 +1398,10 @@ class TestWatchdogPidRecord(unittest.TestCase):
             ) as send_break, mock.patch.object(watchdog_mod.os, "kill") as kill:
                 self.assertEqual(watchdog_mod.stop_watchdog(timeout=0.2), 0)
             send_break.assert_not_called()
-            kill.assert_not_called()
+            # POSIX 下校验 PID 是否存活会调用 os.kill(pid, 0)，信号 0 仅探测而不发送终止信号；
+            # Windows 下进程存活检查走系统 API，不会经过 os.kill，因此这里统一校验所有调用都不是终止信号。
+            for call in kill.call_args_list:
+                self.assertEqual(call.args[1], 0)
             self.assertFalse(pid_path.exists())
 
 

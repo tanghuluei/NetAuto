@@ -597,13 +597,6 @@ onMounted(() => {
           </el-form>
         </el-tab-pane>
       </el-tabs>
-
-      <el-alert
-        title="SECRET_KEY、CREDENTIAL_KEY、数据库地址等启动级配置仍由 .env 管理，页面不提供修改。"
-        type="info"
-        :closable="false"
-        class="mt-8"
-      />
     </el-card>
   </div>
 </template>

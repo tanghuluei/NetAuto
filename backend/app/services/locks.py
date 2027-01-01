@@ -17,6 +17,10 @@ Redis 模式特性：
 进程内锁只在单 API 实例内互斥，多 API 实例部署必须恢复 Redis，避免跨实例并发操作设备。
 """
 
+# 延迟类型注解求值：Python 3.12 中 threading.Lock 仍是工厂函数而不是类型，直接写
+# `threading.Lock | None` 会在模块导入时抛出 TypeError；开启后兼容 Docker 镜像与 CI 使用的 3.12。
+from __future__ import annotations
+
 import logging
 import threading
 import time
