@@ -4,7 +4,7 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { useRoute, useRouter } from 'vue-router'
 import { Refresh } from '@element-plus/icons-vue'
-import MaskedPasswordInput from '../components/MaskedPasswordInput.vue'
+import SettingFieldControl from '../components/SettingFieldControl.vue'
 import {
   getErrorMessage,
   getLogInfo,
@@ -69,6 +69,38 @@ const groups = computed(() => {
     label: value.label,
     items: value.items
   }))
+})
+
+type SettingSection = {
+  key: string
+  label: string
+  items: SystemSettingItem[]
+}
+
+// 业务工单分组按功能拆分子分组：按配置 key 后缀归类，
+// 后续新增同类配置项会自动进入对应子分组，未匹配项归入“其他设置”。
+const NETWORK_SECTION_RULES: Array<{
+  key: string
+  label: string
+  match: (item: SystemSettingItem) => boolean
+}> = [
+  { key: 'approval', label: '审批设置', match: (item) => item.key.endsWith('_require_approval') },
+  { key: 'deploy_confirm', label: '下发前确认', match: (item) => item.key.endsWith('_deploy_confirm') },
+  { key: 'approvers', label: '审批人', match: (item) => item.key.endsWith('_approvers') }
+]
+
+const networkSections = computed<SettingSection[]>(() => {
+  const group = groups.value.find((entry) => entry.key === 'network')
+  if (!group) return []
+  const sections: SettingSection[] = NETWORK_SECTION_RULES.map((rule) => ({
+    key: rule.key,
+    label: rule.label,
+    items: group.items.filter((item) => rule.match(item))
+  }))
+  const matchedKeys = new Set(sections.flatMap((section) => section.items.map((item) => item.key)))
+  const others = group.items.filter((item) => !matchedKeys.has(item.key))
+  if (others.length) sections.push({ key: 'other', label: '其他设置', items: others })
+  return sections.filter((section) => section.items.length > 0)
 })
 
 async function load(showLoading = true) {
@@ -143,6 +175,15 @@ function parseMultiValue(value: unknown): string[] {
 
 function onPasswordModelUpdate(item: SystemSettingItem, value: string) {
   clearedSecrets[item.key] = false
+  form[item.key] = value
+}
+
+// 表单项控件更新统一入口：密码类字段继续复用 clearedSecrets 逻辑，其余直接写回表单
+function updateSettingValue(item: SystemSettingItem, value: unknown) {
+  if (item.type === 'password') {
+    onPasswordModelUpdate(item, String(value ?? ''))
+    return
+  }
   form[item.key] = value
 }
 
@@ -480,68 +521,75 @@ onMounted(() => {
           :label="group.label"
           :name="group.key"
         >
-          <el-form label-width="220px" class="setting-form">
+          <!-- 业务工单分组项较多：按功能拆分子分组并两列卡片展示，说明文字完整换行，表单区可纵向滚动 -->
+          <div v-if="group.key === 'network'" class="network-settings">
+            <section
+              v-for="section in networkSections"
+              :key="section.key"
+              class="network-setting-section"
+            >
+              <div class="network-setting-section-title">{{ section.label }}</div>
+              <div class="network-setting-list">
+                <div v-for="item in section.items" :key="item.key" class="network-setting-item">
+                  <!-- 布尔开关采用单行布局：标签 + 说明 + 开关 + 恢复默认，压缩分组高度 -->
+                  <div
+                    v-if="item.type === 'bool'"
+                    class="network-setting-row network-setting-row--inline"
+                  >
+                    <span class="network-setting-label">{{ item.label }}</span>
+                    <span class="network-setting-desc" :title="item.description">
+                      {{ item.description }}
+                      <span class="muted">（默认 {{ item.default }}）</span>
+                    </span>
+                    <div class="network-setting-controls">
+                      <SettingFieldControl
+                        :item="item"
+                        :model-value="form[item.key]"
+                        @update:model-value="updateSettingValue(item, $event)"
+                      />
+                      <el-button link type="primary" @click="resetItem(item)">
+                        恢复默认
+                      </el-button>
+                    </div>
+                  </div>
+                  <!-- 下拉 / 数字等其他控件：上行标签与控件、下行说明，说明文字允许换行避免被省略截断 -->
+                  <template v-else>
+                    <div class="network-setting-row">
+                      <span class="network-setting-label">{{ item.label }}</span>
+                      <div class="network-setting-controls">
+                        <SettingFieldControl
+                          :item="item"
+                          :model-value="form[item.key]"
+                          @update:model-value="updateSettingValue(item, $event)"
+                        />
+                        <el-button link type="primary" @click="resetItem(item)">
+                          恢复默认
+                        </el-button>
+                      </div>
+                    </div>
+                    <div class="network-setting-desc" :title="item.description">
+                      {{ item.description }}
+                      <span v-if="item.type !== 'password' || item.default" class="muted">
+                        （默认 {{ item.default }}）
+                      </span>
+                      <span v-else class="muted">（默认未设置）</span>
+                    </div>
+                  </template>
+                </div>
+              </div>
+            </section>
+          </div>
+          <el-form v-else label-width="220px" class="setting-form">
             <el-form-item
               v-for="item in group.items"
               :key="item.key"
               :label="item.label"
             >
               <div class="setting-row">
-                <el-switch
-                  v-if="item.type === 'bool'"
-                  v-model="form[item.key]"
-                />
-                <el-input-number
-                  v-else-if="item.type === 'int'"
-                  v-model="form[item.key]"
-                  :min="item.min"
-                  :max="item.max"
-                  controls-position="right"
-                  style="width: 120px"
-                />
-                <el-select
-                  v-else-if="item.type === 'multi_select'"
-                  v-model="form[item.key]"
-                  multiple
-                  filterable
-                  clearable
-                  collapse-tags
-                  collapse-tags-tooltip
-                  placeholder="留空表示全部审批用户可审批"
-                  style="width: 240px"
-                >
-                  <el-option
-                    v-for="opt in item.options || []"
-                    :key="opt"
-                    :label="opt"
-                    :value="opt"
-                  />
-                </el-select>
-                <el-select
-                  v-else-if="item.type === 'select'"
-                  v-model="form[item.key]"
-                  style="width: 160px"
-                >
-                  <el-option
-                    v-for="opt in item.options || []"
-                    :key="opt"
-                    :label="opt"
-                    :value="opt"
-                  />
-                </el-select>
-                <MaskedPasswordInput
-                  v-else-if="item.type === 'password'"
+                <SettingFieldControl
+                  :item="item"
                   :model-value="form[item.key]"
-                  hold-reveal
-                  autocomplete="new-password"
-                  :placeholder="item.has_value ? '留空保持原密码' : '请输入密码'"
-                  style="width: 260px"
-                  @update:model-value="onPasswordModelUpdate(item, $event)"
-                />
-                <el-input
-                  v-else
-                  v-model="form[item.key]"
-                  style="width: 260px"
+                  @update:model-value="updateSettingValue(item, $event)"
                 />
                 <el-button link type="primary" @click="resetItem(item)">
                   恢复默认
@@ -622,8 +670,123 @@ onMounted(() => {
   background: var(--el-fill-color-light);
 }
 
+/* 普通分组表单区：固定高度卡片内允许纵向滚动，短屏 / 较长分组不会被裁剪 */
 .setting-form {
+  flex: 1;
+  min-height: 0;
   max-width: none;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+/* 业务工单分组：四个子分组按两列卡片排布，整体可纵向滚动兼容窄屏与矮屏 */
+.network-settings {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-content: start;
+  gap: 10px 12px;
+  padding: 10px 16px 12px;
+  overflow-y: auto;
+}
+
+.network-setting-section {
+  min-width: 0;
+  padding: 8px 12px 6px;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 8px;
+  background: var(--el-fill-color-blank);
+}
+
+.network-setting-section-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 4px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--el-text-color-secondary);
+}
+
+/* 子分组标题前的小竖条，沿用页面主色方便快速区分分组 */
+.network-setting-section-title::before {
+  content: '';
+  width: 3px;
+  height: 12px;
+  border-radius: 2px;
+  background: var(--el-color-primary);
+}
+
+.network-setting-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.network-setting-item {
+  padding: 5px 0;
+}
+
+.network-setting-item + .network-setting-item {
+  border-top: 1px dashed var(--el-border-color-lighter);
+}
+
+.network-setting-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+}
+
+.network-setting-label {
+  flex-shrink: 0;
+  font-size: 13px;
+  color: var(--el-text-color-regular);
+}
+
+.network-setting-desc {
+  display: block;
+  margin-top: 2px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--el-text-color-secondary);
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+}
+
+/* 单行布尔项的说明紧跟标签之后，可完整换行展示，不再使用单行省略 */
+.network-setting-row--inline .network-setting-desc {
+  flex: 1;
+  min-width: 0;
+  margin-top: 0;
+}
+
+.network-setting-controls {
+  flex-shrink: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  max-width: 100%;
+  margin-left: auto;
+}
+
+.network-setting-controls :deep(.el-button) {
+  margin-left: 0 !important;
+}
+
+.network-setting-controls :deep(.setting-control) {
+  max-width: 100%;
+}
+
+/* 窄屏 / 平板自动降为单列，避免两列卡片挤压控件 */
+@media (max-width: 1100px) {
+  .network-settings {
+    grid-template-columns: 1fr;
+  }
 }
 
 /* 系统设置标签统一单行展示，避免长标签（如“自动发现最长执行时长（小时）”）换行挤压行高 */

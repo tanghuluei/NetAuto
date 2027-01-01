@@ -1,19 +1,19 @@
 {
-  "version": 1798801388645,
+  "version": 1798801872034,
   "page_sizes": {
     "collectors.mapping": 200,
     "templates": 200,
     "devices": 200,
     "scheduled-tasks.runs": 100,
     "runtime-logs": 500,
-    "config_check_runs": 200,
+    "config_check_runs": 500,
     "transfers": 200,
     "business-logs": 500,
     "config_check_results": 500,
-    "batch-deploy": 200,
+    "batch-deploy": 500,
     "scheduled-tasks": 200,
     "users.sync": 200,
-    "collectors.tasks": 200,
+    "collectors.tasks": 500,
     "system-logs": 500,
     "devices.backups": 100,
     "batch-deploy-target": 100
@@ -164,5 +164,5 @@
     }
   },
   "updated_by": "admin",
-  "updated_at": "2027-01-01T11:03:08.645214+00:00"
+  "updated_at": "2027-01-01T11:11:12.034846+00:00"
 }
