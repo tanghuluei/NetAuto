@@ -126,7 +126,7 @@ SETTING_DEFINITIONS: list[dict[str, Any]] = [
         "label": "MAC白名单需要审批",
         "type": "bool",
         "default": False,
-        "description": "开启后提交进入待审批；关闭后直接进入待下发。",
+        "description": "开启需审批，关闭直接待下发",
     },
     {
         "key": "network.ip_binding_require_approval",
@@ -135,7 +135,7 @@ SETTING_DEFINITIONS: list[dict[str, Any]] = [
         "label": "IP-MAC绑定需要审批",
         "type": "bool",
         "default": False,
-        "description": "开启后提交进入待审批；关闭后直接进入待下发。",
+        "description": "开启需审批，关闭直接待下发",
     },
     {
         "key": "network.international_require_approval",
@@ -144,7 +144,7 @@ SETTING_DEFINITIONS: list[dict[str, Any]] = [
         "label": "国际网权限需要审批",
         "type": "bool",
         "default": True,
-        "description": "开启后提交进入待审批；关闭后直接进入待下发。",
+        "description": "开启需审批，关闭直接待下发",
     },
     {
         "key": "network.mac_whitelist_deploy_confirm",
@@ -153,7 +153,7 @@ SETTING_DEFINITIONS: list[dict[str, Any]] = [
         "label": "MAC白名单下发前确认",
         "type": "bool",
         "default": True,
-        "description": "开启时管理员点击下发先预览命令；关闭时审批通过后自动下发。",
+        "description": "开启先预览确认，关闭自动下发",
     },
     {
         "key": "network.ip_binding_deploy_confirm",
@@ -162,7 +162,7 @@ SETTING_DEFINITIONS: list[dict[str, Any]] = [
         "label": "IP-MAC绑定下发前确认",
         "type": "bool",
         "default": True,
-        "description": "开启时管理员点击下发先预览命令；关闭时审批通过后自动下发。",
+        "description": "开启先预览确认，关闭自动下发",
     },
     {
         "key": "network.international_deploy_confirm",
@@ -171,7 +171,7 @@ SETTING_DEFINITIONS: list[dict[str, Any]] = [
         "label": "国际网权限下发前确认",
         "type": "bool",
         "default": True,
-        "description": "开启时管理员点击下发先预览命令；关闭时审批通过后自动下发。",
+        "description": "开启先预览确认，关闭自动下发",
     },
     {
         "key": "network.mac_whitelist_approvers",
@@ -181,7 +181,7 @@ SETTING_DEFINITIONS: list[dict[str, Any]] = [
         "type": "multi_select",
         "options_from": "approver_accounts",
         "default": "",
-        "description": "可多选；留空表示全部审批用户可审批；admin 始终可审批。",
+        "description": "留空表示全部审批用户可审批",
     },
     {
         "key": "network.ip_binding_approvers",
@@ -191,7 +191,7 @@ SETTING_DEFINITIONS: list[dict[str, Any]] = [
         "type": "multi_select",
         "options_from": "approver_accounts",
         "default": "",
-        "description": "可多选；留空表示全部审批用户可审批；admin 始终可审批。",
+        "description": "留空表示全部审批用户可审批",
     },
     {
         "key": "network.international_approvers",
@@ -201,7 +201,7 @@ SETTING_DEFINITIONS: list[dict[str, Any]] = [
         "type": "multi_select",
         "options_from": "approver_accounts",
         "default": "",
-        "description": "可多选；留空表示全部审批用户可审批；admin 始终可审批。",
+        "description": "留空表示全部审批用户可审批",
     },
     {
         "key": "network.dhcp_ps_timeout",
@@ -212,7 +212,7 @@ SETTING_DEFINITIONS: list[dict[str, Any]] = [
         "default": 60,
         "min": 1,
         "max": 600,
-        "description": "DHCP 保留命令通过 PowerShell 执行的最长等待时间。",
+        "description": "PowerShell 执行保留命令的最长等待时间",
     },
 ]
 
