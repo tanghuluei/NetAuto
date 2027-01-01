@@ -23,6 +23,8 @@ const loading = ref(false)
 const saving = ref(false)
 const items = ref<SystemSettingItem[]>([])
 const systemInfo = ref<SystemInfo | null>(null)
+// 系统信息默认折叠为单行摘要条，点击展开完整运行状态 / 数据规模 / 运行环境详情，节省页面纵向空间
+const showSystemDetail = ref(false)
 // 服务器时钟：SSE 心跳中的 server_time 持续校准，每秒本地推进，不产生额外接口请求
 const { now: serverNow, syncFromServer } = useServerClock()
 const liveServerTime = computed(() => formatTime(new Date(serverNow.value).toISOString()))
@@ -355,6 +357,20 @@ const userCountText = computed(() => {
   return `${info.active_user_count ?? '-'} / ${info.user_count ?? '-'}`
 })
 
+// 单行系统信息摘要文本：用于顶部摘要条显示与悬停提示，聚焦关键运行指标
+const systemInfoSummary = computed(() => {
+  const info = systemInfo.value
+  if (!info) return ''
+  return [
+    `运行状态: ${info.runtime_mode}`,
+    `任务: ${taskModeText.value}`,
+    `Redis: ${redisText.value}`,
+    `设备: ${info.device_count}`,
+    `用户: ${userCountText.value}`,
+    `版本: ${info.version}`
+  ].join(' · ')
+})
+
 // 数据目录所在分区剩余 / 总容量
 const diskFreeText = computed(() => {
   const info = systemInfo.value
@@ -405,9 +421,30 @@ onMounted(() => {
     </div>
 
     <el-card v-if="systemInfo" shadow="never" class="mb-16 system-info-card">
-      <template #header>
-        <span class="card-header">系统信息</span>
-      </template>
+      <!-- 顶部单行系统信息摘要条：类似标签页栏的一行展示关键运行指标，点击整条或“展开详情”查看完整信息 -->
+      <div
+        class="system-info-bar"
+        role="button"
+        tabindex="0"
+        :aria-expanded="showSystemDetail"
+        @click="showSystemDetail = !showSystemDetail"
+        @keydown.enter.prevent="showSystemDetail = !showSystemDetail"
+        @keydown.space.prevent="showSystemDetail = !showSystemDetail"
+      >
+        <span class="system-info-bar-title">系统信息</span>
+        <span class="system-info-bar-summary" :title="systemInfoSummary">{{ systemInfoSummary }}</span>
+        <el-button
+          link
+          type="primary"
+          size="small"
+          class="system-info-toggle"
+          @click.stop="showSystemDetail = !showSystemDetail"
+        >
+          {{ showSystemDetail ? '收起' : '展开详情' }}
+        </el-button>
+      </div>
+      <!-- 展开后的完整系统信息：保留原有运行状态 / 数据规模 / 运行环境三组描述表 -->
+      <div v-show="showSystemDetail" class="system-info-detail">
       <!-- 运行状态：运行模式（配置值 runtime_mode：eager / celery）、任务模式（实际运行状态 task_mode：celery / degraded_local / recovering）、Celery / Redis / 设备锁健康与任务积压，故障时一眼定位 -->
       <div class="system-info-section-title">运行状态</div>
       <el-descriptions :column="4" border size="small">
@@ -511,6 +548,7 @@ onMounted(() => {
           <span class="path-value" :title="diskFreeText">{{ diskFreeText }}</span>
         </el-descriptions-item>
       </el-descriptions>
+      </div>
     </el-card>
 
     <el-card shadow="never">
@@ -531,18 +569,32 @@ onMounted(() => {
               <div class="network-setting-section-title">{{ section.label }}</div>
               <div class="network-setting-list">
                 <div v-for="item in section.items" :key="item.key" class="network-setting-item">
-                  <!-- 统一单行布局：标签 + 说明 + 控件 + 恢复默认，说明文字同行换行，避免另起一行占用纵向空间 -->
+                  <!-- 布尔开关：标签 + 同行说明 + 开关；输入 / 下拉控件：说明直接作为控件占位文字放进框内，行更紧凑 -->
                   <div class="network-setting-row network-setting-row--inline">
                     <span class="network-setting-label">{{ item.label }}</span>
-                    <span class="network-setting-desc" :title="item.description">
+                    <span
+                      v-if="item.type === 'bool'"
+                      class="network-setting-desc"
+                      :title="item.description"
+                    >
                       {{ item.description }}
-                      <span v-if="item.type !== 'password' || item.default" class="muted">
-                        （默认 {{ item.default }}）
-                      </span>
-                      <span v-else class="muted">（默认未设置）</span>
+                      <span class="muted">（默认 {{ item.default }}）</span>
                     </span>
                     <div class="network-setting-controls">
+                      <span
+                        v-if="item.type !== 'bool'"
+                        class="setting-control-wrap"
+                        :title="item.description"
+                      >
+                        <SettingFieldControl
+                          :item="item"
+                          :model-value="form[item.key]"
+                          :placeholder="item.description"
+                          @update:model-value="updateSettingValue(item, $event)"
+                        />
+                      </span>
                       <SettingFieldControl
+                        v-else
                         :item="item"
                         :model-value="form[item.key]"
                         @update:model-value="updateSettingValue(item, $event)"
@@ -600,9 +652,56 @@ onMounted(() => {
   flex: 0 0 auto;
 }
 
-/* 系统信息表格紧贴卡片边框并铺满左右宽度，压缩单元格上下留白提升紧凑性 */
+/* 系统信息卡片默认只展示顶部单行摘要条，展开后才显示完整描述表 */
 .system-info-card :deep(.el-card__body) {
   padding: 0;
+}
+
+/* 单行系统信息摘要条：与设置标签页相同的一行紧凑高度，横向排列关键运行指标 */
+.system-info-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 34px;
+  padding: 0 12px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.system-info-bar:hover {
+  background: var(--el-fill-color-light);
+}
+
+.system-info-bar:focus-visible {
+  outline: 2px solid var(--el-color-primary);
+  outline-offset: -2px;
+}
+
+.system-info-bar-title {
+  flex-shrink: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--el-text-color-primary);
+}
+
+.system-info-bar-summary {
+  flex: 1;
+  min-width: 0;
+  font-size: 12.5px;
+  line-height: 20px;
+  color: var(--el-text-color-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.system-info-toggle {
+  flex-shrink: 0;
+  margin-left: 0 !important;
+}
+
+.system-info-detail {
+  border-top: 1px solid var(--el-border-color-lighter);
 }
 
 /* 各描述表共用固定列宽：标签列定宽、其余值列等宽，table-layout: fixed 保证跨表列线纵向对齐 */
@@ -752,6 +851,11 @@ onMounted(() => {
 
 .network-setting-controls :deep(.setting-control) {
   max-width: 100%;
+}
+
+.network-setting-controls .setting-control-wrap {
+  display: inline-flex;
+  min-width: 0;
 }
 
 /* 窄屏 / 平板自动降为单列，避免两列卡片挤压控件 */
