@@ -95,7 +95,7 @@ SETTING_DEFINITIONS: list[dict[str, Any]] = [
         "default": 90,
         "min": 90,
         "max": 720,
-        "description": "日志固定每天 00:00 按天轮转，历史日志按修改时间保留该天数内的记录，超期自动清理（活跃日志始终保留）；默认 90 天，范围 90~720 天。",
+        "description": "每天 00:00 按天轮转，按修改时间清理超期历史日志（活跃日志始终保留），范围 90~720 天",
     },
     {
         "key": "backup.retention_days",
