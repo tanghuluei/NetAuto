@@ -31,6 +31,7 @@ from app.schemas import (
 from app.services.backup_service import create_backup
 from app.services.device_service import exec_commands, fetch_config
 
+from app.core.pagination import paginate
 router = APIRouter(prefix="/devices", tags=["设备管理-设备管理"])
 
 XLSX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
@@ -553,12 +554,7 @@ def list_devices(
 ):
     query = _filtered_device_query(db, q, vendor, ids, region, device_type)
     total = query.count()
-    devices = (
-        query.order_by(Device.id.desc())
-        .offset((page - 1) * page_size)
-        .limit(page_size)
-        .all()
-    )
+    devices = paginate(query.order_by(Device.id.desc()), page, page_size).all()
     return {"items": [device_dict(d) for d in devices], "total": total}
 
 

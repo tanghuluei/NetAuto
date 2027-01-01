@@ -14,6 +14,7 @@ from app.services.notification_service import (
 )
 from app.services.task_runner import dispatch_notification_send
 
+from app.core.pagination import paginate
 router = APIRouter(prefix="/notifications", tags=["外部通知"])
 
 
@@ -153,10 +154,5 @@ def list_logs(
     if status:
         query = query.filter(NotificationLog.status == status)
     total = query.count()
-    logs = (
-        query.order_by(NotificationLog.created_at.desc(), NotificationLog.id.desc())
-        .offset((page - 1) * page_size)
-        .limit(page_size)
-        .all()
-    )
+    logs = paginate(query.order_by(NotificationLog.created_at.desc(), NotificationLog.id.desc()), page, page_size).all()
     return {"items": [serialize_log(item) for item in logs], "total": total}

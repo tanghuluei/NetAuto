@@ -10,6 +10,7 @@ import {
 import type { Device, Vendor } from '../types'
 import { useListPagination } from '../composables/useListPagination'
 import { DIALOG_PAGE_SIZE_OPTIONS } from '../utils/pageSize'
+import PaginationBar from './PaginationBar.vue'
 
 const props = withDefaults(
   defineProps<{
@@ -208,17 +209,16 @@ onMounted(() => {
         <el-table-column prop="vendor" label="厂商" width="100" />
       </el-table>
 
-      <div class="picker-pagination">
-        <el-pagination
-          v-model:current-page="page"
-          v-model:page-size="pageSize"
-          :page-sizes="DIALOG_PAGE_SIZE_OPTIONS"
-          :total="total"
-          layout="total, sizes, prev, pager, next, jumper"
-          @current-change="handlePageChange"
-          @size-change="handleSizeChange"
-        />
-      </div>
+      <!-- 弹窗内统一使用公共分页组件（dialog 预设 / dialog 容器样式） -->
+      <PaginationBar
+        v-model:page="page"
+        v-model:page-size="pageSize"
+        :total="total"
+        preset="dialog"
+        variant="dialog"
+        @page-change="handlePageChange"
+        @size-change="handleSizeChange"
+      />
 
       <template #footer>
         <el-button @click="dialogVisible = false">取消</el-button>
@@ -253,12 +253,6 @@ onMounted(() => {
   margin-left: auto;
   color: var(--el-text-color-regular);
   font-size: 13px;
-}
-
-.picker-pagination {
-  display: flex;
-  justify-content: flex-end;
-  margin-top: 8px;
 }
 
 .mono {

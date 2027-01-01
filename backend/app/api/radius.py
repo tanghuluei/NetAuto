@@ -45,6 +45,7 @@ from app.services.task_runner import (
     dispatch_radius_external_probe,
 )
 
+from app.core.pagination import paginate
 router = APIRouter(prefix="/radius", tags=["服务器管理-内置 RADIUS / 外部 RADIUS"])
 
 
@@ -516,12 +517,7 @@ def list_radius_sessions(
     if status:
         query = query.filter(RadiusSession.status == status)
     total = query.count()
-    sessions = (
-        query.order_by(RadiusSession.last_update_at.desc(), RadiusSession.id.desc())
-        .offset((page - 1) * page_size)
-        .limit(page_size)
-        .all()
-    )
+    sessions = paginate(query.order_by(RadiusSession.last_update_at.desc(), RadiusSession.id.desc()), page, page_size).all()
     return {"items": [serialize_radius_session(item) for item in sessions], "total": total}
 
 
@@ -550,10 +546,5 @@ def list_audit_logs(
     if status:
         query = query.filter(RadiusAuditLog.status == status)
     total = query.count()
-    logs = (
-        query.order_by(RadiusAuditLog.created_at.desc(), RadiusAuditLog.id.desc())
-        .offset((page - 1) * page_size)
-        .limit(page_size)
-        .all()
-    )
+    logs = paginate(query.order_by(RadiusAuditLog.created_at.desc(), RadiusAuditLog.id.desc()), page, page_size).all()
     return {"items": [serialize_audit_log(item) for item in logs], "total": total}

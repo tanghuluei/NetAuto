@@ -11,10 +11,10 @@ import {
 import DeployDialog from '../../components/network/DeployDialog.vue'
 import DeployLogDialog from '../../components/network/DeployLogDialog.vue'
 import { useNetworkRequestPage } from '../../composables/useNetworkRequestPage'
+import PaginationBar from '../../components/PaginationBar.vue'
 import { useAppSettingsStore } from '../../stores/appSettings'
 import { useAuthStore } from '../../stores/auth'
 import { type NetworkRequest } from '../../types'
-import { PAGE_SIZE_OPTIONS } from '../../utils/pageSize'
 import {
   MAC_FORMAT_PLACEHOLDER,
   networkRowStatusLabel,
@@ -323,19 +323,17 @@ async function submit() {
           </template>
         </el-table>
       </div>
-      <!-- 底部：左侧统计、右侧分页 -->
-      <div class="wb-footer">
-        <span class="wb-footer-info">共 {{ total }} 条</span>
-        <el-pagination
-          v-model:current-page="page"
-          v-model:page-size="pageSize"
-          :page-sizes="PAGE_SIZE_OPTIONS"
-          :total="total"
-          layout="total, sizes, prev, pager, next, jumper"
-          @current-change="handlePageChange"
-          @size-change="handleSizeChange"
-        />
-      </div>
+      <!-- 底部：公共分页组件统一左侧统计与右侧分页 -->
+      <PaginationBar
+        v-model:page="page"
+        v-model:page-size="pageSize"
+        :total="total"
+        preset="list"
+        variant="footer"
+        info="共 {{ total }} 条"
+        @page-change="handlePageChange"
+        @size-change="handleSizeChange"
+      />
     </div>
 
     <DeployDialog

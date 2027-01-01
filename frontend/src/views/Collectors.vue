@@ -23,7 +23,10 @@ import {
 import { type CollectionTask, type CollectionTaskDetail, type Collector, type CollectorRun, type CollectorVariant, type Vendor } from '../types'
 import DevicePicker from '../components/DevicePicker.vue'
 import MappingDescriptionsTable, { type MappingCell } from '../components/MappingDescriptionsTable.vue'
-import { DIALOG_PAGE_SIZE_OPTIONS, PAGE_SIZE_OPTIONS, readPageSize, savePageSize } from '../utils/pageSize'
+import PaginationBar from '../components/PaginationBar.vue'
+import { useListPagination } from '../composables/useListPagination'
+import { useLocalPagination } from '../composables/useLocalPagination'
+import { DIALOG_PAGE_SIZE_OPTIONS, PAGE_SIZE_OPTIONS } from '../utils/pageSize'
 import { useSingleExpand } from '../utils/singleExpand'
 import { useTabQuery } from '../utils/tabQuery'
 import { useRealtime } from '../utils/realtime'
@@ -55,10 +58,6 @@ const collectors = ref<Collector[]>([])
 const vendors = ref<Vendor[]>([])
 const collKeyword = ref('')
 const appliedKeyword = ref('')
-// 采集模板前端分页，筛选后只展示当前页，避免模板较多时纵向撑满页面
-const tplPage = ref(1)
-const tplPageSize = ref(readPageSize('collectors.templates', 30, PAGE_SIZE_OPTIONS))
-
 const filteredCollectors = computed(() => {
   const keyword = appliedKeyword.value.trim().toLowerCase()
   if (!keyword) return collectors.value
@@ -69,18 +68,19 @@ const filteredCollectors = computed(() => {
   )
 })
 
-const pagedCollectors = computed(() => {
-  const start = (tplPage.value - 1) * tplPageSize.value
-  return filteredCollectors.value.slice(start, start + tplPageSize.value)
+// 采集模板前端分页，筛选后只展示当前页，避免模板较多时纵向撑满页面
+const {
+  page: tplPage,
+  pageSize: tplPageSize,
+  items: pagedCollectors,
+  handlePageChange: handleTplPageChange,
+  handleSizeChange: handleTplSizeChange
+} = useLocalPagination({
+  storageKey: 'collectors.templates',
+  source: () => filteredCollectors.value,
+  defaultPageSize: 30,
+  pageSizeOptions: PAGE_SIZE_OPTIONS
 })
-
-watch(
-  () => filteredCollectors.value.length,
-  (total) => {
-    const maxPage = Math.max(1, Math.ceil(total / tplPageSize.value))
-    if (tplPage.value > maxPage) tplPage.value = maxPage
-  }
-)
 
 function applyCollKeyword() {
   appliedKeyword.value = collKeyword.value
@@ -90,16 +90,6 @@ function applyCollKeyword() {
 function resetCollKeyword() {
   collKeyword.value = ''
   appliedKeyword.value = ''
-  tplPage.value = 1
-}
-
-function handleTplPageChange(value: number) {
-  tplPage.value = value
-}
-
-function handleTplSizeChange(value: number) {
-  tplPageSize.value = value
-  savePageSize('collectors.templates', value)
   tplPage.value = 1
 }
 
@@ -378,29 +368,23 @@ async function handleDelete(row: Collector) {
 // ---------- 中英映射表 ----------
 // 自动汇总所有采集模板的 TextFSM 表头字段，用户只需填写对应的中文名称，不绑定具体模板 / 厂商
 // 中英映射按表头字段分页，默认每页 30 个字段（每行 4 组，与系统信息表格样式一致）
-const mappingPage = ref(1)
-const mappingPageSize = ref(readPageSize('collectors.mapping', 30, PAGE_SIZE_OPTIONS))
 const mappingRows = ref<MappingCell[]>([])
-const mappingTotal = computed(() => mappingRows.value.length)
-// 当前页字段交给固定列宽描述表渲染，每行 4 组「英文表头 + 中文输入」
-const mappingPageItems = computed(() => {
-  const start = (mappingPage.value - 1) * mappingPageSize.value
-  return mappingRows.value.slice(start, start + mappingPageSize.value)
+// 中英映射表本地分页：当前页字段交给固定列宽描述表渲染，每行 4 组「英文表头 + 中文输入」
+const {
+  page: mappingPage,
+  pageSize: mappingPageSize,
+  total: mappingTotal,
+  items: mappingPageItems,
+  handlePageChange: handleMappingPageChange,
+  handleSizeChange: handleMappingSizeChange
+} = useLocalPagination({
+  storageKey: 'collectors.mapping',
+  source: () => mappingRows.value,
+  defaultPageSize: 30,
+  pageSizeOptions: PAGE_SIZE_OPTIONS
 })
 function updateMappingCn(item: MappingCell, value: string) {
   item.cn = value
-}
-watch(mappingTotal, (total) => {
-  const maxPage = Math.max(1, Math.ceil(total / mappingPageSize.value))
-  if (mappingPage.value > maxPage) mappingPage.value = maxPage
-})
-function handleMappingPageChange(value: number) {
-  mappingPage.value = value
-}
-function handleMappingSizeChange(value: number) {
-  mappingPageSize.value = value
-  savePageSize('collectors.mapping', value)
-  mappingPage.value = 1
 }
 const mappingLoading = ref(false)
 const mappingSaving = ref(false)
@@ -445,8 +429,6 @@ async function saveMapping() {
       header,
       cn: saved[header] || ''
     }))
-    const maxPage = Math.max(1, Math.ceil(mappingRows.value.length / mappingPageSize.value))
-    if (mappingPage.value > maxPage) mappingPage.value = maxPage
     ElMessage.success('中英映射保存成功')
     await loadCollectors()
   } catch (error) {
@@ -460,8 +442,6 @@ async function saveMapping() {
 const collLoading = ref(false)
 const collTasks = ref<CollectionTask[]>([])
 const collTotal = ref(0)
-const collPage = ref(1)
-const collPageSize = ref(readPageSize('collectors.tasks', 30, PAGE_SIZE_OPTIONS))
 const collStatus = ref('')
 
 const runName = ref('')
@@ -476,32 +456,42 @@ const detailVisible = ref(false)
 const detailLoading = ref(false)
 const collDetail = ref<CollectionTaskDetail | null>(null)
 const collDetailId = ref<number | null>(null)
-const detailRunPage = ref(1)
-const detailRunPageSize = ref(readPageSize('collectors.runs', 20, DIALOG_PAGE_SIZE_OPTIONS))
-const detailRunTotal = computed(() => collDetail.value?.runs?.length || 0)
-const pagedDetailRuns = computed(() => {
-  const runs = collDetail.value?.runs || []
-  const start = (detailRunPage.value - 1) * detailRunPageSize.value
-  return runs.slice(start, start + detailRunPageSize.value)
-})
-function handleDetailRunSizeChange(value: number) {
-  detailRunPageSize.value = value
-  savePageSize('collectors.runs', value)
-  detailRunPage.value = 1
-}
 const detailTableRef = ref()
 const expandedDetailRunId = ref<number | null>(null)
+// 采集详情本地分页：公共 composable 统一处理切片、页大小持久化与越界回退
+const {
+  page: detailRunPage,
+  pageSize: detailRunPageSize,
+  total: detailRunTotal,
+  items: pagedDetailRuns,
+  handleSizeChange: changeDetailRunSize
+} = useLocalPagination({
+  storageKey: 'collectors.runs',
+  source: () => collDetail.value?.runs,
+  defaultPageSize: 20,
+  pageSizeOptions: DIALOG_PAGE_SIZE_OPTIONS
+})
 const handleDetailExpandChange = (row: CollectorRun, expandedRows: CollectorRun[]) => {
   expandedDetailRunId.value = expandedRows.length ? row.id : null
   useSingleExpand(detailTableRef)(row, expandedRows)
 }
 
-// 采集详情按前端分页，切页时收起当前页已展开的行，避免展开行跨页残留
-function handleDetailRunPageChange(value: number) {
+/** 切页 / 改每页条数前收起当前已展开行，避免展开行跨页残留 */
+function collapseExpandedDetailRun() {
   const expanded = collDetail.value?.runs?.find((row) => row.id === expandedDetailRunId.value)
   if (expanded) detailTableRef.value?.toggleRowExpansion?.(expanded, false)
   expandedDetailRunId.value = null
+}
+
+// 采集详情按前端分页，切页时收起当前页已展开的行
+function handleDetailRunPageChange(value: number) {
+  collapseExpandedDetailRun()
   detailRunPage.value = value
+}
+
+function handleDetailRunSizeChange(value: number) {
+  collapseExpandedDetailRun()
+  changeDetailRunSize(value)
 }
 
 const statusMap: Record<string, { label: string; type: TagType }> = {
@@ -571,27 +561,27 @@ async function loadCollTasks(showLoading = true) {
   }
 }
 
+// 采集任务服务端分页：公共分页逻辑统一处理页码、页大小持久化与加载
+const {
+  page: collPage,
+  pageSize: collPageSize,
+  reloadFirstPage: reloadCollTasksFirstPage,
+  handlePageChange: handleCollPageChange,
+  handleSizeChange: handleCollSizeChange
+} = useListPagination({
+  storageKey: 'collectors.tasks',
+  defaultPageSize: 30,
+  pageSizeOptions: PAGE_SIZE_OPTIONS,
+  load: () => loadCollTasks()
+})
+
 function searchCollTasks() {
-  collPage.value = 1
-  loadCollTasks()
+  reloadCollTasksFirstPage()
 }
 
 function resetCollFilters() {
   collStatus.value = ''
-  collPage.value = 1
-  loadCollTasks()
-}
-
-function handleCollPageChange(value: number) {
-  collPage.value = value
-  loadCollTasks()
-}
-
-function handleCollSizeChange(value: number) {
-  collPageSize.value = value
-  savePageSize('collectors.tasks', value)
-  collPage.value = 1
-  loadCollTasks()
+  reloadCollTasksFirstPage()
 }
 
 function resetRunForm() {
@@ -733,14 +723,6 @@ async function refreshCurrent() {
   if (activeTab.value === 'tasks') loadCollTasks()
   if (activeTab.value === 'mapping') await loadMappingRows()
 }
-
-watch(
-  () => detailRunTotal.value,
-  (total) => {
-    const maxPage = Math.max(1, Math.ceil(total / detailRunPageSize.value))
-    if (detailRunPage.value > maxPage) detailRunPage.value = maxPage
-  }
-)
 
 watch(activeTab, (tab) => {
   if (tab === 'tasks') {
@@ -897,19 +879,17 @@ onMounted(async () => {
           </el-table>
         </div>
 
-        <!-- 底部：统计信息与分页 -->
-        <div class="wb-footer">
-          <span class="wb-footer-info">共 {{ collTotal }} 条采集记录</span>
-          <el-pagination
-            v-model:current-page="collPage"
-            v-model:page-size="collPageSize"
-            :page-sizes="PAGE_SIZE_OPTIONS"
-            :total="collTotal"
-            layout="total, sizes, prev, pager, next, jumper"
-            @current-change="handleCollPageChange"
-            @size-change="handleCollSizeChange"
-          />
-        </div>
+        <!-- 底部：公共分页组件统一统计信息与分页 -->
+        <PaginationBar
+          v-model:page="collPage"
+          v-model:page-size="collPageSize"
+          :total="collTotal"
+          preset="list"
+          variant="footer"
+          info="共 {{ collTotal }} 条采集记录"
+          @page-change="handleCollPageChange"
+          @size-change="handleCollSizeChange"
+        />
       </el-tab-pane>
 
       <el-tab-pane label="采集模板" name="templates">
@@ -953,19 +933,17 @@ onMounted(async () => {
               </template>
           </el-table>
         </div>
-        <!-- 底部：统计信息与分页 -->
-        <div class="wb-footer">
-          <span class="wb-footer-info">共 {{ filteredCollectors.length }} 个采集模板</span>
-          <el-pagination
-            v-model:current-page="tplPage"
-            v-model:page-size="tplPageSize"
-            :page-sizes="PAGE_SIZE_OPTIONS"
-            :total="filteredCollectors.length"
-            layout="total, sizes, prev, pager, next, jumper"
-            @current-change="handleTplPageChange"
-            @size-change="handleTplSizeChange"
-          />
-        </div>
+        <!-- 底部：公共分页组件统一统计信息与分页 -->
+        <PaginationBar
+          v-model:page="tplPage"
+          v-model:page-size="tplPageSize"
+          :total="filteredCollectors.length"
+          preset="list"
+          variant="footer"
+          info="共 {{ filteredCollectors.length }} 个采集模板"
+          @page-change="handleTplPageChange"
+          @size-change="handleTplSizeChange"
+        />
       </el-tab-pane>
 
       <el-tab-pane label="中英映射表" name="mapping">
@@ -978,19 +956,17 @@ onMounted(async () => {
             @update-cn="updateMappingCn"
           />
         </div>
-        <!-- 底部：统计信息与分页 -->
-        <div class="wb-footer">
-          <span class="wb-footer-info">共 {{ mappingTotal }} 个表头字段</span>
-          <el-pagination
-            v-model:current-page="mappingPage"
-            v-model:page-size="mappingPageSize"
-            :page-sizes="PAGE_SIZE_OPTIONS"
-            :total="mappingTotal"
-            layout="total, sizes, prev, pager, next, jumper"
-            @current-change="handleMappingPageChange"
-            @size-change="handleMappingSizeChange"
-          />
-        </div>
+        <!-- 底部：公共分页组件统一统计信息与分页 -->
+        <PaginationBar
+          v-model:page="mappingPage"
+          v-model:page-size="mappingPageSize"
+          :total="mappingTotal"
+          preset="list"
+          variant="footer"
+          info="共 {{ mappingTotal }} 个表头字段"
+          @page-change="handleMappingPageChange"
+          @size-change="handleMappingSizeChange"
+        />
       </el-tab-pane>
       </el-tabs>
     </div>
@@ -1226,17 +1202,16 @@ onMounted(async () => {
               <el-empty description="暂无采集记录" :image-size="56" />
             </template>
           </el-table>
-          <div class="pagination detail-pagination">
-            <el-pagination
-              v-model:current-page="detailRunPage"
-              v-model:page-size="detailRunPageSize"
-              :page-sizes="DIALOG_PAGE_SIZE_OPTIONS"
-              :total="detailRunTotal"
-              layout="total, sizes, prev, pager, next, jumper"
-              @current-change="handleDetailRunPageChange"
-              @size-change="handleDetailRunSizeChange"
-            />
-          </div>
+          <!-- 抽屉内统一使用公共分页组件（dialog 预设 / dialog 容器样式） -->
+          <PaginationBar
+            v-model:page="detailRunPage"
+            v-model:page-size="detailRunPageSize"
+            :total="detailRunTotal"
+            preset="dialog"
+            variant="dialog"
+            @page-change="handleDetailRunPageChange"
+            @size-change="handleDetailRunSizeChange"
+          />
         </template>
         <el-empty v-else-if="!detailLoading" description="未获取到采集详情" />
       </div>
@@ -1245,10 +1220,6 @@ onMounted(async () => {
 </template>
 
 <style scoped>
-.detail-pagination {
-  margin-top: 10px;
-}
-
 .progress-text {
   margin-top: 4px;
   font-size: 12px;

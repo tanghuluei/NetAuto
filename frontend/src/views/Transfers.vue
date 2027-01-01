@@ -16,7 +16,9 @@ import type { TransferDetail, TransferJob, TransferTarget } from '../types'
 import DevicePicker from '../components/DevicePicker.vue'
 import MaskedPasswordInput from '../components/MaskedPasswordInput.vue'
 import { useListPagination } from '../composables/useListPagination'
-import { DIALOG_PAGE_SIZE_OPTIONS, PAGE_SIZE_OPTIONS, readPageSize, savePageSize } from '../utils/pageSize'
+import { useLocalPagination } from '../composables/useLocalPagination'
+import { DIALOG_PAGE_SIZE_OPTIONS, PAGE_SIZE_OPTIONS } from '../utils/pageSize'
+import PaginationBar from '../components/PaginationBar.vue'
 import { useRealtime } from '../utils/realtime'
 
 type TagType = 'primary' | 'success' | 'info' | 'warning' | 'danger'
@@ -80,13 +82,19 @@ const canReuseEditPassword = computed(
 const detailVisible = ref(false)
 const detailLoading = ref(false)
 const detail = ref<TransferDetail | null>(null)
-const targetPage = ref(1)
-const targetPageSize = ref(readPageSize('transfers.targets', 20, DIALOG_PAGE_SIZE_OPTIONS))
-const targetTotal = computed(() => detail.value?.targets?.length || 0)
-const pagedTargets = computed(() => {
-  const targets = detail.value?.targets || []
-  const start = (targetPage.value - 1) * targetPageSize.value
-  return targets.slice(start, start + targetPageSize.value)
+// 详情抽屉传输目标本地分页：公共 composable 统一处理切片、页大小持久化与越界回退
+const {
+  page: targetPage,
+  pageSize: targetPageSize,
+  total: targetTotal,
+  items: pagedTargets,
+  reloadFirstPage: reloadTargetFirstPage,
+  handleSizeChange: handleTargetSizeChange
+} = useLocalPagination({
+  storageKey: 'transfers.targets',
+  source: () => detail.value?.targets,
+  defaultPageSize: 20,
+  pageSizeOptions: DIALOG_PAGE_SIZE_OPTIONS
 })
 
 const statusMap: Record<string, { label: string; type: TagType }> = {
@@ -165,12 +173,6 @@ function resetFilters() {
   keyword.value = ''
   statusFilter.value = ''
   search()
-}
-
-function handleTargetSizeChange(value: number) {
-  targetPageSize.value = value
-  savePageSize('transfers.targets', value)
-  targetPage.value = 1
 }
 
 function defaultPort(protocol: string): number {
@@ -312,7 +314,7 @@ async function openDetail(row: TransferJob) {
   detailVisible.value = true
   detailLoading.value = true
   detail.value = null
-  targetPage.value = 1
+  reloadTargetFirstPage()
   try {
     detail.value = await getTransfer(row.id)
   } catch (error) {
@@ -485,19 +487,17 @@ onMounted(() => {
         </div>
       </div>
 
-      <!-- 底部：左侧记录统计、右侧分页 -->
-      <div class="wb-footer">
-        <span class="wb-footer-info">共 {{ total }} 条记录</span>
-        <el-pagination
-          v-model:current-page="page"
-          v-model:page-size="pageSize"
-          :page-sizes="PAGE_SIZE_OPTIONS"
-          :total="total"
-          layout="total, sizes, prev, pager, next, jumper"
-          @current-change="handlePageChange"
-          @size-change="handleSizeChange"
-        />
-      </div>
+      <!-- 底部：公共分页组件统一记录统计与分页布局 -->
+      <PaginationBar
+        v-model:page="page"
+        v-model:page-size="pageSize"
+        :total="total"
+        preset="list"
+        variant="footer"
+        info="共 {{ total }} 条记录"
+        @page-change="handlePageChange"
+        @size-change="handleSizeChange"
+      />
     </div>
 
     <el-dialog
@@ -739,16 +739,15 @@ onMounted(() => {
               <el-empty description="暂无传输明细" :image-size="56" />
             </template>
           </el-table>
-          <div class="pagination target-pagination">
-            <el-pagination
-              v-model:current-page="targetPage"
-              v-model:page-size="targetPageSize"
-              :page-sizes="DIALOG_PAGE_SIZE_OPTIONS"
-              :total="targetTotal"
-              layout="total, sizes, prev, pager, next, jumper"
-              @size-change="handleTargetSizeChange"
-            />
-          </div>
+          <!-- 抽屉内统一使用公共分页组件（dialog 预设 / dialog 容器样式） -->
+          <PaginationBar
+            v-model:page="targetPage"
+            v-model:page-size="targetPageSize"
+            :total="targetTotal"
+            preset="dialog"
+            variant="dialog"
+            @size-change="handleTargetSizeChange"
+          />
         </template>
         <el-empty v-else-if="!detailLoading" description="未获取到传输详情" />
       </div>
@@ -810,9 +809,5 @@ onMounted(() => {
 .edit-upload-tip {
   margin-left: 0;
   margin-top: 4px;
-}
-
-.target-pagination {
-  margin-top: 10px;
 }
 </style>

@@ -31,6 +31,7 @@ from app.services.config_check_service import (
 )
 from app.services.task_runner import dispatch_config_check
 
+from app.core.pagination import paginate
 router = APIRouter(prefix="/config-check", tags=["配置管理-配置检查"])
 
 
@@ -514,12 +515,7 @@ def list_runs(
             )
         )
     total = query.count()
-    items = (
-        query.order_by(ConfigCheckRun.id.desc())
-        .offset((page - 1) * page_size)
-        .limit(page_size)
-        .all()
-    )
+    items = paginate(query.order_by(ConfigCheckRun.id.desc()), page, page_size).all()
     return {
         "items": [config_check_run_dict(run) for run in items],
         "total": total,

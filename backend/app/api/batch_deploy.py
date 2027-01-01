@@ -17,6 +17,7 @@ from app.services.batch_deploy_service import (
 from app.services.concurrency import clamp_task_concurrency
 from app.services.task_runner import dispatch_batch_deploy
 
+from app.core.pagination import paginate
 router = APIRouter(prefix="/batch-deploy", tags=["配置管理-批量下发"])
 
 
@@ -75,12 +76,7 @@ def list_batch_deploy(
     if status:
         query = query.filter(BatchDeployTask.status == status)
     total = query.count()
-    items = (
-        query.order_by(BatchDeployTask.id.desc())
-        .offset((page - 1) * page_size)
-        .limit(page_size)
-        .all()
-    )
+    items = paginate(query.order_by(BatchDeployTask.id.desc()), page, page_size).all()
     return {"items": [batch_deploy_dict(t) for t in items], "total": total}
 
 

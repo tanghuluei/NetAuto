@@ -19,7 +19,9 @@ import {
 import { type Collector, type DeviceOptions, type DiscoverPolicy, type DiscoverPolicyPreviewResult, type ScheduledTask, type ScheduledTaskRun, type Vendor } from '../types'
 import DevicePicker from '../components/DevicePicker.vue'
 import MaskedPasswordInput from '../components/MaskedPasswordInput.vue'
-import { PAGE_SIZE_OPTIONS, readPageSize, savePageSize } from '../utils/pageSize'
+import PaginationBar from '../components/PaginationBar.vue'
+import { useListPagination } from '../composables/useListPagination'
+import { DIALOG_PAGE_SIZE_OPTIONS, PAGE_SIZE_OPTIONS } from '../utils/pageSize'
 import { useSingleExpand } from '../utils/singleExpand'
 import { useRealtime } from '../utils/realtime'
 
@@ -154,15 +156,11 @@ const runsLoading = ref(false)
 const runsTarget = ref<ScheduledTask | null>(null)
 const runs = ref<ScheduledTaskRun[]>([])
 const runsTotal = ref(0)
-const runsPage = ref(1)
-const runsPageSize = ref(readPageSize('scheduled-tasks.runs', 30, PAGE_SIZE_OPTIONS))
 const runsTableRef = ref()
 const handleRunsExpandChange = useSingleExpand(runsTableRef)
 const runningId = ref<number | null>(null)
 
-// 定时任务主列表分页状态（与执行记录 drawer 分开存储）
-const page = ref(1)
-const pageSize = ref(readPageSize('scheduled-tasks', 30, PAGE_SIZE_OPTIONS))
+// 定时任务主列表总数（分页状态由公共 useListPagination 维护，与执行记录 drawer 分开存储）
 const total = ref(0)
 
 function kindInfo(kind: string) {
@@ -253,18 +251,18 @@ async function loadVendors() {
   }
 }
 
-// 定时任务主列表分页处理
-function handlePage(value: number) {
-  page.value = value
-  loadAll()
-}
-
-function handlePageSize(value: number) {
-  pageSize.value = value
-  savePageSize('scheduled-tasks', value)
-  page.value = 1
-  loadAll()
-}
+// 定时任务主列表分页：公共分页逻辑统一处理页码、页大小持久化与加载
+const {
+  page,
+  pageSize,
+  handlePageChange: handlePage,
+  handleSizeChange: handlePageSize
+} = useListPagination({
+  storageKey: 'scheduled-tasks',
+  defaultPageSize: 30,
+  pageSizeOptions: PAGE_SIZE_OPTIONS,
+  load: () => loadAll()
+})
 
 // 按自动发现协议返回默认端口（SSH 22 / Telnet 23 / SNMP 161 / SNMP + CLI 的 SNMP 端口 161）
 function discoverDefaultPort(protocol: string) {
@@ -1073,23 +1071,24 @@ async function loadRuns(row: ScheduledTask, showLoading = true) {
   }
 }
 
+// 执行记录抽屉分页：使用弹窗 / 抽屉分页预设（原误用主列表 30/100/200 预设）
+const {
+  page: runsPage,
+  pageSize: runsPageSize,
+  handlePageChange: handleRunsPage,
+  handleSizeChange: handleRunsSize
+} = useListPagination({
+  storageKey: 'scheduled-tasks.runs',
+  defaultPageSize: 20,
+  pageSizeOptions: DIALOG_PAGE_SIZE_OPTIONS,
+  load: () => (runsTarget.value ? loadRuns(runsTarget.value) : undefined)
+})
+
 async function openRuns(row: ScheduledTask) {
   runsTarget.value = row
   runsPage.value = 1
   runsVisible.value = true
   await loadRuns(row)
-}
-
-function handleRunsPage(value: number) {
-  runsPage.value = value
-  if (runsTarget.value) loadRuns(runsTarget.value)
-}
-
-function handleRunsSize(value: number) {
-  runsPageSize.value = value
-  savePageSize('scheduled-tasks.runs', value)
-  runsPage.value = 1
-  if (runsTarget.value) loadRuns(runsTarget.value)
 }
 
 async function handleDelete(row: ScheduledTask) {
@@ -1230,17 +1229,16 @@ onMounted(() => {
         </el-table>
       </div>
 
-      <div class="pagination">
-        <el-pagination
-          v-model:current-page="page"
-          v-model:page-size="pageSize"
-          :page-sizes="PAGE_SIZE_OPTIONS"
-          :total="total"
-          layout="total, sizes, prev, pager, next, jumper"
-          @current-change="handlePage"
-          @size-change="handlePageSize"
-        />
-      </div>
+      <!-- 公共分页组件：列表页普通右对齐容器 -->
+      <PaginationBar
+        v-model:page="page"
+        v-model:page-size="pageSize"
+        :total="total"
+        preset="list"
+        variant="plain"
+        @page-change="handlePage"
+        @size-change="handlePageSize"
+      />
     </el-card>
 
     <el-dialog
@@ -1983,17 +1981,16 @@ onMounted(() => {
         </template>
       </el-table>
 
-      <div class="pagination">
-        <el-pagination
-          v-model:current-page="runsPage"
-          v-model:page-size="runsPageSize"
-          :page-sizes="PAGE_SIZE_OPTIONS"
-          :total="runsTotal"
-          layout="total, sizes, prev, pager, next, jumper"
-          @current-change="handleRunsPage"
-          @size-change="handleRunsSize"
-        />
-      </div>
+      <!-- 抽屉内统一使用公共分页组件（dialog 预设 / dialog 容器样式） -->
+      <PaginationBar
+        v-model:page="runsPage"
+        v-model:page-size="runsPageSize"
+        :total="runsTotal"
+        preset="dialog"
+        variant="dialog"
+        @page-change="handleRunsPage"
+        @size-change="handleRunsSize"
+      />
     </el-drawer>
   </div>
 </template>

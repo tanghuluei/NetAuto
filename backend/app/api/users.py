@@ -31,6 +31,7 @@ from app.services.ldap_service import (
 from app.services.locks import LockBusyError, named_lock
 from app.services.task_runner import dispatch_ldap_sync
 
+from app.core.pagination import paginate
 router = APIRouter(prefix="/users", tags=["用户管理"])
 
 
@@ -65,12 +66,7 @@ def list_local_users(
         term = f"%{q}%"
         query = query.filter(User.username.ilike(term) | User.full_name.ilike(term))
     total = query.count()
-    users = (
-        query.order_by(User.id.desc())
-        .offset((page - 1) * page_size)
-        .limit(page_size)
-        .all()
-    )
+    users = paginate(query.order_by(User.id.desc()), page, page_size).all()
     return {"items": [user_dict(u) for u in users], "total": total}
 
 
@@ -167,12 +163,7 @@ def list_synced_users(
             | User.ldap_dn.ilike(term)
         )
     total = query.count()
-    users = (
-        query.order_by(User.username.asc())
-        .offset((page - 1) * page_size)
-        .limit(page_size)
-        .all()
-    )
+    users = paginate(query.order_by(User.username.asc()), page, page_size).all()
     return {"items": [user_dict(u) for u in users], "total": total}
 
 

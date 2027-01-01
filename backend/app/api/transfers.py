@@ -31,6 +31,7 @@ from app.services.transfer_service import (
 )
 
 # 传输作业仅管理员可访问；所有管理员共享全部作业与下载权限，created_by 仅用于审计记录
+from app.core.pagination import paginate
 router = APIRouter(prefix="/transfers", tags=["配置管理-文件传输"])
 
 PROTOCOLS = ("ftp", "scp", "sftp", "tftp")
@@ -103,12 +104,7 @@ def list_transfers(
     if status:
         query = query.filter(TransferJob.status == status)
     total = query.count()
-    items = (
-        query.order_by(TransferJob.created_at.desc(), TransferJob.id.desc())
-        .offset((page - 1) * page_size)
-        .limit(page_size)
-        .all()
-    )
+    items = paginate(query.order_by(TransferJob.created_at.desc(), TransferJob.id.desc()), page, page_size).all()
     return {"items": [transfer_job_dict(j) for j in items], "total": total}
 
 

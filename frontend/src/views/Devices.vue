@@ -38,7 +38,9 @@ import {
 import ConfigDiff from '../components/ConfigDiff.vue'
 import MaskedPasswordInput from '../components/MaskedPasswordInput.vue'
 import { useListPagination } from '../composables/useListPagination'
-import { DIALOG_PAGE_SIZE_OPTIONS, PAGE_SIZE_OPTIONS, readPageSize, savePageSize } from '../utils/pageSize'
+import { useLocalPagination } from '../composables/useLocalPagination'
+import { DIALOG_PAGE_SIZE_OPTIONS, PAGE_SIZE_OPTIONS } from '../utils/pageSize'
+import PaginationBar from '../components/PaginationBar.vue'
 import { type Backup, type BackupDiff, type Device, type DeviceImportResult, type Vendor } from '../types'
 import { usePageHeaderStore } from '../stores/pageHeader'
 import { useRealtime } from '../utils/realtime'
@@ -153,18 +155,19 @@ const backupRows = ref<Backup[]>([])
 const selectedBackups = ref<Backup[]>([])
 const backupLoading = ref(false)
 const backupTableRef = ref()
-const backupPage = ref(1)
-const backupPageSize = ref(readPageSize('devices.backups', 20, DIALOG_PAGE_SIZE_OPTIONS))
-const backupTotal = computed(() => backupRows.value.length)
-const pagedBackupRows = computed(() => {
-  const start = (backupPage.value - 1) * backupPageSize.value
-  return backupRows.value.slice(start, start + backupPageSize.value)
+// 备份记录弹窗本地分页：公共 composable 统一处理切片、页大小持久化与越界回退
+const {
+  page: backupPage,
+  pageSize: backupPageSize,
+  total: backupTotal,
+  items: pagedBackupRows,
+  handleSizeChange: handleBackupSizeChange
+} = useLocalPagination({
+  storageKey: 'devices.backups',
+  source: () => backupRows.value,
+  defaultPageSize: 20,
+  pageSizeOptions: DIALOG_PAGE_SIZE_OPTIONS
 })
-function handleBackupSizeChange(value: number) {
-  backupPageSize.value = value
-  savePageSize('devices.backups', value)
-  backupPage.value = 1
-}
 // 配置比对：跨设备列出全部备份，可任选两份比较
 const compareVisible = ref(false)
 const compareRows = ref<Backup[]>([])
@@ -172,8 +175,6 @@ const compareSelected = ref<Backup[]>([])
 const compareLoading = ref(false)
 const compareKeyword = ref('')
 const compareTableRef = ref()
-const comparePage = ref(1)
-const comparePageSize = ref(readPageSize('devices.compare', 20, DIALOG_PAGE_SIZE_OPTIONS))
 const filteredCompareRows = computed(() => {
   const keyword = compareKeyword.value.trim().toLowerCase()
   if (!keyword) return compareRows.value
@@ -183,16 +184,19 @@ const filteredCompareRows = computed(() => {
       String(row.id).includes(keyword)
   )
 })
-const compareTotal = computed(() => filteredCompareRows.value.length)
-const pagedCompareRows = computed(() => {
-  const start = (comparePage.value - 1) * comparePageSize.value
-  return filteredCompareRows.value.slice(start, start + comparePageSize.value)
+// 配置比对弹窗本地分页：公共 composable 统一处理切片、页大小持久化与越界回退
+const {
+  page: comparePage,
+  pageSize: comparePageSize,
+  total: compareTotal,
+  items: pagedCompareRows,
+  handleSizeChange: handleCompareSizeChange
+} = useLocalPagination({
+  storageKey: 'devices.compare',
+  source: () => filteredCompareRows.value,
+  defaultPageSize: 20,
+  pageSizeOptions: DIALOG_PAGE_SIZE_OPTIONS
 })
-function handleCompareSizeChange(value: number) {
-  comparePageSize.value = value
-  savePageSize('devices.compare', value)
-  comparePage.value = 1
-}
 watch(compareKeyword, () => {
   comparePage.value = 1
 })
@@ -478,8 +482,6 @@ async function loadBackupRows() {
   try {
     // 逐页拉取该设备全部备份，避免单次固定 200 条导致历史备份被截断
     backupRows.value = await getAllBackups({ device_id: backupTargetId.value })
-    const maxPage = Math.max(1, Math.ceil(backupRows.value.length / backupPageSize.value))
-    if (backupPage.value > maxPage) backupPage.value = maxPage
   } catch (error) {
     ElMessage.error(getErrorMessage(error))
   } finally {
@@ -581,8 +583,6 @@ async function loadCompareRows() {
           device ? `${device.host}:${device.port}` : '-'
       }
     })
-    const maxPage = Math.max(1, Math.ceil(compareTotal.value / comparePageSize.value))
-    if (comparePage.value > maxPage) comparePage.value = maxPage
   } catch (error) {
     ElMessage.error(getErrorMessage(error))
   } finally {
@@ -928,19 +928,18 @@ onMounted(async () => {
         </div>
       </div>
 
-      <!-- 底部：左侧勾选统计、右侧分页 -->
-      <div class="wb-footer">
-        <span class="wb-footer-info">已选 {{ selectedDevices.length }} 台设备</span>
-        <el-pagination
-          v-model:current-page="page"
-          v-model:page-size="pageSize"
-          :page-sizes="PAGE_SIZE_OPTIONS"
-          :total="total"
-          layout="total, sizes, prev, pager, next, jumper"
-          @current-change="handlePageChange"
-          @size-change="handleSizeChange"
-        />
-      </div>
+      <!-- 底部：公共分页组件统一左侧勾选统计与右侧分页 -->
+      <PaginationBar
+        v-model:page="page"
+        v-model:page-size="pageSize"
+        :total="total"
+        preset="list"
+        variant="footer"
+        @page-change="handlePageChange"
+        @size-change="handleSizeChange"
+      >
+        <template #info>已选 {{ selectedDevices.length }} 台设备</template>
+      </PaginationBar>
     </div>
 
     <el-dialog
@@ -1324,16 +1323,15 @@ show running-config"
           <el-empty description="暂无备份记录" :image-size="56" />
         </template>
       </el-table>
-      <div class="pagination dialog-pagination">
-        <el-pagination
-          v-model:current-page="backupPage"
-          v-model:page-size="backupPageSize"
-          :page-sizes="DIALOG_PAGE_SIZE_OPTIONS"
-          :total="backupTotal"
-          layout="total, sizes, prev, pager, next, jumper"
-          @size-change="handleBackupSizeChange"
-        />
-      </div>
+      <!-- 弹窗内统一使用公共分页组件（dialog 预设 / dialog 容器样式） -->
+      <PaginationBar
+        v-model:page="backupPage"
+        v-model:page-size="backupPageSize"
+        :total="backupTotal"
+        preset="dialog"
+        variant="dialog"
+        @size-change="handleBackupSizeChange"
+      />
     </el-dialog>
 
     <el-dialog
@@ -1402,16 +1400,15 @@ show running-config"
           <el-empty description="暂无备份记录" :image-size="56" />
         </template>
       </el-table>
-      <div class="pagination dialog-pagination">
-        <el-pagination
-          v-model:current-page="comparePage"
-          v-model:page-size="comparePageSize"
-          :page-sizes="DIALOG_PAGE_SIZE_OPTIONS"
-          :total="compareTotal"
-          layout="total, sizes, prev, pager, next, jumper"
-          @size-change="handleCompareSizeChange"
-        />
-      </div>
+      <!-- 弹窗内统一使用公共分页组件（dialog 预设 / dialog 容器样式） -->
+      <PaginationBar
+        v-model:page="comparePage"
+        v-model:page-size="comparePageSize"
+        :total="compareTotal"
+        preset="dialog"
+        variant="dialog"
+        @size-change="handleCompareSizeChange"
+      />
     </el-dialog>
 
     <el-dialog
@@ -1506,9 +1503,6 @@ show running-config"
   font-size: 13px;
 }
 
-.dialog-pagination {
-  margin-top: 10px;
-}
 .import-tip {
   padding: 10px 12px;
   margin-bottom: 12px;

@@ -17,7 +17,9 @@ import {
 import { type BatchDeployDetail, type BatchDeployTask, type DangerFinding } from '../types'
 import DevicePicker from '../components/DevicePicker.vue'
 import { useListPagination } from '../composables/useListPagination'
-import { DIALOG_PAGE_SIZE_OPTIONS, PAGE_SIZE_OPTIONS, readPageSize, savePageSize } from '../utils/pageSize'
+import { useLocalPagination } from '../composables/useLocalPagination'
+import { DIALOG_PAGE_SIZE_OPTIONS, PAGE_SIZE_OPTIONS } from '../utils/pageSize'
+import PaginationBar from '../components/PaginationBar.vue'
 import { useSingleExpand } from '../utils/singleExpand'
 import { useRealtime } from '../utils/realtime'
 
@@ -63,13 +65,19 @@ const rules = computed<FormRules>(() => ({
 const detailVisible = ref(false)
 const detailLoading = ref(false)
 const detail = ref<BatchDeployDetail | null>(null)
-const targetPage = ref(1)
-const targetPageSize = ref(readPageSize('batch-deploy-target', 20, DIALOG_PAGE_SIZE_OPTIONS))
-const targetTotal = computed(() => detail.value?.targets?.length || 0)
-const pagedTargets = computed(() => {
-  const targets = detail.value?.targets || []
-  const start = (targetPage.value - 1) * targetPageSize.value
-  return targets.slice(start, start + targetPageSize.value)
+// 详情抽屉目标设备本地分页：公共 composable 统一处理切片、页大小持久化与越界回退
+const {
+  page: targetPage,
+  pageSize: targetPageSize,
+  total: targetTotal,
+  items: pagedTargets,
+  reloadFirstPage: reloadTargetFirstPage,
+  handleSizeChange: handleTargetSizeChange
+} = useLocalPagination({
+  storageKey: 'batch-deploy-target',
+  source: () => detail.value?.targets,
+  defaultPageSize: 20,
+  pageSizeOptions: DIALOG_PAGE_SIZE_OPTIONS
 })
 const targetTableRef = ref()
 const handleSingleExpand = useSingleExpand(targetTableRef)
@@ -176,12 +184,6 @@ const { page, pageSize, reloadFirstPage: search, handlePageChange, handleSizeCha
 function resetFilters() {
   statusFilter.value = ''
   search()
-}
-
-function handleTargetSizeChange(value: number) {
-  targetPageSize.value = value
-  savePageSize('batch-deploy-target', value)
-  targetPage.value = 1
 }
 
 function resetForm() {
@@ -304,7 +306,7 @@ async function openDetail(row: BatchDeployTask) {
   detailVisible.value = true
   detailLoading.value = true
   detail.value = null
-  targetPage.value = 1
+  reloadTargetFirstPage()
   resetTargetLogs()
   try {
     detail.value = await getBatchDeploy(row.id)
@@ -459,19 +461,17 @@ onMounted(() => {
         </div>
       </div>
 
-      <!-- 底部：左侧记录统计、右侧分页 -->
-      <div class="wb-footer">
-        <span class="wb-footer-info">共 {{ total }} 条记录</span>
-        <el-pagination
-          v-model:current-page="page"
-          v-model:page-size="pageSize"
-          :page-sizes="PAGE_SIZE_OPTIONS"
-          :total="total"
-          layout="total, sizes, prev, pager, next, jumper"
-          @current-change="handlePageChange"
-          @size-change="handleSizeChange"
-        />
-      </div>
+      <!-- 底部：公共分页组件统一记录统计与分页布局 -->
+      <PaginationBar
+        v-model:page="page"
+        v-model:page-size="pageSize"
+        :total="total"
+        preset="list"
+        variant="footer"
+        info="共 {{ total }} 条记录"
+        @page-change="handlePageChange"
+        @size-change="handleSizeChange"
+      />
     </div>
 
     <el-dialog
@@ -653,16 +653,15 @@ onMounted(() => {
               </template>
             </el-table>
           </div>
-          <div class="pagination target-pagination">
-            <el-pagination
-              v-model:current-page="targetPage"
-              v-model:page-size="targetPageSize"
-              :page-sizes="DIALOG_PAGE_SIZE_OPTIONS"
-              :total="targetTotal"
-              layout="total, sizes, prev, pager, next, jumper"
-              @size-change="handleTargetSizeChange"
-            />
-          </div>
+          <!-- 抽屉内统一使用公共分页组件（dialog 预设 / dialog 容器样式） -->
+          <PaginationBar
+            v-model:page="targetPage"
+            v-model:page-size="targetPageSize"
+            :total="targetTotal"
+            preset="dialog"
+            variant="dialog"
+            @size-change="handleTargetSizeChange"
+          />
         </template>
         <el-empty v-else-if="!detailLoading" description="未获取到下发详情" />
       </div>
@@ -747,11 +746,6 @@ onMounted(() => {
 
 .target-table-wrap > .el-table {
   height: 100%;
-}
-
-.target-pagination {
-  flex-shrink: 0;
-  margin-top: 10px;
 }
 
 .target-expand {

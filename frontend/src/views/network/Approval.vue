@@ -11,7 +11,9 @@ import {
 import { useAppSettingsStore } from '../../stores/appSettings'
 import { useTabQuery } from '../../utils/tabQuery'
 import { useRealtime } from '../../utils/realtime'
-import { PAGE_SIZE_OPTIONS, readPageSize, savePageSize } from '../../utils/pageSize'
+import { usePaginationSize } from '../../composables/useListPagination'
+import { PAGE_SIZE_OPTIONS } from '../../utils/pageSize'
+import PaginationBar from '../../components/PaginationBar.vue'
 import { type NetworkModule, type NetworkRequest } from '../../types'
 
 const appSettings = useAppSettingsStore()
@@ -37,7 +39,8 @@ const pages = reactive<Record<NetworkModule, number>>({
   ip_binding: 1,
   international: 1
 })
-const pageSize = ref(readPageSize('network-approval', 30, PAGE_SIZE_OPTIONS))
+// 三个模块共享同一每页条数（持久化到 localStorage），页码各自独立
+const { pageSize, setPageSize } = usePaginationSize('network-approval', 30, PAGE_SIZE_OPTIONS)
 
 const dialogVisible = ref(false)
 const comment = ref('')
@@ -107,8 +110,7 @@ function handlePageChange(module: NetworkModule, value: number) {
 }
 
 function handleSizeChange(value: number) {
-  pageSize.value = value
-  savePageSize('network-approval', value)
+  setPageSize(value)
   resetAllPages()
   loadAll()
 }
@@ -299,19 +301,17 @@ onMounted(async () => {
               </template>
             </el-table>
         </div>
-        <!-- 底部：统计当前页签待审批数量并提供后端分页 -->
-        <div class="wb-footer">
-          <span class="wb-footer-info">共 {{ totals[tab.module] }} 条待审批申请</span>
-          <el-pagination
-            :current-page="pages[tab.module]"
-            :page-size="pageSize"
-            :page-sizes="PAGE_SIZE_OPTIONS"
-            :total="totals[tab.module]"
-            layout="total, sizes, prev, pager, next, jumper"
-            @current-change="(value: number) => handlePageChange(tab.module, value)"
-            @size-change="handleSizeChange"
-          />
-        </div>
+        <!-- 底部：公共分页组件统一汇总统计与分页，页码按当前页签独立维护 -->
+        <PaginationBar
+          :page="pages[tab.module]"
+          :page-size="pageSize"
+          :total="totals[tab.module]"
+          preset="list"
+          variant="footer"
+          :info="`共 ${totals[tab.module]} 条待审批申请`"
+          @page-change="(value: number) => handlePageChange(tab.module, value)"
+          @size-change="handleSizeChange"
+        />
       </el-tab-pane>
       </el-tabs>
     </div>

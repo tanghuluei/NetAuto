@@ -9,6 +9,7 @@ from app.models import ConfigTemplate, TemplateVersion, User
 from app.schemas import RenderIn, TemplateIn, TemplateUpdate
 from app.services.template_service import TemplateRenderError, render_template
 
+from app.core.pagination import paginate
 router = APIRouter(prefix="/templates", tags=["配置管理-配置生成"])
 
 
@@ -33,12 +34,7 @@ def list_templates(
         term = f"%{q}%"
         query = query.filter(ConfigTemplate.name.ilike(term))
     total = query.count()
-    items = (
-        query.order_by(ConfigTemplate.updated_at.desc())
-        .offset((page - 1) * page_size)
-        .limit(page_size)
-        .all()
-    )
+    items = paginate(query.order_by(ConfigTemplate.updated_at.desc()), page, page_size).all()
     return {"items": [template_dict(t) for t in items], "total": total}
 
 

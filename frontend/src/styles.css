@@ -183,10 +183,17 @@ select {
   flex: 1;
 }
 
-.pagination {
+/* 通用右对齐分页容器：标签页内（.pagination）与弹窗 / 抽屉内（.dialog-pagination）共用同一套间距与对齐规则 */
+.pagination,
+.dialog-pagination {
   display: flex;
   justify-content: flex-end;
   margin-top: 10px;
+}
+
+/* 弹窗 / 抽屉内分页不参与纵向伸缩，避免表格式内容压缩分页栏 */
+.dialog-pagination {
+  flex-shrink: 0;
 }
 
 .page.page-fill .el-tabs {
@@ -707,6 +714,8 @@ select {
   flex-wrap: wrap;
   row-gap: 4px;
   padding: 0;
+  /* 底栏仅提供分页（无左侧统计文案）时仍保持右对齐 */
+  margin-left: auto;
 }
 
 /* 单卡内表格去掉外框圆角冲突，保留行间细分隔线 */

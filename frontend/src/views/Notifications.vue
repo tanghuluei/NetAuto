@@ -13,9 +13,11 @@ import {
   updateNotificationChannel
 } from '../api'
 import { type NotificationChannel, type NotificationLog } from '../types'
-import { PAGE_SIZE_OPTIONS, readPageSize, savePageSize } from '../utils/pageSize'
+import { useListPagination } from '../composables/useListPagination'
+import { PAGE_SIZE_OPTIONS } from '../utils/pageSize'
 import { useRealtime } from '../utils/realtime'
 import MaskedPasswordInput from '../components/MaskedPasswordInput.vue'
+import PaginationBar from '../components/PaginationBar.vue'
 
 type TagType = 'primary' | 'success' | 'info' | 'warning' | 'danger'
 type ChannelType = 'email' | 'webhook' | 'wecom' | 'dingtalk' | 'feishu'
@@ -248,8 +250,6 @@ async function submitSend() {
 const logs = ref<NotificationLog[]>([])
 const logsLoading = ref(false)
 const logsTotal = ref(0)
-const logsPage = ref(1)
-const logsPageSize = ref(readPageSize('notifications.logs', 30, PAGE_SIZE_OPTIONS))
 const logFilters = reactive({
   q: '',
   channel_id: null as number | null,
@@ -275,29 +275,29 @@ async function loadLogs(showLoading = true) {
   }
 }
 
+// 发送记录分页统一交由公共分页逻辑处理（页码 / 每页条数持久化 / 翻页加载）
+const {
+  page: logsPage,
+  pageSize: logsPageSize,
+  reloadFirstPage: reloadLogsFirstPage,
+  handlePageChange: handleLogPageChange,
+  handleSizeChange: handleLogSizeChange
+} = useListPagination({
+  storageKey: 'notifications.logs',
+  defaultPageSize: 30,
+  pageSizeOptions: PAGE_SIZE_OPTIONS,
+  load: () => loadLogs()
+})
+
 function searchLogs() {
-  logsPage.value = 1
-  loadLogs()
+  reloadLogsFirstPage()
 }
 
 function resetLogFilters() {
   logFilters.q = ''
   logFilters.channel_id = null
   logFilters.status = ''
-  logsPage.value = 1
-  loadLogs()
-}
-
-function handleLogPageChange(value: number) {
-  logsPage.value = value
-  loadLogs()
-}
-
-function handleLogSizeChange(value: number) {
-  logsPageSize.value = value
-  savePageSize('notifications.logs', value)
-  logsPage.value = 1
-  loadLogs()
+  reloadLogsFirstPage()
 }
 
 function statusTagType(value: string): TagType {
@@ -445,19 +445,17 @@ onMounted(() => {
               </template>
             </el-table>
           </div>
-          <!-- 底栏：左侧总数统计（原统计文字）、右侧分页保持原绑定 -->
-          <div class="wb-footer">
-            <span class="wb-footer-info">共 {{ logsTotal }} 条</span>
-            <el-pagination
-              v-model:current-page="logsPage"
-              v-model:page-size="logsPageSize"
-              :page-sizes="PAGE_SIZE_OPTIONS"
-              :total="logsTotal"
-              layout="total, sizes, prev, pager, next"
-              @current-change="handleLogPageChange"
-              @size-change="handleLogSizeChange"
-            />
-          </div>
+          <!-- 底栏：公共分页组件统一总数统计与分页布局 -->
+          <PaginationBar
+            v-model:page="logsPage"
+            v-model:page-size="logsPageSize"
+            :total="logsTotal"
+            preset="list"
+            variant="footer"
+            info="共 {{ logsTotal }} 条"
+            @page-change="handleLogPageChange"
+            @size-change="handleLogSizeChange"
+          />
         </el-tab-pane>
       </el-tabs>
     </div>

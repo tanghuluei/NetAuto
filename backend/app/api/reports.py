@@ -15,6 +15,7 @@ from app.services.report_service import (
 )
 from app.services.task_runner import dispatch_report_generation
 
+from app.core.pagination import paginate
 router = APIRouter(prefix="/reports", tags=["报表中心"])
 
 
@@ -36,12 +37,7 @@ def list_reports(
     if status:
         query = query.filter(ReportRecord.status == status)
     total = query.count()
-    records = (
-        query.order_by(ReportRecord.created_at.desc(), ReportRecord.id.desc())
-        .offset((page - 1) * page_size)
-        .limit(page_size)
-        .all()
-    )
+    records = paginate(query.order_by(ReportRecord.created_at.desc(), ReportRecord.id.desc()), page, page_size).all()
     return {"items": [serialize_report(item) for item in records], "total": total}
 
 

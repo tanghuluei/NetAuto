@@ -12,6 +12,7 @@ from app.core.db import get_db
 from app.core.deps import get_current_user, get_or_404, require_admin
 from app.models import Backup, User
 
+from app.core.pagination import paginate
 router = APIRouter(prefix="/backups", tags=["设备管理-配置备份"])
 
 MAX_DIFF_ROWS = 20000
@@ -154,12 +155,7 @@ def list_backups(
     if device_id:
         query = query.filter(Backup.device_id == device_id)
     total = query.count()
-    items = (
-        query.order_by(Backup.created_at.desc(), Backup.id.desc())
-        .offset((page - 1) * page_size)
-        .limit(page_size)
-        .all()
-    )
+    items = paginate(query.order_by(Backup.created_at.desc(), Backup.id.desc()), page, page_size).all()
     return {"items": [backup_dict(b) for b in items], "total": total}
 
 

@@ -16,10 +16,32 @@ export interface UseListPaginationOptions {
   pageSizeOptions?: readonly number[]
 }
 
+/**
+ * 每页条数状态（读取 / 持久化 localStorage）。
+ * 供 useListPagination 内部复用，也供多页签共享同一 pageSize 的页面单独使用。
+ */
+export function usePaginationSize(
+  storageKey: string,
+  defaultPageSize = 30,
+  pageSizeOptions?: readonly number[]
+) {
+  const pageSize = ref(readPageSize(storageKey, defaultPageSize, pageSizeOptions))
+
+  /** 更新每页条数并写回 localStorage */
+  function setPageSize(value: number) {
+    pageSize.value = value
+    savePageSize(storageKey, value)
+  }
+
+  return { pageSize, setPageSize }
+}
+
 export function useListPagination(options: UseListPaginationOptions) {
   const page = ref(1)
-  const pageSize = ref(
-    readPageSize(options.storageKey, options.defaultPageSize ?? 30, options.pageSizeOptions)
+  const { pageSize, setPageSize } = usePaginationSize(
+    options.storageKey,
+    options.defaultPageSize ?? 30,
+    options.pageSizeOptions
   )
 
   /** 回到第一页并加载列表：用于筛选查询与重置筛选 */
@@ -36,8 +58,7 @@ export function useListPagination(options: UseListPaginationOptions) {
 
   /** 每页条数变化：持久化选择，回到第一页并重新加载 */
   function handleSizeChange(value: number) {
-    pageSize.value = value
-    savePageSize(options.storageKey, value)
+    setPageSize(value)
     page.value = 1
     void options.load()
   }

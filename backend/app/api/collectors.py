@@ -32,6 +32,7 @@ from app.services.collector_service import create_runs
 from app.services.concurrency import clamp_task_concurrency
 from app.services.task_runner import dispatch_collector_runs
 
+from app.core.pagination import paginate
 router = APIRouter(prefix="/collectors", tags=["配置管理-信息采集"])
 
 
@@ -408,12 +409,7 @@ def list_collection_tasks(
     if status:
         query = query.filter(CollectionTask.status == status)
     total = query.count()
-    items = (
-        query.order_by(CollectionTask.id.desc())
-        .offset((page - 1) * page_size)
-        .limit(page_size)
-        .all()
-    )
+    items = paginate(query.order_by(CollectionTask.id.desc()), page, page_size).all()
     stats = _collection_task_stats(db, [t.id for t in items])
     return {
         "items": [collection_task_dict(t, stats=stats.get(t.id)) for t in items],

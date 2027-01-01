@@ -94,7 +94,8 @@ def _list_filters(module: str, model, query, status: str, keyword: str, location
 
 def _build_router(module: str, prefix: str, label: str, create_model, update_model) -> APIRouter:
     model = workflow.MODULE_MODELS[module]
-    router = APIRouter(prefix=prefix, tags=[label])
+    from app.core.pagination import paginate
+router = APIRouter(prefix=prefix, tags=[label])
 
     def list_items(
         status: str = "",
@@ -113,12 +114,7 @@ def _build_router(module: str, prefix: str, label: str, create_model, update_mod
         page = max(1, page)
         page_size = min(max(1, page_size), 200)
         total = query.count()
-        items = (
-            query.order_by(model.id.desc())
-            .offset((page - 1) * page_size)
-            .limit(page_size)
-            .all()
-        )
+        items = paginate(query.order_by(model.id.desc()), page, page_size).all()
         return {
             "items": workflow.batch_request_dict(items, module, db),
             "total": total,
@@ -142,12 +138,7 @@ def _build_router(module: str, prefix: str, label: str, create_model, update_mod
             module, model, db.query(model), "pending", keyword, "", ""
         )
         total = query.count()
-        items = (
-            query.order_by(model.id.desc())
-            .offset((page - 1) * page_size)
-            .limit(page_size)
-            .all()
-        )
+        items = paginate(query.order_by(model.id.desc()), page, page_size).all()
         return {
             "items": workflow.batch_request_dict(items, module, db),
             "total": total,

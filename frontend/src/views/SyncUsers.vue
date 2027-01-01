@@ -16,6 +16,7 @@ import {
 } from '../api'
 import { type LdapBrowseNode, type LdapConfig, type LdapSyncRun, type Role, type User } from '../types'
 import { useListPagination } from '../composables/useListPagination'
+import PaginationBar from '../components/PaginationBar.vue'
 import { PAGE_SIZE_OPTIONS } from '../utils/pageSize'
 import MaskedPasswordInput from '../components/MaskedPasswordInput.vue'
 import { useRealtime } from '../utils/realtime'
@@ -757,19 +758,17 @@ onUnmounted(() => {
               </template>
             </el-table>
           </div>
-          <!-- 底栏：左侧同步用户总数（原页头统计）、右侧分页保持原绑定 -->
-          <div class="wb-footer">
-            <span class="wb-footer-info">共 {{ total }} 个同步用户</span>
-            <el-pagination
-              v-model:current-page="page"
-              v-model:page-size="pageSize"
-              :page-sizes="PAGE_SIZE_OPTIONS"
-              :total="total"
-              layout="total, sizes, prev, pager, next, jumper"
-              @current-change="handlePageChange"
-              @size-change="handleSizeChange"
-            />
-          </div>
+          <!-- 底栏：公共分页组件统一左侧同步用户总数与右侧分页 -->
+          <PaginationBar
+            v-model:page="page"
+            v-model:page-size="pageSize"
+            :total="total"
+            preset="list"
+            variant="footer"
+            info="共 {{ total }} 个同步用户"
+            @page-change="handlePageChange"
+            @size-change="handleSizeChange"
+          />
         </el-tab-pane>
 
         <el-tab-pane label="AD 域配置" name="config">

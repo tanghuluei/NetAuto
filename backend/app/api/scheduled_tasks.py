@@ -30,6 +30,7 @@ from app.services.discovery_service import (
 from app.services.scheduler_service import execute_scheduled_task
 from app.services.task_history_cleanup import DEFAULT_HISTORY_RETENTION_DAYS
 
+from app.core.pagination import paginate
 router = APIRouter(prefix="/scheduled-tasks", tags=["系统管理-定时任务"])
 
 
@@ -299,11 +300,7 @@ def list_scheduled_tasks(
         .order_by(ScheduledTask.id.desc())
     )
     total = query.count()
-    items = (
-        query.offset((page - 1) * page_size)
-        .limit(page_size)
-        .all()
-    )
+    items = paginate(query, page, page_size).all()
     return {
         "items": [scheduled_task_dict(item) for item in items],
         "total": total,
@@ -446,12 +443,7 @@ def list_scheduled_task_runs(
         ScheduledTaskRun.scheduled_task_id == scheduled_task_id
     )
     total = query.count()
-    runs = (
-        query.order_by(ScheduledTaskRun.id.desc())
-        .offset((page - 1) * page_size)
-        .limit(page_size)
-        .all()
-    )
+    runs = paginate(query.order_by(ScheduledTaskRun.id.desc()), page, page_size).all()
     return {"items": [scheduled_task_run_dict(run) for run in runs], "total": total}
 
 

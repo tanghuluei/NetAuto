@@ -37,7 +37,9 @@ import {
   updateRadiusBuiltinConfig
 } from '../api'
 import { type RadiusAuditLog, type RadiusBuiltinConfig, type RadiusExternalServer, type RadiusFailoverConfig, type RadiusNasClient, type RadiusPolicy, type RadiusPrimarySource, type RadiusSession, type RadiusVendor } from '../types'
-import { LOG_PAGE_SIZE_OPTIONS, PAGE_SIZE_OPTIONS, readPageSize, savePageSize } from '../utils/pageSize'
+import { useListPagination } from '../composables/useListPagination'
+import { LOG_PAGE_SIZE_OPTIONS, PAGE_SIZE_OPTIONS } from '../utils/pageSize'
+import PaginationBar from '../components/PaginationBar.vue'
 import { useRealtime } from '../utils/realtime'
 import MaskedPasswordInput from '../components/MaskedPasswordInput.vue'
 
@@ -688,8 +690,6 @@ async function submitAuthTest() {
 const sessions = ref<RadiusSession[]>([])
 const sessionsLoading = ref(false)
 const sessionsTotal = ref(0)
-const sessionsPage = ref(1)
-const sessionsPageSize = ref(readPageSize('radius.sessions', 30, PAGE_SIZE_OPTIONS))
 const sessionFilters = reactive({ q: '', status: '' })
 
 async function loadSessions(showLoading = true) {
@@ -710,31 +710,34 @@ async function loadSessions(showLoading = true) {
   }
 }
 
+// 计费会话分页：公共分页逻辑统一处理页码、页大小持久化与加载
+const {
+  page: sessionsPage,
+  pageSize: sessionsPageSize,
+  reloadFirstPage: reloadSessionsFirstPage,
+  handlePageChange: handleSessionsPageChange,
+  handleSizeChange: onSessionsSizeChange
+} = useListPagination({
+  storageKey: 'radius.sessions',
+  defaultPageSize: 30,
+  pageSizeOptions: PAGE_SIZE_OPTIONS,
+  load: () => loadSessions()
+})
+
 function searchSessions() {
-  sessionsPage.value = 1
-  loadSessions()
+  reloadSessionsFirstPage()
 }
 
 function resetSessionFilters() {
   sessionFilters.q = ''
   sessionFilters.status = ''
-  sessionsPage.value = 1
-  loadSessions()
-}
-
-function onSessionsSizeChange(size: number) {
-  sessionsPageSize.value = size
-  savePageSize('radius.sessions', size)
-  sessionsPage.value = 1
-  loadSessions()
+  reloadSessionsFirstPage()
 }
 
 // ---------- 审计日志 ----------
 const logs = ref<RadiusAuditLog[]>([])
 const logsLoading = ref(false)
 const logsTotal = ref(0)
-const logsPage = ref(1)
-const logsPageSize = ref(readPageSize('radius.audit', 30, LOG_PAGE_SIZE_OPTIONS))
 const logFilters = reactive({ q: '', event_type: '', status: '' })
 
 async function loadAuditLogs(showLoading = true) {
@@ -756,24 +759,29 @@ async function loadAuditLogs(showLoading = true) {
   }
 }
 
+// 审计日志分页：公共分页逻辑统一处理页码、页大小持久化与加载
+const {
+  page: logsPage,
+  pageSize: logsPageSize,
+  reloadFirstPage: reloadAuditLogsFirstPage,
+  handlePageChange: handleLogsPageChange,
+  handleSizeChange: onLogsSizeChange
+} = useListPagination({
+  storageKey: 'radius.audit',
+  defaultPageSize: 30,
+  pageSizeOptions: LOG_PAGE_SIZE_OPTIONS,
+  load: () => loadAuditLogs()
+})
+
 function searchLogs() {
-  logsPage.value = 1
-  loadAuditLogs()
+  reloadAuditLogsFirstPage()
 }
 
 function resetLogFilters() {
   logFilters.q = ''
   logFilters.event_type = ''
   logFilters.status = ''
-  logsPage.value = 1
-  loadAuditLogs()
-}
-
-function onLogsSizeChange(size: number) {
-  logsPageSize.value = size
-  savePageSize('radius.audit', size)
-  logsPage.value = 1
-  loadAuditLogs()
+  reloadAuditLogsFirstPage()
 }
 
 function eventTypeLabel(value: string) {
@@ -2133,20 +2141,17 @@ onMounted(() => {
               </template>
             </el-table>
           </div>
-          <div class="wb-footer">
-            <span class="wb-footer-info">
-              会话记录 · 共 {{ formatCount(sessionsTotal) }} 条
-            </span>
-            <el-pagination
-              v-model:current-page="sessionsPage"
-              v-model:page-size="sessionsPageSize"
-              :page-sizes="PAGE_SIZE_OPTIONS"
-              :total="sessionsTotal"
-              layout="total, sizes, prev, pager, next"
-              @current-change="() => loadSessions()"
-              @size-change="onSessionsSizeChange"
-            />
-          </div>
+          <PaginationBar
+            v-model:page="sessionsPage"
+            v-model:page-size="sessionsPageSize"
+            :total="sessionsTotal"
+            preset="list"
+            variant="footer"
+            @page-change="handleSessionsPageChange"
+            @size-change="onSessionsSizeChange"
+          >
+            <template #info>会话记录 · 共 {{ formatCount(sessionsTotal) }} 条</template>
+          </PaginationBar>
         </el-tab-pane>
 
         <!-- 审计日志 -->
@@ -2194,20 +2199,17 @@ onMounted(() => {
               </template>
             </el-table>
           </div>
-          <div class="wb-footer">
-            <span class="wb-footer-info">
-              事件记录 · 共 {{ formatCount(logsTotal) }} 条
-            </span>
-            <el-pagination
-              v-model:current-page="logsPage"
-              v-model:page-size="logsPageSize"
-              :page-sizes="LOG_PAGE_SIZE_OPTIONS"
-              :total="logsTotal"
-              layout="total, sizes, prev, pager, next"
-              @current-change="() => loadAuditLogs()"
-              @size-change="onLogsSizeChange"
-            />
-          </div>
+          <PaginationBar
+            v-model:page="logsPage"
+            v-model:page-size="logsPageSize"
+            :total="logsTotal"
+            preset="log"
+            variant="footer"
+            @page-change="handleLogsPageChange"
+            @size-change="onLogsSizeChange"
+          >
+            <template #info>事件记录 · 共 {{ formatCount(logsTotal) }} 条</template>
+          </PaginationBar>
         </el-tab-pane>
       </el-tabs>
     </div>

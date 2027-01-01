@@ -17,7 +17,10 @@ import {
 } from '../api'
 import { type ConfigCheckConditionMode, type ConfigCheckItem, type ConfigCheckRule, type ConfigCheckRun, type ConfigCheckRunDetail, type ConfigCheckStep } from '../types'
 import DevicePicker from '../components/DevicePicker.vue'
-import { DIALOG_PAGE_SIZE_OPTIONS, PAGE_SIZE_OPTIONS, readPageSize, savePageSize } from '../utils/pageSize'
+import PaginationBar from '../components/PaginationBar.vue'
+import { useListPagination } from '../composables/useListPagination'
+import { useLocalPagination } from '../composables/useLocalPagination'
+import { DIALOG_PAGE_SIZE_OPTIONS, PAGE_SIZE_OPTIONS } from '../utils/pageSize'
 import { useSingleExpand } from '../utils/singleExpand'
 import { useTabQuery } from '../utils/tabQuery'
 import { useRealtime } from '../utils/realtime'
@@ -76,8 +79,6 @@ const activeTab = useTabQuery<'runs' | 'rules'>(['runs', 'rules'], 'runs')
 // ---------- 检查记录 ----------
 const runs = ref<ConfigCheckRun[]>([])
 const runTotal = ref(0)
-const runPage = ref(1)
-const runPageSize = ref(readPageSize('config_check_runs', 30, PAGE_SIZE_OPTIONS))
 const runLoading = ref(false)
 const runStatus = ref('')
 const runKeyword = ref('')
@@ -86,30 +87,21 @@ const detailVisible = ref(false)
 const detailLoading = ref(false)
 const detail = ref<ConfigCheckRunDetail | null>(null)
 const detailId = ref<number | null>(null)
-const resultPage = ref(1)
-const resultPageSize = ref(readPageSize('config_check_results', 20, DIALOG_PAGE_SIZE_OPTIONS))
-const resultTotal = computed(() => detail.value?.results?.length || 0)
-const pagedResults = computed(() => {
-  const results = detail.value?.results || []
-  const start = (resultPage.value - 1) * resultPageSize.value
-  return results.slice(start, start + resultPageSize.value)
+// 详情抽屉检查结果本地分页：公共 composable 统一处理切片、页大小持久化与越界回退
+const {
+  page: resultPage,
+  pageSize: resultPageSize,
+  total: resultTotal,
+  items: pagedResults,
+  handleSizeChange: handleResultSizeChange
+} = useLocalPagination({
+  storageKey: 'config_check_results',
+  source: () => detail.value?.results,
+  defaultPageSize: 20,
+  pageSizeOptions: DIALOG_PAGE_SIZE_OPTIONS
 })
 const resultTableRef = ref()
 const handleResultExpandChange = useSingleExpand(resultTableRef)
-
-function handleResultSizeChange(value: number) {
-  resultPageSize.value = value
-  savePageSize('config_check_results', value)
-  resultPage.value = 1
-}
-
-watch(
-  () => resultTotal.value,
-  (total) => {
-    const maxPage = Math.max(1, Math.ceil(total / resultPageSize.value))
-    if (resultPage.value > maxPage) resultPage.value = maxPage
-  }
-)
 
 const runStatusMap: Record<string, { label: string; type: TagType }> = {
   pending: { label: '等待中', type: 'info' },
@@ -208,9 +200,22 @@ async function loadRuns(showLoading = true) {
   }
 }
 
+// 检查记录分页：公共分页逻辑统一处理页码、页大小持久化与加载
+const {
+  page: runPage,
+  pageSize: runPageSize,
+  reloadFirstPage: reloadRunsFirstPage,
+  handlePageChange: handleRunPageChange,
+  handleSizeChange: handleRunSizeChange
+} = useListPagination({
+  storageKey: 'config_check_runs',
+  defaultPageSize: 30,
+  pageSizeOptions: PAGE_SIZE_OPTIONS,
+  load: () => loadRuns()
+})
+
 function searchRuns() {
-  runPage.value = 1
-  loadRuns()
+  reloadRunsFirstPage()
 }
 
 /** 规则列表在前端按关键词过滤，查询按钮用于重新拉取最新规则 */
@@ -226,20 +231,7 @@ function resetRuleFilters() {
 function resetRunFilters() {
   runStatus.value = ''
   runKeyword.value = ''
-  runPage.value = 1
-  loadRuns()
-}
-
-function handleRunPageChange(value: number) {
-  runPage.value = value
-  loadRuns()
-}
-
-function handleRunSizeChange(value: number) {
-  runPageSize.value = value
-  savePageSize('config_check_runs', value)
-  runPage.value = 1
-  loadRuns()
+  reloadRunsFirstPage()
 }
 
 let detailRequestSeq = 0
@@ -840,19 +832,17 @@ onMounted(() => {
           </el-table>
         </div>
 
-        <!-- 底部：统计信息与分页 -->
-        <div class="wb-footer">
-          <span class="wb-footer-info">共 {{ runTotal }} 条检查记录</span>
-          <el-pagination
-            v-model:current-page="runPage"
-            v-model:page-size="runPageSize"
-            :page-sizes="PAGE_SIZE_OPTIONS"
-            :total="runTotal"
-            layout="total, sizes, prev, pager, next, jumper"
-            @current-change="handleRunPageChange"
-            @size-change="handleRunSizeChange"
-          />
-        </div>
+        <!-- 底部：公共分页组件统一统计信息与分页 -->
+        <PaginationBar
+          v-model:page="runPage"
+          v-model:page-size="runPageSize"
+          :total="runTotal"
+          preset="list"
+          variant="footer"
+          info="共 {{ runTotal }} 条检查记录"
+          @page-change="handleRunPageChange"
+          @size-change="handleRunSizeChange"
+        />
       </el-tab-pane>
 
       <el-tab-pane label="检查规则" name="rules">
@@ -1514,16 +1504,15 @@ onMounted(() => {
             </el-table-column>
             <el-table-column prop="message" label="说明" min-width="320" show-overflow-tooltip />
           </el-table>
-          <div class="pagination detail-pagination">
-            <el-pagination
-              v-model:current-page="resultPage"
-              v-model:page-size="resultPageSize"
-              :page-sizes="DIALOG_PAGE_SIZE_OPTIONS"
-              :total="resultTotal"
-              layout="total, sizes, prev, pager, next, jumper"
-              @size-change="handleResultSizeChange"
-            />
-          </div>
+          <!-- 抽屉内统一使用公共分页组件（dialog 预设 / dialog 容器样式） -->
+          <PaginationBar
+            v-model:page="resultPage"
+            v-model:page-size="resultPageSize"
+            :total="resultTotal"
+            preset="dialog"
+            variant="dialog"
+            @size-change="handleResultSizeChange"
+          />
         </template>
       </div>
     </el-drawer>

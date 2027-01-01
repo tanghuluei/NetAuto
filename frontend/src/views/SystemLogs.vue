@@ -12,7 +12,9 @@ import {
 import { useAuthStore } from '../stores/auth'
 import { type NetworkBusinessLogItem, type RuntimeLogItem, type SystemLog } from '../types'
 import { formatNetworkStatusText, localizeNetworkLogText } from '../utils/network'
-import { LOG_PAGE_SIZE_OPTIONS, readPageSize, savePageSize } from '../utils/pageSize'
+import { useListPagination } from '../composables/useListPagination'
+import { LOG_PAGE_SIZE_OPTIONS } from '../utils/pageSize'
+import PaginationBar from '../components/PaginationBar.vue'
 import { useTabQuery } from '../utils/tabQuery'
 import { useRealtime } from '../utils/realtime'
 
@@ -32,8 +34,6 @@ if (!auth.isAdmin && (activeTab.value === 'business' || activeTab.value === 'run
 const loading = ref(false)
 const logs = ref<SystemLog[]>([])
 const total = ref(0)
-const page = ref(1)
-const pageSize = ref(readPageSize('system-logs', 30, LOG_PAGE_SIZE_OPTIONS))
 // 三个标签页共用顶部一个搜索框，按当前标签页匹配不同字段
 const keyword = ref('')
 const searchPlaceholder = computed(() => {
@@ -139,8 +139,6 @@ const visibleLogs = computed(() =>
 const businessLoading = ref(false)
 const businessLogs = ref<NetworkBusinessLogItem[]>([])
 const businessTotal = ref(0)
-const businessPage = ref(1)
-const businessPageSize = ref(readPageSize('business-logs', 30, LOG_PAGE_SIZE_OPTIONS))
 const businessLevel = ref('')
 
 // 运行日志：只读展示 backend.log 各服务关键信息（不写数据库），读取接口已按时间倒序
@@ -155,8 +153,6 @@ const RUNTIME_LOG_SERVICES = [
 const runtimeLoading = ref(false)
 const runtimeLogs = ref<RuntimeLogItem[]>([])
 const runtimeTotal = ref(0)
-const runtimePage = ref(1)
-const runtimePageSize = ref(readPageSize('runtime-logs', 30, LOG_PAGE_SIZE_OPTIONS))
 const runtimeService = ref('')
 const runtimeLevel = ref('')
 
@@ -182,16 +178,55 @@ async function loadLogs(showLoading = true) {
   }
 }
 
+// 审计日志分页：公共分页逻辑统一处理页码、页大小持久化与加载
+const {
+  page,
+  pageSize,
+  reloadFirstPage: reloadAuditFirstPage,
+  handlePageChange,
+  handleSizeChange
+} = useListPagination({
+  storageKey: 'system-logs',
+  defaultPageSize: 30,
+  pageSizeOptions: LOG_PAGE_SIZE_OPTIONS,
+  load: () => loadLogs()
+})
+
+// 业务日志分页：同为服务端分页，使用日志分页预设
+const {
+  page: businessPage,
+  pageSize: businessPageSize,
+  reloadFirstPage: reloadBusinessFirstPage,
+  handlePageChange: handleBusinessPageChange,
+  handleSizeChange: handleBusinessSizeChange
+} = useListPagination({
+  storageKey: 'business-logs',
+  defaultPageSize: 30,
+  pageSizeOptions: LOG_PAGE_SIZE_OPTIONS,
+  load: () => loadBusinessLogs()
+})
+
+// 运行日志分页：同为服务端分页，使用日志分页预设
+const {
+  page: runtimePage,
+  pageSize: runtimePageSize,
+  reloadFirstPage: reloadRuntimeFirstPage,
+  handlePageChange: handleRuntimePageChange,
+  handleSizeChange: handleRuntimeSizeChange
+} = useListPagination({
+  storageKey: 'runtime-logs',
+  defaultPageSize: 30,
+  pageSizeOptions: LOG_PAGE_SIZE_OPTIONS,
+  load: () => loadRuntimeLogs()
+})
+
 function search() {
   if (activeTab.value === 'business') {
-    businessPage.value = 1
-    loadBusinessLogs()
+    reloadBusinessFirstPage()
   } else if (activeTab.value === 'runtime') {
-    runtimePage.value = 1
-    loadRuntimeLogs()
+    reloadRuntimeFirstPage()
   } else {
-    page.value = 1
-    loadLogs()
+    reloadAuditFirstPage()
   }
 }
 
@@ -199,53 +234,14 @@ function resetFilters() {
   keyword.value = ''
   if (activeTab.value === 'business') {
     businessLevel.value = ''
-    businessPage.value = 1
-    loadBusinessLogs()
+    reloadBusinessFirstPage()
   } else if (activeTab.value === 'runtime') {
     runtimeService.value = ''
     runtimeLevel.value = ''
-    runtimePage.value = 1
-    loadRuntimeLogs()
+    reloadRuntimeFirstPage()
   } else {
-    page.value = 1
-    loadLogs()
+    reloadAuditFirstPage()
   }
-}
-
-function handlePageChange(value: number) {
-  page.value = value
-  loadLogs()
-}
-
-function handleSizeChange(value: number) {
-  pageSize.value = value
-  savePageSize('system-logs', value)
-  page.value = 1
-  loadLogs()
-}
-
-function handleBusinessPageChange(value: number) {
-  businessPage.value = value
-  loadBusinessLogs()
-}
-
-function handleBusinessSizeChange(value: number) {
-  businessPageSize.value = value
-  savePageSize('business-logs', value)
-  businessPage.value = 1
-  loadBusinessLogs()
-}
-
-function handleRuntimePageChange(value: number) {
-  runtimePage.value = value
-  loadRuntimeLogs()
-}
-
-function handleRuntimeSizeChange(value: number) {
-  runtimePageSize.value = value
-  savePageSize('runtime-logs', value)
-  runtimePage.value = 1
-  loadRuntimeLogs()
 }
 
 /** 运行日志级别标签类型：错误 / 严重红色，警告橙色，关键信息蓝色 */
@@ -596,14 +592,11 @@ function onTabChange(tab: string | number) {
   // 搜索框共用，切换标签页时清空关键词并刷新当前标签页数据
   keyword.value = ''
   if (tab === 'business') {
-    businessPage.value = 1
-    loadBusinessLogs()
+    reloadBusinessFirstPage()
   } else if (tab === 'runtime') {
-    runtimePage.value = 1
-    loadRuntimeLogs()
+    reloadRuntimeFirstPage()
   } else {
-    page.value = 1
-    loadLogs()
+    reloadAuditFirstPage()
   }
 }
 
@@ -730,17 +723,16 @@ onMounted(reloadActive)
             </el-table>
           </div>
 
-          <div class="pagination">
-            <el-pagination
-              v-model:current-page="page"
-              v-model:page-size="pageSize"
-              :page-sizes="LOG_PAGE_SIZE_OPTIONS"
-              :total="total"
-              layout="total, sizes, prev, pager, next, jumper"
-              @current-change="handlePageChange"
-              @size-change="handleSizeChange"
-            />
-          </div>
+          <!-- 公共分页组件：普通标签页容器 + 日志分页预设 -->
+          <PaginationBar
+            v-model:page="page"
+            v-model:page-size="pageSize"
+            :total="total"
+            preset="log"
+            variant="plain"
+            @page-change="handlePageChange"
+            @size-change="handleSizeChange"
+          />
         </el-tab-pane>
 
         <el-tab-pane v-if="auth.isAdmin" label="业务日志" name="business">
@@ -794,17 +786,16 @@ onMounted(reloadActive)
               </el-table>
             </div>
 
-            <div class="pagination">
-              <el-pagination
-                v-model:current-page="businessPage"
-                v-model:page-size="businessPageSize"
-                :page-sizes="LOG_PAGE_SIZE_OPTIONS"
-                :total="businessTotal"
-                layout="total, sizes, prev, pager, next, jumper"
-                @current-change="handleBusinessPageChange"
-                @size-change="handleBusinessSizeChange"
-              />
-            </div>
+            <!-- 公共分页组件：普通标签页容器 + 日志分页预设 -->
+            <PaginationBar
+              v-model:page="businessPage"
+              v-model:page-size="businessPageSize"
+              :total="businessTotal"
+              preset="log"
+              variant="plain"
+              @page-change="handleBusinessPageChange"
+              @size-change="handleBusinessSizeChange"
+            />
           </div>
         </el-tab-pane>
 
@@ -842,17 +833,16 @@ onMounted(reloadActive)
               </el-table>
             </div>
 
-            <div class="pagination">
-              <el-pagination
-                v-model:current-page="runtimePage"
-                v-model:page-size="runtimePageSize"
-                :page-sizes="LOG_PAGE_SIZE_OPTIONS"
-                :total="runtimeTotal"
-                layout="total, sizes, prev, pager, next, jumper"
-                @current-change="handleRuntimePageChange"
-                @size-change="handleRuntimeSizeChange"
-              />
-            </div>
+            <!-- 公共分页组件：普通标签页容器 + 日志分页预设 -->
+            <PaginationBar
+              v-model:page="runtimePage"
+              v-model:page-size="runtimePageSize"
+              :total="runtimeTotal"
+              preset="log"
+              variant="plain"
+              @page-change="handleRuntimePageChange"
+              @size-change="handleRuntimeSizeChange"
+            />
           </div>
         </el-tab-pane>
       </el-tabs>

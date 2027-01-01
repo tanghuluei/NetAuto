@@ -13,6 +13,7 @@ import {
 import { type Role, type User } from '../types'
 import { useAuthStore } from '../stores/auth'
 import { useListPagination } from '../composables/useListPagination'
+import PaginationBar from '../components/PaginationBar.vue'
 import { PAGE_SIZE_OPTIONS } from '../utils/pageSize'
 import MaskedPasswordInput from '../components/MaskedPasswordInput.vue'
 import { validatePasswordPolicy } from '../utils/password'
@@ -285,19 +286,17 @@ onMounted(() => {
         </el-table>
       </div>
 
-      <!-- 底部：左侧统计信息、右侧分页保持原配置与绑定 -->
-      <div class="wb-footer">
-        <span class="wb-footer-info">共 {{ total }} 个用户</span>
-        <el-pagination
-          v-model:current-page="page"
-          v-model:page-size="pageSize"
-          :page-sizes="PAGE_SIZE_OPTIONS"
-          :total="total"
-          layout="total, sizes, prev, pager, next, jumper"
-          @current-change="handlePageChange"
-          @size-change="handleSizeChange"
-        />
-      </div>
+      <!-- 底部：公共分页组件统一底栏统计与分页布局 -->
+      <PaginationBar
+        v-model:page="page"
+        v-model:page-size="pageSize"
+        :total="total"
+        preset="list"
+        variant="footer"
+        info="共 {{ total }} 个用户"
+        @page-change="handlePageChange"
+        @size-change="handleSizeChange"
+      />
     </div>
 
     <el-dialog
