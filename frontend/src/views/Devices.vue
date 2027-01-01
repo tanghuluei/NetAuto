@@ -39,7 +39,6 @@ import ConfigDiff from '../components/ConfigDiff.vue'
 import MaskedPasswordInput from '../components/MaskedPasswordInput.vue'
 import { useListPagination } from '../composables/useListPagination'
 import { useLocalPagination } from '../composables/useLocalPagination'
-import { DIALOG_PAGE_SIZE_OPTIONS, PAGE_SIZE_OPTIONS } from '../utils/pageSize'
 import PaginationBar from '../components/PaginationBar.vue'
 import { type Backup, type BackupDiff, type Device, type DeviceImportResult, type Vendor } from '../types'
 import { usePageHeaderStore } from '../stores/pageHeader'
@@ -165,8 +164,6 @@ const {
 } = useLocalPagination({
   storageKey: 'devices.backups',
   source: () => backupRows.value,
-  defaultPageSize: 20,
-  pageSizeOptions: DIALOG_PAGE_SIZE_OPTIONS
 })
 // 配置比对：跨设备列出全部备份，可任选两份比较
 const compareVisible = ref(false)
@@ -194,8 +191,6 @@ const {
 } = useLocalPagination({
   storageKey: 'devices.compare',
   source: () => filteredCompareRows.value,
-  defaultPageSize: 20,
-  pageSizeOptions: DIALOG_PAGE_SIZE_OPTIONS
 })
 watch(compareKeyword, () => {
   comparePage.value = 1
@@ -287,8 +282,6 @@ watch(
 const { page, pageSize, reloadFirstPage: search, handlePageChange, handleSizeChange } =
   useListPagination({
     storageKey: 'devices',
-    defaultPageSize: 30,
-    pageSizeOptions: PAGE_SIZE_OPTIONS,
     load: loadDevices
   })
 
@@ -933,7 +926,6 @@ onMounted(async () => {
         v-model:page="page"
         v-model:page-size="pageSize"
         :total="total"
-        preset="list"
         variant="footer"
         @page-change="handlePageChange"
         @size-change="handleSizeChange"
@@ -1274,6 +1266,7 @@ show running-config"
       top="6vh"
       destroy-on-close
       :close-on-click-modal="false"
+      class="pagination-dialog"
     >
       <div class="toolbar">
         <span class="muted">该设备的备份记录</span>
@@ -1284,51 +1277,54 @@ show running-config"
           开始对比（{{ selectedBackups.length }}/2）
         </el-button>
       </div>
-      <el-table
-        ref="backupTableRef"
-        v-loading="backupLoading"
-        :data="pagedBackupRows"
-        row-key="id"
-        border
-        stripe
-        @selection-change="handleBackupSelectionChange"
-      >
-        <el-table-column type="selection" width="46" :selectable="canSelectBackup" :reserve-selection="true" />
-        <el-table-column prop="id" label="ID" width="70" />
-        <el-table-column prop="source" label="来源" width="120">
-          <template #default="{ row }">
-            <span>{{ sourceLabel(row.source) }}</span>
+      <!-- 备份表格占满弹窗剩余高度内部滚动，分页固定在底部一行 -->
+      <div class="pagination-table-wrap">
+        <el-table
+          ref="backupTableRef"
+          v-loading="backupLoading"
+          :data="pagedBackupRows"
+          row-key="id"
+          height="100%"
+          border
+          stripe
+          @selection-change="handleBackupSelectionChange"
+        >
+          <el-table-column type="selection" width="46" :selectable="canSelectBackup" :reserve-selection="true" />
+          <el-table-column prop="id" label="ID" width="70" />
+          <el-table-column prop="source" label="来源" width="120">
+            <template #default="{ row }">
+              <span>{{ sourceLabel(row.source) }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="变更" width="100">
+            <template #default="{ row }">
+              <el-tag v-if="row.is_changed" type="warning" size="small">有变更</el-tag>
+              <el-tag v-else type="info" size="small" effect="plain">无变更</el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="大小" width="100">
+            <template #default="{ row }">{{ (row.size ?? 0) }} B</template>
+          </el-table-column>
+          <el-table-column label="创建时间" min-width="165">
+            <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
+          </el-table-column>
+          <el-table-column label="操作" width="110">
+            <template #default="{ row }">
+              <el-button link type="primary" :icon="Download" @click="handleBackupDownload(row)">
+                下载
+              </el-button>
+            </template>
+          </el-table-column>
+          <template #empty>
+            <el-empty description="暂无备份记录" :image-size="56" />
           </template>
-        </el-table-column>
-        <el-table-column label="变更" width="100">
-          <template #default="{ row }">
-            <el-tag v-if="row.is_changed" type="warning" size="small">有变更</el-tag>
-            <el-tag v-else type="info" size="small" effect="plain">无变更</el-tag>
-          </template>
-        </el-table-column>
-        <el-table-column label="大小" width="100">
-          <template #default="{ row }">{{ (row.size ?? 0) }} B</template>
-        </el-table-column>
-        <el-table-column label="创建时间" min-width="165">
-          <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
-        </el-table-column>
-        <el-table-column label="操作" width="110">
-          <template #default="{ row }">
-            <el-button link type="primary" :icon="Download" @click="handleBackupDownload(row)">
-              下载
-            </el-button>
-          </template>
-        </el-table-column>
-        <template #empty>
-          <el-empty description="暂无备份记录" :image-size="56" />
-        </template>
-      </el-table>
-      <!-- 弹窗内统一使用公共分页组件（dialog 预设 / dialog 容器样式） -->
+        </el-table>
+      </div>
+      <!-- 弹窗内统一使用公共分页组件（固定在底部一行，dialog 容器样式） -->
       <PaginationBar
         v-model:page="backupPage"
         v-model:page-size="backupPageSize"
         :total="backupTotal"
-        preset="dialog"
         variant="dialog"
         @size-change="handleBackupSizeChange"
       />
@@ -1341,6 +1337,7 @@ show running-config"
       top="6vh"
       destroy-on-close
       :close-on-click-modal="false"
+      class="pagination-dialog"
     >
       <div class="toolbar">
         <el-input
@@ -1360,52 +1357,54 @@ show running-config"
           开始比对（{{ compareSelected.length }}/2）
         </el-button>
       </div>
-      <el-table
-        ref="compareTableRef"
-        v-loading="compareLoading"
-        :data="pagedCompareRows"
-        row-key="id"
-        border
-        stripe
-        height="58vh"
-        @selection-change="handleCompareSelectionChange"
-      >
-        <el-table-column type="selection" width="46" :selectable="canSelectCompare" :reserve-selection="true" />
-        <el-table-column prop="id" label="ID" width="70" />
-        <el-table-column label="设备" min-width="160" show-overflow-tooltip>
-          <template #default="{ row }">{{ row.device_name || row.device_id }}</template>
-        </el-table-column>
-        <el-table-column label="地址" min-width="160">
-          <template #default="{ row }">{{ row.address || '-' }}</template>
-        </el-table-column>
-        <el-table-column label="来源" width="110">
-          <template #default="{ row }">{{ sourceLabel(row.source) }}</template>
-        </el-table-column>
-        <el-table-column label="变更" width="90">
-          <template #default="{ row }">
-            <el-tag v-if="row.is_changed" type="warning" size="small">有变更</el-tag>
-            <el-tag v-else type="info" size="small" effect="plain">无变更</el-tag>
+      <!-- 比对表格占满弹窗剩余高度内部滚动，分页固定在底部一行 -->
+      <div class="pagination-table-wrap">
+        <el-table
+          ref="compareTableRef"
+          v-loading="compareLoading"
+          :data="pagedCompareRows"
+          row-key="id"
+          border
+          stripe
+          height="100%"
+          @selection-change="handleCompareSelectionChange"
+        >
+          <el-table-column type="selection" width="46" :selectable="canSelectCompare" :reserve-selection="true" />
+          <el-table-column prop="id" label="ID" width="70" />
+          <el-table-column label="设备" min-width="160" show-overflow-tooltip>
+            <template #default="{ row }">{{ row.device_name || row.device_id }}</template>
+          </el-table-column>
+          <el-table-column label="地址" min-width="160">
+            <template #default="{ row }">{{ row.address || '-' }}</template>
+          </el-table-column>
+          <el-table-column label="来源" width="110">
+            <template #default="{ row }">{{ sourceLabel(row.source) }}</template>
+          </el-table-column>
+          <el-table-column label="变更" width="90">
+            <template #default="{ row }">
+              <el-tag v-if="row.is_changed" type="warning" size="small">有变更</el-tag>
+              <el-tag v-else type="info" size="small" effect="plain">无变更</el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="大小" width="100">
+            <template #default="{ row }">{{ row.size ?? 0 }} B</template>
+          </el-table-column>
+          <el-table-column label="创建人" width="120">
+            <template #default="{ row }">{{ row.created_by || '-' }}</template>
+          </el-table-column>
+          <el-table-column label="备份时间" min-width="165">
+            <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
+          </el-table-column>
+          <template #empty>
+            <el-empty description="暂无备份记录" :image-size="56" />
           </template>
-        </el-table-column>
-        <el-table-column label="大小" width="100">
-          <template #default="{ row }">{{ row.size ?? 0 }} B</template>
-        </el-table-column>
-        <el-table-column label="创建人" width="120">
-          <template #default="{ row }">{{ row.created_by || '-' }}</template>
-        </el-table-column>
-        <el-table-column label="备份时间" min-width="165">
-          <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
-        </el-table-column>
-        <template #empty>
-          <el-empty description="暂无备份记录" :image-size="56" />
-        </template>
-      </el-table>
-      <!-- 弹窗内统一使用公共分页组件（dialog 预设 / dialog 容器样式） -->
+        </el-table>
+      </div>
+      <!-- 弹窗内统一使用公共分页组件（固定在底部一行，dialog 容器样式） -->
       <PaginationBar
         v-model:page="comparePage"
         v-model:page-size="comparePageSize"
         :total="compareTotal"
-        preset="dialog"
         variant="dialog"
         @size-change="handleCompareSizeChange"
       />

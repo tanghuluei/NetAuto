@@ -21,7 +21,6 @@ import DevicePicker from '../components/DevicePicker.vue'
 import MaskedPasswordInput from '../components/MaskedPasswordInput.vue'
 import PaginationBar from '../components/PaginationBar.vue'
 import { useListPagination } from '../composables/useListPagination'
-import { DRAWER_PAGE_SIZE_OPTIONS, PAGE_SIZE_OPTIONS } from '../utils/pageSize'
 import { useSingleExpand } from '../utils/singleExpand'
 import { useRealtime } from '../utils/realtime'
 
@@ -259,8 +258,6 @@ const {
   handleSizeChange: handlePageSize
 } = useListPagination({
   storageKey: 'scheduled-tasks',
-  defaultPageSize: 30,
-  pageSizeOptions: PAGE_SIZE_OPTIONS,
   load: () => loadAll()
 })
 
@@ -1071,7 +1068,7 @@ async function loadRuns(row: ScheduledTask, showLoading = true) {
   }
 }
 
-// 执行记录抽屉分页：使用抽屉统一预设 50/100/200/500，默认每页 50 条
+// 执行记录抽屉分页：使用全站统一分页选项 50/100/200/500，默认每页 50 条
 const {
   page: runsPage,
   pageSize: runsPageSize,
@@ -1079,8 +1076,6 @@ const {
   handleSizeChange: handleRunsSize
 } = useListPagination({
   storageKey: 'scheduled-tasks.runs',
-  defaultPageSize: 50,
-  pageSizeOptions: DRAWER_PAGE_SIZE_OPTIONS,
   load: () => (runsTarget.value ? loadRuns(runsTarget.value) : undefined)
 })
 
@@ -1234,7 +1229,6 @@ onMounted(() => {
         v-model:page="page"
         v-model:page-size="pageSize"
         :total="total"
-        preset="list"
         variant="plain"
         @page-change="handlePage"
         @size-change="handlePageSize"
@@ -1930,63 +1924,66 @@ onMounted(() => {
       v-model="runsVisible"
       :title="`运行记录 - ${runsTarget?.name || ''}`"
       size="900px"
+      class="pagination-drawer"
     >
-      <el-table
-        ref="runsTableRef"
-        v-loading="runsLoading"
-        :data="runs"
-        row-key="id"
-        border
-        size="small"
-        @expand-change="handleRunsExpandChange"
-      >
-        <el-table-column type="expand" width="48">
-          <template #default="{ row }">
-            <div class="run-message-detail">
-              <div class="run-message-detail__label">消息详情</div>
-              <div class="run-message-detail__content">{{ row.message || '无消息详情' }}</div>
-            </div>
+      <div class="pagination-table-wrap">
+        <el-table
+          ref="runsTableRef"
+          v-loading="runsLoading"
+          :data="runs"
+          row-key="id"
+          height="100%"
+          border
+          size="small"
+          @expand-change="handleRunsExpandChange"
+        >
+          <el-table-column type="expand" width="48">
+            <template #default="{ row }">
+              <div class="run-message-detail">
+                <div class="run-message-detail__label">消息详情</div>
+                <div class="run-message-detail__content">{{ row.message || '无消息详情' }}</div>
+              </div>
+            </template>
+          </el-table-column>
+          <el-table-column prop="id" label="ID" width="70" />
+          <el-table-column label="触发方式" width="100">
+            <template #default="{ row }">{{ row.trigger === 'manual' ? '手动' : '定时' }}</template>
+          </el-table-column>
+          <el-table-column label="创建人" width="110">
+            <template #default="{ row }">{{ row.created_by || '-' }}</template>
+          </el-table-column>
+          <el-table-column label="状态" width="100">
+            <template #default="{ row }">
+              <el-tag :type="statusInfo(row.status).type" size="small">
+                {{ statusInfo(row.status).label }}
+              </el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="结果" min-width="220">
+            <template #default="{ row }">
+              成功 {{ row.succeeded }} / 失败 {{ row.failed }} / 共 {{ row.total }}（{{ runPercent(row) }}%）
+            </template>
+          </el-table-column>
+          <el-table-column prop="message" label="消息" min-width="220" show-overflow-tooltip>
+            <template #default="{ row }">{{ row.message || '-' }}</template>
+          </el-table-column>
+          <el-table-column label="开始时间" min-width="160">
+            <template #default="{ row }">{{ formatTime(row.started_at) }}</template>
+          </el-table-column>
+          <el-table-column label="结束时间" min-width="160">
+            <template #default="{ row }">{{ formatTime(row.finished_at) }}</template>
+          </el-table-column>
+          <template #empty>
+            <el-empty description="暂无运行记录" :image-size="72" />
           </template>
-        </el-table-column>
-        <el-table-column prop="id" label="ID" width="70" />
-        <el-table-column label="触发方式" width="100">
-          <template #default="{ row }">{{ row.trigger === 'manual' ? '手动' : '定时' }}</template>
-        </el-table-column>
-        <el-table-column label="创建人" width="110">
-          <template #default="{ row }">{{ row.created_by || '-' }}</template>
-        </el-table-column>
-        <el-table-column label="状态" width="100">
-          <template #default="{ row }">
-            <el-tag :type="statusInfo(row.status).type" size="small">
-              {{ statusInfo(row.status).label }}
-            </el-tag>
-          </template>
-        </el-table-column>
-        <el-table-column label="结果" min-width="220">
-          <template #default="{ row }">
-            成功 {{ row.succeeded }} / 失败 {{ row.failed }} / 共 {{ row.total }}（{{ runPercent(row) }}%）
-          </template>
-        </el-table-column>
-        <el-table-column prop="message" label="消息" min-width="220" show-overflow-tooltip>
-          <template #default="{ row }">{{ row.message || '-' }}</template>
-        </el-table-column>
-        <el-table-column label="开始时间" min-width="160">
-          <template #default="{ row }">{{ formatTime(row.started_at) }}</template>
-        </el-table-column>
-        <el-table-column label="结束时间" min-width="160">
-          <template #default="{ row }">{{ formatTime(row.finished_at) }}</template>
-        </el-table-column>
-        <template #empty>
-          <el-empty description="暂无运行记录" :image-size="72" />
-        </template>
-      </el-table>
+        </el-table>
+      </div>
 
-      <!-- 抽屉内统一使用公共分页组件（drawer 预设 50/100/200/500 / dialog 容器样式） -->
+      <!-- 抽屉内统一使用公共分页组件（固定在底部一行，dialog 容器样式） -->
       <PaginationBar
         v-model:page="runsPage"
         v-model:page-size="runsPageSize"
         :total="runsTotal"
-        preset="drawer"
         variant="dialog"
         @page-change="handleRunsPage"
         @size-change="handleRunsSize"

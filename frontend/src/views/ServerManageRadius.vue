@@ -38,7 +38,6 @@ import {
 } from '../api'
 import { type RadiusAuditLog, type RadiusBuiltinConfig, type RadiusExternalServer, type RadiusFailoverConfig, type RadiusNasClient, type RadiusPolicy, type RadiusPrimarySource, type RadiusSession, type RadiusVendor } from '../types'
 import { useListPagination } from '../composables/useListPagination'
-import { LOG_PAGE_SIZE_OPTIONS, PAGE_SIZE_OPTIONS } from '../utils/pageSize'
 import PaginationBar from '../components/PaginationBar.vue'
 import { useRealtime } from '../utils/realtime'
 import MaskedPasswordInput from '../components/MaskedPasswordInput.vue'
@@ -719,8 +718,6 @@ const {
   handleSizeChange: onSessionsSizeChange
 } = useListPagination({
   storageKey: 'radius.sessions',
-  defaultPageSize: 30,
-  pageSizeOptions: PAGE_SIZE_OPTIONS,
   load: () => loadSessions()
 })
 
@@ -768,8 +765,6 @@ const {
   handleSizeChange: onLogsSizeChange
 } = useListPagination({
   storageKey: 'radius.audit',
-  defaultPageSize: 30,
-  pageSizeOptions: LOG_PAGE_SIZE_OPTIONS,
   load: () => loadAuditLogs()
 })
 
@@ -2145,7 +2140,6 @@ onMounted(() => {
             v-model:page="sessionsPage"
             v-model:page-size="sessionsPageSize"
             :total="sessionsTotal"
-            preset="list"
             variant="footer"
             @page-change="handleSessionsPageChange"
             @size-change="onSessionsSizeChange"
@@ -2203,7 +2197,6 @@ onMounted(() => {
             v-model:page="logsPage"
             v-model:page-size="logsPageSize"
             :total="logsTotal"
-            preset="log"
             variant="footer"
             @page-change="handleLogsPageChange"
             @size-change="onLogsSizeChange"

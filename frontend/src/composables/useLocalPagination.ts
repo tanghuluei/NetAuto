@@ -2,7 +2,7 @@
  * 前端本地分页逻辑（数据已一次性加载，按页切片展示）
  *
  * 与 useListPagination 对应（后者用于后端分页列表），统一处理：
- * - 页码 / 每页条数状态与 localStorage 持久化
+ * - 页码 / 每页条数状态与 localStorage 持久化（默认每页 50 条）
  * - 当前页数据切片
  * - 总数或每页条数变化后页码越界自动回退到最后一页
  * - 翻页、修改每页条数、筛选重置回第一页
@@ -18,17 +18,11 @@ export interface UseLocalPaginationOptions<T> {
   storageKey: string
   /** 数据来源（响应式数组 getter），分页结果随数据变化自动更新 */
   source: () => readonly T[] | null | undefined
-  /** 读不到已保存值或保存值不在可选范围内时的默认每页条数 */
-  defaultPageSize?: number
-  /** 可选每页条数范围；不传表示不校验范围 */
-  pageSizeOptions?: readonly number[]
 }
 
 export function useLocalPagination<T>(options: UseLocalPaginationOptions<T>) {
   const page = ref(1)
-  const pageSize = ref(
-    readPageSize(options.storageKey, options.defaultPageSize ?? 30, options.pageSizeOptions)
-  )
+  const pageSize = ref(readPageSize(options.storageKey))
 
   /** 规范化数据来源，避免空值导致切片异常 */
   const list = computed<readonly T[]>(() => options.source() || [])

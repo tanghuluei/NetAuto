@@ -18,7 +18,6 @@ import { type BatchDeployDetail, type BatchDeployTask, type DangerFinding } from
 import DevicePicker from '../components/DevicePicker.vue'
 import { useListPagination } from '../composables/useListPagination'
 import { useLocalPagination } from '../composables/useLocalPagination'
-import { DRAWER_PAGE_SIZE_OPTIONS, PAGE_SIZE_OPTIONS } from '../utils/pageSize'
 import PaginationBar from '../components/PaginationBar.vue'
 import { useSingleExpand } from '../utils/singleExpand'
 import { useRealtime } from '../utils/realtime'
@@ -76,8 +75,6 @@ const {
 } = useLocalPagination({
   storageKey: 'batch-deploy-target',
   source: () => detail.value?.targets,
-  defaultPageSize: 50,
-  pageSizeOptions: DRAWER_PAGE_SIZE_OPTIONS
 })
 const targetTableRef = ref()
 const handleSingleExpand = useSingleExpand(targetTableRef)
@@ -176,8 +173,6 @@ async function loadTasks(showLoading = true) {
 const { page, pageSize, reloadFirstPage: search, handlePageChange, handleSizeChange } =
   useListPagination({
     storageKey: 'batch-deploy',
-    defaultPageSize: 30,
-    pageSizeOptions: PAGE_SIZE_OPTIONS,
     load: loadTasks
   })
 
@@ -466,7 +461,6 @@ onMounted(() => {
         v-model:page="page"
         v-model:page-size="pageSize"
         :total="total"
-        preset="list"
         variant="footer"
         info="共 {{ total }} 条记录"
         @page-change="handlePageChange"
@@ -558,9 +552,9 @@ onMounted(() => {
       v-model="detailVisible"
       title="下发详情"
       size="960px"
-      class="batch-detail-drawer"
+      class="pagination-drawer"
     >
-      <div v-loading="detailLoading" class="detail-body">
+      <div v-loading="detailLoading" class="pagination-layout">
         <template v-if="detail">
           <el-descriptions :column="3" border size="small" class="detail-summary">
             <el-descriptions-item label="名称" :span="2">{{ detail.name }}</el-descriptions-item>
@@ -583,7 +577,7 @@ onMounted(() => {
           </el-descriptions>
 
           <div class="section-title">目标设备</div>
-          <div class="target-table-wrap">
+          <div class="pagination-table-wrap">
             <el-table
               ref="targetTableRef"
               :data="pagedTargets"
@@ -653,12 +647,11 @@ onMounted(() => {
               </template>
             </el-table>
           </div>
-          <!-- 抽屉内统一使用公共分页组件（drawer 预设 50/100/200/500 / dialog 容器样式） -->
+          <!-- 抽屉内统一使用公共分页组件（固定在底部一行，dialog 容器样式） -->
           <PaginationBar
             v-model:page="targetPage"
             v-model:page-size="targetPageSize"
             :total="targetTotal"
-            preset="drawer"
             variant="dialog"
             @size-change="handleTargetSizeChange"
           />
@@ -712,40 +705,10 @@ onMounted(() => {
   color: var(--el-text-color-secondary);
 }
 
-.batch-detail-drawer :deep(.el-drawer__body) {
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-}
-
-.detail-body {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-}
-
-.detail-summary {
-  flex-shrink: 0;
-}
-
 .section-title {
-  flex-shrink: 0;
   margin: 12px 0 8px;
   font-size: 15px;
   font-weight: 600;
-}
-
-/* 目标设备表格占满剩余高度，分页固定在最底部 */
-.target-table-wrap {
-  flex: 1;
-  min-height: 0;
-  overflow: hidden;
-}
-
-.target-table-wrap > .el-table {
-  height: 100%;
 }
 
 .target-expand {

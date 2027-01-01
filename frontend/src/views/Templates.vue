@@ -15,7 +15,6 @@ import {
 import { type TemplateDetail, type TemplateItem } from '../types'
 import { useListPagination } from '../composables/useListPagination'
 import PaginationBar from '../components/PaginationBar.vue'
-import { PAGE_SIZE_OPTIONS } from '../utils/pageSize'
 import { useRealtime } from '../utils/realtime'
 
 const loading = ref(false)
@@ -99,8 +98,6 @@ async function loadTemplates(showLoading = true) {
 const { page, pageSize, reloadFirstPage: search, handlePageChange, handleSizeChange } =
   useListPagination({
     storageKey: 'templates',
-    defaultPageSize: 30,
-    pageSizeOptions: PAGE_SIZE_OPTIONS,
     load: loadTemplates
   })
 
@@ -376,7 +373,6 @@ onMounted(() => {
         v-model:page="page"
         v-model:page-size="pageSize"
         :total="total"
-        preset="list"
         variant="footer"
         @page-change="handlePageChange"
         @size-change="handleSizeChange"

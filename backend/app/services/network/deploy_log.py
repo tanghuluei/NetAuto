@@ -206,7 +206,8 @@ def read_deploy_log(
 
     total = len(filtered)
     page = max(1, page)
-    page_size = min(max(1, page_size), 200)
+    # 与前端全站统一分页选项 50/100/200/500 保持一致，最大允许 500 条/页
+    page_size = min(max(1, page_size), 500)
     start = (page - 1) * page_size
     items = [item for _, item in filtered[start : start + page_size]]
     return {"items": items, "total": total}

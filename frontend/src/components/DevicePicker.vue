@@ -9,7 +9,6 @@ import {
 } from '../api'
 import type { Device, Vendor } from '../types'
 import { useListPagination } from '../composables/useListPagination'
-import { DIALOG_PAGE_SIZE_OPTIONS } from '../utils/pageSize'
 import PaginationBar from './PaginationBar.vue'
 
 const props = withDefaults(
@@ -75,8 +74,6 @@ async function loadDevices() {
 const { page, pageSize, reloadFirstPage: search, handlePageChange, handleSizeChange } =
   useListPagination({
     storageKey: 'device-picker',
-    defaultPageSize: 20,
-    pageSizeOptions: DIALOG_PAGE_SIZE_OPTIONS,
     load: loadDevices
   })
 
@@ -156,6 +153,7 @@ onMounted(() => {
       top="6vh"
       destroy-on-close
       :close-on-click-modal="false"
+      class="pagination-dialog"
     >
       <div class="picker-toolbar">
         <el-input
@@ -184,37 +182,38 @@ onMounted(() => {
         <span class="picker-count">已选 {{ tempIds.length }} 台</span>
       </div>
 
-      <el-table
-        v-loading="loading"
-        :data="devices"
-        border
-        size="small"
-        height="420"
-        empty-text="没有匹配的设备"
-      >
-        <el-table-column width="55" align="center">
-          <template #default="{ row }">
-            <el-checkbox
-              :model-value="isTempSelected(row.id)"
-              @change="toggle(row)"
-            />
-          </template>
-        </el-table-column>
-        <el-table-column prop="name" label="设备名称" min-width="150" show-overflow-tooltip />
-        <el-table-column label="管理地址" min-width="140">
-          <template #default="{ row }">
-            <span class="mono">{{ row.host }}:{{ row.port }}</span>
-          </template>
-        </el-table-column>
-        <el-table-column prop="vendor" label="厂商" width="100" />
-      </el-table>
+      <div class="pagination-table-wrap">
+        <el-table
+          v-loading="loading"
+          :data="devices"
+          border
+          size="small"
+          height="100%"
+          empty-text="没有匹配的设备"
+        >
+          <el-table-column width="55" align="center">
+            <template #default="{ row }">
+              <el-checkbox
+                :model-value="isTempSelected(row.id)"
+                @change="toggle(row)"
+              />
+            </template>
+          </el-table-column>
+          <el-table-column prop="name" label="设备名称" min-width="150" show-overflow-tooltip />
+          <el-table-column label="管理地址" min-width="140">
+            <template #default="{ row }">
+              <span class="mono">{{ row.host }}:{{ row.port }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column prop="vendor" label="厂商" width="100" />
+        </el-table>
+      </div>
 
-      <!-- 弹窗内统一使用公共分页组件（dialog 预设 / dialog 容器样式） -->
+      <!-- 弹窗内统一使用公共分页组件（固定在底部一行，dialog 容器样式） -->
       <PaginationBar
         v-model:page="page"
         v-model:page-size="pageSize"
         :total="total"
-        preset="dialog"
         variant="dialog"
         @page-change="handlePageChange"
         @size-change="handleSizeChange"

@@ -1,6 +1,6 @@
 import { getLayoutDefaults } from '../api'
 import type { UiLayoutDefaults, UiLayoutDefaultsPayload } from '../types'
-import { PAGE_SIZE_STORAGE_PREFIX } from './pageSize'
+import { PAGE_SIZE_OPTIONS, PAGE_SIZE_STORAGE_PREFIX } from './pageSize'
 import { TABLE_COLUMN_WIDTH_PREFIX } from './tableColumnWidth'
 
 /** 当前浏览器已应用过的全局默认布局版本号 */
@@ -26,8 +26,10 @@ export function collectCurrentLayout(): UiLayoutDefaultsPayload {
   try {
     for (const storageKey of keysWithPrefix(PAGE_SIZE_STORAGE_PREFIX)) {
       const value = Number(window.localStorage.getItem(storageKey))
-      if (Number.isFinite(value) && value > 0) {
-        page_sizes[storageKey.slice(PAGE_SIZE_STORAGE_PREFIX.length)] = Math.round(value)
+      const rounded = Math.round(value)
+      // 仅收集全站统一分页选项内的值，旧预设值不进入全局默认布局
+      if (Number.isFinite(value) && PAGE_SIZE_OPTIONS.includes(rounded)) {
+        page_sizes[storageKey.slice(PAGE_SIZE_STORAGE_PREFIX.length)] = rounded
       }
     }
     for (const storageKey of keysWithPrefix(TABLE_COLUMN_WIDTH_PREFIX)) {
@@ -77,11 +79,10 @@ export function applyLayoutDefaults(defaults: UiLayoutDefaults | null | undefine
     }
     for (const [key, rawValue] of Object.entries(defaults.page_sizes || {})) {
       const value = Number(rawValue)
-      if (key && Number.isFinite(value) && value > 0) {
-        window.localStorage.setItem(
-          PAGE_SIZE_STORAGE_PREFIX + key,
-          String(Math.round(value))
-        )
+      const rounded = Math.round(value)
+      // 历史默认布局中的非统一选项（如 10/20/30）忽略写入，页面读取时自动回退默认 50
+      if (key && Number.isFinite(value) && PAGE_SIZE_OPTIONS.includes(rounded)) {
+        window.localStorage.setItem(PAGE_SIZE_STORAGE_PREFIX + key, String(rounded))
       }
     }
     for (const [tableKey, rawColumns] of Object.entries(defaults.table_widths || {})) {

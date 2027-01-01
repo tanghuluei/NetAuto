@@ -14,7 +14,6 @@ import {
 } from '../api'
 import { type NotificationChannel, type NotificationLog } from '../types'
 import { useListPagination } from '../composables/useListPagination'
-import { PAGE_SIZE_OPTIONS } from '../utils/pageSize'
 import { useRealtime } from '../utils/realtime'
 import MaskedPasswordInput from '../components/MaskedPasswordInput.vue'
 import PaginationBar from '../components/PaginationBar.vue'
@@ -284,8 +283,6 @@ const {
   handleSizeChange: handleLogSizeChange
 } = useListPagination({
   storageKey: 'notifications.logs',
-  defaultPageSize: 30,
-  pageSizeOptions: PAGE_SIZE_OPTIONS,
   load: () => loadLogs()
 })
 
@@ -450,7 +447,6 @@ onMounted(() => {
             v-model:page="logsPage"
             v-model:page-size="logsPageSize"
             :total="logsTotal"
-            preset="list"
             variant="footer"
             info="共 {{ logsTotal }} 条"
             @page-change="handleLogPageChange"

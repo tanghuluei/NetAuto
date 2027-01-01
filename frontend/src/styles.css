@@ -196,6 +196,67 @@ select {
   flex-shrink: 0;
 }
 
+/* 带分页的抽屉：抽屉主体纵向弹性布局，内容区占满剩余高度，分页固定在底部一行 */
+.pagination-drawer .el-drawer__body {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+/* 带分页的抽屉内部主体：汇总信息保持自然高度，表格区占满剩余空间 */
+.pagination-layout {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+/* 主体内的描述表、标题、提示等固定高度，不参与压缩 */
+.pagination-layout > * {
+  flex-shrink: 0;
+}
+
+/* 表格外层占满剩余高度，数据在表格内部滚动，分页栏固定在最底部一行 */
+.pagination-table-wrap {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.pagination-layout > .pagination-table-wrap {
+  flex-shrink: 1;
+}
+
+.pagination-table-wrap > .el-table {
+  height: 100%;
+}
+
+/* 带分页的弹窗：弹窗固定视口高度并纵向弹性布局，表格占满剩余高度，分页固定在最底部一行 */
+.el-dialog.pagination-dialog {
+  height: 82vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.pagination-dialog .el-dialog__header,
+.pagination-dialog .el-dialog__footer {
+  flex-shrink: 0;
+}
+
+.pagination-dialog .el-dialog__body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+/* 弹窗主体内工具栏等保持自然高度，仅表格区随剩余空间伸缩 */
+.pagination-dialog .el-dialog__body > :not(.pagination-table-wrap) {
+  flex-shrink: 0;
+}
+
 .page.page-fill .el-tabs {
   flex: 1;
   min-height: 0;

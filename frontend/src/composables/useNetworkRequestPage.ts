@@ -26,7 +26,6 @@ import DeployDialog from '../components/network/DeployDialog.vue'
 import DeployLogDialog from '../components/network/DeployLogDialog.vue'
 import { useAppSettingsStore } from '../stores/appSettings'
 import type { NetworkModule, NetworkRequest } from '../types'
-import { PAGE_SIZE_OPTIONS } from '../utils/pageSize'
 import { useRealtime } from '../utils/realtime'
 import { useListPagination } from './useListPagination'
 
@@ -117,8 +116,6 @@ export function useNetworkRequestPage<T extends NetworkRequestFilters>(
     handleSizeChange
   } = useListPagination({
     storageKey: options.pageSizeKey,
-    defaultPageSize: 30,
-    pageSizeOptions: PAGE_SIZE_OPTIONS,
     load: loadList
   })
 

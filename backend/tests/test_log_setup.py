@@ -283,6 +283,28 @@ class TestNewestFirstLogs(unittest.TestCase):
         self.assertIn("second", result["items"][0]["message"])
         self.assertIn("first", result["items"][1]["message"])
 
+    def test_deploy_log_page_size_allows_unified_max_500(self) -> None:
+        """业务日志分页上限与前端全站统一选项 50/100/200/500 对齐，选择 500 不被截断。"""
+        from app.services.network import deploy_log
+
+        path = deploy_log.deploy_log_path()
+        lines = [
+            f"[2026-01-01 00:00:{index % 60:02d}] [INFO] [mac_whitelist] "
+            f"operator=admin device=10.0.0.{index} status=success "
+            f"command='cmd{index}' message='msg{index}'"
+            for index in range(505)
+        ]
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+        first_page = deploy_log.read_deploy_log(page=1, page_size=500)
+        self.assertEqual(first_page["total"], 505)
+        self.assertEqual(len(first_page["items"]), 500)
+        second_page = deploy_log.read_deploy_log(page=2, page_size=500)
+        self.assertEqual(len(second_page["items"]), 5)
+        # 超过统一上限时仍按 500 截断，避免异常大分页拖垮接口
+        clamped = deploy_log.read_deploy_log(page=1, page_size=999)
+        self.assertEqual(len(clamped["items"]), 500)
+
     def test_deploy_log_daily_rotation_creates_backup(self) -> None:
         from app.services.network import deploy_log
 

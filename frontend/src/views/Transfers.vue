@@ -17,7 +17,6 @@ import DevicePicker from '../components/DevicePicker.vue'
 import MaskedPasswordInput from '../components/MaskedPasswordInput.vue'
 import { useListPagination } from '../composables/useListPagination'
 import { useLocalPagination } from '../composables/useLocalPagination'
-import { DRAWER_PAGE_SIZE_OPTIONS, PAGE_SIZE_OPTIONS } from '../utils/pageSize'
 import PaginationBar from '../components/PaginationBar.vue'
 import { useRealtime } from '../utils/realtime'
 
@@ -93,8 +92,6 @@ const {
 } = useLocalPagination({
   storageKey: 'transfers.targets',
   source: () => detail.value?.targets,
-  defaultPageSize: 50,
-  pageSizeOptions: DRAWER_PAGE_SIZE_OPTIONS
 })
 
 const statusMap: Record<string, { label: string; type: TagType }> = {
@@ -164,8 +161,6 @@ async function refreshDetail(id: number) {
 const { page, pageSize, reloadFirstPage: search, handlePageChange, handleSizeChange } =
   useListPagination({
     storageKey: 'transfers',
-    defaultPageSize: 30,
-    pageSizeOptions: PAGE_SIZE_OPTIONS,
     load: loadJobs
   })
 
@@ -492,7 +487,6 @@ onMounted(() => {
         v-model:page="page"
         v-model:page-size="pageSize"
         :total="total"
-        preset="list"
         variant="footer"
         info="共 {{ total }} 条记录"
         @page-change="handlePageChange"
@@ -640,8 +634,8 @@ onMounted(() => {
       </template>
     </el-dialog>
 
-    <el-drawer v-model="detailVisible" title="传输详情" size="1000px">
-      <div v-loading="detailLoading" class="detail-body">
+    <el-drawer v-model="detailVisible" title="传输详情" size="1000px" class="pagination-drawer">
+      <div v-loading="detailLoading" class="pagination-layout">
         <template v-if="detail">
           <el-descriptions :column="3" border size="small">
             <el-descriptions-item label="名称" :span="2">{{ detail.name }}</el-descriptions-item>
@@ -677,74 +671,75 @@ onMounted(() => {
 
           <div class="section-title">设备与文件进度</div>
           <!-- 详情明细表统一去掉外框，与全站直线型表格风格一致 -->
-          <el-table :data="pagedTargets" row-key="id" size="small">
-            <el-table-column label="设备" min-width="150">
-              <template #default="{ row }">
-                <div>{{ row.device_name || row.device_id }}</div>
-                <div class="muted device-host">{{ row.device_host || '-' }}</div>
+          <div class="pagination-table-wrap">
+            <el-table :data="pagedTargets" row-key="id" height="100%" size="small">
+              <el-table-column label="设备" min-width="150">
+                <template #default="{ row }">
+                  <div>{{ row.device_name || row.device_id }}</div>
+                  <div class="muted device-host">{{ row.device_host || '-' }}</div>
+                </template>
+              </el-table-column>
+              <el-table-column prop="file_name" label="文件" min-width="170" show-overflow-tooltip />
+              <el-table-column label="状态" width="100">
+                <template #default="{ row }">
+                  <el-tag :type="statusInfo(row.status).type" size="small">
+                    {{ statusInfo(row.status).label }}
+                  </el-tag>
+                </template>
+              </el-table-column>
+              <el-table-column label="文件大小 / 已传输 / 速度" min-width="300">
+                <template #default="{ row }">
+                  <el-progress
+                    :percentage="targetPercent(row)"
+                    :stroke-width="8"
+                    :status="
+                      row.status === 'failed'
+                        ? 'exception'
+                        : row.status === 'incomplete'
+                          ? 'warning'
+                          : undefined
+                    "
+                  >
+                    <template #default>{{ targetPercent(row) }}%</template>
+                  </el-progress>
+                  <div class="muted progress-text">
+                    {{ formatBytes(row.transferred) }} / {{ formatBytes(row.file_size) }} ·
+                    {{ formatSpeed(row.speed) }}
+                  </div>
+                </template>
+              </el-table-column>
+              <el-table-column prop="message" label="消息" min-width="180" show-overflow-tooltip>
+                <template #default="{ row }">{{ row.message || '-' }}</template>
+              </el-table-column>
+              <el-table-column label="操作" width="90">
+                <template #default="{ row }">
+                  <el-button
+                    v-if="detail.direction === 'download' && row.status === 'success' && row.local_path"
+                    link
+                    type="primary"
+                    :icon="Download"
+                    @click="handleDownloadTarget(row)"
+                  >
+                    下载
+                  </el-button>
+                  <span
+                    v-else-if="detail.direction === 'download' && row.status === 'success'"
+                    class="muted"
+                  >
+                    文件已清理
+                  </span>
+                </template>
+              </el-table-column>
+              <template #empty>
+                <el-empty description="暂无传输明细" :image-size="56" />
               </template>
-            </el-table-column>
-            <el-table-column prop="file_name" label="文件" min-width="170" show-overflow-tooltip />
-            <el-table-column label="状态" width="100">
-              <template #default="{ row }">
-                <el-tag :type="statusInfo(row.status).type" size="small">
-                  {{ statusInfo(row.status).label }}
-                </el-tag>
-              </template>
-            </el-table-column>
-            <el-table-column label="文件大小 / 已传输 / 速度" min-width="300">
-              <template #default="{ row }">
-                <el-progress
-                  :percentage="targetPercent(row)"
-                  :stroke-width="8"
-                  :status="
-                    row.status === 'failed'
-                      ? 'exception'
-                      : row.status === 'incomplete'
-                        ? 'warning'
-                        : undefined
-                  "
-                >
-                  <template #default>{{ targetPercent(row) }}%</template>
-                </el-progress>
-                <div class="muted progress-text">
-                  {{ formatBytes(row.transferred) }} / {{ formatBytes(row.file_size) }} ·
-                  {{ formatSpeed(row.speed) }}
-                </div>
-              </template>
-            </el-table-column>
-            <el-table-column prop="message" label="消息" min-width="180" show-overflow-tooltip>
-              <template #default="{ row }">{{ row.message || '-' }}</template>
-            </el-table-column>
-            <el-table-column label="操作" width="90">
-              <template #default="{ row }">
-                <el-button
-                  v-if="detail.direction === 'download' && row.status === 'success' && row.local_path"
-                  link
-                  type="primary"
-                  :icon="Download"
-                  @click="handleDownloadTarget(row)"
-                >
-                  下载
-                </el-button>
-                <span
-                  v-else-if="detail.direction === 'download' && row.status === 'success'"
-                  class="muted"
-                >
-                  文件已清理
-                </span>
-              </template>
-            </el-table-column>
-            <template #empty>
-              <el-empty description="暂无传输明细" :image-size="56" />
-            </template>
-          </el-table>
-          <!-- 抽屉内统一使用公共分页组件（drawer 预设 50/100/200/500 / dialog 容器样式） -->
+            </el-table>
+          </div>
+          <!-- 抽屉内统一使用公共分页组件（固定在底部一行，dialog 容器样式） -->
           <PaginationBar
             v-model:page="targetPage"
             v-model:page-size="targetPageSize"
             :total="targetTotal"
-            preset="drawer"
             variant="dialog"
             @size-change="handleTargetSizeChange"
           />
@@ -795,10 +790,6 @@ onMounted(() => {
 
 .device-host {
   font-size: 12px;
-}
-
-.detail-body {
-  min-height: 200px;
 }
 
 .section-title {

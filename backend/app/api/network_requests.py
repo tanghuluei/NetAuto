@@ -95,7 +95,7 @@ def _list_filters(module: str, model, query, status: str, keyword: str, location
 def _build_router(module: str, prefix: str, label: str, create_model, update_model) -> APIRouter:
     model = workflow.MODULE_MODELS[module]
     from app.core.pagination import paginate
-router = APIRouter(prefix=prefix, tags=[label])
+    router = APIRouter(prefix=prefix, tags=[label])
 
     def list_items(
         status: str = "",
@@ -112,7 +112,8 @@ router = APIRouter(prefix=prefix, tags=[label])
             query = query.filter(model.applicant_id == user.id)
         query = _list_filters(module, model, query, status, keyword, location, campus)
         page = max(1, page)
-        page_size = min(max(1, page_size), 200)
+        # 与前端全站统一分页选项 50/100/200/500 保持一致，最大允许 500 条/页
+        page_size = min(max(1, page_size), 500)
         total = query.count()
         items = paginate(query.order_by(model.id.desc()), page, page_size).all()
         return {
@@ -128,7 +129,7 @@ router = APIRouter(prefix=prefix, tags=[label])
     def pending_approval(
         keyword: str = "",
         page: int = Query(1, ge=1),
-        page_size: int = Query(20, ge=1, le=200),
+        page_size: int = Query(20, ge=1, le=500),
         db: Session = Depends(get_db),
         user: User = Depends(require_approver),
     ):

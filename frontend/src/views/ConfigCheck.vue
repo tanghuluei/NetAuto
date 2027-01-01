@@ -20,7 +20,6 @@ import DevicePicker from '../components/DevicePicker.vue'
 import PaginationBar from '../components/PaginationBar.vue'
 import { useListPagination } from '../composables/useListPagination'
 import { useLocalPagination } from '../composables/useLocalPagination'
-import { DRAWER_PAGE_SIZE_OPTIONS, PAGE_SIZE_OPTIONS } from '../utils/pageSize'
 import { useSingleExpand } from '../utils/singleExpand'
 import { useTabQuery } from '../utils/tabQuery'
 import { useRealtime } from '../utils/realtime'
@@ -97,8 +96,6 @@ const {
 } = useLocalPagination({
   storageKey: 'config_check_results',
   source: () => detail.value?.results,
-  defaultPageSize: 50,
-  pageSizeOptions: DRAWER_PAGE_SIZE_OPTIONS
 })
 const resultTableRef = ref()
 const handleResultExpandChange = useSingleExpand(resultTableRef)
@@ -209,8 +206,6 @@ const {
   handleSizeChange: handleRunSizeChange
 } = useListPagination({
   storageKey: 'config_check_runs',
-  defaultPageSize: 30,
-  pageSizeOptions: PAGE_SIZE_OPTIONS,
   load: () => loadRuns()
 })
 
@@ -837,7 +832,6 @@ onMounted(() => {
           v-model:page="runPage"
           v-model:page-size="runPageSize"
           :total="runTotal"
-          preset="list"
           variant="footer"
           info="共 {{ runTotal }} 条检查记录"
           @page-change="handleRunPageChange"
@@ -1217,8 +1211,9 @@ onMounted(() => {
       title="检查详情"
       size="980px"
       destroy-on-close
+      class="pagination-drawer"
     >
-      <div v-loading="detailLoading" class="detail-body">
+      <div v-loading="detailLoading" class="pagination-layout">
         <template v-if="detail">
           <el-descriptions :column="4" border size="small">
             <el-descriptions-item label="检查规则">{{ detail.rule_name }}</el-descriptions-item>
@@ -1247,133 +1242,104 @@ onMounted(() => {
             title="检查正在后台执行，可点击刷新查看最新结果。"
           />
 
-          <el-table
-            ref="resultTableRef"
-            :data="pagedResults"
-            row-key="id"
-            class="detail-table"
-            @expand-change="handleResultExpandChange"
-          >
-            <el-table-column type="expand">
-              <template #default="{ row }">
-                <el-alert
-                  v-if="row.detail?.fallback"
-                  class="fallback-alert"
-                  type="warning"
-                  :closable="false"
-                  show-icon
-                  :title="`已回退到${row.detail?.source ? sourceLabel(row.detail.source) : '备用来源'}：${row.detail.fallback}`"
-                />
-                <div
-                  v-if="hasBlockDetail(row.detail)"
-                  class="detail-steps"
-                >
-                  <div class="block-summary">
-                    <el-tag size="small" type="info">配置块检查</el-tag>
-                    <span class="muted">
-                      匹配 {{ row.detail?.matched_count || 0 }} 个配置块，未通过 {{ row.detail?.failed_count || 0 }} 个
-                    </span>
-                    <el-tag v-if="row.detail?.block_ignored" size="small" type="info" effect="plain">
-                      未命中配置块，已忽略
-                    </el-tag>
-                  </div>
-                  <div v-if="row.detail?.block?.start_content" class="block-def muted">
-                    起始：{{ row.detail.block.start_content }}（{{ modeLabel(row.detail.block.start_mode) }}）
-                    <template v-if="row.detail.block.end_content">
-                      ；结尾：{{ row.detail.block.end_content }}（{{ modeLabel(row.detail.block.end_mode) }}）
-                    </template>
-                  </div>
-                  <div v-if="!row.detail?.matched_count" class="muted empty-detail">
-                    {{ row.detail?.block_ignored ? '未命中任何配置块，配置块部分已忽略，由整份配置步骤决定结果。' : '未匹配到配置块，请检查规则中的起始 / 结尾条件。' }}
-                  </div>
-                  <template v-else>
-                    <div
-                      v-for="block in row.detail.blocks || []"
-                      :key="block.index"
-                      class="block-item"
-                      :class="{ 'block-failed': !block.passed }"
-                    >
-                      <div class="block-item-header">
-                        <el-tag size="small" :type="block.passed ? 'success' : 'danger'">
-                          {{ block.passed ? '通过' : '未通过' }}
-                        </el-tag>
-                        <el-tag v-if="block.empty" size="small" type="info" effect="plain">
-                          空配置块
-                        </el-tag>
-                        <span class="block-name">{{ block.name }}</span>
-                        <span v-if="block.header && block.header !== block.name" class="muted block-header">
-                          {{ block.header }}
-                        </span>
-                      </div>
-                      <div v-if="!block.passed && block.branches?.length" class="block-steps">
-                        <div
-                          v-for="branch in block.branches"
-                          :key="branch.index"
-                          class="branch-item"
-                          :class="{ 'branch-failed': !branch.passed }"
-                        >
-                          <div class="branch-item-header">
-                            <el-tag size="small" :type="branch.passed ? 'success' : 'danger'">
-                              分支 {{ branch.index }} · {{ branch.passed ? '通过' : '未通过' }}
-                            </el-tag>
-                            <el-tag
-                              size="small"
-                              effect="plain"
-                              :type="branch.condition.matched ? 'success' : 'info'"
-                            >
-                              判断条件{{ branch.condition.matched ? '命中' : '未命中' }}
-                            </el-tag>
-                          </div>
-                          <div class="branch-condition">
-                            <span class="muted item-mode">
-                              判断条件（{{ conditionModeLabel(branch.condition.mode) }}）
-                            </span>
-                            <pre class="item-content">{{ branch.condition.content || (branch.condition.mode === 'empty' ? '块内为空' : '') }}</pre>
-                            <div v-if="branch.condition.error" class="item-error">{{ branch.condition.error }}</div>
-                          </div>
+          <div class="pagination-table-wrap detail-table-wrap">
+            <el-table
+              ref="resultTableRef"
+              :data="pagedResults"
+              row-key="id"
+              height="100%"
+              @expand-change="handleResultExpandChange"
+            >
+              <el-table-column type="expand">
+                <template #default="{ row }">
+                  <el-alert
+                    v-if="row.detail?.fallback"
+                    class="fallback-alert"
+                    type="warning"
+                    :closable="false"
+                    show-icon
+                    :title="`已回退到${row.detail?.source ? sourceLabel(row.detail.source) : '备用来源'}：${row.detail.fallback}`"
+                  />
+                  <div
+                    v-if="hasBlockDetail(row.detail)"
+                    class="detail-steps"
+                  >
+                    <div class="block-summary">
+                      <el-tag size="small" type="info">配置块检查</el-tag>
+                      <span class="muted">
+                        匹配 {{ row.detail?.matched_count || 0 }} 个配置块，未通过 {{ row.detail?.failed_count || 0 }} 个
+                      </span>
+                      <el-tag v-if="row.detail?.block_ignored" size="small" type="info" effect="plain">
+                        未命中配置块，已忽略
+                      </el-tag>
+                    </div>
+                    <div v-if="row.detail?.block?.start_content" class="block-def muted">
+                      起始：{{ row.detail.block.start_content }}（{{ modeLabel(row.detail.block.start_mode) }}）
+                      <template v-if="row.detail.block.end_content">
+                        ；结尾：{{ row.detail.block.end_content }}（{{ modeLabel(row.detail.block.end_mode) }}）
+                      </template>
+                    </div>
+                    <div v-if="!row.detail?.matched_count" class="muted empty-detail">
+                      {{ row.detail?.block_ignored ? '未命中任何配置块，配置块部分已忽略，由整份配置步骤决定结果。' : '未匹配到配置块，请检查规则中的起始 / 结尾条件。' }}
+                    </div>
+                    <template v-else>
+                      <div
+                        v-for="block in row.detail.blocks || []"
+                        :key="block.index"
+                        class="block-item"
+                        :class="{ 'block-failed': !block.passed }"
+                      >
+                        <div class="block-item-header">
+                          <el-tag size="small" :type="block.passed ? 'success' : 'danger'">
+                            {{ block.passed ? '通过' : '未通过' }}
+                          </el-tag>
+                          <el-tag v-if="block.empty" size="small" type="info" effect="plain">
+                            空配置块
+                          </el-tag>
+                          <span class="block-name">{{ block.name }}</span>
+                          <span v-if="block.header && block.header !== block.name" class="muted block-header">
+                            {{ block.header }}
+                          </span>
+                        </div>
+                        <div v-if="!block.passed && block.branches?.length" class="block-steps">
                           <div
-                            v-if="branch.condition.matched && (branch.items?.length || branch.expression)"
-                            class="block-steps branch-detail-steps"
+                            v-for="branch in block.branches"
+                            :key="branch.index"
+                            class="branch-item"
+                            :class="{ 'branch-failed': !branch.passed }"
                           >
-                            <div v-if="branch.expression" class="branch-condition">
-                              <span class="muted item-mode">组合表达式</span>
-                              <pre class="item-content">{{ branch.expression }}</pre>
-                            </div>
-                            <div v-if="branch.expression_error" class="item-error step-error">
-                              {{ branch.expression_error }}
-                            </div>
-                            <div
-                              v-for="(item, itemIndex) in branch.items || []"
-                              :key="itemIndex"
-                              class="check-item"
-                            >
+                            <div class="branch-item-header">
+                              <el-tag size="small" :type="branch.passed ? 'success' : 'danger'">
+                                分支 {{ branch.index }} · {{ branch.passed ? '通过' : '未通过' }}
+                              </el-tag>
                               <el-tag
                                 size="small"
                                 effect="plain"
-                                :type="item.matched ? 'success' : 'danger'"
+                                :type="branch.condition.matched ? 'success' : 'info'"
                               >
-                                {{ item.matched ? '存在' : '缺失' }}
+                                判断条件{{ branch.condition.matched ? '命中' : '未命中' }}
                               </el-tag>
-                              <span class="muted item-mode">{{ item.mode === 'regex' ? '正则' : '包含' }}</span>
-                              <pre class="item-content">{{ item.content }}</pre>
-                              <div v-if="item.error" class="item-error">{{ item.error }}</div>
                             </div>
-                          </div>
-                          <div
-                            v-else-if="branch.condition.matched && branch.steps?.length"
-                            class="block-steps branch-detail-steps"
-                          >
-                            <div v-for="step in branch.steps" :key="step.step_no" class="detail-step">
-                              <div class="detail-step-header">
-                                <el-tag size="small" :type="step.passed ? 'success' : 'danger'">
-                                  第 {{ step.step_no }} 步 · {{ step.expression || (step.relation === 'or' ? '或' : '且') }} · {{ step.passed ? '通过' : '未通过' }}
-                                </el-tag>
+                            <div class="branch-condition">
+                              <span class="muted item-mode">
+                                判断条件（{{ conditionModeLabel(branch.condition.mode) }}）
+                              </span>
+                              <pre class="item-content">{{ branch.condition.content || (branch.condition.mode === 'empty' ? '块内为空' : '') }}</pre>
+                              <div v-if="branch.condition.error" class="item-error">{{ branch.condition.error }}</div>
+                            </div>
+                            <div
+                              v-if="branch.condition.matched && (branch.items?.length || branch.expression)"
+                              class="block-steps branch-detail-steps"
+                            >
+                              <div v-if="branch.expression" class="branch-condition">
+                                <span class="muted item-mode">组合表达式</span>
+                                <pre class="item-content">{{ branch.expression }}</pre>
                               </div>
-                              <div v-if="step.expression_error" class="item-error step-error">
-                                {{ step.expression_error }}
+                              <div v-if="branch.expression_error" class="item-error step-error">
+                                {{ branch.expression_error }}
                               </div>
                               <div
-                                v-for="(item, itemIndex) in step.items"
+                                v-for="(item, itemIndex) in branch.items || []"
                                 :key="itemIndex"
                                 class="check-item"
                               >
@@ -1389,127 +1355,157 @@ onMounted(() => {
                                 <div v-if="item.error" class="item-error">{{ item.error }}</div>
                               </div>
                             </div>
-                          </div>
-                          <div
-                            v-else-if="branch.condition.matched"
-                            class="muted branch-empty-tip"
-                          >
-                            未配置检查项，判断条件命中即视为通过
-                          </div>
-                        </div>
-                      </div>
-                      <div v-else-if="!block.passed && block.steps?.length" class="block-steps">
-                        <div
-                          v-for="step in block.steps"
-                          :key="step.step_no"
-                          class="detail-step"
-                        >
-                          <div class="detail-step-header">
-                            <el-tag size="small" :type="step.passed ? 'success' : 'danger'">
-                              第 {{ step.step_no }} 步 · {{ step.expression || (step.relation === 'or' ? '或' : '且') }} · {{ step.passed ? '通过' : '未通过' }}
-                            </el-tag>
-                          </div>
-                          <div v-if="step.expression_error" class="item-error step-error">
-                            {{ step.expression_error }}
-                          </div>
-                          <div
-                            v-for="(item, itemIndex) in step.items"
-                            :key="itemIndex"
-                            class="check-item"
-                          >
-                            <el-tag
-                              size="small"
-                              effect="plain"
-                              :type="item.matched ? 'success' : 'danger'"
+                            <div
+                              v-else-if="branch.condition.matched && branch.steps?.length"
+                              class="block-steps branch-detail-steps"
                             >
-                              {{ item.matched ? '存在' : '缺失' }}
-                            </el-tag>
-                            <span class="muted item-mode">{{ item.mode === 'regex' ? '正则' : '包含' }}</span>
-                            <pre class="item-content">{{ item.content }}</pre>
-                            <div v-if="item.error" class="item-error">{{ item.error }}</div>
+                              <div v-for="step in branch.steps" :key="step.step_no" class="detail-step">
+                                <div class="detail-step-header">
+                                  <el-tag size="small" :type="step.passed ? 'success' : 'danger'">
+                                    第 {{ step.step_no }} 步 · {{ step.expression || (step.relation === 'or' ? '或' : '且') }} · {{ step.passed ? '通过' : '未通过' }}
+                                  </el-tag>
+                                </div>
+                                <div v-if="step.expression_error" class="item-error step-error">
+                                  {{ step.expression_error }}
+                                </div>
+                                <div
+                                  v-for="(item, itemIndex) in step.items"
+                                  :key="itemIndex"
+                                  class="check-item"
+                                >
+                                  <el-tag
+                                    size="small"
+                                    effect="plain"
+                                    :type="item.matched ? 'success' : 'danger'"
+                                  >
+                                    {{ item.matched ? '存在' : '缺失' }}
+                                  </el-tag>
+                                  <span class="muted item-mode">{{ item.mode === 'regex' ? '正则' : '包含' }}</span>
+                                  <pre class="item-content">{{ item.content }}</pre>
+                                  <div v-if="item.error" class="item-error">{{ item.error }}</div>
+                                </div>
+                              </div>
+                            </div>
+                            <div
+                              v-else-if="branch.condition.matched"
+                              class="muted branch-empty-tip"
+                            >
+                              未配置检查项，判断条件命中即视为通过
+                            </div>
+                          </div>
+                        </div>
+                        <div v-else-if="!block.passed && block.steps?.length" class="block-steps">
+                          <div
+                            v-for="step in block.steps"
+                            :key="step.step_no"
+                            class="detail-step"
+                          >
+                            <div class="detail-step-header">
+                              <el-tag size="small" :type="step.passed ? 'success' : 'danger'">
+                                第 {{ step.step_no }} 步 · {{ step.expression || (step.relation === 'or' ? '或' : '且') }} · {{ step.passed ? '通过' : '未通过' }}
+                              </el-tag>
+                            </div>
+                            <div v-if="step.expression_error" class="item-error step-error">
+                              {{ step.expression_error }}
+                            </div>
+                            <div
+                              v-for="(item, itemIndex) in step.items"
+                              :key="itemIndex"
+                              class="check-item"
+                            >
+                              <el-tag
+                                size="small"
+                                effect="plain"
+                                :type="item.matched ? 'success' : 'danger'"
+                              >
+                                {{ item.matched ? '存在' : '缺失' }}
+                              </el-tag>
+                              <span class="muted item-mode">{{ item.mode === 'regex' ? '正则' : '包含' }}</span>
+                              <pre class="item-content">{{ item.content }}</pre>
+                              <div v-if="item.error" class="item-error">{{ item.error }}</div>
+                            </div>
                           </div>
                         </div>
                       </div>
-                    </div>
-                  </template>
-                </div>
-                <div v-if="row.detail?.steps?.length" class="detail-steps">
-                  <div v-if="hasBlockDetail(row.detail)" class="block-summary">
-                    <el-tag size="small" type="info">整份配置检查（未命中配置块的配置文本）</el-tag>
-                    <span class="muted">{{ row.detail.text_passed === false ? '未通过' : '通过' }}</span>
+                    </template>
                   </div>
-                  <div
-                    v-for="step in row.detail.steps"
-                    :key="step.step_no"
-                    class="detail-step"
-                  >
-                    <div class="detail-step-header">
-                      <el-tag size="small" :type="step.passed ? 'success' : 'danger'">
-                        第 {{ step.step_no }} 步 · {{ step.expression || (step.relation === 'or' ? '或' : '且') }} · {{ step.passed ? '通过' : '未通过' }}
-                      </el-tag>
-                    </div>
-                    <div v-if="step.expression_error" class="item-error step-error">
-                      {{ step.expression_error }}
+                  <div v-if="row.detail?.steps?.length" class="detail-steps">
+                    <div v-if="hasBlockDetail(row.detail)" class="block-summary">
+                      <el-tag size="small" type="info">整份配置检查（未命中配置块的配置文本）</el-tag>
+                      <span class="muted">{{ row.detail.text_passed === false ? '未通过' : '通过' }}</span>
                     </div>
                     <div
-                      v-for="(item, itemIndex) in step.items"
-                      :key="itemIndex"
-                      class="check-item"
+                      v-for="step in row.detail.steps"
+                      :key="step.step_no"
+                      class="detail-step"
                     >
-                      <el-tag
-                        size="small"
-                        effect="plain"
-                        :type="item.matched ? 'success' : 'danger'"
+                      <div class="detail-step-header">
+                        <el-tag size="small" :type="step.passed ? 'success' : 'danger'">
+                          第 {{ step.step_no }} 步 · {{ step.expression || (step.relation === 'or' ? '或' : '且') }} · {{ step.passed ? '通过' : '未通过' }}
+                        </el-tag>
+                      </div>
+                      <div v-if="step.expression_error" class="item-error step-error">
+                        {{ step.expression_error }}
+                      </div>
+                      <div
+                        v-for="(item, itemIndex) in step.items"
+                        :key="itemIndex"
+                        class="check-item"
                       >
-                        {{ item.matched ? '存在' : '缺失' }}
-                      </el-tag>
-                      <span class="muted item-mode">{{ item.mode === 'regex' ? '正则' : '包含' }}</span>
-                      <pre class="item-content">{{ item.content }}</pre>
-                      <div v-if="item.error" class="item-error">{{ item.error }}</div>
+                        <el-tag
+                          size="small"
+                          effect="plain"
+                          :type="item.matched ? 'success' : 'danger'"
+                        >
+                          {{ item.matched ? '存在' : '缺失' }}
+                        </el-tag>
+                        <span class="muted item-mode">{{ item.mode === 'regex' ? '正则' : '包含' }}</span>
+                        <pre class="item-content">{{ item.content }}</pre>
+                        <div v-if="item.error" class="item-error">{{ item.error }}</div>
+                      </div>
                     </div>
                   </div>
-                </div>
-                <div
-                  v-if="!hasBlockDetail(row.detail) && !row.detail?.steps?.length"
-                  class="muted empty-detail"
-                >
-                  {{ row.message || '暂无检查明细' }}
-                </div>
-              </template>
-            </el-table-column>
-            <el-table-column prop="device_name" label="设备" min-width="160" show-overflow-tooltip />
-            <el-table-column label="实际来源" width="120">
-              <template #default="{ row }">
-                <el-tooltip
-                  v-if="row.detail?.fallback"
-                  :content="row.detail.fallback"
-                  placement="top"
-                >
-                  <el-tag size="small" type="warning">
-                    {{ row.detail?.source ? sourceLabel(row.detail.source) : '-' }}（回退）
+                  <div
+                    v-if="!hasBlockDetail(row.detail) && !row.detail?.steps?.length"
+                    class="muted empty-detail"
+                  >
+                    {{ row.message || '暂无检查明细' }}
+                  </div>
+                </template>
+              </el-table-column>
+              <el-table-column prop="device_name" label="设备" min-width="160" show-overflow-tooltip />
+              <el-table-column label="实际来源" width="120">
+                <template #default="{ row }">
+                  <el-tooltip
+                    v-if="row.detail?.fallback"
+                    :content="row.detail.fallback"
+                    placement="top"
+                  >
+                    <el-tag size="small" type="warning">
+                      {{ row.detail?.source ? sourceLabel(row.detail.source) : '-' }}（回退）
+                    </el-tag>
+                  </el-tooltip>
+                  <el-tag v-else-if="row.detail?.source" size="small" type="info">
+                    {{ sourceLabel(row.detail.source) }}
                   </el-tag>
-                </el-tooltip>
-                <el-tag v-else-if="row.detail?.source" size="small" type="info">
-                  {{ sourceLabel(row.detail.source) }}
-                </el-tag>
-                <span v-else class="muted">-</span>
-              </template>
-            </el-table-column>
-            <el-table-column label="结果" width="100">
-              <template #default="{ row }">
-                <el-tag :type="resultStatusInfo(row.status).type" size="small">
-                  {{ resultStatusInfo(row.status).label }}
-                </el-tag>
-              </template>
-            </el-table-column>
-            <el-table-column prop="message" label="说明" min-width="320" show-overflow-tooltip />
-          </el-table>
-          <!-- 抽屉内统一使用公共分页组件（drawer 预设 50/100/200/500 / dialog 容器样式） -->
+                  <span v-else class="muted">-</span>
+                </template>
+              </el-table-column>
+              <el-table-column label="结果" width="100">
+                <template #default="{ row }">
+                  <el-tag :type="resultStatusInfo(row.status).type" size="small">
+                    {{ resultStatusInfo(row.status).label }}
+                  </el-tag>
+                </template>
+              </el-table-column>
+              <el-table-column prop="message" label="说明" min-width="320" show-overflow-tooltip />
+            </el-table>
+          </div>
+          <!-- 抽屉内统一使用公共分页组件（固定在底部一行，dialog 容器样式） -->
           <PaginationBar
             v-model:page="resultPage"
             v-model:page-size="resultPageSize"
             :total="resultTotal"
-            preset="drawer"
             variant="dialog"
             @size-change="handleResultSizeChange"
           />
@@ -1792,15 +1788,11 @@ onMounted(() => {
   width: 96px;
 }
 
-.detail-body {
-  min-height: 200px;
-}
-
 .detail-alert {
   margin: 12px 0;
 }
 
-.detail-table {
+.detail-table-wrap {
   margin-top: 12px;
 }
 

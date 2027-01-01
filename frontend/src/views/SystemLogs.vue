@@ -13,7 +13,6 @@ import { useAuthStore } from '../stores/auth'
 import { type NetworkBusinessLogItem, type RuntimeLogItem, type SystemLog } from '../types'
 import { formatNetworkStatusText, localizeNetworkLogText } from '../utils/network'
 import { useListPagination } from '../composables/useListPagination'
-import { LOG_PAGE_SIZE_OPTIONS } from '../utils/pageSize'
 import PaginationBar from '../components/PaginationBar.vue'
 import { useTabQuery } from '../utils/tabQuery'
 import { useRealtime } from '../utils/realtime'
@@ -187,12 +186,10 @@ const {
   handleSizeChange
 } = useListPagination({
   storageKey: 'system-logs',
-  defaultPageSize: 30,
-  pageSizeOptions: LOG_PAGE_SIZE_OPTIONS,
   load: () => loadLogs()
 })
 
-// 业务日志分页：同为服务端分页，使用日志分页预设
+// 业务日志分页：同为服务端分页，使用全站统一分页选项
 const {
   page: businessPage,
   pageSize: businessPageSize,
@@ -201,12 +198,10 @@ const {
   handleSizeChange: handleBusinessSizeChange
 } = useListPagination({
   storageKey: 'business-logs',
-  defaultPageSize: 30,
-  pageSizeOptions: LOG_PAGE_SIZE_OPTIONS,
   load: () => loadBusinessLogs()
 })
 
-// 运行日志分页：同为服务端分页，使用日志分页预设
+// 运行日志分页：同为服务端分页，使用全站统一分页选项
 const {
   page: runtimePage,
   pageSize: runtimePageSize,
@@ -215,8 +210,6 @@ const {
   handleSizeChange: handleRuntimeSizeChange
 } = useListPagination({
   storageKey: 'runtime-logs',
-  defaultPageSize: 30,
-  pageSizeOptions: LOG_PAGE_SIZE_OPTIONS,
   load: () => loadRuntimeLogs()
 })
 
@@ -723,12 +716,11 @@ onMounted(reloadActive)
             </el-table>
           </div>
 
-          <!-- 公共分页组件：普通标签页容器 + 日志分页预设 -->
+          <!-- 公共分页组件：普通标签页容器 -->
           <PaginationBar
             v-model:page="page"
             v-model:page-size="pageSize"
             :total="total"
-            preset="log"
             variant="plain"
             @page-change="handlePageChange"
             @size-change="handleSizeChange"
@@ -786,12 +778,11 @@ onMounted(reloadActive)
               </el-table>
             </div>
 
-            <!-- 公共分页组件：普通标签页容器 + 日志分页预设 -->
+            <!-- 公共分页组件：普通标签页容器 -->
             <PaginationBar
               v-model:page="businessPage"
               v-model:page-size="businessPageSize"
               :total="businessTotal"
-              preset="log"
               variant="plain"
               @page-change="handleBusinessPageChange"
               @size-change="handleBusinessSizeChange"
@@ -833,12 +824,11 @@ onMounted(reloadActive)
               </el-table>
             </div>
 
-            <!-- 公共分页组件：普通标签页容器 + 日志分页预设 -->
+            <!-- 公共分页组件：普通标签页容器 -->
             <PaginationBar
               v-model:page="runtimePage"
               v-model:page-size="runtimePageSize"
               :total="runtimeTotal"
-              preset="log"
               variant="plain"
               @page-change="handleRuntimePageChange"
               @size-change="handleRuntimeSizeChange"

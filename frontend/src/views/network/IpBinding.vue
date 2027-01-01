@@ -368,7 +368,6 @@ async function submit() {
         v-model:page="page"
         v-model:page-size="pageSize"
         :total="total"
-        preset="list"
         variant="footer"
         info="共 {{ total }} 条"
         @page-change="handlePageChange"

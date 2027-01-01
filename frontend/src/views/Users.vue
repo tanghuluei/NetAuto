@@ -14,7 +14,6 @@ import { type Role, type User } from '../types'
 import { useAuthStore } from '../stores/auth'
 import { useListPagination } from '../composables/useListPagination'
 import PaginationBar from '../components/PaginationBar.vue'
-import { PAGE_SIZE_OPTIONS } from '../utils/pageSize'
 import MaskedPasswordInput from '../components/MaskedPasswordInput.vue'
 import { validatePasswordPolicy } from '../utils/password'
 import { useRealtime } from '../utils/realtime'
@@ -87,8 +86,6 @@ async function loadUsers(showLoading = true) {
 const { page, pageSize, reloadFirstPage: search, handlePageChange, handleSizeChange } =
   useListPagination({
     storageKey: 'users',
-    defaultPageSize: 30,
-    pageSizeOptions: PAGE_SIZE_OPTIONS,
     load: loadUsers
   })
 
@@ -291,7 +288,6 @@ onMounted(() => {
         v-model:page="page"
         v-model:page-size="pageSize"
         :total="total"
-        preset="list"
         variant="footer"
         info="共 {{ total }} 个用户"
         @page-change="handlePageChange"

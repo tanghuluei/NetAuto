@@ -26,7 +26,6 @@ import MappingDescriptionsTable, { type MappingCell } from '../components/Mappin
 import PaginationBar from '../components/PaginationBar.vue'
 import { useListPagination } from '../composables/useListPagination'
 import { useLocalPagination } from '../composables/useLocalPagination'
-import { DRAWER_PAGE_SIZE_OPTIONS, PAGE_SIZE_OPTIONS } from '../utils/pageSize'
 import { useSingleExpand } from '../utils/singleExpand'
 import { useTabQuery } from '../utils/tabQuery'
 import { useRealtime } from '../utils/realtime'
@@ -78,8 +77,6 @@ const {
 } = useLocalPagination({
   storageKey: 'collectors.templates',
   source: () => filteredCollectors.value,
-  defaultPageSize: 30,
-  pageSizeOptions: PAGE_SIZE_OPTIONS
 })
 
 function applyCollKeyword() {
@@ -380,8 +377,6 @@ const {
 } = useLocalPagination({
   storageKey: 'collectors.mapping',
   source: () => mappingRows.value,
-  defaultPageSize: 30,
-  pageSizeOptions: PAGE_SIZE_OPTIONS
 })
 function updateMappingCn(item: MappingCell, value: string) {
   item.cn = value
@@ -468,8 +463,6 @@ const {
 } = useLocalPagination({
   storageKey: 'collectors.runs',
   source: () => collDetail.value?.runs,
-  defaultPageSize: 50,
-  pageSizeOptions: DRAWER_PAGE_SIZE_OPTIONS
 })
 const handleDetailExpandChange = (row: CollectorRun, expandedRows: CollectorRun[]) => {
   expandedDetailRunId.value = expandedRows.length ? row.id : null
@@ -570,8 +563,6 @@ const {
   handleSizeChange: handleCollSizeChange
 } = useListPagination({
   storageKey: 'collectors.tasks',
-  defaultPageSize: 30,
-  pageSizeOptions: PAGE_SIZE_OPTIONS,
   load: () => loadCollTasks()
 })
 
@@ -884,7 +875,6 @@ onMounted(async () => {
           v-model:page="collPage"
           v-model:page-size="collPageSize"
           :total="collTotal"
-          preset="list"
           variant="footer"
           info="共 {{ collTotal }} 条采集记录"
           @page-change="handleCollPageChange"
@@ -938,7 +928,6 @@ onMounted(async () => {
           v-model:page="tplPage"
           v-model:page-size="tplPageSize"
           :total="filteredCollectors.length"
-          preset="list"
           variant="footer"
           info="共 {{ filteredCollectors.length }} 个采集模板"
           @page-change="handleTplPageChange"
@@ -961,7 +950,6 @@ onMounted(async () => {
           v-model:page="mappingPage"
           v-model:page-size="mappingPageSize"
           :total="mappingTotal"
-          preset="list"
           variant="footer"
           info="共 {{ mappingTotal }} 个表头字段"
           @page-change="handleMappingPageChange"
@@ -1125,8 +1113,8 @@ onMounted(async () => {
       </template>
     </el-dialog>
 
-    <el-drawer v-model="detailVisible" title="采集详情" size="960px">
-      <div v-loading="detailLoading" class="detail-body">
+    <el-drawer v-model="detailVisible" title="采集详情" size="960px" class="pagination-drawer">
+      <div v-loading="detailLoading" class="pagination-layout">
         <template v-if="collDetail">
           <el-descriptions :column="3" border size="small">
             <el-descriptions-item label="名称" :span="2">{{ collDetail.name }}</el-descriptions-item>
@@ -1149,65 +1137,67 @@ onMounted(async () => {
               <el-button size="small" @click="handleExport(collDetail)">导出 Excel</el-button>
             </span>
           </div>
-          <el-table
-            ref="detailTableRef"
-            :data="pagedDetailRuns"
-            row-key="id"
-            size="small"
-            @expand-change="handleDetailExpandChange"
-          >
-            <el-table-column type="expand">
-              <template #default="{ row }">
-                <div class="target-expand">
-                  <div v-if="row.error" class="expand-section">
-                    <h4>错误</h4>
-                    <pre class="pre-block">{{ row.error }}</pre>
+          <div class="pagination-table-wrap">
+            <el-table
+              ref="detailTableRef"
+              :data="pagedDetailRuns"
+              row-key="id"
+              height="100%"
+              size="small"
+              @expand-change="handleDetailExpandChange"
+            >
+              <el-table-column type="expand">
+                <template #default="{ row }">
+                  <div class="target-expand">
+                    <div v-if="row.error" class="expand-section">
+                      <h4>错误</h4>
+                      <pre class="pre-block">{{ row.error }}</pre>
+                    </div>
+                    <div v-if="row.result && Object.keys(row.result).length" class="expand-section">
+                      <h4>解析结果</h4>
+                      <pre class="pre-block">{{ formatJson(row.result) }}</pre>
+                    </div>
+                    <div v-if="row.log" class="expand-section">
+                      <h4>执行日志</h4>
+                      <pre class="pre-block">{{ row.log }}</pre>
+                    </div>
+                    <el-empty
+                      v-if="!row.error && !(row.result && Object.keys(row.result).length) && !row.log"
+                      description="暂无更多信息"
+                      :image-size="50"
+                    />
                   </div>
-                  <div v-if="row.result && Object.keys(row.result).length" class="expand-section">
-                    <h4>解析结果</h4>
-                    <pre class="pre-block">{{ formatJson(row.result) }}</pre>
-                  </div>
-                  <div v-if="row.log" class="expand-section">
-                    <h4>执行日志</h4>
-                    <pre class="pre-block">{{ row.log }}</pre>
-                  </div>
-                  <el-empty
-                    v-if="!row.error && !(row.result && Object.keys(row.result).length) && !row.log"
-                    description="暂无更多信息"
-                    :image-size="50"
-                  />
-                </div>
+                </template>
+              </el-table-column>
+              <el-table-column prop="collector_name" label="采集模板" min-width="140">
+                <template #default="{ row }">{{ row.collector_name || row.collector_id }}</template>
+              </el-table-column>
+              <el-table-column prop="device_name" label="设备" min-width="140">
+                <template #default="{ row }">{{ row.device_name || row.device_id }}</template>
+              </el-table-column>
+              <el-table-column label="状态" width="100">
+                <template #default="{ row }">
+                  <el-tag :type="statusInfo(row.status).type" size="small">
+                    {{ statusInfo(row.status).label }}
+                  </el-tag>
+                </template>
+              </el-table-column>
+              <el-table-column prop="error" label="消息" min-width="200" show-overflow-tooltip>
+                <template #default="{ row }">{{ row.error || '-' }}</template>
+              </el-table-column>
+              <el-table-column label="创建人" width="110">
+                <template #default="{ row }">{{ row.created_by || '-' }}</template>
+              </el-table-column>
+              <template #empty>
+                <el-empty description="暂无采集记录" :image-size="56" />
               </template>
-            </el-table-column>
-            <el-table-column prop="collector_name" label="采集模板" min-width="140">
-              <template #default="{ row }">{{ row.collector_name || row.collector_id }}</template>
-            </el-table-column>
-            <el-table-column prop="device_name" label="设备" min-width="140">
-              <template #default="{ row }">{{ row.device_name || row.device_id }}</template>
-            </el-table-column>
-            <el-table-column label="状态" width="100">
-              <template #default="{ row }">
-                <el-tag :type="statusInfo(row.status).type" size="small">
-                  {{ statusInfo(row.status).label }}
-                </el-tag>
-              </template>
-            </el-table-column>
-            <el-table-column prop="error" label="消息" min-width="200" show-overflow-tooltip>
-              <template #default="{ row }">{{ row.error || '-' }}</template>
-            </el-table-column>
-            <el-table-column label="创建人" width="110">
-              <template #default="{ row }">{{ row.created_by || '-' }}</template>
-            </el-table-column>
-            <template #empty>
-              <el-empty description="暂无采集记录" :image-size="56" />
-            </template>
-          </el-table>
-          <!-- 抽屉内统一使用公共分页组件（drawer 预设 50/100/200/500 / dialog 容器样式） -->
+            </el-table>
+          </div>
+          <!-- 抽屉内统一使用公共分页组件（固定在底部一行，dialog 容器样式） -->
           <PaginationBar
             v-model:page="detailRunPage"
             v-model:page-size="detailRunPageSize"
             :total="detailRunTotal"
-            preset="drawer"
             variant="dialog"
             @page-change="handleDetailRunPageChange"
             @size-change="handleDetailRunSizeChange"
@@ -1274,10 +1264,6 @@ onMounted(async () => {
   border: 1px solid var(--el-border-color-lighter);
   border-radius: 6px;
   background: var(--el-fill-color-light);
-}
-
-.detail-body {
-  min-height: 200px;
 }
 
 .section-title {

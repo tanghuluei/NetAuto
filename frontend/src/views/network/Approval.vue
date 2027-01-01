@@ -12,7 +12,6 @@ import { useAppSettingsStore } from '../../stores/appSettings'
 import { useTabQuery } from '../../utils/tabQuery'
 import { useRealtime } from '../../utils/realtime'
 import { usePaginationSize } from '../../composables/useListPagination'
-import { PAGE_SIZE_OPTIONS } from '../../utils/pageSize'
 import PaginationBar from '../../components/PaginationBar.vue'
 import { type NetworkModule, type NetworkRequest } from '../../types'
 
@@ -40,7 +39,7 @@ const pages = reactive<Record<NetworkModule, number>>({
   international: 1
 })
 // 三个模块共享同一每页条数（持久化到 localStorage），页码各自独立
-const { pageSize, setPageSize } = usePaginationSize('network-approval', 30, PAGE_SIZE_OPTIONS)
+const { pageSize, setPageSize } = usePaginationSize('network-approval')
 
 const dialogVisible = ref(false)
 const comment = ref('')
@@ -306,7 +305,6 @@ onMounted(async () => {
           :page="pages[tab.module]"
           :page-size="pageSize"
           :total="totals[tab.module]"
-          preset="list"
           variant="footer"
           :info="`共 ${totals[tab.module]} 条待审批申请`"
           @page-change="(value: number) => handlePageChange(tab.module, value)"

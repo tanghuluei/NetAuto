@@ -17,7 +17,6 @@ import {
 import { type LdapBrowseNode, type LdapConfig, type LdapSyncRun, type Role, type User } from '../types'
 import { useListPagination } from '../composables/useListPagination'
 import PaginationBar from '../components/PaginationBar.vue'
-import { PAGE_SIZE_OPTIONS } from '../utils/pageSize'
 import MaskedPasswordInput from '../components/MaskedPasswordInput.vue'
 import { useRealtime } from '../utils/realtime'
 
@@ -190,8 +189,6 @@ async function loadConfig(showLoading = true) {
 const { page, pageSize, reloadFirstPage, handlePageChange, handleSizeChange } =
   useListPagination({
     storageKey: 'users.sync',
-    defaultPageSize: 30,
-    pageSizeOptions: PAGE_SIZE_OPTIONS,
     load: loadUsers
   })
 
@@ -763,7 +760,6 @@ onUnmounted(() => {
             v-model:page="page"
             v-model:page-size="pageSize"
             :total="total"
-            preset="list"
             variant="footer"
             info="共 {{ total }} 个同步用户"
             @page-change="handlePageChange"
