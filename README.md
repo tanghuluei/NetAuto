@@ -141,7 +141,7 @@ npm run type-check
 npm run build
 ```
 
-CI（`.github/workflows/ci.yml`）在 push / pull request 到 `main` 时自动执行后端编译与单元测试、前端类型检查与构建。后端代码需保持 Python 3.12 兼容（`backend/Dockerfile` 基础镜像与 CI 均为 Python 3.12）；包含类型注解的模块应使用 `from __future__ import annotations` 延迟注解求值或 `typing` 标准写法，避免在 3.12 下因 `threading.Lock | None` 等运行时类型运算导致模块导入失败。
+CI（`.github/workflows/ci.yml`）在 push / pull request 到 `main` 时自动执行后端编译与单元测试、前端类型检查与构建。后端代码需保持 Python 3.12 兼容（`backend/Dockerfile` 基础镜像与 CI 均为 Python 3.12）；包含类型注解的模块应使用 `from __future__ import annotations` 延迟注解求值或 `typing` 标准写法，避免在 3.12 下因 `threading.Lock | None` 等运行时类型运算导致模块导入失败。 单元测试替换模块内封装函数（如受信任代理解析使用 `proxy._getaddrinfo`），不要直接替换全局 `socket.getaddrinfo`，避免进程内其他线程的 DNS 调用干扰 `call_count` 等断言导致 CI 偶发失败。
 
 ### 1.5 数据维护脚本
 

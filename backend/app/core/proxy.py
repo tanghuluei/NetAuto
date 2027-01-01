@@ -49,11 +49,20 @@ def trusted_proxy_list() -> list[str]:
     return [item.strip() for item in (get_settings().trusted_proxies or "").split(",") if item.strip()]
 
 
+def _getaddrinfo(hostname: str):
+    """调用系统 getaddrinfo 获取主机名地址信息。
+
+    独立封装为模块内函数，单元测试只替换该函数即可隔离主机名解析，
+    避免直接替换全局 socket.getaddrinfo 被进程内其他线程的 DNS 调用干扰。
+    """
+    return socket.getaddrinfo(hostname, None)
+
+
 def _parse_addrinfo(hostname: str) -> tuple[ProxyAddress, ...]:
     """执行一次主机名解析并归一化为去重 IP 元组；解析失败返回空元组。"""
     addresses: list[ProxyAddress] = []
     try:
-        for info in socket.getaddrinfo(hostname, None):
+        for info in _getaddrinfo(hostname):
             raw_ip = str(info[4][0])
             try:
                 address = ipaddress.ip_address(raw_ip)

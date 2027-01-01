@@ -71,7 +71,7 @@ class TestTrustedProxy(unittest.TestCase):
 
     def test_is_trusted_proxy_supports_ip_cidr_and_hostname(self) -> None:
         with mock.patch.object(
-            proxy.socket, "getaddrinfo", return_value=_addrinfo("172.18.0.5")
+            proxy, "_getaddrinfo", return_value=_addrinfo("172.18.0.5")
         ) as resolver:
             self.assertTrue(proxy.is_trusted_proxy("10.0.0.8"))
             self.assertTrue(proxy.is_trusted_proxy("192.168.1.5"))
@@ -96,7 +96,7 @@ class TestTrustedProxy(unittest.TestCase):
 
     def test_hostname_proxy_resolves_docker_service_name(self) -> None:
         with mock.patch.object(
-            proxy.socket, "getaddrinfo", return_value=_addrinfo("172.18.0.5")
+            proxy, "_getaddrinfo", return_value=_addrinfo("172.18.0.5")
         ):
             request = _make_request("172.18.0.5", forwarded_for="203.0.113.9")
             self.assertEqual(proxy.resolve_client_ip(request), "203.0.113.9")
@@ -108,8 +108,8 @@ class TestTrustedProxy(unittest.TestCase):
     def test_ip_and_cidr_matching_does_not_resolve_hostname(self) -> None:
         """IP / CIDR 字面量命中与非 IP 来源都不应触发主机名 DNS 解析。"""
         with mock.patch.object(
-            proxy.socket,
-            "getaddrinfo",
+            proxy,
+            "_getaddrinfo",
             side_effect=AssertionError("不应解析主机名"),
         ) as resolver:
             self.assertTrue(proxy.is_trusted_proxy("10.0.0.8"))
@@ -127,8 +127,10 @@ class TestTrustedProxy(unittest.TestCase):
             release.wait(3.0)
             return _addrinfo("172.18.0.5")
 
+        # 仅替换 proxy 模块内的解析函数，避免测试期间其他线程调用全局
+        # socket.getaddrinfo 被误计入 resolver.call_count 导致偶发失败。
         with mock.patch.object(
-            proxy.socket, "getaddrinfo", side_effect=slow_resolve
+            proxy, "_getaddrinfo", side_effect=slow_resolve
         ) as resolver, mock.patch.object(proxy, "_PROXY_DNS_WAIT_SECONDS", 0.15):
             try:
                 begin = time.monotonic()
@@ -173,7 +175,7 @@ class TestTrustedProxy(unittest.TestCase):
         with mock.patch.object(
             proxy.time, "monotonic", side_effect=fake_monotonic
         ), mock.patch.object(
-            proxy.socket, "getaddrinfo", side_effect=slow_failure
+            proxy, "_getaddrinfo", side_effect=slow_failure
         ) as resolver, mock.patch.object(proxy, "_PROXY_DNS_WAIT_SECONDS", 1.0):
             self.assertFalse(proxy.is_trusted_proxy("172.18.0.5"))
             self.assertEqual(resolver.call_count, 1)
@@ -188,8 +190,8 @@ class TestTrustedProxy(unittest.TestCase):
 
     def test_hostname_resolution_failure_returns_false(self) -> None:
         with mock.patch.object(
-            proxy.socket,
-            "getaddrinfo",
+            proxy,
+            "_getaddrinfo",
             side_effect=socket.gaierror("dns failure"),
         ):
             self.assertFalse(proxy.is_trusted_proxy("172.18.0.5"))
