@@ -20,12 +20,24 @@ import { type Collector, type DeviceOptions, type DiscoverPolicy, type DiscoverP
 import DevicePicker from '../components/DevicePicker.vue'
 import MaskedPasswordInput from '../components/MaskedPasswordInput.vue'
 import PaginationBar from '../components/PaginationBar.vue'
+import FilterSelect from '../components/FilterSelect.vue'
 import SearchInput from '../components/SearchInput.vue'
 import { useListPagination } from '../composables/useListPagination'
 import { useSingleExpand } from '../utils/singleExpand'
 import { useRealtime } from '../utils/realtime'
 
 type TagType = 'primary' | 'success' | 'info' | 'warning' | 'danger'
+
+// 任务类型筛选下拉选项（与 FilterSelect 配合按最长文案自适应宽度）
+const TASK_KIND_OPTIONS = [
+  { label: '自动备份', value: 'backup' },
+  { label: '自动巡检', value: 'inspect' },
+  { label: '自动保存', value: 'save' },
+  { label: '传输文件清理', value: 'transfer_cleanup' },
+  { label: '历史任务记录清理', value: 'history_cleanup' },
+  { label: '设备自动发现', value: 'discover' },
+  { label: 'AD 域同步', value: 'ldap_sync' }
+]
 
 const loading = ref(false)
 const scheduledTasks = ref<ScheduledTask[]>([])
@@ -1135,23 +1147,15 @@ onMounted(() => {
             placeholder="搜索任务名称"
             @search="search"
           />
-          <el-select
+          <FilterSelect
             v-model="filterKind"
-            class="wb-filter-select--wide"
+            :options="TASK_KIND_OPTIONS"
             placeholder="任务类型"
             clearable
             filterable
             @change="search"
             @clear="search"
-          >
-            <el-option label="自动备份" value="backup" />
-            <el-option label="自动巡检" value="inspect" />
-            <el-option label="自动保存" value="save" />
-            <el-option label="传输文件清理" value="transfer_cleanup" />
-            <el-option label="历史任务记录清理" value="history_cleanup" />
-            <el-option label="设备自动发现" value="discover" />
-            <el-option label="AD 域同步" value="ldap_sync" />
-          </el-select>
+          />
           <el-button type="primary" :icon="Search" @click="search">查询</el-button>
           <el-button :icon="RefreshLeft" @click="resetFilters">重置</el-button>
         </div>

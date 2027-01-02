@@ -30,6 +30,18 @@ const ALL_STATUS_LABELS: Record<string, string> = {
   skipped: '已跳过'
 }
 
+/** 业务工单列表状态筛选下拉选项（与后端状态码及中文展示保持一致） */
+export const NETWORK_REQUEST_STATUS_OPTIONS = [
+  { label: '待审批', value: 'pending' },
+  { label: '待下发', value: 'approved' },
+  { label: '下发中', value: 'deploying' },
+  { label: '已生效', value: 'deployed' },
+  { label: '已撤销', value: 'undone' },
+  { label: '撤销失败', value: 'undo_failed' },
+  { label: '下发失败', value: 'failed' },
+  { label: '已驳回', value: 'rejected' }
+] as const
+
 const STATUS_TYPES: Record<string, TagType> = {
   pending: 'warning',
   approved: 'primary',

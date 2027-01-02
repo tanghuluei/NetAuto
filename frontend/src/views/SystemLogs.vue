@@ -14,6 +14,7 @@ import { type NetworkBusinessLogItem, type RuntimeLogItem, type SystemLog } from
 import { formatNetworkStatusText, localizeNetworkLogText } from '../utils/network'
 import { useListPagination } from '../composables/useListPagination'
 import PaginationBar from '../components/PaginationBar.vue'
+import FilterSelect from '../components/FilterSelect.vue'
 import SearchInput from '../components/SearchInput.vue'
 import { useTabQuery } from '../utils/tabQuery'
 import { useRealtime } from '../utils/realtime'
@@ -146,6 +147,21 @@ const RUNTIME_LOG_SERVICES = [
   { value: 'celery-worker', label: 'Celery Worker' },
   { value: 'celery-beat', label: 'Celery Beat' },
   { value: 'watchdog', label: '看门狗' }
+]
+// 筛选下拉选项：业务日志级别 / 运行日志服务与级别（与 FilterSelect 配合按最长文案自适应宽度）
+const BUSINESS_LEVEL_OPTIONS = [
+  { label: '全部级别', value: '' },
+  { label: '仅错误', value: 'error' },
+  { label: '仅信息', value: 'info' }
+]
+const RUNTIME_LOG_SERVICE_OPTIONS = [
+  { label: '全部服务', value: '' },
+  ...RUNTIME_LOG_SERVICES
+]
+const RUNTIME_LEVEL_OPTIONS = [
+  { label: '全部关键', value: '' },
+  { label: '警告', value: 'warning' },
+  { label: '错误', value: 'error' }
 ]
 const runtimeLoading = ref(false)
 const runtimeLogs = ref<RuntimeLogItem[]>([])
@@ -700,16 +716,12 @@ onMounted(reloadActive)
                 :placeholder="searchPlaceholder"
                 @search="search"
               />
-              <el-select
+              <FilterSelect
                 v-model="businessLevel"
-                class="level-select"
+                :options="BUSINESS_LEVEL_OPTIONS"
                 placeholder="告警级别"
                 @change="search"
-              >
-                <el-option label="全部级别" value="" />
-                <el-option label="仅错误" value="error" />
-                <el-option label="仅信息" value="info" />
-              </el-select>
+              />
               <el-button type="primary" :icon="Search" @click="search">查询</el-button>
               <el-button :icon="RefreshLeft" @click="resetFilters">重置</el-button>
             </div>
@@ -787,30 +799,18 @@ onMounted(reloadActive)
                 :placeholder="searchPlaceholder"
                 @search="search"
               />
-              <el-select
+              <FilterSelect
                 v-model="runtimeService"
-                class="runtime-service-select"
+                :options="RUNTIME_LOG_SERVICE_OPTIONS"
                 placeholder="全部服务"
                 @change="search"
-              >
-                <el-option label="全部服务" value="" />
-                <el-option
-                  v-for="item in RUNTIME_LOG_SERVICES"
-                  :key="item.value"
-                  :label="item.label"
-                  :value="item.value"
-                />
-              </el-select>
-              <el-select
+              />
+              <FilterSelect
                 v-model="runtimeLevel"
-                class="level-select"
+                :options="RUNTIME_LEVEL_OPTIONS"
                 placeholder="全部关键"
                 @change="search"
-              >
-                <el-option label="全部关键" value="" />
-                <el-option label="警告" value="warning" />
-                <el-option label="错误" value="error" />
-              </el-select>
+              />
               <el-button type="primary" :icon="Search" @click="search">查询</el-button>
               <el-button :icon="RefreshLeft" @click="resetFilters">重置</el-button>
             </div>
@@ -867,16 +867,6 @@ onMounted(reloadActive)
 </template>
 
 <style scoped>
-/* 级别下拉保持窄宽度，避免筛选栏占用过多横向空间 */
-.wb-filters .level-select {
-  width: 120px;
-}
-
-/* 运行日志服务筛选：6 个服务的显示名较长，下拉框略宽避免文字截断 */
-.wb-filters .runtime-service-select {
-  width: 170px;
-}
-
 .detail-cell {
   max-height: 120px;
   overflow: auto;

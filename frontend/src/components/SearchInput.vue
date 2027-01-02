@@ -13,6 +13,7 @@
  */
 import { computed } from 'vue'
 import { Search } from '@element-plus/icons-vue'
+import { clampWidth, estimateTextWidth } from '../utils/uiWidth'
 
 defineOptions({ name: 'SearchInput' })
 
@@ -42,11 +43,8 @@ const emit = defineEmits<{
  * 避免短文案搜索框过宽留白、长文案被截断。
  */
 const searchWidth = computed(() => {
-  let textWidth = 0
-  for (const char of props.placeholder || '') {
-    textWidth += /[\u0000-\u00ff]/.test(char) ? 7.5 : 14
-  }
-  return Math.min(300, Math.max(150, Math.ceil(textWidth + 54)))
+  // 占位文案估算宽度 + 54px 前缀图标与左右内边距，限制在 150~300px
+  return clampWidth(estimateTextWidth(props.placeholder || '') + 54, 150, 300)
 })
 </script>
 

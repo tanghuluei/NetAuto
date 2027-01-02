@@ -32,6 +32,7 @@ import MaskedPasswordInput from '../components/MaskedPasswordInput.vue'
 import { useListPagination } from '../composables/useListPagination'
 import { useLocalPagination } from '../composables/useLocalPagination'
 import PaginationBar from '../components/PaginationBar.vue'
+import FilterSelect from '../components/FilterSelect.vue'
 import SearchInput from '../components/SearchInput.vue'
 import { type Backup, type BackupDiff, type Device, type DeviceImportResult, type Vendor } from '../types'
 import { usePageHeaderStore } from '../stores/pageHeader'
@@ -84,6 +85,10 @@ const filters = reactive({
 const vendors = ref<Vendor[]>([])
 const deviceRegions = ref<string[]>([])
 const deviceTypes = ref<string[]>([])
+// 厂商筛选下拉选项：后端返回 { code, label }，转换为 FilterSelect 统一结构用于自适应宽度估算
+const vendorOptions = computed(() =>
+  vendors.value.map((item) => ({ label: item.label, value: item.code }))
+)
 const metaLoading = ref(false)
 
 const exporting = ref(false)
@@ -822,41 +827,30 @@ onMounted(async () => {
             placeholder="搜索名称 / 地址 / 型号"
             @search="search"
           />
-          <el-select
+          <FilterSelect
             v-model="filters.vendor"
-            class="wb-filter-select--wide"
+            :options="vendorOptions"
             placeholder="厂商"
             clearable
             filterable
             @change="search"
-          >
-            <el-option
-              v-for="item in vendors"
-              :key="item.code"
-              :label="item.label"
-              :value="item.code"
-            />
-          </el-select>
-          <el-select
+          />
+          <FilterSelect
             v-model="filters.region"
-            class="wb-filter-select--wide"
+            :options="deviceRegions"
             placeholder="设备区域"
             clearable
             filterable
             @change="search"
-          >
-            <el-option v-for="item in deviceRegions" :key="item" :label="item" :value="item" />
-          </el-select>
-          <el-select
+          />
+          <FilterSelect
             v-model="filters.device_type"
-            class="wb-filter-select--wide"
+            :options="deviceTypes"
             placeholder="设备类型"
             clearable
             filterable
             @change="search"
-          >
-            <el-option v-for="item in deviceTypes" :key="item" :label="item" :value="item" />
-          </el-select>
+          />
           <el-button type="primary" :icon="Search" @click="search">查询</el-button>
           <el-button :icon="RefreshLeft" @click="resetFilters">重置</el-button>
         </div>

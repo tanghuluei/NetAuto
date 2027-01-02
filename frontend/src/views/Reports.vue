@@ -14,6 +14,7 @@ import {
 import { type ReportRecord, type ReportSection } from '../types'
 import { useListPagination } from '../composables/useListPagination'
 import PaginationBar from '../components/PaginationBar.vue'
+import FilterSelect from '../components/FilterSelect.vue'
 import SearchInput from '../components/SearchInput.vue'
 import { useRealtime } from '../utils/realtime'
 
@@ -25,6 +26,15 @@ const reportTypes: Array<{ value: ReportType; label: string; description: string
   { value: 'compliance', label: '合规报表', description: '配置检查执行汇总与设备合规检查明细' },
   { value: 'audit', label: '审计报表', description: '平台操作审计日志与 RADIUS 认证 / 计费审计汇总' },
   { value: 'inspection', label: '巡检报告', description: '定时任务、信息采集、配置检查与备份运行情况汇总' }
+]
+
+// 筛选下拉选项：报表类型复用 reportTypes，状态选项与列表状态展示保持一致
+const REPORT_TYPE_OPTIONS = reportTypes.map((item) => ({ label: item.label, value: item.value }))
+const REPORT_STATUS_OPTIONS = [
+  { label: '排队中', value: 'pending' },
+  { label: '生成中', value: 'running' },
+  { label: '已完成', value: 'success' },
+  { label: '生成失败', value: 'failed' }
 ]
 
 function reportTypeLabel(value: string) {
@@ -238,15 +248,20 @@ onMounted(() => {
             placeholder="搜索报表名称"
             @search="search"
           />
-          <el-select v-model="filters.report_type" placeholder="报表类型" clearable @change="search">
-            <el-option v-for="item in reportTypes" :key="item.value" :label="item.label" :value="item.value" />
-          </el-select>
-          <el-select v-model="filters.status" placeholder="生成状态" clearable @change="search">
-            <el-option label="排队中" value="pending" />
-            <el-option label="生成中" value="running" />
-            <el-option label="已完成" value="success" />
-            <el-option label="生成失败" value="failed" />
-          </el-select>
+          <FilterSelect
+            v-model="filters.report_type"
+            :options="REPORT_TYPE_OPTIONS"
+            placeholder="报表类型"
+            clearable
+            @change="search"
+          />
+          <FilterSelect
+            v-model="filters.status"
+            :options="REPORT_STATUS_OPTIONS"
+            placeholder="生成状态"
+            clearable
+            @change="search"
+          />
           <el-button type="primary" :icon="Search" @click="search">查询</el-button>
           <el-button :icon="RefreshLeft" @click="resetFilters">重置</el-button>
         </div>

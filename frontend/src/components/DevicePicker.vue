@@ -10,6 +10,7 @@ import {
 } from '../api'
 import type { Device, Vendor } from '../types'
 import { useListPagination } from '../composables/useListPagination'
+import FilterSelect from './FilterSelect.vue'
 import PaginationBar from './PaginationBar.vue'
 import SearchInput from './SearchInput.vue'
 
@@ -37,6 +38,10 @@ const filters = reactive({
   vendor: ''
 })
 const vendors = ref<Vendor[]>([])
+// 筛选下拉选项：后端返回 { code, label }，转换为 FilterSelect 统一结构用于自适应宽度估算
+const vendorOptions = computed(() =>
+  vendors.value.map((item) => ({ label: item.label, value: item.code }))
+)
 
 const tempIds = ref<number[]>([])
 
@@ -163,14 +168,14 @@ onMounted(() => {
           placeholder="搜索名称 / 地址 / 站点"
           @search="search"
         />
-        <el-select v-model="filters.vendor" placeholder="厂商" clearable filterable @change="search">
-          <el-option
-            v-for="item in vendors"
-            :key="item.code"
-            :label="item.label"
-            :value="item.code"
-          />
-        </el-select>
+        <FilterSelect
+          v-model="filters.vendor"
+          :options="vendorOptions"
+          placeholder="厂商"
+          clearable
+          filterable
+          @change="search"
+        />
         <el-button type="primary" @click="search">查询</el-button>
         <el-button :icon="RefreshLeft" @click="resetFilters">重置</el-button>
       </div>
@@ -234,11 +239,19 @@ onMounted(() => {
   width: 100%;
 }
 
+/* 搜索框占据剩余宽度，厂商下拉由 FilterSelect 按选项文案自适应宽度，避免截断 */
 .picker-toolbar {
   display: grid;
-  grid-template-columns: minmax(180px, 2fr) minmax(120px, 1fr) auto auto;
+  grid-template-columns: minmax(180px, 1fr) auto auto auto;
+  align-items: center;
   gap: 8px;
   margin-bottom: 8px;
+}
+
+/* FilterSelect 的根元素是 el-select，弹窗筛选区按自适应变量设置宽度，确保与列表页筛选下拉一致 */
+.picker-toolbar :deep(.el-select) {
+  width: var(--na-select-width, 150px);
+  max-width: 100%;
 }
 
 .picker-actions {

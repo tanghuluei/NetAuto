@@ -41,6 +41,12 @@ const BIZ_LABELS: Record<NetworkModule, string> = {
   international: '国际网权限'
 }
 
+// 筛选下拉选项与 BIZ_LABELS 同源，避免新增业务类型时两处维护
+const bizTypeOptions = (Object.keys(BIZ_LABELS) as NetworkModule[]).map((value) => ({
+  label: BIZ_LABELS[value],
+  value
+}))
+
 const NETWORK_MAC_FORMATS = ['xxxx.xxxx.xxxx', 'xxxx-xxxx-xxxx']
 
 // 与后端 template_dsl.MODULE_VARIABLES 保持一致的 DSL 变量清单（用于编辑提示与前端预校验）
@@ -371,16 +377,13 @@ onMounted(() => {
             placeholder="搜索模板名称 / 描述 / 型号"
             @search="loadTemplates"
           />
-          <el-select
+          <FilterSelect
             v-model="filterBizType"
+            :options="bizTypeOptions"
             placeholder="申请类型"
             clearable
             @change="loadTemplates"
-          >
-            <el-option label="MAC白名单" value="mac_whitelist" />
-            <el-option label="IP-MAC绑定" value="ip_binding" />
-            <el-option label="国际网权限" value="international" />
-          </el-select>
+          />
           <el-button type="primary" :icon="Search" @click="loadTemplates">查询</el-button>
           <el-button :icon="RefreshLeft" @click="resetFilters">重置</el-button>
         </div>

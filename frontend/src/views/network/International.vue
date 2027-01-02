@@ -12,12 +12,14 @@ import DeployDialog from '../../components/network/DeployDialog.vue'
 import DeployLogDialog from '../../components/network/DeployLogDialog.vue'
 import { useNetworkRequestPage } from '../../composables/useNetworkRequestPage'
 import PaginationBar from '../../components/PaginationBar.vue'
+import FilterSelect from '../../components/FilterSelect.vue'
 import SearchInput from '../../components/SearchInput.vue'
 import { useAppSettingsStore } from '../../stores/appSettings'
 import { useAuthStore } from '../../stores/auth'
 import { type NetworkRequest } from '../../types'
 import {
   MAC_FORMAT_PLACEHOLDER,
+  NETWORK_REQUEST_STATUS_OPTIONS,
   networkRowStatusLabel,
   networkRowStatusType
 } from '../../utils/network'
@@ -153,16 +155,13 @@ async function submit() {
       <!-- 页头工具栏：左侧筛选条件、右侧操作按钮 -->
       <div class="wb-toolbar">
         <div class="wb-filters">
-          <el-select v-model="filters.status" placeholder="状态" clearable @change="search">
-            <el-option label="待审批" value="pending" />
-            <el-option label="待下发" value="approved" />
-            <el-option label="下发中" value="deploying" />
-            <el-option label="已生效" value="deployed" />
-            <el-option label="已撤销" value="undone" />
-            <el-option label="撤销失败" value="undo_failed" />
-            <el-option label="下发失败" value="failed" />
-            <el-option label="已驳回" value="rejected" />
-          </el-select>
+          <FilterSelect
+            v-model="filters.status"
+            :options="NETWORK_REQUEST_STATUS_OPTIONS"
+            placeholder="状态"
+            clearable
+            @change="search"
+          />
           <SearchInput
             v-model="filters.keyword"
             class="wb-filter-search"

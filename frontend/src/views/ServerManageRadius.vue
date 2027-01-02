@@ -30,13 +30,31 @@ import {
 import { type RadiusAuditLog, type RadiusBuiltinConfig, type RadiusExternalServer, type RadiusFailoverConfig, type RadiusNasClient, type RadiusPolicy, type RadiusPrimarySource, type RadiusSession, type RadiusVendor } from '../types'
 import { useListPagination } from '../composables/useListPagination'
 import PaginationBar from '../components/PaginationBar.vue'
+import FilterSelect from '../components/FilterSelect.vue'
 import SearchInput from '../components/SearchInput.vue'
 import { useRealtime } from '../utils/realtime'
 import MaskedPasswordInput from '../components/MaskedPasswordInput.vue'
 
 type TagType = 'primary' | 'success' | 'info' | 'warning' | 'danger'
-type TabName = 'builtin' | 'external' | 'nas' | 'policies' | 'test' | 'sessions' | 'audit'
+type TabName = 'builtin' | 'external' | 'failover' | 'nas' | 'policies' | 'test' | 'sessions' | 'audit'
 type RadiusAuthMode = 'local_only' | 'ldap_only' | 'local_first' | 'ldap_first'
+
+// 计费会话 / 审计日志筛选下拉选项（与 FilterSelect 配合按最长文案自适应宽度）
+const RADIUS_SESSION_STATUS_OPTIONS = [
+  { label: '在线', value: 'active' },
+  { label: '已停止', value: 'stopped' }
+]
+const RADIUS_LOG_EVENT_TYPE_OPTIONS = [
+  { label: '认证 / 授权', value: 'auth' },
+  { label: '计费', value: 'accounting' },
+  { label: '平台登录', value: 'platform' }
+]
+const RADIUS_LOG_STATUS_OPTIONS = [
+  { label: '认证通过 / 成功', value: 'accept' },
+  { label: '认证拒绝', value: 'reject' },
+  { label: '异常 / 失败', value: 'error' },
+  { label: '处理中', value: 'pending' }
+]
 
 const activeTab = ref<TabName>('builtin')
 
@@ -223,6 +241,15 @@ const externalRules: FormRules = {
   host: [{ required: true, message: '请输入服务器 IP 或域名', trigger: 'blur' }]
 }
 
+// 只刷新主备状态快照，不回填正在编辑的主备表单（外部服务器变更后复用）
+async function refreshFailoverState(): Promise<void> {
+  try {
+    failoverConfig.value = await getRadiusFailoverConfig()
+  } catch {
+    // 主备状态查询失败保留上一次快照
+  }
+}
+
 async function loadFailoverConfig() {
   failoverLoading.value = true
   try {
@@ -277,7 +304,6 @@ async function loadExternalServers() {
 }
 
 function loadExternalTab() {
-  loadFailoverConfig()
   loadExternalServers()
 }
 
@@ -349,6 +375,7 @@ async function submitExternal() {
     }
     externalDialogVisible.value = false
     await loadExternalServers()
+    await refreshFailoverState()
   } catch (error) {
     ElMessage.error(getErrorMessage(error))
   } finally {
@@ -366,7 +393,7 @@ async function handleDeleteExternal(row: RadiusExternalServer) {
     await deleteRadiusExternalServer(row.id)
     ElMessage.success('外部 RADIUS 服务器已删除')
     await loadExternalServers()
-    await loadFailoverConfig()
+    await refreshFailoverState()
   } catch (error) {
     ElMessage.error(getErrorMessage(error))
   }
@@ -393,7 +420,7 @@ async function handleProbeExternal(row: RadiusExternalServer) {
     probeRefreshTimer = window.setTimeout(() => {
       probeRefreshTimer = null
       loadExternalServers()
-      loadFailoverConfig()
+      refreshFailoverState()
     }, 1200)
   } catch (error) {
     ElMessage.error(getErrorMessage(error))
@@ -984,6 +1011,7 @@ function formatCount(value: number | null | undefined) {
 watch(activeTab, (tab) => {
   if (tab === 'builtin') loadBuiltinConfig()
   if (tab === 'external') loadExternalTab()
+  if (tab === 'failover') loadFailoverConfig()
   if (tab === 'nas') loadNasClients()
   if (tab === 'policies') loadPolicies()
   if (tab === 'test') loadNasClients()
@@ -1003,13 +1031,8 @@ async function refreshRadiusRuntime(): Promise<void> {
       // 状态查询失败保留上一次快照
     }
   }
-  if (activeTab.value === 'external') {
-    try {
-      const data = await getRadiusFailoverConfig()
-      failoverConfig.value = data
-    } catch {
-      // 主备状态查询失败保留上一次快照
-    }
+  if (activeTab.value === 'failover') {
+    await refreshFailoverState()
   }
 }
 
@@ -1045,7 +1068,7 @@ onMounted(() => {
     <div class="wb-panel">
       <!-- 各标签页工具栏随页签展示说明、筛选与操作，统一为“页签在上、筛选在下”的层级 -->
 
-      <!-- 标签页导航：沿用全站 wb-panel > el-tabs 规范，7 个模块横向切换 -->
+      <!-- 标签页导航：沿用全站 wb-panel > el-tabs 规范，8 个模块横向切换 -->
       <el-tabs v-model="activeTab" class="page-tabs">
         <!-- 内置 RADIUS -->
         <el-tab-pane label="内置 RADIUS" name="builtin">
@@ -1237,7 +1260,7 @@ onMounted(() => {
           </div>
         </el-tab-pane>
 
-        <!-- 外部 RADIUS 服务器与主备路由 -->
+        <!-- 外部 RADIUS 服务器列表 -->
         <el-tab-pane label="外部 RADIUS" name="external">
           <div class="wb-toolbar">
             <div class="wb-filters">
@@ -1256,7 +1279,165 @@ onMounted(() => {
             </div>
           </div>
           <div class="wb-body">
-            <el-card shadow="never" class="mb-16" v-loading="failoverLoading">
+            <el-card shadow="never">
+              <template #header>
+                <div class="card-header-row">
+                  <span class="card-header">外部 RADIUS 服务器列表</span>
+                  <span class="muted">
+                    共 {{ filteredExternalServers.length }} / {{ externalServers.length }} 台 · 按优先级从小到大尝试在线服务器
+                  </span>
+                </div>
+              </template>
+              <div class="wb-table-wrap table-inner" v-loading="externalLoading">
+                <!-- 外部 RADIUS 表格在卡片内宽度较窄，列宽按 1440 视口收紧并固定操作列 -->
+                <el-table :data="filteredExternalServers" max-height="420">
+                  <el-table-column prop="name" label="名称" min-width="100" show-overflow-tooltip />
+                  <el-table-column label="地址 / 端口" min-width="134">
+                    <template #default="{ row }">
+                      <div class="cell-strong">{{ row.host }}</div>
+                      <div class="cell-sub">认证 {{ row.auth_port }} / 计费 {{ row.acct_port }}</div>
+                    </template>
+                  </el-table-column>
+                  <el-table-column prop="priority" label="优先级" width="58" align="center" />
+                  <el-table-column label="心跳状态" width="80">
+                    <template #default="{ row }">
+                      <el-tag
+                        :type="!row.enabled ? 'info' : row.online ? 'success' : 'danger'"
+                        size="small"
+                      >
+                        {{ externalStatusLabel(row) }}
+                      </el-tag>
+                    </template>
+                  </el-table-column>
+                  <el-table-column label="延迟" width="60">
+                    <template #default="{ row }">
+                      {{ row.online && row.latency_ms ? row.latency_ms + ' ms' : '-' }}
+                    </template>
+                  </el-table-column>
+                  <el-table-column label="探测方式" width="146">
+                    <template #default="{ row }">
+                      <el-tag v-if="row.online && row.probe_method" type="info" size="small" effect="plain">
+                        {{ probeMethodLabel(row.probe_method) }}
+                      </el-tag>
+                      <span v-else class="muted">-</span>
+                    </template>
+                  </el-table-column>
+                  <el-table-column label="最近心跳" min-width="136">
+                    <template #default="{ row }">{{ formatTime(row.heartbeat_at) }}</template>
+                  </el-table-column>
+                  <el-table-column label="最近错误" min-width="90" show-overflow-tooltip>
+                    <template #default="{ row }">{{ row.last_error || '-' }}</template>
+                  </el-table-column>
+                  <el-table-column label="状态" width="62">
+                    <template #default="{ row }">
+                      <el-tag :type="row.enabled ? 'success' : 'info'" size="small" effect="light">
+                        {{ row.enabled ? '启用' : '停用' }}
+                      </el-tag>
+                    </template>
+                  </el-table-column>
+                  <el-table-column prop="description" label="描述" min-width="80" show-overflow-tooltip>
+                    <template #default="{ row }">{{ row.description || '-' }}</template>
+                  </el-table-column>
+                  <el-table-column label="操作" width="114" fixed="right">
+                    <template #default="{ row }">
+                      <div class="row-actions">
+                        <el-button
+                          link
+                          type="primary"
+                          :loading="probingId === row.id"
+                          @click="handleProbeExternal(row)"
+                        >
+                          探测
+                        </el-button>
+                        <el-button link type="primary" @click="openEditExternal(row)">编辑</el-button>
+                        <el-button link type="danger" @click="handleDeleteExternal(row)">删除</el-button>
+                      </div>
+                    </template>
+                  </el-table-column>
+                  <template #empty>
+                    <el-empty description="暂无外部 RADIUS 服务器" :image-size="72" />
+                  </template>
+                </el-table>
+              </div>
+            </el-card>
+          </div>
+        </el-tab-pane>
+
+        <!-- 主备与回退：主用来源、探测与转发超时等配置，以及主备实时可用性 -->
+        <el-tab-pane label="主备与回退" name="failover">
+          <div class="wb-toolbar">
+            <div class="wb-filters">
+              <span class="muted">主用不可用时自动回退另一侧，主用恢复后自动切回；外部服务器列表在「外部 RADIUS」页维护</span>
+            </div>
+            <div class="wb-actions">
+              <el-button :icon="Refresh" @click="loadFailoverConfig()">刷新状态</el-button>
+              <el-button type="primary" :loading="failoverSaving" @click="submitFailoverConfig">
+                保存主备配置
+              </el-button>
+            </div>
+          </div>
+          <div class="wb-body" v-loading="failoverLoading">
+            <!-- 健康状态在前：先看主用来源与两侧可用性，再按需调整主备与自动回退配置 -->
+            <el-card shadow="never" class="mb-16">
+              <template #header>
+                <div class="card-header-row">
+                  <span class="card-header">健康状态</span>
+                  <span class="muted">主用来源、两侧可用性与实时探测健康状态</span>
+                </div>
+              </template>
+              <el-descriptions :column="2" border size="small">
+                <el-descriptions-item label="主用来源" :span="2">
+                  <div class="server-status-row">
+                    <el-tag type="primary" size="small" effect="plain">{{ currentPrimaryLabel }}</el-tag>
+                    <span class="muted">交换机始终只需指向平台监听端口；主用不可用时自动切换另一侧，主用恢复后自动切回</span>
+                  </div>
+                </el-descriptions-item>
+                <el-descriptions-item label="内置 RADIUS">
+                  <div class="server-status-row">
+                    <el-tag :type="builtinStateTagType" size="small" effect="plain">
+                      {{ builtinStateLabel }}
+                    </el-tag>
+                    <span class="muted">认证模式 · {{ authModeLabel(configForm.auth_mode) }}</span>
+                  </div>
+                </el-descriptions-item>
+                <el-descriptions-item label="外部 RADIUS 服务器">
+                  <div class="server-status-row">
+                    <el-tag :type="externalStateTagType" size="small" effect="plain">
+                      {{ externalStateLabel }}
+                    </el-tag>
+                    <span class="muted">启用 {{ externalEnabledTotal }} 台 · 在线 {{ externalOnlineTotal }} 台</span>
+                  </div>
+                </el-descriptions-item>
+                <el-descriptions-item label="探测策略" :span="2">
+                  Status-Server 优先，剩余预算内回退合成 Access-Request；探测间隔
+                  {{ failoverConfig?.probe_interval_seconds ?? '-' }}s / 超时
+                  {{ failoverConfig?.probe_timeout_seconds ?? '-' }}s
+                </el-descriptions-item>
+                <el-descriptions-item label="熔断与回退" :span="2">
+                  转发失败触发指数退避熔断（5~60 秒），探测成功自动复位；主备双向回退，任一侧不可用时自动切换另一侧
+                </el-descriptions-item>
+                <el-descriptions-item v-if="priorityExternalServers.length" label="服务器优先级预览" :span="2">
+                  <div class="priority-list">
+                    <div v-for="node in priorityExternalServers" :key="node.id" class="priority-row">
+                      <el-tag
+                        :type="node.enabled && node.online ? 'success' : 'info'"
+                        size="small"
+                        effect="plain"
+                      >
+                        {{ externalStatusLabel(node) }}
+                      </el-tag>
+                      <span class="priority-name">{{ node.name }}</span>
+                      <span class="muted">
+                        P{{ node.priority }} · 延迟
+                        {{ node.online && node.latency_ms ? node.latency_ms + ' ms' : '-' }}
+                      </span>
+                    </div>
+                  </div>
+                </el-descriptions-item>
+              </el-descriptions>
+            </el-card>
+
+            <el-card shadow="never" class="mb-16">
               <template #header>
                 <div class="card-header-row">
                   <span class="card-header">主备与自动回退</span>
@@ -1345,149 +1526,11 @@ onMounted(() => {
                   </div>
                 </el-form-item>
                 <div class="form-actions">
-                  <el-button type="primary" :loading="failoverSaving" @click="submitFailoverConfig">
-                    保存主备配置
-                  </el-button>
                   <span class="muted action-hint">
-                    仅主动 UDP 探测判定在线状态；业务转发失败按指数退避熔断，探测恢复自动复位
+                    仅主动 UDP 探测判定在线状态；业务转发失败按指数退避熔断，探测恢复自动复位；修改后点击工具栏「保存主备配置」立即生效
                   </span>
                 </div>
               </el-form>
-            </el-card>
-
-            <el-card shadow="never" class="mb-16">
-              <template #header>
-                <div class="card-header-row">
-                  <span class="card-header">当前可用性</span>
-                  <span class="muted">主备选择与外部服务器实时健康状态</span>
-                </div>
-              </template>
-              <el-descriptions :column="2" border size="small">
-                <el-descriptions-item label="内置 RADIUS">
-                  <div class="server-status-row">
-                    <el-tag :type="builtinStateTagType" size="small" effect="plain">
-                      {{ builtinStateLabel }}
-                    </el-tag>
-                    <span class="muted">认证模式 · {{ authModeLabel(configForm.auth_mode) }}</span>
-                  </div>
-                </el-descriptions-item>
-                <el-descriptions-item label="外部 RADIUS 服务器">
-                  <div class="server-status-row">
-                    <el-tag :type="externalStateTagType" size="small" effect="plain">
-                      {{ externalStateLabel }}
-                    </el-tag>
-                    <span class="muted">启用 {{ externalEnabledTotal }} 台 · 在线 {{ externalOnlineTotal }} 台</span>
-                  </div>
-                </el-descriptions-item>
-                <el-descriptions-item label="探测策略" :span="2">
-                  Status-Server 优先，剩余预算内回退合成 Access-Request；探测间隔
-                  {{ failoverConfig?.probe_interval_seconds ?? '-' }}s / 超时
-                  {{ failoverConfig?.probe_timeout_seconds ?? '-' }}s
-                </el-descriptions-item>
-                <el-descriptions-item label="熔断与回退" :span="2">
-                  转发失败触发指数退避熔断（5~60 秒），探测成功自动复位；主备双向回退，任一侧不可用时自动切换另一侧
-                </el-descriptions-item>
-                <el-descriptions-item v-if="priorityExternalServers.length" label="服务器优先级预览" :span="2">
-                  <div class="priority-list">
-                    <div v-for="node in priorityExternalServers" :key="node.id" class="priority-row">
-                      <el-tag
-                        :type="node.enabled && node.online ? 'success' : 'info'"
-                        size="small"
-                        effect="plain"
-                      >
-                        {{ externalStatusLabel(node) }}
-                      </el-tag>
-                      <span class="priority-name">{{ node.name }}</span>
-                      <span class="muted">
-                        P{{ node.priority }} · 延迟
-                        {{ node.online && node.latency_ms ? node.latency_ms + ' ms' : '-' }}
-                      </span>
-                    </div>
-                  </div>
-                </el-descriptions-item>
-              </el-descriptions>
-            </el-card>
-
-            <el-card shadow="never">
-              <template #header>
-                <div class="card-header-row">
-                  <span class="card-header">外部 RADIUS 服务器列表</span>
-                  <span class="muted">
-                    共 {{ filteredExternalServers.length }} / {{ externalServers.length }} 台 · 按优先级从小到大尝试在线服务器
-                  </span>
-                </div>
-              </template>
-              <div class="wb-table-wrap table-inner" v-loading="externalLoading">
-                <!-- 外部 RADIUS 表格在卡片内宽度较窄，列宽按 1440 视口收紧并固定操作列 -->
-                <el-table :data="filteredExternalServers" max-height="420">
-                  <el-table-column prop="name" label="名称" min-width="100" show-overflow-tooltip />
-                  <el-table-column label="地址 / 端口" min-width="134">
-                    <template #default="{ row }">
-                      <div class="cell-strong">{{ row.host }}</div>
-                      <div class="cell-sub">认证 {{ row.auth_port }} / 计费 {{ row.acct_port }}</div>
-                    </template>
-                  </el-table-column>
-                  <el-table-column prop="priority" label="优先级" width="58" align="center" />
-                  <el-table-column label="心跳状态" width="80">
-                    <template #default="{ row }">
-                      <el-tag
-                        :type="!row.enabled ? 'info' : row.online ? 'success' : 'danger'"
-                        size="small"
-                      >
-                        {{ externalStatusLabel(row) }}
-                      </el-tag>
-                    </template>
-                  </el-table-column>
-                  <el-table-column label="延迟" width="60">
-                    <template #default="{ row }">
-                      {{ row.online && row.latency_ms ? row.latency_ms + ' ms' : '-' }}
-                    </template>
-                  </el-table-column>
-                  <el-table-column label="探测方式" width="146">
-                    <template #default="{ row }">
-                      <el-tag v-if="row.online && row.probe_method" type="info" size="small" effect="plain">
-                        {{ probeMethodLabel(row.probe_method) }}
-                      </el-tag>
-                      <span v-else class="muted">-</span>
-                    </template>
-                  </el-table-column>
-                  <el-table-column label="最近心跳" min-width="136">
-                    <template #default="{ row }">{{ formatTime(row.heartbeat_at) }}</template>
-                  </el-table-column>
-                  <el-table-column label="最近错误" min-width="90" show-overflow-tooltip>
-                    <template #default="{ row }">{{ row.last_error || '-' }}</template>
-                  </el-table-column>
-                  <el-table-column label="状态" width="62">
-                    <template #default="{ row }">
-                      <el-tag :type="row.enabled ? 'success' : 'info'" size="small" effect="light">
-                        {{ row.enabled ? '启用' : '停用' }}
-                      </el-tag>
-                    </template>
-                  </el-table-column>
-                  <el-table-column prop="description" label="描述" min-width="80" show-overflow-tooltip>
-                    <template #default="{ row }">{{ row.description || '-' }}</template>
-                  </el-table-column>
-                  <el-table-column label="操作" width="114" fixed="right">
-                    <template #default="{ row }">
-                      <div class="row-actions">
-                        <el-button
-                          link
-                          type="primary"
-                          :loading="probingId === row.id"
-                          @click="handleProbeExternal(row)"
-                        >
-                          探测
-                        </el-button>
-                        <el-button link type="primary" @click="openEditExternal(row)">编辑</el-button>
-                        <el-button link type="danger" @click="handleDeleteExternal(row)">删除</el-button>
-                      </div>
-                    </template>
-                  </el-table-column>
-                  <template #empty>
-                    <el-empty description="暂无外部 RADIUS 服务器" :image-size="72" />
-                  </template>
-                </el-table>
-              </div>
             </el-card>
           </div>
         </el-tab-pane>
@@ -1824,10 +1867,13 @@ onMounted(() => {
                 placeholder="搜索用户名 / 会话 ID / NAS / 帧 IP"
                 @search="searchSessions"
               />
-              <el-select v-model="sessionFilters.status" placeholder="会话状态" clearable @change="searchSessions">
-                <el-option label="在线" value="active" />
-                <el-option label="已停止" value="stopped" />
-              </el-select>
+              <FilterSelect
+                v-model="sessionFilters.status"
+                :options="RADIUS_SESSION_STATUS_OPTIONS"
+                placeholder="会话状态"
+                clearable
+                @change="searchSessions"
+              />
               <el-button type="primary" :icon="Search" @click="searchSessions">查询</el-button>
               <el-button :icon="RefreshLeft" @click="resetSessionFilters">重置</el-button>
             </div>
@@ -1908,23 +1954,20 @@ onMounted(() => {
                 placeholder="搜索用户名 / NAS / 结果消息"
                 @search="searchLogs"
               />
-              <el-select v-model="logFilters.event_type" placeholder="事件类型" clearable @change="searchLogs">
-                <el-option label="认证 / 授权" value="auth" />
-                <el-option label="计费" value="accounting" />
-                <el-option label="平台登录" value="platform" />
-              </el-select>
-              <el-select
+              <FilterSelect
+                v-model="logFilters.event_type"
+                :options="RADIUS_LOG_EVENT_TYPE_OPTIONS"
+                placeholder="事件类型"
+                clearable
+                @change="searchLogs"
+              />
+              <FilterSelect
                 v-model="logFilters.status"
-                class="wb-filter-select--wide"
+                :options="RADIUS_LOG_STATUS_OPTIONS"
                 placeholder="状态"
                 clearable
                 @change="searchLogs"
-              >
-                <el-option label="认证通过 / 成功" value="accept" />
-                <el-option label="认证拒绝" value="reject" />
-                <el-option label="异常 / 失败" value="error" />
-                <el-option label="处理中" value="pending" />
-              </el-select>
+              />
               <el-button type="primary" :icon="Search" @click="searchLogs">查询</el-button>
               <el-button :icon="RefreshLeft" @click="resetLogFilters">重置</el-button>
             </div>

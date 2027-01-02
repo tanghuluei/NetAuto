@@ -24,6 +24,7 @@ import MaskedPasswordInput from '../../components/MaskedPasswordInput.vue'
 import type { DhcpServer, NetworkDevice, NetworkImportResult } from '../../types'
 import { useTabQuery } from '../../utils/tabQuery'
 import { useRealtime } from '../../utils/realtime'
+import FilterSelect from '../../components/FilterSelect.vue'
 import SearchInput from '../../components/SearchInput.vue'
 
 interface DeviceForm {
@@ -468,36 +469,30 @@ onMounted(() => {
                 placeholder="设备名称 / 管理IP"
                 @search="loadDevices"
               />
-              <el-select
+              <FilterSelect
                 v-model="devQuery.device_type"
-                class="wb-filter-select--wide"
+                :options="deviceBizTypes"
                 placeholder="业务类型"
                 clearable
                 filterable
                 @change="loadDevices"
-              >
-                <el-option v-for="item in deviceBizTypes" :key="item" :label="item" :value="item" />
-              </el-select>
-              <el-select
+              />
+              <FilterSelect
                 v-model="devQuery.location"
-                class="wb-filter-select--wide"
+                :options="locationTags"
                 placeholder="楼栋/位置"
                 clearable
                 filterable
                 @change="loadDevices"
-              >
-                <el-option v-for="item in locationTags" :key="item" :label="item" :value="item" />
-              </el-select>
-              <el-select
+              />
+              <FilterSelect
                 v-model="devQuery.wifi_name"
-                class="wb-filter-select--wide"
+                :options="wifiNames"
                 placeholder="WiFi名称"
                 clearable
                 filterable
                 @change="loadDevices"
-              >
-                <el-option v-for="item in wifiNames" :key="item" :label="item" :value="item" />
-              </el-select>
+              />
               <el-button type="primary" :icon="Search" @click="loadDevices">查询</el-button>
               <el-button :icon="RefreshLeft" @click="resetDeviceFilters">重置</el-button>
             </div>
@@ -593,16 +588,14 @@ onMounted(() => {
                 placeholder="服务器名称 / IP"
                 @search="loadDhcpServers"
               />
-              <el-select
+              <FilterSelect
                 v-model="dhcpQuery.campus"
-                class="wb-filter-select--wide"
+                :options="campuses"
                 placeholder="所属园区"
                 clearable
                 filterable
                 @change="loadDhcpServers"
-              >
-                <el-option v-for="item in campuses" :key="item" :label="item" :value="item" />
-              </el-select>
+              />
               <el-button type="primary" :icon="Search" @click="loadDhcpServers">查询</el-button>
               <el-button :icon="RefreshLeft" @click="resetDhcpFilters">重置</el-button>
             </div>

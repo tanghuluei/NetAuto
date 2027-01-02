@@ -18,10 +18,22 @@ import MaskedPasswordInput from '../components/MaskedPasswordInput.vue'
 import { useListPagination } from '../composables/useListPagination'
 import { useLocalPagination } from '../composables/useLocalPagination'
 import PaginationBar from '../components/PaginationBar.vue'
+import FilterSelect from '../components/FilterSelect.vue'
 import SearchInput from '../components/SearchInput.vue'
 import { useRealtime } from '../utils/realtime'
 
 type TagType = 'primary' | 'success' | 'info' | 'warning' | 'danger'
+
+// 传输状态筛选下拉选项（与 FilterSelect 配合按最长文案自适应宽度）
+const TRANSFER_STATUS_OPTIONS = [
+  { label: '等待中', value: 'pending' },
+  { label: '传输中', value: 'running' },
+  { label: '成功', value: 'success' },
+  { label: '部分成功', value: 'partial' },
+  { label: '文件不完整', value: 'incomplete' },
+  { label: '失败', value: 'failed' },
+  { label: '已取消', value: 'cancelled' }
+]
 
 const PROTOCOLS = [
   { value: 'sftp', label: 'SFTP', port: 22 },
@@ -486,21 +498,14 @@ onMounted(async () => {
             placeholder="搜索名称 / 远端路径 / 创建人"
             @search="search"
           />
-          <el-select
+          <FilterSelect
             v-model="statusFilter"
+            :options="TRANSFER_STATUS_OPTIONS"
             placeholder="传输状态"
             clearable
             @change="search"
             @clear="search"
-          >
-            <el-option label="等待中" value="pending" />
-            <el-option label="传输中" value="running" />
-            <el-option label="成功" value="success" />
-            <el-option label="部分成功" value="partial" />
-            <el-option label="文件不完整" value="incomplete" />
-            <el-option label="失败" value="failed" />
-            <el-option label="已取消" value="cancelled" />
-          </el-select>
+          />
           <el-button type="primary" :icon="Search" @click="search">查询</el-button>
           <el-button :icon="RefreshLeft" @click="resetFilters">重置</el-button>
         </div>

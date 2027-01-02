@@ -16,6 +16,7 @@ import {
 } from '../api'
 import { type BatchDeployDetail, type BatchDeployTask, type DangerFinding } from '../types'
 import DevicePicker from '../components/DevicePicker.vue'
+import FilterSelect from '../components/FilterSelect.vue'
 import { useListPagination } from '../composables/useListPagination'
 import { useLocalPagination } from '../composables/useLocalPagination'
 import PaginationBar from '../components/PaginationBar.vue'
@@ -23,6 +24,16 @@ import { useSingleExpand } from '../utils/singleExpand'
 import { useRealtime } from '../utils/realtime'
 
 type TagType = 'primary' | 'success' | 'info' | 'warning' | 'danger'
+
+// 下发状态筛选下拉选项（与 FilterSelect 配合按最长文案自适应宽度）
+const BATCH_DEPLOY_STATUS_OPTIONS = [
+  { label: '等待中', value: 'pending' },
+  { label: '执行中', value: 'running' },
+  { label: '成功', value: 'success' },
+  { label: '失败', value: 'failed' },
+  { label: '部分成功', value: 'partial' },
+  { label: '已取消', value: 'cancelled' }
+]
 
 const tasks = ref<BatchDeployTask[]>([])
 const total = ref(0)
@@ -379,20 +390,14 @@ onMounted(() => {
       <!-- 工具栏：左侧筛选条件、右侧操作按钮 -->
       <div class="wb-toolbar">
         <div class="wb-filters">
-          <el-select
+          <FilterSelect
             v-model="statusFilter"
+            :options="BATCH_DEPLOY_STATUS_OPTIONS"
             placeholder="下发状态"
             clearable
             @change="search"
             @clear="search"
-          >
-            <el-option label="等待中" value="pending" />
-            <el-option label="执行中" value="running" />
-            <el-option label="成功" value="success" />
-            <el-option label="失败" value="failed" />
-            <el-option label="部分成功" value="partial" />
-            <el-option label="已取消" value="cancelled" />
-          </el-select>
+          />
           <el-button type="primary" :icon="Search" @click="search">查询</el-button>
           <el-button :icon="RefreshLeft" @click="resetFilters">重置</el-button>
         </div>

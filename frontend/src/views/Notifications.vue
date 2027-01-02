@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { formatTime } from '../utils/format'
-import { onMounted, reactive, ref, watch } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'element-plus'
 import { Plus, Refresh, RefreshLeft, Search } from '@element-plus/icons-vue'
 import {
@@ -17,6 +17,7 @@ import { useListPagination } from '../composables/useListPagination'
 import { useRealtime } from '../utils/realtime'
 import MaskedPasswordInput from '../components/MaskedPasswordInput.vue'
 import PaginationBar from '../components/PaginationBar.vue'
+import FilterSelect from '../components/FilterSelect.vue'
 import SearchInput from '../components/SearchInput.vue'
 
 type TagType = 'primary' | 'success' | 'info' | 'warning' | 'danger'
@@ -63,6 +64,16 @@ function defaultConfig(type: ChannelType): Record<string, any> {
 
 // ---------- 通知渠道 ----------
 const channels = ref<NotificationChannel[]>([])
+// 通知渠道筛选下拉选项：转换为 FilterSelect 统一结构，按渠道名称最长文案自适应宽度
+const channelOptions = computed(() =>
+  channels.value.map((item) => ({ label: item.name, value: item.id }))
+)
+// 通知发送日志状态筛选下拉选项
+const NOTIFICATION_LOG_STATUS_OPTIONS = [
+  { label: '发送成功', value: 'success' },
+  { label: '发送失败', value: 'failed' },
+  { label: '发送中', value: 'pending' }
+]
 const channelsLoading = ref(false)
 const channelDialogVisible = ref(false)
 const channelSaving = ref(false)
@@ -389,14 +400,21 @@ onMounted(() => {
           <div class="wb-toolbar">
             <div class="wb-filters">
               <SearchInput v-model="logFilters.q" class="wb-filter-search" placeholder="搜索标题 / 渠道 / 内容" @search="searchLogs" />
-              <el-select v-model="logFilters.channel_id" class="wb-filter-select--wide" placeholder="通知渠道" clearable filterable @change="searchLogs">
-                <el-option v-for="item in channels" :key="item.id" :label="item.name" :value="item.id" />
-              </el-select>
-              <el-select v-model="logFilters.status" placeholder="发送状态" clearable @change="searchLogs">
-                <el-option label="发送成功" value="success" />
-                <el-option label="发送失败" value="failed" />
-                <el-option label="发送中" value="pending" />
-              </el-select>
+              <FilterSelect
+                v-model="logFilters.channel_id"
+                :options="channelOptions"
+                placeholder="通知渠道"
+                clearable
+                filterable
+                @change="searchLogs"
+              />
+              <FilterSelect
+                v-model="logFilters.status"
+                :options="NOTIFICATION_LOG_STATUS_OPTIONS"
+                placeholder="发送状态"
+                clearable
+                @change="searchLogs"
+              />
               <el-button type="primary" :icon="Search" @click="searchLogs">查询</el-button>
               <el-button :icon="RefreshLeft" @click="resetLogFilters">重置</el-button>
             </div>

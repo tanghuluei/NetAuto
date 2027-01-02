@@ -18,6 +18,7 @@ import {
 import { type ConfigCheckConditionMode, type ConfigCheckItem, type ConfigCheckRule, type ConfigCheckRun, type ConfigCheckRunDetail, type ConfigCheckStep } from '../types'
 import DevicePicker from '../components/DevicePicker.vue'
 import PaginationBar from '../components/PaginationBar.vue'
+import FilterSelect from '../components/FilterSelect.vue'
 import SearchInput from '../components/SearchInput.vue'
 import { useListPagination } from '../composables/useListPagination'
 import { useLocalPagination } from '../composables/useLocalPagination'
@@ -26,6 +27,14 @@ import { useTabQuery } from '../utils/tabQuery'
 import { useRealtime } from '../utils/realtime'
 
 type TagType = 'primary' | 'success' | 'info' | 'warning' | 'danger'
+
+// 配置检查执行状态筛选下拉选项（与 FilterSelect 配合按最长文案自适应宽度）
+const CONFIG_CHECK_RUN_STATUS_OPTIONS = [
+  { label: '等待中', value: 'pending' },
+  { label: '检查中', value: 'running' },
+  { label: '全部通过', value: 'success' },
+  { label: '存在未通过', value: 'failed' }
+]
 type ItemMode = 'contains' | 'regex'
 
 // 分支判断条件的提示文案：说明分支通过条件与空接口 / 取反判断用法（填入判断条件输入框占位提示，避免单独占行）
@@ -731,19 +740,14 @@ onMounted(() => {
               placeholder="搜索规则名称 / 创建人"
               @search="searchRuns"
             />
-            <el-select
+            <FilterSelect
               v-model="runStatus"
+              :options="CONFIG_CHECK_RUN_STATUS_OPTIONS"
               placeholder="检查状态"
               clearable
-              class="status-select"
               @change="searchRuns"
               @clear="searchRuns"
-            >
-              <el-option label="等待中" value="pending" />
-              <el-option label="检查中" value="running" />
-              <el-option label="全部通过" value="success" />
-              <el-option label="存在未通过" value="failed" />
-            </el-select>
+            />
             <el-button type="primary" :icon="Search" @click="searchRuns">查询</el-button>
             <el-button :icon="RefreshLeft" @click="resetRunFilters">重置</el-button>
           </div>

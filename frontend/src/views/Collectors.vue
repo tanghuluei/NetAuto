@@ -24,6 +24,7 @@ import { type CollectionTask, type CollectionTaskDetail, type Collector, type Co
 import DevicePicker from '../components/DevicePicker.vue'
 import MappingDescriptionsTable, { type MappingCell } from '../components/MappingDescriptionsTable.vue'
 import PaginationBar from '../components/PaginationBar.vue'
+import FilterSelect from '../components/FilterSelect.vue'
 import SearchInput from '../components/SearchInput.vue'
 import { useListPagination } from '../composables/useListPagination'
 import { useLocalPagination } from '../composables/useLocalPagination'
@@ -32,6 +33,15 @@ import { useTabQuery } from '../utils/tabQuery'
 import { useRealtime } from '../utils/realtime'
 
 type TagType = 'primary' | 'success' | 'info' | 'warning' | 'danger'
+
+// 采集状态筛选下拉选项（与 FilterSelect 配合按最长文案自适应宽度）
+const COLLECT_TASK_STATUS_OPTIONS = [
+  { label: '采集中', value: 'running' },
+  { label: '成功', value: 'success' },
+  { label: '失败', value: 'failed' },
+  { label: '部分成功', value: 'partial' },
+  { label: '已取消', value: 'cancelled' }
+]
 
 const activeTab = useTabQuery<'tasks' | 'templates' | 'mapping'>(
   ['tasks', 'templates', 'mapping'],
@@ -766,19 +776,14 @@ onMounted(async () => {
         <!-- 页签工具栏：采集状态筛选与刷新 / 新建采集 -->
         <div class="wb-toolbar">
           <div class="wb-filters">
-            <el-select
+            <FilterSelect
               v-model="collStatus"
+              :options="COLLECT_TASK_STATUS_OPTIONS"
               placeholder="采集状态"
               clearable
               @change="searchCollTasks"
               @clear="searchCollTasks"
-            >
-              <el-option label="采集中" value="running" />
-              <el-option label="成功" value="success" />
-              <el-option label="失败" value="failed" />
-              <el-option label="部分成功" value="partial" />
-              <el-option label="已取消" value="cancelled" />
-            </el-select>
+            />
             <el-button type="primary" :icon="Search" @click="searchCollTasks">查询</el-button>
             <el-button :icon="RefreshLeft" @click="resetCollFilters">重置</el-button>
           </div>
