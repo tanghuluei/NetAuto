@@ -97,7 +97,7 @@ class TestNewestFirstLogs(unittest.TestCase):
         text = read_log(rel)
         lines = text.splitlines()
         self.assertEqual(len(lines), 3)
-        self.assertRegex(lines[0], r"^\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\] 新事件$")
+        self.assertRegex(lines[0], r"^\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}\] 新事件$")
         self.assertTrue(lines[1].endswith("第一行"))
         self.assertTrue(lines[2].endswith("第二行"))
 

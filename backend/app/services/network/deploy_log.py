@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import ast
 import re
+from datetime import datetime, timezone
 from pathlib import Path
 
 from app.core.config import get_settings
-from app.core.timeutil import now_local
+from app.core.timeutil import local_tz, now_local
 from app.services.network.status_labels import task_status_label
 
 # 业务模块中文名，和前端展示保持一致
@@ -56,6 +57,32 @@ def _normalize_device_label(value: str) -> str:
     return text
 
 
+def _parse_log_timestamp(raw: str) -> datetime | None:
+    """解析业务日志时间：兼容历史无时区本地时间与带时区 ISO 时间。
+
+    历史日志与当前写入均采用系统配置时区；缺失时区时按配置时区补齐，
+    带时区时统一换算为 UTC，避免前端把无时区字符串误当浏览器本地时间。
+    """
+    text = (raw or "").strip()
+    if not text:
+        return None
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=local_tz())
+    return parsed.astimezone(timezone.utc)
+
+
+def _normalize_log_timestamp(raw: str) -> str:
+    """把业务日志时间统一为带时区的 ISO 字符串（配置时区偏移），非法值原样保留。"""
+    parsed = _parse_log_timestamp(raw)
+    if parsed is None:
+        return (raw or "").strip()
+    return parsed.astimezone(local_tz()).isoformat()
+
+
 def _parse_deploy_log_line(line: str) -> dict[str, str]:
     """把单行业务日志解析为结构化字段，兼容无法解析的历史行。"""
     text = line.rstrip("\r\n")
@@ -74,7 +101,7 @@ def _parse_deploy_log_line(line: str) -> dict[str, str]:
     if not prefix:
         item["message"] = text
         return item
-    item["timestamp"] = prefix.group("timestamp").strip()
+    item["timestamp"] = _normalize_log_timestamp(prefix.group("timestamp"))
     item["level"] = (prefix.group("level").strip() or "INFO").upper()
     body = prefix.group("body").strip()
     module_match = _MODULE_PREFIX_RE.match(body)
@@ -133,7 +160,7 @@ def write_deploy_log(
     path = deploy_log_path()
     level = "ERROR" if status == "failed" else "INFO"
     line = (
-        f"[{now_local().strftime('%Y-%m-%d %H:%M:%S')}] [{level}] "
+        f"[{now_local().isoformat(sep=' ', timespec='seconds')}] [{level}] "
         f"[{module}] operator={operator} device={device} "
         f"status={status} command={command!r} message={message!r}\n"
     )
@@ -184,7 +211,8 @@ def read_deploy_log(
         line = raw.rstrip("\r\n")
         entries.append((line, _parse_deploy_log_line(line)))
     entries.sort(
-        key=lambda pair: pair[1].get("timestamp") or "",
+        key=lambda pair: _parse_log_timestamp(pair[1].get("timestamp") or "")
+        or datetime.min.replace(tzinfo=timezone.utc),
         reverse=True,
     )
 

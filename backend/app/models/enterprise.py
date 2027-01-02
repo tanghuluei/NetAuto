@@ -12,7 +12,6 @@ from sqlalchemy import (
     JSON,
     BigInteger,
     Boolean,
-    DateTime,
     ForeignKey,
     Index,
     Integer,
@@ -22,7 +21,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.db import Base
-from app.models.base import TimestampMixin
+from app.models.base import TimestampMixin, UTCDateTime
 
 
 class RadiusBuiltinConfig(Base, TimestampMixin):
@@ -99,10 +98,10 @@ class RadiusExternalServer(Base, TimestampMixin):
     online: Mapped[bool] = mapped_column(Boolean, default=False)
     latency_ms: Mapped[int] = mapped_column(Integer, default=0)
     last_probe_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
+        UTCDateTime(), nullable=True
     )
     heartbeat_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
+        UTCDateTime(), nullable=True
     )
     last_error: Mapped[str] = mapped_column(Text, default="")
     consecutive_failures: Mapped[int] = mapped_column(Integer, default=0)
@@ -176,9 +175,9 @@ class RadiusSession(Base, TimestampMixin):
     framed_ip: Mapped[str] = mapped_column(String(64), default="")
     # active=在线 / stopped=已停止
     status: Mapped[str] = mapped_column(String(16), default="active", index=True)
-    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    last_update_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    stopped_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    started_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    last_update_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    stopped_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
     acct_session_time: Mapped[int] = mapped_column(Integer, default=0)
     input_octets: Mapped[int] = mapped_column(BigInteger, default=0)
     output_octets: Mapped[int] = mapped_column(BigInteger, default=0)
@@ -199,11 +198,11 @@ class RadiusRuntimeState(Base):
     bind_host: Mapped[str] = mapped_column(String(64), default="")
     auth_port: Mapped[int] = mapped_column(Integer, default=1812)
     acct_port: Mapped[int] = mapped_column(Integer, default=1813)
-    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    started_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    heartbeat_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
     # 已生效监听配置摘要与最近一次热重载结果
     listen_config_hash: Mapped[str] = mapped_column(String(64), default="")
-    config_reloaded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    config_reloaded_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
     last_reload_error: Mapped[str] = mapped_column(Text, default="")
     auth_requests: Mapped[int] = mapped_column(Integer, default=0)
     auth_accepts: Mapped[int] = mapped_column(Integer, default=0)
@@ -217,7 +216,7 @@ class RadiusRuntimeState(Base):
     dedup_hits: Mapped[int] = mapped_column(Integer, default=0)
     dropped_rate_limit: Mapped[int] = mapped_column(Integer, default=0)
     dropped_overload: Mapped[int] = mapped_column(Integer, default=0)
-    updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    updated_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
 
 
 class FileServerRuntimeState(Base):
@@ -242,9 +241,9 @@ class FileServerRuntimeState(Base):
     tftp_error: Mapped[str] = mapped_column(Text, default="")
     # 最近一次应用的配置摘要，保存配置接口据此等待独立进程完成热加载
     config_hash: Mapped[str] = mapped_column(String(64), default="")
-    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    started_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    heartbeat_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    updated_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
 
 
 class RadiusAuditLog(Base, TimestampMixin):
@@ -276,7 +275,7 @@ class RadiusAuditLog(Base, TimestampMixin):
     created_by: Mapped[str] = mapped_column(String(64), default="")
     # 后台认证测试执行期间定期刷新，用于判断 pending 记录是否仍在运行
     heartbeat_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
+        UTCDateTime(), nullable=True
     )
 
 
@@ -318,11 +317,11 @@ class NotificationLog(Base, TimestampMixin):
     response: Mapped[str] = mapped_column(Text, default="")
     created_by: Mapped[str] = mapped_column(String(64), default="")
     finished_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
+        UTCDateTime(), nullable=True
     )
     # 最近一次任务心跳时间（后台执行期间定期刷新，用于僵尸任务回收）
     heartbeat_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
+        UTCDateTime(), nullable=True
     )
 
 
@@ -345,13 +344,13 @@ class ReportRecord(Base, TimestampMixin):
     error: Mapped[str] = mapped_column(Text, default="")
     created_by: Mapped[str] = mapped_column(String(64), default="")
     started_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
+        UTCDateTime(), nullable=True
     )
     finished_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
+        UTCDateTime(), nullable=True
     )
     # 最近一次任务心跳时间（后台执行期间定期刷新，用于僵尸任务回收）
     heartbeat_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
+        UTCDateTime(), nullable=True
     )
 

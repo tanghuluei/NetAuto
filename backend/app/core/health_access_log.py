@@ -97,9 +97,10 @@ class HealthAccessSummary(logging.Filter):
             else:
                 self._errors += 1
                 # 记录每次异常的发生时间（使用日志记录的创建时间按系统时区转换）
-                stamp = datetime.fromtimestamp(record.created, local_tz()).strftime(
-                    "%Y-%m-%d %H:%M:%S"
-                )
+                # 异常时间按系统配置时区输出并附带时区偏移
+                stamp = datetime.fromtimestamp(
+                    record.created, local_tz()
+                ).isoformat(sep=" ", timespec="seconds")
                 self._anomalies.append((stamp, status))
         # 返回 False 表示该条访问日志不再交给后续处理器输出
         return False

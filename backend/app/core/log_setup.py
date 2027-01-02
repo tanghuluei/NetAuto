@@ -949,7 +949,11 @@ class _TimezoneFormatter(logging.Formatter):
         dt = datetime.fromtimestamp(record.created, local_tz())
         if datefmt:
             return dt.strftime(datefmt)
-        return dt.strftime("%Y-%m-%d %H:%M:%S") + f",{int(record.msecs):03d}"
+        # 默认统一日志格式附带时区偏移（+HH:MM），避免时间脱离时区产生歧义
+        offset = dt.strftime("%z") or ""
+        if len(offset) == 5:
+            offset = f"{offset[:3]}:{offset[3:]}"
+        return dt.strftime("%Y-%m-%d %H:%M:%S") + f",{int(record.msecs):03d}{offset}"
 
 
 def _configure_uvicorn_logging(formatter: logging.Formatter) -> None:
@@ -1146,7 +1150,8 @@ def write_log(relpath: str, text: str, append: bool = True) -> str:
 
 def append_log(relpath: str, text: str) -> str:
     """写入一条或多行带时间戳的执行日志（新条目置顶，块内行序保持不变）。"""
-    stamp = now_local().strftime("%Y-%m-%d %H:%M:%S")
+    # 日志行前缀使用带时区偏移的本地时间（ISO 8601），历史无偏移日志仍保持可读
+    stamp = now_local().isoformat(sep=" ", timespec="seconds")
     lines = (text or "").splitlines() or [""]
     payload = "".join(f"[{stamp}] {line}\n" for line in lines)
     return write_log(relpath, payload, append=True)

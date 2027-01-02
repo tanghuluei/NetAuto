@@ -293,7 +293,7 @@ def export_mac_whitelist(
             # 导出状态统一为中文（含已撤销 / 撤销失败等独立撤销状态）
             request_display_status(item),
             item.applicant_name or "",
-            format_local(item.created_at),
+            format_local(item.created_at, "%Y-%m-%d %H:%M:%S %z"),
         ]
         for item in items
     ]
@@ -330,7 +330,7 @@ def export_ip_bindings(
             item.dhcp_server.name if item.dhcp_server else "",
             item.reason or "",
             request_display_status(item),
-            format_local(item.created_at),
+            format_local(item.created_at, "%Y-%m-%d %H:%M:%S %z"),
         ]
         for item in items
     ]
@@ -364,7 +364,7 @@ def export_international(
             item.reason or "",
             request_display_status(item),
             item.applicant_name or "",
-            format_local(item.created_at),
+            format_local(item.created_at, "%Y-%m-%d %H:%M:%S %z"),
         ]
         for item in items
     ]

@@ -273,6 +273,10 @@ class TestBeatHeartbeatInfo(unittest.TestCase):
         self.assertTrue(info["alive"])
         self.assertIn("TTL 剩余 27 秒", info["detail"])
         self.assertIn("netauto:celery:beat:heartbeat", info["detail"])
+        self.assertRegex(
+            info["detail"],
+            r"最近心跳 \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}",
+        )
         self.assertIn("任一环节异常", info["detail"])
         fake_client.close.assert_called_once()
 

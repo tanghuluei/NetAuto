@@ -1,10 +1,10 @@
 from datetime import datetime
 
-from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Integer, String, Text
+from sqlalchemy import JSON, Boolean, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.db import Base
-from app.models.base import TimestampMixin
+from app.models.base import TimestampMixin, UTCDateTime
 
 # 角色：admin 管理员（全部权限）/ approver 审批用户（仅工单审批）/ viewer 普通用户（仅工单申请）
 # operator 已移除，历史 operator 账号在 ensure_admin 中迁移为 viewer
@@ -50,10 +50,10 @@ class RefreshToken(Base, TimestampMixin):
     # 签发时账号的 token_version，改密后与用户表不一致即失效
     token_version: Mapped[int] = mapped_column(Integer, default=0)
     # 滑动过期时间：每次刷新按当前时间重新计算
-    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    expires_at: Mapped[datetime] = mapped_column(UTCDateTime(), index=True)
     # 已撤销 / 已轮换时间；非空记录再次出现视为重放
     revoked_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True, index=True
+        UTCDateTime(), nullable=True, index=True
     )
     # 轮换后指向新记录，便于审计排查
     replaced_by_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
@@ -79,12 +79,12 @@ class LdapSyncRun(Base, TimestampMixin):
     error: Mapped[str] = mapped_column(Text, default="")
     created_by: Mapped[str] = mapped_column(String(64), default="")
     started_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
+        UTCDateTime(), nullable=True
     )
     finished_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
+        UTCDateTime(), nullable=True
     )
     # 最近一次后台任务心跳时间（执行期间定期刷新，用于僵尸任务回收）
     heartbeat_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
+        UTCDateTime(), nullable=True
     )

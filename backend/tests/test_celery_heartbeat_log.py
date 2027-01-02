@@ -64,7 +64,7 @@ class TestCeleryHeartbeatSummary(unittest.TestCase):
         self.assertEqual(stats.errors, 1)
         self.assertEqual(len(stats.anomalies), 1)
         stamp, reason = stats.anomalies[0]
-        self.assertRegex(stamp, r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$")
+        self.assertRegex(stamp, r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}$")
         self.assertIn("写入心跳失败", reason)
 
         self.assertEqual(len(self.report_handler.records), 1)

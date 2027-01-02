@@ -168,6 +168,12 @@ class TestRuntimeLogs(unittest.TestCase):
         # 时间倒序排列
         timestamps = [item["timestamp"] for item in items]
         self.assertEqual(timestamps, sorted(timestamps, reverse=True))
+        # 接口返回时间统一为带时区偏移的 ISO 8601
+        for stamp in timestamps:
+            self.assertRegex(
+                stamp,
+                r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}[+-]\d{2}:\d{2}$",
+            )
 
     def test_service_level_keyword_filters_and_pagination(self) -> None:
         watchdog = read_runtime_logs(page=1, page_size=100, service="watchdog")

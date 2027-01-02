@@ -84,7 +84,7 @@ class TestHealthAccessSummary(unittest.TestCase):
         # 异常记录包含发生时间与状态码
         self.assertEqual(len(stats.anomalies), 1)
         anomaly_stamp, anomaly_status = stats.anomalies[0]
-        self.assertRegex(anomaly_stamp, r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$")
+        self.assertRegex(anomaly_stamp, r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}$")
         self.assertEqual(anomaly_status, 503)
         self.assertEqual(len(self.report_handler.records), 1)
         message = self.report_handler.records[0].getMessage()

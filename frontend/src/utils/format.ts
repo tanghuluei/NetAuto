@@ -3,10 +3,24 @@
  * 纯函数无副作用，供各页面与组件复用，避免相同格式逻辑分散在多处。
  */
 
-/** 统一时间展示，空值或非法时间显示为 '-' */
+/** 统一时间展示，空值或非法时间显示为 '-'。
+ *
+ * 接口时间统一为带时区的 ISO 8601（UTC 或配置时区偏移）；为兼容历史无时区数据，
+ * 若字符串缺少时区后缀则按 UTC 补全（与后端数据库 / to_local 的 UTC 解释保持一致），
+ * 避免浏览器把无时区时间误当本地时间解析造成显示偏移。
+ */
 export function formatTime(value?: string | null): string {
   if (!value) return '-'
-  const date = new Date(value)
+  let normalized = String(value).trim()
+  // 兼容 "YYYY-MM-DD HH:mm:ss" 形式并统一为 ISO 的 T 分隔
+  normalized = normalized.replace(/^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2})/, '$1T$2')
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/.test(normalized)) {
+    normalized += 'Z'
+  } else {
+    // 兼容 +0800 紧凑偏移写法，Date 规范要求 +08:00
+    normalized = normalized.replace(/([+-]\d{2})(\d{2})$/, '$1:$2')
+  }
+  const date = new Date(normalized)
   return Number.isNaN(date.getTime()) ? '-' : date.toLocaleString()
 }
 

@@ -45,6 +45,8 @@ class TestSystemLogsActionsFilter(unittest.TestCase):
         self.assertEqual(result["total"], 3)
         self.assertEqual([item["action"] for item in result["items"]], ["login", "device.create"])
         self.assertFalse(result["truncated"])
+        # 接口输出时间统一规范为带 UTC 时区偏移的 ISO 字符串
+        self.assertEqual(result["items"][0]["timestamp"], "2026-01-01T00:00:02+00:00")
 
     def test_empty_actions_keeps_original_behavior(self) -> None:
         """未传 actions 时不过滤，保持原有分页行为。"""

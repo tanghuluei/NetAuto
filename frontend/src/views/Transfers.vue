@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { formatBytes } from '../utils/format'
+import { formatBytes, formatTime } from '../utils/format'
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox, type UploadUserFile } from 'element-plus'
 import { Plus, Refresh, RefreshLeft, Search, UploadFilled, VideoPlay } from '@element-plus/icons-vue'
@@ -560,7 +560,7 @@ onMounted(async () => {
               </template>
             </el-table-column>
             <el-table-column label="创建时间" min-width="158">
-              <template #default="{ row }">{{ row.created_at ? new Date(row.created_at).toLocaleString() : '-' }}</template>
+              <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
             </el-table-column>
             <el-table-column label="创建人" width="80">
               <template #default="{ row }">{{ row.created_by || '-' }}</template>
@@ -763,7 +763,7 @@ onMounted(async () => {
             </el-descriptions-item>
             <el-descriptions-item label="创建人">{{ detail.created_by || '-' }}</el-descriptions-item>
             <el-descriptions-item label="创建时间" :span="2">
-              {{ detail.created_at ? new Date(detail.created_at).toLocaleString() : '-' }}
+              {{ formatTime(detail.created_at) }}
             </el-descriptions-item>
             <el-descriptions-item v-if="detail.message" label="消息" :span="3">
               {{ detail.message }}

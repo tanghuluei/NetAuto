@@ -15,11 +15,13 @@ from __future__ import annotations
 
 import re
 import threading
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 from app.core.config import get_settings
 from app.core.log_setup import BACKEND_LOG_DIR_NAME, BACKEND_LOG_SERVICES, file_signature
+from app.core.timeutil import local_tz
 
 # 运行日志服务显示名，与后端服务标识一一对应
 RUNTIME_LOG_SERVICE_LABELS: dict[str, str] = {
@@ -63,7 +65,7 @@ _MAX_MESSAGE_CHARS = 20000
 # 统一日志格式：2026-12-29 15:46:56,992 WARNING app.main - 消息
 _STANDARD_HEADER_RE = re.compile(
     r"^(?P<date>\d{4}-\d{2}-\d{2})[ T]"
-    r"(?P<time>\d{2}:\d{2}:\d{2})(?:[,.](?P<fraction>\d{1,6}))?\s+"
+    r"(?P<time>\d{2}:\d{2}:\d{2})(?:[,.](?P<fraction>\d{1,6}))?(?P<tz>Z|[+-]\d{2}:?\d{2})?\s+"
     r"(?P<level>DEBUG|INFO|WARNING|WARN|ERROR|CRITICAL|FATAL)\s+"
     r"(?P<logger>\S+)\s+-\s?(?P<message>.*)$"
 )
@@ -71,7 +73,7 @@ _STANDARD_HEADER_RE = re.compile(
 # Celery 格式：[2026-12-29 15:56:00,026: INFO/MainProcess] 消息
 _CELERY_HEADER_RE = re.compile(
     r"^\[(?P<date>\d{4}-\d{2}-\d{2})[ T]"
-    r"(?P<time>\d{2}:\d{2}:\d{2})(?:[,.](?P<fraction>\d{1,6}))?:\s*"
+    r"(?P<time>\d{2}:\d{2}:\d{2})(?:[,.](?P<fraction>\d{1,6}))?(?P<tz>Z|[+-]\d{2}:?\d{2})?:\s*"
     r"(?P<level>DEBUG|INFO|WARNING|WARN|ERROR|CRITICAL|FATAL)/"
     r"(?P<logger>[^\]]+)\]\s?(?P<message>.*)$"
 )
@@ -172,12 +174,39 @@ def _normalize_level(raw_level: str) -> str:
     return _RUNTIME_LOG_LEVEL_ALIASES.get(level, level)
 
 
-def _timestamp_parts(date: str, time_text: str, fraction: str | None) -> tuple[str, str]:
-    """生成展示时间（秒精度）与排序时间键（微秒精度，字符串可直接比较）。"""
+def _timestamp_parts(
+    date: str, time_text: str, fraction: str | None, tz_text: str | None = None
+) -> tuple[str, str]:
+    """把日志中的时间规范为带时区的 ISO 时间与 UTC 固定格式排序键。
+
+    - 日志行带时区偏移（新格式）时按该偏移解析；历史日志不带时区时按系统配置时区补全；
+    - 返回值统一转换为系统配置时区的 ISO 8601（含偏移），排序键统一为 UTC 微秒字符串，
+      既保证接口时间始终带时区，也保证不同时区/变长小数时间可直接排序；
+    - 非法日期返回空串，由调用方降级为无时间戳续行。
+    """
     padded_fraction = (fraction or "0")[:6].ljust(6, "0")
-    display = f"{date} {time_text}"
-    sort_key = f"{date} {time_text}.{padded_fraction}"
-    return display, sort_key
+    try:
+        naive = datetime.strptime(f"{date} {time_text}", "%Y-%m-%d %H:%M:%S").replace(
+            microsecond=int(padded_fraction)
+        )
+        if tz_text:
+            zone = tz_text.strip().upper()
+            if zone == "Z":
+                tzinfo = timezone.utc
+            else:
+                sign = 1 if zone[0] == "+" else -1
+                digits = zone[1:].replace(":", "")
+                offset = timedelta(hours=int(digits[:2]), minutes=int(digits[2:4]))
+                tzinfo = timezone(sign * offset)
+            parsed = naive.replace(tzinfo=tzinfo)
+        else:
+            # 历史日志仅记录本地时间，按系统配置时区解释
+            parsed = naive.replace(tzinfo=local_tz())
+    except (TypeError, ValueError):
+        return "", ""
+    local_dt = parsed.astimezone(local_tz())
+    sort_key = parsed.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S.%f")
+    return local_dt.isoformat(timespec="microseconds"), sort_key
 
 
 def _parse_header(line: str) -> dict[str, str] | None:
@@ -185,8 +214,13 @@ def _parse_header(line: str) -> dict[str, str] | None:
     match = _STANDARD_HEADER_RE.match(line)
     if match:
         timestamp, sort_key = _timestamp_parts(
-            match.group("date"), match.group("time"), match.group("fraction")
+            match.group("date"),
+            match.group("time"),
+            match.group("fraction"),
+            match.group("tz"),
         )
+        if not sort_key:
+            return None
         return {
             "timestamp": timestamp,
             "sort_key": sort_key,
@@ -197,8 +231,13 @@ def _parse_header(line: str) -> dict[str, str] | None:
     match = _CELERY_HEADER_RE.match(line)
     if match:
         timestamp, sort_key = _timestamp_parts(
-            match.group("date"), match.group("time"), match.group("fraction")
+            match.group("date"),
+            match.group("time"),
+            match.group("fraction"),
+            match.group("tz"),
         )
+        if not sort_key:
+            return None
         return {
             "timestamp": timestamp,
             "sort_key": sort_key,

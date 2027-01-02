@@ -143,7 +143,7 @@ def execute_run(run_id: int) -> None:
             (
                 f"采集模板: {collector.name} (#{collector.id})\n"
                 f"设备: {run.device_name} (#{run.device_id})\n"
-                f"开始时间: {now_local():%Y-%m-%d %H:%M:%S}\n"
+                f"开始时间: {now_local().isoformat(sep=' ', timespec='seconds')}\n"
                 f"{'-' * 60}\n"
             ),
             append=False,

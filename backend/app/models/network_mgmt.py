@@ -10,7 +10,6 @@ from datetime import datetime
 from sqlalchemy import (
     JSON,
     Boolean,
-    DateTime,
     ForeignKey,
     Index,
     Integer,
@@ -21,7 +20,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.db import Base
-from app.models.base import TimestampMixin
+from app.models.base import TimestampMixin, UTCDateTime
 
 
 class NetworkDevice(Base, TimestampMixin):
@@ -122,7 +121,7 @@ class MacWhitelist(Base, TimestampMixin):
     approver_name: Mapped[str] = mapped_column(String(128), default="")
     approval_comment: Mapped[str] = mapped_column(Text, default="")
     approved_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
+        UTCDateTime(), nullable=True
     )
     # 最近一次下发/撤销任务的结果或失败原因，列表状态列与日志弹窗展示
     deploy_message: Mapped[str] = mapped_column(Text, default="")
@@ -130,7 +129,7 @@ class MacWhitelist(Base, TimestampMixin):
     # 独立撤销状态：''=未撤销/无需撤销, undoing=撤销中, undone=已撤销, undo_failed=撤销失败
     undo_status: Mapped[str] = mapped_column(String(20), default="")
     undo_task_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    undone_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    undone_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
 
     applicant = relationship("User", foreign_keys=[applicant_id])
     approver = relationship("User", foreign_keys=[approver_id])
@@ -168,14 +167,14 @@ class IpBinding(Base, TimestampMixin):
     approver_name: Mapped[str] = mapped_column(String(128), default="")
     approval_comment: Mapped[str] = mapped_column(Text, default="")
     approved_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
+        UTCDateTime(), nullable=True
     )
     deploy_message: Mapped[str] = mapped_column(Text, default="")
     deploy_log: Mapped[list] = mapped_column(JSON, default=list)
     # 独立撤销状态：''=未撤销/无需撤销, undoing=撤销中, undone=已撤销, undo_failed=撤销失败
     undo_status: Mapped[str] = mapped_column(String(20), default="")
     undo_task_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    undone_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    undone_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
 
     applicant = relationship("User", foreign_keys=[applicant_id])
     approver = relationship("User", foreign_keys=[approver_id])
@@ -208,14 +207,14 @@ class InternationalRequest(Base, TimestampMixin):
     approver_name: Mapped[str] = mapped_column(String(128), default="")
     approval_comment: Mapped[str] = mapped_column(Text, default="")
     approved_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
+        UTCDateTime(), nullable=True
     )
     deploy_message: Mapped[str] = mapped_column(Text, default="")
     deploy_log: Mapped[list] = mapped_column(JSON, default=list)
     # 独立撤销状态：''=未撤销/无需撤销, undoing=撤销中, undone=已撤销, undo_failed=撤销失败
     undo_status: Mapped[str] = mapped_column(String(20), default="")
     undo_task_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    undone_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    undone_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
 
     applicant = relationship("User", foreign_keys=[applicant_id])
     approver = relationship("User", foreign_keys=[approver_id])
@@ -258,13 +257,13 @@ class NetworkDeployTask(Base, TimestampMixin):
     request_snapshot: Mapped[dict] = mapped_column(JSON, default=dict)
     message: Mapped[str] = mapped_column(Text, default="")
     started_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
+        UTCDateTime(), nullable=True
     )
     finished_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
+        UTCDateTime(), nullable=True
     )
     heartbeat_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
+        UTCDateTime(), nullable=True
     )
 
     targets: Mapped[list["NetworkDeployTarget"]] = relationship(
@@ -305,13 +304,13 @@ class NetworkDeployTarget(Base, TimestampMixin):
     log_path: Mapped[str] = mapped_column(String(512), default="")
     attempt_count: Mapped[int] = mapped_column(Integer, default=0)
     started_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
+        UTCDateTime(), nullable=True
     )
     finished_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
+        UTCDateTime(), nullable=True
     )
     heartbeat_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
+        UTCDateTime(), nullable=True
     )
 
     task: Mapped[NetworkDeployTask] = relationship(back_populates="targets")

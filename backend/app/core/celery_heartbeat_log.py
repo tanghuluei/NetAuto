@@ -76,7 +76,8 @@ class CeleryHeartbeatSummary:
         """记录一次异常的心跳任务执行，并记录发生时间与原因。"""
         from app.core.timeutil import now_local
 
-        stamp = now_local().strftime("%Y-%m-%d %H:%M:%S")
+        # 异常时间按系统配置时区输出并附带时区偏移
+        stamp = now_local().isoformat(sep=" ", timespec="seconds")
         text = (reason or "心跳任务执行异常").strip()
         with self._lock:
             self._total += 1

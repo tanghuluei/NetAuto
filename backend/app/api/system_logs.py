@@ -2,6 +2,7 @@ import json
 import logging
 import threading
 from collections.abc import Iterator
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -116,6 +117,31 @@ def iter_system_log_records() -> Iterator[dict[str, Any]]:
             logger.exception("读取系统日志文件失败: %s", path)
 
 
+_SYSTEM_LOG_MIN_UTC = datetime.min.replace(tzinfo=timezone.utc)
+
+
+def _parse_system_log_timestamp(value: Any) -> datetime | None:
+    """解析系统日志 ISO 时间；历史记录缺失时区时按 UTC 解释。"""
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+def _normalize_system_log_timestamp(value: Any) -> str:
+    """把系统日志时间统一为带 UTC 时区偏移的 ISO 字符串，无法解析时保留原值。"""
+    parsed = _parse_system_log_timestamp(value)
+    if parsed is None:
+        return str(value or "")
+    return parsed.isoformat()
+
+
 def _load_system_logs() -> tuple[list[dict[str, Any]], bool]:
     global _log_load_signature, _log_load_records, _log_load_truncated
     paths = _system_log_files()
@@ -135,7 +161,11 @@ def _load_system_logs() -> tuple[list[dict[str, Any]], bool]:
         logs.extend(file_records)
         truncated = truncated or file_truncated
     # 新记录在前
-    logs.sort(key=lambda item: str(item.get("timestamp") or ""), reverse=True)
+    logs.sort(
+        key=lambda item: _parse_system_log_timestamp(item.get("timestamp"))
+        or _SYSTEM_LOG_MIN_UTC,
+        reverse=True,
+    )
     active_keys = {item[0] for item in signature}
     with _log_cache_lock:
         _log_load_signature = signature
@@ -155,7 +185,7 @@ def _system_log_item(record: dict[str, Any], seq: int) -> dict[str, Any]:
         "target_type": record.get("target_type") or "",
         "detail": record.get("detail") or {},
         "ip": record.get("ip") or "",
-        "timestamp": record.get("timestamp") or "",
+        "timestamp": _normalize_system_log_timestamp(record.get("timestamp")),
     }
 
 

@@ -723,7 +723,9 @@ onMounted(reloadActive)
               :data="businessLogs"
               height="100%"
             >
-              <el-table-column prop="timestamp" label="时间" width="165" />
+              <el-table-column label="时间" width="165">
+                <template #default="{ row }">{{ formatTime(row.timestamp) }}</template>
+              </el-table-column>
               <el-table-column prop="level" label="级别" width="85" align="center">
                 <template #default="{ row }">
                   <el-tag :type="businessLevelTagType(row.level)" size="small">
@@ -822,7 +824,9 @@ onMounted(reloadActive)
               :data="runtimeLogs"
               height="100%"
             >
-              <el-table-column prop="timestamp" label="时间" width="170" />
+              <el-table-column label="时间" width="170">
+                <template #default="{ row }">{{ formatTime(row.timestamp) }}</template>
+              </el-table-column>
               <el-table-column label="服务" width="125">
                 <template #default="{ row }">
                   {{ row.service_label || row.service || '-' }}

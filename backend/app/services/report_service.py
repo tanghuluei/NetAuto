@@ -65,11 +65,23 @@ def serialize_report(record: ReportRecord, *, include_content: bool = False) -> 
 
 
 def _format_time(value: Any) -> str:
+    """按系统配置时区格式化报表 / 导出时间，统一附带时区偏移（%z）。
+
+    兼容 ORM 返回的 datetime、历史聚合查询返回的字符串时间与空值；
+    无时区输入（如旧 SQLite 数据）统一按 UTC 解释，避免导出文本缺时区或时区错位。
+    """
     if value is None:
         return ""
+    parsed: datetime | None = None
     if isinstance(value, datetime):
-        # 统一按系统配置时区展示，避免依赖服务器本地时区与页面配置不一致
-        return format_local(value)
+        parsed = value
+    elif isinstance(value, str) and value.strip():
+        try:
+            parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        except ValueError:
+            parsed = None
+    if parsed is not None:
+        return format_local(parsed, "%Y-%m-%d %H:%M:%S %z")
     return str(value)
 
 

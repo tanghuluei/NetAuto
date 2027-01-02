@@ -176,8 +176,8 @@ def diff_backups(
         difflib.unified_diff(
             (left.content or "").splitlines(),
             (right.content or "").splitlines(),
-            fromfile=f"#{left.id} {format_local(left.created_at)}",
-            tofile=f"#{right.id} {format_local(right.created_at)}",
+            fromfile=f"#{left.id} {format_local(left.created_at, '%Y-%m-%d %H:%M:%S %z')}",
+            tofile=f"#{right.id} {format_local(right.created_at, '%Y-%m-%d %H:%M:%S %z')}",
             lineterm="",
             n=3,
         )

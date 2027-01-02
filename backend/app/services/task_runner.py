@@ -20,6 +20,7 @@ from urllib.parse import urlparse
 
 from app.core.celery_heartbeat_log import record_celery_heartbeat_result
 from app.core.config import get_settings
+from app.core.timeutil import to_local
 
 logger = logging.getLogger(__name__)
 
@@ -564,7 +565,10 @@ def celery_beat_heartbeat_info() -> dict[str, Any]:
             fresh_text = f"心跳键当前值：{raw!r}"
         else:
             age = max(0.0, time.time() - heartbeat_ts)
-            when = datetime.fromtimestamp(heartbeat_ts).strftime("%Y-%m-%d %H:%M:%S")
+            # 心跳时间按系统配置时区展示并附带时区偏移，避免详情文本出现无时区时间
+            when = to_local(
+                datetime.fromtimestamp(heartbeat_ts, timezone.utc)
+            ).isoformat(timespec="seconds")
             fresh_text = f"最近心跳 {when}（{age:.0f} 秒前）"
         ttl = client.ttl(_CELERY_BEAT_HEARTBEAT_KEY)
         ttl_text = (
