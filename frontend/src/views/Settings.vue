@@ -522,7 +522,6 @@ onBeforeUnmount(() => {
       </div>
       <div class="wb-body settings-body">
         <section v-if="systemInfo" class="system-info-section">
-          <div class="system-info-heading">系统信息</div>
           <!-- 运行状态：运行模式（配置值 runtime_mode：eager / celery）、任务模式（实际运行状态 task_mode：celery / degraded_local / recovering）、Celery / Redis / 设备锁健康与任务积压，故障时一眼定位 -->
       <div class="system-info-section-title">运行状态</div>
       <el-descriptions :column="4" border size="small">
@@ -727,15 +726,6 @@ onBeforeUnmount(() => {
   background: var(--el-bg-color);
 }
 
-.system-info-heading {
-  padding: 8px 12px;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--el-text-color-primary);
-  border-bottom: 1px solid var(--el-border-color-lighter);
-  background: var(--el-fill-color-light);
-}
-
 /* 设置页内容整体在 wb-body 内纵向滚动：取消全局标签页固定高度弹性布局，避免内容被裁剪 */
 .settings-body {
   display: flex;
@@ -773,8 +763,9 @@ onBeforeUnmount(() => {
   table-layout: fixed;
 }
 
+/* 单元格上下留白加大：取消「系统信息」标题条后，行高更舒展，信息块整体上下更宽松 */
 .system-info-section :deep(.el-descriptions__cell) {
-  padding: 3px 10px;
+  padding: 6px 10px;
   line-height: 20px;
   overflow-wrap: anywhere;
 }
@@ -800,9 +791,9 @@ onBeforeUnmount(() => {
   text-overflow: ellipsis;
 }
 
-/* 系统信息分组标题：沿用设置页紧凑风格，浅色底紧贴上方描述表边框 */
+/* 系统信息分组标题：沿用设置页紧凑风格，浅色底紧贴上方描述表边框；上下留白加大提升分组辨识度 */
 .system-info-section-title {
-  padding: 6px 10px;
+  padding: 9px 10px;
   font-size: 13px;
   font-weight: 600;
   color: var(--el-text-color-primary);

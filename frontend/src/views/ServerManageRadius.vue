@@ -2,7 +2,7 @@
 import { formatBytes, formatJson, formatTime } from '../utils/format'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'element-plus'
-import { Connection, Document, Link, Plus, Promotion, Refresh, RefreshLeft, Search, Setting } from '@element-plus/icons-vue'
+import { Connection, Document, Link, Plus, Refresh, RefreshLeft, Search, Setting } from '@element-plus/icons-vue'
 import {
   createRadiusExternalServer,
   createRadiusNasClient,
@@ -35,9 +35,9 @@ import { useRealtime } from '../utils/realtime'
 import MaskedPasswordInput from '../components/MaskedPasswordInput.vue'
 
 type TagType = 'primary' | 'success' | 'info' | 'warning' | 'danger'
-type TabName = 'overview' | 'server' | 'external' | 'nas' | 'policies' | 'test' | 'sessions' | 'audit'
+type TabName = 'builtin' | 'external' | 'nas' | 'policies' | 'test' | 'sessions' | 'audit'
 
-const activeTab = ref<TabName>('overview')
+const activeTab = ref<TabName>('builtin')
 
 function goTab(tab: TabName) {
   activeTab.value = tab
@@ -804,12 +804,7 @@ function trashLabel(value: string) {
   return { active: '在线', stopped: '已停止' }[value] || value || '-'
 }
 
-// ---------- 重构界面：总览指标、列表筛选与派生状态 ----------
-const overviewLoading = ref(false)
-const overviewLogs = ref<RadiusAuditLog[]>([])
-const overviewSessions = ref<RadiusSession[]>([])
-const overviewLogsTotal = ref(0)
-const overviewSessionsTotal = ref(0)
+// ---------- 重构界面：列表筛选与派生状态 ----------
 
 // 外部 RADIUS 服务器 / NAS 客户端 / 授权策略列表的本地关键字筛选，不额外请求后端
 const externalKeyword = ref('')
@@ -899,14 +894,6 @@ const acctDetailText = computed(() => {
 
 const externalEnabledTotal = computed(() => failoverConfig.value?.external_enabled_total ?? 0)
 const externalOnlineTotal = computed(() => failoverConfig.value?.external_online_total ?? 0)
-const externalOnlineRate = computed(() =>
-  externalEnabledTotal.value
-    ? Math.round((externalOnlineTotal.value / externalEnabledTotal.value) * 100)
-    : 0
-)
-const enabledNasCount = computed(() => nasClients.value.filter((item) => item.enabled).length)
-const enabledPolicyCount = computed(() => policies.value.filter((item) => item.enabled).length)
-
 const currentPrimaryLabel = computed(() =>
   failoverConfig.value?.primary_source === 'external' ? '外部 RADIUS' : '内置 RADIUS'
 )
@@ -939,57 +926,8 @@ function formatCount(value: number | null | undefined) {
   return Number(value || 0).toLocaleString('zh-CN')
 }
 
-// 总览页最近会话 / 审计动态：独立请求小分页，不影响列表页的分页状态
-async function loadOverviewActivity(showError = true) {
-  try {
-    const [sessionResult, logResult] = await Promise.all([
-      getRadiusSessions({ page: 1, page_size: 6 }),
-      getRadiusAuditLogs({ page: 1, page_size: 6 })
-    ])
-    overviewSessions.value = sessionResult.items || []
-    overviewSessionsTotal.value = sessionResult.total || 0
-    overviewLogs.value = logResult.items || []
-    overviewLogsTotal.value = logResult.total || 0
-  } catch (error) {
-    if (showError) ElMessage.error(getErrorMessage(error))
-  }
-}
-
-async function loadOverview() {
-  overviewLoading.value = true
-  try {
-    await Promise.all([
-      loadBuiltinConfig(),
-      loadFailoverConfig(),
-      loadExternalServers(),
-      loadNasClients(),
-      loadPolicies()
-    ])
-    await loadOverviewActivity()
-  } finally {
-    overviewLoading.value = false
-  }
-}
-
-function refreshAll() {
-  if (activeTab.value === 'overview') {
-    loadOverview()
-    return
-  }
-  loadBuiltinConfig()
-  loadFailoverConfig()
-  loadExternalServers()
-  loadOverviewActivity(false)
-  if (activeTab.value === 'nas') loadNasClients()
-  else if (activeTab.value === 'policies') loadPolicies()
-  else if (activeTab.value === 'test') loadNasClients()
-  else if (activeTab.value === 'sessions') loadSessions()
-  else if (activeTab.value === 'audit') loadAuditLogs()
-}
-
 watch(activeTab, (tab) => {
-  if (tab === 'overview') loadOverview()
-  if (tab === 'server') loadBuiltinConfig()
+  if (tab === 'builtin') loadBuiltinConfig()
   if (tab === 'external') loadExternalTab()
   if (tab === 'nas') loadNasClients()
   if (tab === 'policies') loadPolicies()
@@ -1000,7 +938,7 @@ watch(activeTab, (tab) => {
 
 // 只刷新运行状态字段，不把服务端配置回填到正在编辑的表单
 async function refreshRadiusRuntime(): Promise<void> {
-  if (activeTab.value === 'overview' || activeTab.value === 'server') {
+  if (activeTab.value === 'builtin') {
     try {
       const runtime = await getRadiusRuntimeStatus()
       if (builtinConfig.value) {
@@ -1010,16 +948,13 @@ async function refreshRadiusRuntime(): Promise<void> {
       // 状态查询失败保留上一次快照
     }
   }
-  if (activeTab.value === 'overview' || activeTab.value === 'external') {
+  if (activeTab.value === 'external') {
     try {
       const data = await getRadiusFailoverConfig()
       failoverConfig.value = data
     } catch {
       // 主备状态查询失败保留上一次快照
     }
-  }
-  if (activeTab.value === 'overview') {
-    loadOverviewActivity(false)
   }
 }
 
@@ -1029,10 +964,7 @@ useRealtime(
   () => {
     const tab = activeTab.value
     refreshRadiusRuntime()
-    if (tab === 'overview') {
-      loadExternalServers()
-      loadOverviewActivity(false)
-    } else if (tab === 'external') {
+    if (tab === 'external') {
       loadExternalServers()
     } else if (tab === 'nas') {
       loadNasClients()
@@ -1048,7 +980,7 @@ useRealtime(
 )
 
 onMounted(() => {
-  loadOverview()
+  loadBuiltinConfig()
 })
 </script>
 
@@ -1058,210 +990,10 @@ onMounted(() => {
     <div class="wb-panel">
       <!-- 各标签页工具栏随页签展示说明、筛选与操作，统一为“页签在上、筛选在下”的层级 -->
 
-      <!-- 标签页导航：沿用全站 wb-panel > el-tabs 规范，8 个模块横向切换 -->
+      <!-- 标签页导航：沿用全站 wb-panel > el-tabs 规范，7 个模块横向切换 -->
       <el-tabs v-model="activeTab" class="page-tabs">
-        <!-- 运行总览 -->
-        <el-tab-pane label="运行总览" name="overview">
-          <div class="wb-toolbar">
-            <div class="wb-filters">
-              <span class="muted">RADIUS 前置代理概览：内置服务、主备路由、外部服务器与近期审计事件</span>
-            </div>
-            <div class="wb-actions">
-              <el-button :icon="Refresh" @click="loadOverview()">刷新总览</el-button>
-              <el-button :icon="Promotion" @click="goTab('test')">发起认证测试</el-button>
-              <el-button type="primary" :icon="Setting" @click="goTab('server')">服务配置</el-button>
-            </div>
-          </div>
-          <div class="wb-body" v-loading="overviewLoading">
-            <el-card shadow="never" class="mb-16 radius-status-card">
-              <template #header>
-                <span class="card-header">运行状态</span>
-              </template>
-              <!-- 紧凑指标网格：每行 4 格，仅展示主值，详细统计收纳在悬停提示中 -->
-              <el-descriptions :column="4" border size="small">
-                <el-descriptions-item label="服务状态">
-                  <el-tooltip :content="runtimeMessage" placement="top">
-                    <el-tag :type="runtimeOnline ? 'success' : 'danger'" size="small">
-                      {{ runtimeOnline ? '在线' : '离线' }}
-                    </el-tag>
-                  </el-tooltip>
-                </el-descriptions-item>
-                <el-descriptions-item label="当前主用">
-                  <el-tooltip content="按主备偏好与实时可用性自动调度" placement="top">
-                    <el-tag type="primary" size="small" effect="plain">{{ currentPrimaryLabel }}</el-tag>
-                  </el-tooltip>
-                </el-descriptions-item>
-                <el-descriptions-item label="监听端口">
-                  <el-tooltip
-                    :content="'监听地址：' + (builtinConfig?.runtime.bind_host || configForm.bind_host)"
-                    placement="top"
-                  >
-                    <span>
-                      UDP {{ builtinConfig?.runtime.auth_port || configForm.auth_port }} /
-                      {{ builtinConfig?.runtime.acct_port || configForm.acct_port }}
-                    </span>
-                  </el-tooltip>
-                </el-descriptions-item>
-                <el-descriptions-item label="外部 RADIUS 服务器">
-                  <el-tooltip
-                    :content="`启用 ${externalEnabledTotal} 台 · 在线 ${externalOnlineTotal} 台`"
-                    placement="top"
-                  >
-                    <el-tag :type="externalStateTagType" size="small" effect="plain">
-                      {{ externalStateLabel }}
-                    </el-tag>
-                  </el-tooltip>
-                </el-descriptions-item>
-                <el-descriptions-item label="认证请求">
-                  <el-tooltip :content="authDetailText" placement="top">
-                    <span>
-                      {{ formatCount(builtinConfig?.runtime.auth_requests) }}（{{ authAcceptRate }}%）
-                    </span>
-                  </el-tooltip>
-                </el-descriptions-item>
-                <el-descriptions-item label="计费请求">
-                  <el-tooltip
-                    :content="acctDetailText + ' · 会话总数 ' + formatCount(overviewSessionsTotal)"
-                    placement="top"
-                  >
-                    <span>
-                      {{ formatCount(builtinConfig?.runtime.acct_requests) }}（{{ acctAcceptRate }}%）
-                    </span>
-                  </el-tooltip>
-                </el-descriptions-item>
-                <el-descriptions-item label="重传去重命中">
-                  <el-tooltip content="相同来源与报文在 TTL 内回放缓存的响应" placement="top">
-                    <span>{{ formatCount(builtinConfig?.runtime.dedup_hits) }}</span>
-                  </el-tooltip>
-                </el-descriptions-item>
-                <el-descriptions-item label="限流 / 过载丢弃">
-                  <el-tooltip content="单 IP 每秒限流 / 共享并发槽位已满" placement="top">
-                    <span>
-                      {{ formatCount(builtinConfig?.runtime.dropped_rate_limit) }} /
-                      {{ formatCount(builtinConfig?.runtime.dropped_overload) }}
-                    </span>
-                  </el-tooltip>
-                </el-descriptions-item>
-                <el-descriptions-item label="外部在线率">
-                  <el-tooltip content="Status-Server 优先探测，启用服务器在线比例" placement="top">
-                    <span>{{ externalEnabledTotal ? externalOnlineRate + '%' : '-' }}</span>
-                  </el-tooltip>
-                </el-descriptions-item>
-                <el-descriptions-item label="探测间隔">
-                  <el-tooltip content="后台主动 UDP 探测周期" placement="top">
-                    <span>{{ failoverConfig?.probe_interval_seconds ?? '-' }} 秒</span>
-                  </el-tooltip>
-                </el-descriptions-item>
-                <el-descriptions-item label="探测超时">
-                  <el-tooltip content="Status-Server 优先，剩余预算内回退合成 Access-Request" placement="top">
-                    <span>{{ failoverConfig?.probe_timeout_seconds ?? '-' }} 秒</span>
-                  </el-tooltip>
-                </el-descriptions-item>
-                <el-descriptions-item label="单次 / 总超时">
-                  <el-tooltip
-                    content="单次等待单台服务器上限 / 多台共享整体预算，耗尽后回退另一侧"
-                    placement="top"
-                  >
-                    <span>
-                      {{ failoverConfig?.proxy_timeout_seconds ?? '-' }} /
-                      {{ failoverConfig?.proxy_total_timeout_seconds ?? '-' }} 秒
-                    </span>
-                  </el-tooltip>
-                </el-descriptions-item>
-                <el-descriptions-item label="转发源 IP">
-                  <el-tooltip content="外部 RADIUS 按来源 IP 校验 NAS 时绑定本机出口 IP" placement="top">
-                    <span>{{ failoverConfig?.proxy_source_ip || '自动' }}</span>
-                  </el-tooltip>
-                </el-descriptions-item>
-                <el-descriptions-item label="主机">
-                  {{ builtinConfig?.runtime.hostname || '-' }}
-                </el-descriptions-item>
-                <el-descriptions-item label="进程 PID">
-                  {{ builtinConfig?.runtime.pid || '-' }}
-                </el-descriptions-item>
-                <el-descriptions-item label="最近热重载">
-                  {{
-                    builtinConfig?.runtime.config_reloaded_at
-                      ? formatTime(builtinConfig.runtime.config_reloaded_at)
-                      : '-'
-                  }}
-                </el-descriptions-item>
-              </el-descriptions>
-              <div v-if="builtinConfig?.runtime.last_reload_error" class="server-error status-card-error">
-                热重载失败：{{ builtinConfig.runtime.last_reload_error }}
-              </div>
-            </el-card>
-
-            <el-card shadow="never" class="mb-16">
-              <template #header>
-                <div class="card-header-row">
-                  <span class="card-header">最近审计事件</span>
-                  <el-button link type="primary" @click="goTab('audit')">
-                    全部 {{ formatCount(overviewLogsTotal) }} 条
-                  </el-button>
-                </div>
-              </template>
-              <el-table :data="overviewLogs" size="small">
-                <el-table-column label="时间" min-width="160">
-                  <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
-                </el-table-column>
-                <el-table-column label="用户名" min-width="110">
-                  <template #default="{ row }">{{ row.username || '匿名用户' }}</template>
-                </el-table-column>
-                <el-table-column label="事件类型" width="100">
-                  <template #default="{ row }">{{ eventTypeLabel(row.event_type) }}</template>
-                </el-table-column>
-                <el-table-column label="状态" width="110">
-                  <template #default="{ row }">
-                    <el-tag :type="statusTagType(row.status)" size="small" effect="plain">
-                      {{ statusLabel(row.status) }}
-                    </el-tag>
-                  </template>
-                </el-table-column>
-                <el-table-column label="结果消息" min-width="200" show-overflow-tooltip>
-                  <template #default="{ row }">{{ row.reply_message || '无结果消息' }}</template>
-                </el-table-column>
-                <el-table-column label="NAS 客户端" min-width="140">
-                  <template #default="{ row }">{{ row.nas_name || row.nas_ip || '未知 NAS' }}</template>
-                </el-table-column>
-                <template #empty>
-                  <el-empty description="暂无审计事件，发起一次认证测试即可看到结果" :image-size="72" />
-                </template>
-              </el-table>
-            </el-card>
-
-            <el-card shadow="never">
-              <template #header>
-                <span class="card-header">资源概览</span>
-              </template>
-              <el-descriptions :column="4" border size="small">
-                <el-descriptions-item label="NAS 客户端">
-                  {{ nasClients.length }} 台（启用 {{ enabledNasCount }}）
-                  <el-button link type="primary" @click="goTab('nas')">查看</el-button>
-                </el-descriptions-item>
-                <el-descriptions-item label="授权策略">
-                  {{ policies.length }} 条（启用 {{ enabledPolicyCount }}）
-                  <el-button link type="primary" @click="goTab('policies')">查看</el-button>
-                </el-descriptions-item>
-                <el-descriptions-item label="计费会话">
-                  {{ formatCount(overviewSessionsTotal) }} 条
-                  <el-button link type="primary" @click="goTab('sessions')">查看</el-button>
-                </el-descriptions-item>
-                <el-descriptions-item label="审计日志">
-                  {{ formatCount(overviewLogsTotal) }} 条
-                  <el-button link type="primary" @click="goTab('audit')">查看</el-button>
-                </el-descriptions-item>
-              </el-descriptions>
-              <div v-if="overviewSessions.length" class="muted overview-latest">
-                最近会话：{{ overviewSessions[0].username }} /
-                {{ overviewSessions[0].framed_ip || overviewSessions[0].nas_ip || '-' }}
-              </div>
-            </el-card>
-          </div>
-        </el-tab-pane>
-
-        <!-- 内置 RADIUS 服务 -->
-        <el-tab-pane label="内置服务" name="server">
+        <!-- 内置 RADIUS -->
+        <el-tab-pane label="内置 RADIUS" name="builtin">
           <div class="wb-toolbar">
             <div class="wb-filters">
               <span class="muted">平台自身作为 RADIUS 服务端提供认证、授权与计费；监听配置保存后独立进程自动热重载</span>
@@ -2479,11 +2211,6 @@ onMounted(() => {
   font-size: 12px;
   line-height: 1.5;
   word-break: break-all;
-}
-
-.overview-latest {
-  margin-top: 10px;
-  font-size: 12px;
 }
 
 /* 配置表单：与文件服务器一致的横向设置行样式 */
