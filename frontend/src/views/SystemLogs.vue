@@ -792,6 +792,16 @@ onMounted(reloadActive)
 
         <el-tab-pane v-if="auth.isAdmin" label="运行日志" name="runtime">
           <div class="business-pane">
+            <!-- 运行日志说明条：向用户解释关键日志过滤范围、看门狗仅按进程退出拉起、应用内自愈超时以退出码 75 主动退出后等待拉起 -->
+            <div class="runtime-log-note" role="note">
+              <div>
+                <strong>说明：</strong>本页只读展示 <span class="mono-inline">logs/backend.log</span> 下 6 个后端服务当前活跃日志中的关键信息（不写数据库，点击“刷新”重新读取），保留全部警告 / 错误 / 严重日志及服务启停、进程退出拉起、启动失败重试、API 代码变更重启、手动重启、应用内自愈主动退出等关键事件。
+              </div>
+              <div>
+                本地看门狗仅负责启动阶段就绪等待与“进程退出 → 拉起”，不做运行期健康探测；服务主循环卡死时由应用内自愈在超过阈值（默认 300 秒）无有效推进后记录严重日志并以退出码 75 主动退出，再由看门狗或 Docker 重新拉起（前端 Vite 与 Docker Nginx 无应用内自愈，仅依赖进程退出后拉起）。
+              </div>
+            </div>
+
             <div class="table-wrap">
               <el-table
                 v-loading="runtimeLoading"
@@ -876,5 +886,29 @@ onMounted(reloadActive)
   word-break: break-word;
   font-family: Consolas, 'Courier New', monospace;
   font-size: 12px;
+}
+
+/* 运行日志说明条：浅色提示样式固定在表格上方，向用户解释关键日志范围、看门狗仅按进程退出拉起与应用内自愈退出码 75 */
+.runtime-log-note {
+  flex-shrink: 0;
+  margin: 8px var(--na-panel-padding-x);
+  padding: 8px 12px;
+  border: 1px solid var(--el-color-primary-light-8);
+  border-left: 3px solid var(--el-color-primary);
+  border-radius: 6px;
+  background: var(--el-color-primary-light-9);
+  color: var(--na-text-regular);
+  font-size: 12px;
+  line-height: 1.65;
+}
+
+.runtime-log-note strong {
+  color: var(--na-text-primary);
+  font-weight: 600;
+}
+
+/* 日志路径使用等宽字体，避免与中文说明混排时难以辨认 */
+.mono-inline {
+  font-family: Consolas, 'Courier New', monospace;
 }
 </style>
