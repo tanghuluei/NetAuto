@@ -949,8 +949,11 @@ select {
   max-width: calc(100vw - 32px);
 }
 
+/* 消息确认框宽度由 Element Plus 变量 --el-messagebox-width（默认 420px）控制，
+   此处保留该上限并与视口宽度取较小值；若直接改为 calc(100vw - 32px)，
+   会叠加组件自身的 width: 100% 把确认框拉成整行宽度 */
 .el-message-box {
-  max-width: calc(100vw - 32px);
+  max-width: min(var(--el-messagebox-width, 420px), calc(100vw - 32px));
 }
 
 .el-drawer {
