@@ -38,12 +38,12 @@ const total = ref(0)
 const keyword = ref('')
 const searchPlaceholder = computed(() => {
   if (activeTab.value === 'business') {
-    return '搜索时间 / 模块 / 操作人 / 设备 / 命令 / 信息'
+    return '搜索时间 / 模块 / 操作 / 信息'
   }
   if (activeTab.value === 'runtime') {
-    return '搜索时间 / 服务 / 级别 / 关键信息'
+    return '搜索时间 / 服务 / 级别 / 信息'
   }
-  return '搜索操作 / 用户 / 对象类型 / 详情 / IP'
+  return '搜索操作 / 用户 / 详情 / IP'
 })
 
 // 服务器管理 RADIUS 动作码；旧 server_config.radius.* 历史日志通过映射兼容展示
