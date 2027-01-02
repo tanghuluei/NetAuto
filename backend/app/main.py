@@ -1,5 +1,6 @@
+import asyncio
 import logging
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 
 from colorama import init
 from fastapi import FastAPI
@@ -15,7 +16,7 @@ from app.core.health_access_log import (
 )
 from app.core.log_setup import cleanup_old_logs, resolve_log_service, setup_logging
 from app.core.realtime import start_realtime_bridge, stop_realtime_bridge
-from app.core.runtime_status import clear_api_reload_marker, mark_api_reloading
+from app.core.self_heal import SelfHealMonitor
 from app.drivers.ssh_compat import enable_legacy_ssh_algorithms
 from app.services.bootstrap import ensure_admin, validate_production_settings
 from app.services.network.seed import ensure_network_seed
@@ -46,8 +47,6 @@ setup_logging(service=API_LOG_SERVICE)
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    # 本地看门狗热重载宽限：新进程启动即清理重载标记（旧进程关闭阶段会重新写入）
-    clear_api_reload_marker()
     validate_production_settings()
     if settings.auto_create_tables:
         init_db()
@@ -99,13 +98,30 @@ async def lifespan(_: FastAPI):
         f"（{status['reason']}）" if status["reason"] else "",
         status["fallback_pending"],
     )
+    # 应用内自愈：仅在 API 初始化完成后启动，由事件循环定时刷新“最后有效工作时间”；
+    # 事件循环 5 分钟无推进（默认阈值）时由自愈监控线程主动退出，交由看门狗 / Docker 重启策略拉起。
+    self_heal = SelfHealMonitor("api")
+    self_heal.touch("event-loop")
+
+    async def _api_self_heal_loop() -> None:
+        """在 Uvicorn 主事件循环中周期刷新自愈时间戳，事件循环卡死时时间戳停止更新。"""
+        interval = min(5.0, self_heal.config.check_interval_seconds)
+        while True:
+            await asyncio.sleep(interval)
+            self_heal.touch("event-loop")
+
+    self_heal_task = asyncio.create_task(
+        _api_self_heal_loop(), name="netauto-api-self-heal"
+    )
     # FTP/TFTP 已拆分为独立进程（python -m app.servers.file_server），API 进程不再启停监听
     try:
         yield
     finally:
-        # 关闭阶段先写热重载标记：uvicorn --reload / 优雅停止时看门狗据此区分受控重载，
-        # 若后续异常崩溃未能启动新进程，标记超过宽限时间后会自然失效并由看门狗重启
-        mark_api_reloading()
+        # 关闭阶段最先停止应用内自愈，避免正常优雅停止较慢时被误判为主循环卡死
+        self_heal_task.cancel()
+        with suppress(asyncio.CancelledError, Exception):
+            await self_heal_task
+        self_heal.stop()
         if settings.runtime_mode == "celery":
             stop_celery_fallback_monitor()
         stop_local_scheduler()

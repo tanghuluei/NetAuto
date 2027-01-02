@@ -32,7 +32,7 @@ from app.core.config import get_settings
 from app.core.crypto import decrypt_value
 from app.core.db import SessionLocal, init_db
 from app.core.log_setup import setup_logging
-from app.core.runtime_status import remove_service_status, write_service_status
+from app.core.self_heal import SelfHealMonitor
 from app.core.timeutil import as_utc as _as_utc
 from app.models import FileServerRuntimeState, SystemSetting
 from app.models.base import utcnow
@@ -1257,31 +1257,6 @@ def _write_heartbeat(
         db.close()
 
 
-def _publish_runtime_status(status: dict[str, Any], bind_host: str) -> None:
-    """把实际监听端口写入本地状态文件，供本地看门狗做端口健康检查（不依赖数据库）。"""
-    try:
-        ftp = status.get("ftp") or {}
-        tftp = status.get("tftp") or {}
-        write_service_status(
-            "file-server",
-            {
-                "bind_host": bind_host,
-                "ftp": {
-                    "enabled": bool(ftp.get("enabled")),
-                    "running": bool(ftp.get("running")),
-                    "port": int(ftp.get("port") or 0),
-                },
-                "tftp": {
-                    "enabled": bool(tftp.get("enabled")),
-                    "running": bool(tftp.get("running")),
-                    "port": int(tftp.get("port") or 0),
-                },
-            },
-        )
-    except Exception:  # noqa: BLE001 - 状态文件写入失败不影响文件服务器运行
-        logger.debug("写入文件服务器本地运行时状态失败", exc_info=True)
-
-
 def run_server() -> None:
     """独立文件服务器主循环：轮询配置、管理 FTP/TFTP 并写入心跳。"""
     settings = get_settings()
@@ -1295,8 +1270,10 @@ def run_server() -> None:
     manager = FileServerManager()
     last_config_hash = ""
     last_heartbeat = 0.0
-    current_bind_host = "0.0.0.0"
     failure_count = 0
+    # 应用内自愈：主循环每完成一轮工作（含异常降级重试）刷新最后有效工作时间；
+    # 超过 SELF_HEAL_TIMEOUT_SECONDS 无推进时进程主动退出（退出码 75），由看门狗 / Docker 拉起
+    self_heal = SelfHealMonitor("file-server")
 
     def _handle_signal(signum, _frame):
         logger.info("收到信号 %s，准备停止文件服务器", signum)
@@ -1311,6 +1288,8 @@ def run_server() -> None:
                 pass
 
     try:
+        # 首次触达即启动自愈监控线程；此时数据库与日志初始化已完成，开始进入主循环工作阶段
+        self_heal.touch("main-loop")
         while not stop_event.is_set():
             now = time.monotonic()
             try:
@@ -1320,8 +1299,6 @@ def run_server() -> None:
                     effective_config = apply_file_server_env_overrides(config)
                     status = manager.apply(effective_config)
                     last_config_hash = config_hash
-                    current_bind_host = effective_config.bind_host
-                    _publish_runtime_status(status, current_bind_host)
                     _write_heartbeat(
                         instance_id=instance_id,
                         started_at=started_at,
@@ -1336,7 +1313,6 @@ def run_server() -> None:
                     )
                 elif now - last_heartbeat >= HEARTBEAT_INTERVAL_SECONDS:
                     status = manager.get_status()
-                    _publish_runtime_status(status, current_bind_host)
                     _write_heartbeat(
                         instance_id=instance_id,
                         started_at=started_at,
@@ -1349,15 +1325,19 @@ def run_server() -> None:
                 # 配置读取/服务应用失败时指数退避，避免每秒重复报错刷屏并放大数据库压力
                 failure_count += 1
                 logger.exception("读取或应用文件服务器配置失败（连续第 %s 次）", failure_count)
+                # 捕获异常并进入退避说明主循环仍在推进，刷新自愈时间戳后等待重试
+                self_heal.touch("main-loop")
                 stop_event.wait(min(30.0, CONFIG_POLL_INTERVAL_SECONDS * (2 ** min(failure_count, 5))))
                 continue
+            self_heal.touch("main-loop")
             stop_event.wait(CONFIG_POLL_INTERVAL_SECONDS)
     except KeyboardInterrupt:
         pass
     finally:
+        # 优雅关闭阶段先停止自愈监控，避免清理耗时超过阈值时被误判为卡死
+        self_heal.stop()
         stop_event.set()
         manager.stop_all()
-        remove_service_status("file-server", pid=os.getpid())
         _write_heartbeat(
             instance_id=instance_id,
             started_at=started_at,

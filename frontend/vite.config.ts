@@ -15,11 +15,12 @@ function resolveLogDir(): string {
 }
 
 /**
- * 本地看门狗前端运行时状态插件。
+ * 前端运行时状态插件。
  *
  * Vite 实际监听成功后把 node 进程 PID、实例令牌与实际端口原子写入
- * logs/.state/heartbeat/frontend.json；看门狗据此校验状态归属并探测实际监听端口，
- * 避免旧进程占用默认端口或端口自动顺延造成“假健康”。进程关闭时只清理属于本进程的文件。
+ * logs/.state/heartbeat/frontend.json；系统信息接口据此返回前端实例 PID 与启动时间，
+ * 页面「重启服务」据此确认前端已切换为新实例（本地看门狗已取消运行期健康探测，
+ * 不再读取该文件判断前端健康状态）。进程关闭时只清理属于本进程的文件。
  */
 function runtimeStatusPlugin(configuredHost: string, configuredPort: number): Plugin {
   let statusPath = ''
@@ -97,7 +98,7 @@ export default defineConfig(({ mode }) => {
     server: {
       host,
       port,
-      // 端口被占用时直接启动失败，由看门狗发现进程退出后清理重试，避免自动换端口导致探测失真
+      // 端口被占用时直接启动失败，由看门狗发现进程退出后清理并自动拉起，避免自动换端口造成访问地址漂移
       strictPort: true,
       proxy: {
         '/api': {

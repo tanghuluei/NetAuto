@@ -1,7 +1,7 @@
 """API 健康检查访问日志汇总。
 
-看门狗每隔几秒请求一次 /health，如果按 Uvicorn 默认访问日志逐条输出会占满日志文件。
-本模块在 uvicorn.access 日志器上挂载过滤器：
+Docker healthcheck、外部监控或本地看门狗启动就绪探测等会请求 /health，如果按 Uvicorn
+默认访问日志逐条输出会占满日志文件。本模块在 uvicorn.access 日志器上挂载过滤器：
 
 - 命中 GET /health（可带查询参数）的访问记录不再逐条输出，只在内存中累计次数、
   状态码以及每次异常的发生时间；

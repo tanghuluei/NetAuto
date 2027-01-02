@@ -25,12 +25,12 @@ import threading
 import time
 import uuid
 from datetime import datetime
-from typing import Any
+from typing import Any, Callable
 
 from app.core.config import get_settings
 from app.core.db import SessionLocal, init_db
 from app.core.log_setup import setup_logging
-from app.core.runtime_status import remove_service_status, write_service_status
+from app.core.self_heal import SelfHealMonitor
 from app.models.base import utcnow
 from app.radius.config import (
     get_radius_builtin_config_dict,
@@ -281,12 +281,25 @@ class ThreadedRadiusUDPServer(socketserver.ThreadingUDPServer):
         stats: RuntimeStats,
         limiter: ConcurrencyLimiter,
         dedup: RequestDedupCache,
+        progress_callback: Callable[[], None] | None = None,
     ):
         self.kind = kind
         self.stats = stats
         self.limiter = limiter
         self.dedup = dedup
+        # 监听循环进度回调：serve_forever 每轮 select 后调用 service_actions 时刷新自愈时间戳
+        self._progress_callback = progress_callback
         super().__init__(server_address, handler_cls)
+
+    def service_actions(self) -> None:
+        """serve_forever 空闲轮询时也会定期调用，用于驱动应用内自愈进度时间戳。"""
+        super().service_actions()
+        callback = self._progress_callback
+        if callback is not None:
+            try:
+                callback()
+            except Exception:  # noqa: BLE001 - 进度回调异常不能中断 RADIUS 监听循环
+                pass
 
 
 class ThreadedRadiusUDPv6Server(ThreadedRadiusUDPServer):
@@ -340,8 +353,19 @@ def _create_server_pair(
     stats: RuntimeStats,
     limiter: ConcurrencyLimiter,
     dedup: RequestDedupCache,
+    progress_callback: Callable[[str], None] | None = None,
 ) -> tuple[ThreadedRadiusUDPServer, ThreadedRadiusUDPServer]:
-    """绑定认证与计费两个 UDP 监听端口，任一失败时释放已绑定端口并抛出 OSError。"""
+    """绑定认证与计费两个 UDP 监听端口，任一失败时释放已绑定端口并抛出 OSError。
+
+    progress_callback 在各自 serve_forever 监听循环推进时以 "auth" / "acct" 回调，
+    供应用内自愈刷新对应监听循环的最后有效工作时间。
+    """
+
+    def _callback(kind: str) -> Callable[[], None] | None:
+        if progress_callback is None:
+            return None
+        return lambda: progress_callback(kind)
+
     server_cls = ThreadedRadiusUDPv6Server if ":" in host else ThreadedRadiusUDPServer
     auth_server: ThreadedRadiusUDPServer | None = None
     acct_server: ThreadedRadiusUDPServer | None = None
@@ -353,6 +377,7 @@ def _create_server_pair(
             stats=stats,
             limiter=limiter,
             dedup=dedup,
+            progress_callback=_callback("auth"),
         )
         acct_server = server_cls(
             (host, acct_port),
@@ -361,6 +386,7 @@ def _create_server_pair(
             stats=stats,
             limiter=limiter,
             dedup=dedup,
+            progress_callback=_callback("acct"),
         )
     except OSError:
         if auth_server is not None:
@@ -494,21 +520,6 @@ def _external_probe_loop(stop_event: threading.Event) -> None:
         stop_event.wait(interval)
 
 
-def _write_listen_service_status(host: str, auth_port: int, acct_port: int) -> None:
-    """更新本地看门狗使用的监听状态文件。"""
-    try:
-        write_service_status(
-            "radius-server",
-            {
-                "bind_host": host,
-                "auth_port": auth_port,
-                "acct_port": acct_port,
-            },
-        )
-    except Exception:  # noqa: BLE001 - 状态文件写入失败不影响 RADIUS 服务运行
-        logger.debug("写入 RADIUS 本地运行时状态失败", exc_info=True)
-
-
 def run_server() -> None:
     settings = get_settings()
     # 独立 RADIUS 服务写入 logs/backend.log/radius-server/radius-server.log
@@ -521,6 +532,15 @@ def run_server() -> None:
     dedup = RequestDedupCache(
         ttl_seconds=DEDUP_TTL_SECONDS, max_entries=DEDUP_MAX_ENTRIES
     )
+    # 应用内自愈：认证 / 计费监听循环通过 service_actions 触达，主配置热重载循环每轮触达；
+    # 任一关键循环超过 SELF_HEAL_TIMEOUT_SECONDS 无推进时进程主动退出（退出码 75）等待拉起
+    self_heal = SelfHealMonitor("radius-server")
+
+    def _report_radius_progress(kind: str) -> None:
+        """把监听循环 / 配置循环进度写入自愈监控（kind 为 auth / acct 时对应其监听循环）。"""
+        component = f"{kind}-loop" if kind in ("auth", "acct") else kind
+        self_heal.touch(component)
+
     try:
         auth_server, acct_server = _create_server_pair(
             host,
@@ -529,6 +549,7 @@ def run_server() -> None:
             stats=stats,
             limiter=limiter,
             dedup=dedup,
+            progress_callback=_report_radius_progress,
         )
     except OSError as exc:
         logger.error(
@@ -599,6 +620,7 @@ def run_server() -> None:
                     stats=stats,
                     limiter=limiter,
                     dedup=dedup,
+                    progress_callback=_report_radius_progress,
                 )
             except OSError as first_exc:
                 # 新监听地址与旧监听地址端口重叠（如仅修改 bind_host）时先停旧服务再绑定
@@ -625,6 +647,7 @@ def run_server() -> None:
                         stats=stats,
                         limiter=limiter,
                         dedup=dedup,
+                        progress_callback=_report_radius_progress,
                     )
                 except OSError as second_exc:
                     # 新配置仍不可用：尝试恢复旧监听，避免服务长期失去监听端口
@@ -640,6 +663,7 @@ def run_server() -> None:
                             stats=stats,
                             limiter=limiter,
                             dedup=dedup,
+                            progress_callback=_report_radius_progress,
                         )
                     except OSError as restore_exc:
                         error_text += f"；恢复原监听失败：{restore_exc}"
@@ -694,7 +718,6 @@ def run_server() -> None:
                         "last_reload_error": "",
                     }
                 )
-            _write_listen_service_status(new_host, new_auth_port, new_acct_port)
             _write_heartbeat_now()
             logger.info(
                 "RADIUS 监听配置热重载成功：认证 UDP %s:%s，计费 UDP %s:%s",
@@ -746,12 +769,15 @@ def run_server() -> None:
             name="radius-external-probe",
             daemon=True,
         )
+        # 启动监听线程前先登记初始有效工作时间：若线程启动后在首次 service_actions 前就卡死，
+        # 仍会在超时后被自愈判定；随后由各监听循环每轮推进自行刷新
+        self_heal.touch("auth-loop")
+        self_heal.touch("acct-loop")
+        self_heal.touch("config-loop")
         auth_thread.start()
         acct_thread.start()
         heartbeat_thread.start()
         probe_thread.start()
-        # 记录实际监听端口，供本地看门狗在不访问数据库的前提下做端口健康检查
-        _write_listen_service_status(host, auth_port, acct_port)
         logger.info(
             "RADIUS 服务已启动：认证 UDP %s:%s，计费 UDP %s:%s",
             host,
@@ -788,9 +814,13 @@ def run_server() -> None:
                 logger.exception("读取热重载监听配置失败，保留当前监听")
             except Exception:
                 logger.exception("RADIUS 监听配置热重载检测异常")
+            # 捕获配置读取 / 热重载异常后主循环仍在推进，刷新配置循环时间戳
+            self_heal.touch("config-loop")
     except KeyboardInterrupt:
         pass
     finally:
+        # 优雅关闭阶段先停止自愈监控，避免停机清理耗时超过阈值时被误判为卡死
+        self_heal.stop()
         stop_event.set()
         _stop_server_pair(auth_server, acct_server, threads)
         # 等待在途请求处理完成，避免停机时直接关闭数据库会话
@@ -798,7 +828,6 @@ def run_server() -> None:
             logger.warning("RADIUS 停机时仍有在途请求未结束")
         # 刷新最终计数并清除在线心跳
         _write_heartbeat_now()
-        remove_service_status("radius-server", pid=os.getpid())
         db = SessionLocal()
         try:
             mark_radius_runtime_stopped(db, instance_id)

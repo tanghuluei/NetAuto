@@ -67,7 +67,6 @@ class TestRuntimeLogs(unittest.TestCase):
                 "2026-12-29 16:00:02,000 INFO uvicorn.error - Application startup complete.",
                 "2026-12-29 16:00:01,000 WARNING app.main - Celery 运行模式已启用但服务不可用",
                 "2026-12-29 15:59:59,000 INFO app.health_access - [最近 1 小时] 探测 10 次，正常 9 次，异常 1 次",
-                "WARNING:  WatchFiles detected changes in 'app\\main.py'. Reloading...",
                 "INFO:     Uvicorn running on http://0.0.0.0:8000 (Press CTRL+C to quit)",
             ],
         )
@@ -85,9 +84,11 @@ class TestRuntimeLogs(unittest.TestCase):
         self._write_log(
             "watchdog",
             [
-                "2026-12-29 16:00:20,000 WARNING netauto.watchdog.local - API 异常：API 连续 3 次健康检查失败（阈值 3）；开始第 1/2 次自动拉起（窗口 3600 秒）",
+                "2026-12-29 16:00:20,000 WARNING netauto.watchdog.local - API 进程已退出（退出码=75）；开始第 1/2 次自动拉起（窗口 3600 秒）",
                 "2026-12-29 16:00:19,000 INFO netauto.watchdog.local - 已启动API（PID=100，日志=api.log）",
-                "2026-12-29 16:00:18,000 INFO netauto.watchdog.local - 启动参数：url=http://127.0.0.1:8000/health",
+                "2026-12-29 16:00:18,000 INFO netauto.watchdog.local - 检测到 API 代码文件变更，等待 1.0 秒防抖后自动重启 API（不计入自动拉起配额）",
+                "2026-12-29 16:00:17,000 INFO netauto.watchdog.local - API 代码变更防抖结束，开始重启 API（不计入自动拉起配额）",
+                "2026-12-29 16:00:16,000 INFO netauto.watchdog.local - 启动参数：url=http://127.0.0.1:8000/health",
             ],
         )
         self._write_log(
@@ -132,7 +133,7 @@ class TestRuntimeLogs(unittest.TestCase):
         joined = "\n".join(messages)
 
         # 只有关键信息被保留，轮转备份不参与聚合
-        self.assertEqual(result["total"], 17)
+        self.assertEqual(result["total"], 18)
         self.assertNotIn("历史备份错误不应出现", joined)
         # 访问日志、正常健康检查汇总、普通 INFO 启动兼容提示均不展示
         self.assertNotIn("GET /health HTTP/1.1", joined)
@@ -155,9 +156,10 @@ class TestRuntimeLogs(unittest.TestCase):
         # 正常 / 异常健康检查汇总区分：异常计数大于 0 才保留
         self.assertTrue(any("正常 9 次，异常 1 次" in msg for msg in messages))
         self.assertTrue(any("正常 358 次，异常 2 次" in msg for msg in messages))
-        # Uvicorn 无时间戳控制台关键行与 WatchFiles 重载告警均被识别
+        # Uvicorn 无时间戳控制台关键行与看门狗 API 代码变更重启关键行均被识别
         self.assertTrue(any("Uvicorn running on" in msg for msg in messages))
-        self.assertTrue(any("WatchFiles detected changes" in msg for msg in messages))
+        self.assertTrue(any("检测到 API 代码文件变更" in msg for msg in messages))
+        self.assertTrue(any("API 代码变更防抖结束" in msg for msg in messages))
         self.assertTrue(any("Celery 运行模式已启用" in msg for msg in messages))
         self.assertTrue(any("celery@node1 ready." in msg for msg in messages))
         self.assertTrue(any("FTP 服务已启动" in msg for msg in messages))
@@ -169,7 +171,7 @@ class TestRuntimeLogs(unittest.TestCase):
 
     def test_service_level_keyword_filters_and_pagination(self) -> None:
         watchdog = read_runtime_logs(page=1, page_size=100, service="watchdog")
-        self.assertEqual(watchdog["total"], 2)
+        self.assertEqual(watchdog["total"], 4)
         self.assertTrue(all(item["service"] == "watchdog" for item in watchdog["items"]))
 
         warnings = read_runtime_logs(page=1, page_size=100, level="warning")
@@ -185,15 +187,15 @@ class TestRuntimeLogs(unittest.TestCase):
 
         # 多关键词按空格分隔且全部命中：中文关键信息 + 服务英文标识
         keyword_result = read_runtime_logs(page=1, page_size=100, keyword="watchdog 自动拉起")
-        self.assertEqual(keyword_result["total"], 1)
-        self.assertIn("自动拉起", keyword_result["items"][0]["message"])
+        self.assertEqual(keyword_result["total"], 3)
+        self.assertTrue(all("自动拉起" in item["message"] for item in keyword_result["items"]))
         # 同时支持按中文服务名 / 级别标签检索
         label_result = read_runtime_logs(page=1, page_size=100, keyword="文件服务器 信息")
         self.assertEqual(label_result["total"], 2)
 
         page1 = read_runtime_logs(page=1, page_size=3)
         page2 = read_runtime_logs(page=2, page_size=3)
-        self.assertEqual(page1["total"], 17)
+        self.assertEqual(page1["total"], 18)
         self.assertEqual([item["id"] for item in page1["items"]], [1, 2, 3])
         self.assertEqual([item["id"] for item in page2["items"]], [4, 5, 6])
         self.assertNotEqual(
@@ -212,7 +214,7 @@ class TestRuntimeLogs(unittest.TestCase):
             str(path.relative_to(root)) for path in root.rglob("*")
         )
         first = read_runtime_logs(page=1, page_size=100)
-        self.assertEqual(first["total"], 17)
+        self.assertEqual(first["total"], 18)
         after_files = sorted(
             str(path.relative_to(root)) for path in root.rglob("*")
         )
@@ -227,7 +229,7 @@ class TestRuntimeLogs(unittest.TestCase):
             encoding="utf-8",
         )
         second = read_runtime_logs(page=1, page_size=100)
-        self.assertEqual(second["total"], 18)
+        self.assertEqual(second["total"], 19)
         self.assertIn("新增错误日志", second["items"][0]["message"])
 
     def test_api_endpoint_and_validation(self) -> None:

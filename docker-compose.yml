@@ -72,7 +72,7 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
-    # 容器异常退出后由 Docker 自动拉起；Docker 部署不使用本地看门狗
+    # 容器异常退出或 API 主循环自愈以退出码 75 主动退出后由 Docker 自动拉起；Docker 部署不使用本地看门狗
     restart: unless-stopped
     # 略大于 Uvicorn --timeout-graceful-shutdown 5s，确保应用先优雅退出再被强制终止
     stop_grace_period: 10s
@@ -127,7 +127,7 @@ services:
       # 等待 api 完成建表 / 旧库迁移并健康后再启动独立服务器进程
       api:
         condition: service_healthy
-    # 容器异常退出后由 Docker 自动拉起
+    # 容器异常退出或文件服务器 / RADIUS 主循环自愈以退出码 75 主动退出后由 Docker 自动拉起
     restart: unless-stopped
     # 大于两个独立进程优雅退出的等待时间，避免被强制终止
     stop_grace_period: 15s
@@ -149,7 +149,7 @@ services:
       interval: 10s
       timeout: 3s
       retries: 5
-    # 容器异常退出后由 Docker 自动拉起
+    # 容器异常退出后由 Docker 自动拉起；Nginx 静态站点无应用内自愈，仅依赖退出后拉起
     restart: unless-stopped
     networks:
       - netauto-net
@@ -187,7 +187,7 @@ services:
         condition: service_healthy
       api:
         condition: service_healthy
-    # 容器异常退出后由 Docker 自动拉起
+    # 容器异常退出或 Worker 主循环自愈以退出码 75 主动退出后由 Docker 自动拉起
     restart: unless-stopped
     stop_grace_period: 10s
     networks:
@@ -224,7 +224,7 @@ services:
         condition: service_healthy
       api:
         condition: service_healthy
-    # 容器异常退出后由 Docker 自动拉起
+    # 容器异常退出或 Beat 调度主循环自愈以退出码 75 主动退出后由 Docker 自动拉起
     restart: unless-stopped
     stop_grace_period: 10s
     networks:

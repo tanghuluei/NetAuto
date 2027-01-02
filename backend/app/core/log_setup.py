@@ -11,7 +11,7 @@
   logs/.state/.log_rotation_policy.json；各进程的共享写入器在轮转清理旧备份时读取该策略，
   watchdog、独立服务、Celery 与前端日志无需重启即可应用最新保留天数。
 - 运行期状态统一收纳：日志轮转策略快照、进程间锁文件统一收进 logs/.state/
-  （locks/、.log_rotation_policy.json），服务心跳与看门狗单实例锁也位于该隐藏目录。
+  （locks/、.log_rotation_policy.json），前端实例状态与看门狗控制文件也位于该隐藏目录。
 - 孤儿锁清理：日志清理任务会删除没有对应目标日志文件的进程间锁文件（跳过仍被
   占用或刚创建的锁），避免清理任务日志后 logs/.state/locks/ 中残留无效锁文件。
 - 任务日志统一归档：logs/task/<任务类型>/<YYYY-MM-DD_HH-mm-ss>/<任务目录>/<日志文件>

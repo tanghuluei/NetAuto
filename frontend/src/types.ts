@@ -790,7 +790,7 @@ export interface SystemInfo {
   /** 宿主与进程运行环境信息 */
   hostname?: string
   pid?: number
-  /** 前端 Vite 进程 PID 与监听启动时间（本地看门狗模式写入心跳文件，供重启服务确认前端已更新） */
+  /** 前端 Vite 进程 PID 与监听启动时间（Vite 写入 logs/.state/heartbeat/frontend.json，供系统信息与「重启服务」确认前端已切换为新实例；看门狗不再据此做健康探测） */
   frontend_pid?: number | null
   frontend_started_at?: string | null
   os_info?: string

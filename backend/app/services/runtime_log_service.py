@@ -5,8 +5,9 @@
 - 兼容统一格式（时间 级别 logger - 内容）、Celery 格式（[时间: 级别/进程] 内容）
   与 Uvicorn 控制台格式（INFO:/WARNING: 内容），多行异常堆栈合并到同一条记录；
 - 仅保留关键信息：WARNING / ERROR / CRITICAL 全保留；INFO 仅保留服务启停、看门狗
-  自动拉起与恢复、运行模式变化等关键事件；过滤访问日志、健康检查 / Celery 心跳正常
-  汇总、Celery 任务逐条 received/succeeded 与 Beat 逐条调度等刷屏噪音；
+  进程退出拉起 / 启动失败重试 / API 代码变更重启 / 手动重启、应用内自愈主动退出、
+  运行模式变化等关键事件；过滤访问日志、健康检查 / Celery 心跳正常汇总、Celery 任务
+  逐条 received/succeeded 与 Beat 逐条调度等刷屏噪音；
 - 按文件 mtime/size 做内存缓存，文件未变化时不重复解析；筛选分页仅在内存中进行。
 """
 
@@ -103,11 +104,11 @@ _HEARTBEAT_ABNORMAL_RE = re.compile(r"异常\s*(\d+)\s*次")
 # 心跳汇总日志标识：正常无异常时即使被 Celery 包装成 WARNING 也按噪音过滤
 _HEARTBEAT_LOGGERS = ("app.health_access", "app.celery_heartbeat")
 
-# 关键 INFO 事件匹配：服务启停、热重载、运行模式与 Celery 恢复、看门狗生命周期等
+# 关键 INFO 事件匹配：服务启停、配置热重载、运行模式与 Celery 恢复、看门狗生命周期与重启等
 _KEY_INFO_RE = re.compile(
     "|".join(
         (
-            # API / Uvicorn 生命周期与代码热重载
+            # API / Uvicorn 生命周期
             r"application startup complete",
             r"application shutdown complete",
             r"application startup failed",
@@ -115,11 +116,8 @@ _KEY_INFO_RE = re.compile(
             r"waiting for application shutdown",
             r"started server process",
             r"finished server process",
-            r"started reloader process",
             r"uvicorn running on",
             r"shutting down",
-            r"watchfiles detected changes",
-            r"reloading",
             # 运行模式 / 任务模式与 Celery 降级恢复
             r"celery 运行模式已启用",
             r"任务模式",
@@ -147,18 +145,21 @@ _KEY_INFO_RE = re.compile(
             r"监听地址变更",
             r"收到信号",
             r"准备停止",
-            # 看门狗服务启动、停止、健康恢复与计数重置
+            # 看门狗服务启动、停止、启动就绪、进程退出拉起、API 代码变更重启与计数重置
             r"已启动",
-            r"健康检查通过",
+            r"api 启动就绪",
             r"正在停止",
             r"收到停止信号",
             r"检测到看门狗停止请求",
+            r"收到手动重启请求",
+            r"重启完成",
+            r"检测到 api 代码文件变更",
+            r"api 代码变更防抖结束",
             r"已全部停止",
             r"看门狗退出",
             r"连续稳定运行",
             r"自动拉起退避层级",
             r"窗口计数已重置",
-            r"API 正在热重载",
         )
     ),
     re.IGNORECASE,

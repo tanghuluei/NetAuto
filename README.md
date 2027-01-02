@@ -43,14 +43,14 @@
 3. 创建 `.venv` 并安装后端依赖；当 `backend/requirements.txt` 更新时间晚于 `.venv/.requirements.stamp` 时自动重装，避免新增依赖（如 AD 域同步的 `ldap3`）漏装。
 4. 安装前端依赖。
 5. 若根目录缺少 `.env`：存在 `.env.example` 时自动复制；**当前仓库未提供 `.env.example`，脚本只打印警告、不会中止**。请先手工创建 `.env`，至少配置 `SECRET_KEY`、`CREDENTIAL_KEY`（生产环境还需 `CORS_ORIGINS` 等）。
-6. 通过本地看门狗启动整套业务：Windows 上 `start_windows.bat` 执行 `python -m app.watchdog start`，在后台独立隐藏控制台运行看门狗；Linux / macOS 上 `start_linux.sh` 执行 `python -m app.watchdog local`，在前台运行看门狗。看门狗启动后端 `uvicorn --reload --reload-dir app`，健康检查通过后启动：
+6. 通过本地看门狗启动整套业务：Windows 上 `start_windows.bat` 执行 `python -m app.watchdog start`，在后台独立隐藏控制台运行看门狗；Linux / macOS 上 `start_linux.sh` 执行 `python -m app.watchdog local`，在前台运行看门狗。看门狗以单进程启动后端 `uvicorn app.main:app`（不再使用 `--reload`），启动阶段一次性等待 API `/health` 就绪后启动：
    - 独立文件服务器进程 `python -m app.servers.file_server`（FTP / TFTP）；
    - 独立 RADIUS 服务进程 `python -m app.servers.radius_server`；
    - `RUNTIME_MODE=celery` 时的 Celery Worker / Beat；
    - 前端 Vite `npm run dev`。
-7. 后端服务（API / 文件服务器 / RADIUS / Celery Worker / Celery Beat / 看门狗）日志按服务分别写入 `logs/backend.log/<服务名>/<服务名>.log`；前端 Vite 日志写入 `logs/frontend.log/frontend.log`。Windows 下看门狗与每个服务都在各自独立隐藏控制台运行，不弹出可见命令窗口；API 只监听 `app` 目录变更，不会因 `data` 下 SQLite 写入触发重启，热重载发出的控制台信号只影响 API 自己的控制台，不会停止看门狗或其他服务。`RUNTIME_MODE=eager` 时不启动 Worker / Beat。
+7. 后端服务（API / 文件服务器 / RADIUS / Celery Worker / Celery Beat / 看门狗）日志按服务分别写入 `logs/backend.log/<服务名>/<服务名>.log`；前端 Vite 日志写入 `logs/frontend.log/frontend.log`。Windows 下看门狗与每个服务都在各自独立隐藏控制台运行，不弹出可见命令窗口；看门狗监测 `backend/app` 下 `.py` 代码文件变更，防抖后只自动重启 API（不计入自动拉起配额），不会因 `data` 下 SQLite 写入触发重启；各服务独立控制台互不干扰。`RUNTIME_MODE=eager` 时不启动 Worker / Beat。
 
-> Windows 本地启动脚本在后台独立隐藏控制台启动看门狗后即返回，关闭启动脚本窗口不会停止任何服务；需要停止全部服务时运行 `stop_windows.bat`（或在 `backend` 目录执行 `.venv\Scripts\python.exe -m app.watchdog stop`），由看门狗逐个停止并清理子进程后退出。\`start_windows.bat\` / \`stop_windows.bat\` 使用 GBK（CP936）编码与 CRLF 行尾保存（\`.gitattributes\` 已固定 \`.bat\` 为 CRLF），避免 \`cmd\` 解析中文时错行导致命令未执行；读取 UTF-8 的 \`.env\` 时脚本会临时切换到 65001 代码页，读取后恢复 936，修改脚本时请保持该编码与行尾约定。Linux / macOS 启动脚本仍在前台运行看门狗，按 `Ctrl+C` 或关闭终端会停止全部业务进程并退出。无论前台还是后台模式，停止动作都不会触发自动重启。运行期间并发探测并逐服务监控 API、文件服务器、RADIUS、Celery Worker / Beat（仅 `RUNTIME_MODE=celery` 时启动）与前端 Vite：服务进程退出或健康检查连续失败达到阈值时，由该服务独立后台恢复线程执行“停止旧进程 → 指数退避 / 窗口判断 → 自动拉起”，主循环不被停止或拉起阻塞，其他服务保持运行；**每个服务在 1 小时滑动窗口内最多自动拉起 2 次**，窗口满额时等待窗口释放后继续自动重试（不会永久停止自动拉起），连续失败与拉起失败按 `3s→10s→30s→1min→2min→5min` 退避，稳定运行 10 分钟重置退避层级、满 24 小时清空窗口计数；系统休眠唤醒与 API 热重载分别有恢复宽限期，看门狗优先按单调时钟判断 Celery 心跳，PID 记录带进程创建时间校验避免 PID 复用误伤。看门狗全程不操作数据库与 Redis，`logs/.state/watchdog.lock` 防止重复启动多个本地看门狗实例。
+> Windows 本地启动脚本在后台独立隐藏控制台启动看门狗后即返回，关闭启动脚本窗口不会停止任何服务；需要停止全部服务时运行 `stop_windows.bat`（或在 `backend` 目录执行 `.venv\Scripts\python.exe -m app.watchdog stop`），由看门狗逐个停止并清理子进程后退出。\`start_windows.bat\` / \`stop_windows.bat\` 使用 GBK（CP936）编码与 CRLF 行尾保存（\`.gitattributes\` 已固定 \`.bat\` 为 CRLF），避免 \`cmd\` 解析中文时错行导致命令未执行；读取 UTF-8 的 \`.env\` 时脚本会临时切换到 65001 代码页，读取后恢复 936，修改脚本时请保持该编码与行尾约定。Linux / macOS 启动脚本仍在前台运行看门狗，按 `Ctrl+C` 或关闭终端会停止全部业务进程并退出。无论前台还是后台模式，停止动作都不会触发自动重启。看门狗只负责进程托管与“进程退出 → 拉起”，运行期间不做健康探测：启动阶段一次性等待 API `/health` 就绪后拉起文件服务器、RADIUS、Celery Worker / Beat（仅 `RUNTIME_MODE=celery` 时启动）与前端 Vite；运行期间任一托管进程退出（包括应用内自愈以退出码 75 主动退出）时，由该服务独立后台恢复线程执行“停止旧进程 → 指数退避 / 窗口判断 → 自动拉起”，主循环不被停止或拉起阻塞，其他服务保持运行；**每个服务在 1 小时滑动窗口内最多自动拉起 2 次**，窗口满额时等待窗口释放后继续自动重试（不会永久停止自动拉起），进程退出确认后与拉起失败按 `3s→10s→30s→1min→2min→5min` 退避，稳定运行 10 分钟重置退避层级、满 24 小时清空窗口计数；API 代码变更由看门狗防抖后重启（不计配额）。主循环卡死由应用内自愈负责（详见 5.2）：API、Celery Worker / Beat、文件服务器、RADIUS 服务的主循环超过 `SELF_HEAL_TIMEOUT_SECONDS`（默认 300 秒）无推进时主动退出，交由看门狗或 Docker 拉起；前端 Vite 与 Docker Nginx 没有应用内自愈，只依赖进程退出拉起。PID 记录带进程创建时间校验避免 PID 复用误伤。看门狗全程不操作数据库与 Redis，`logs/.state/watchdog.lock` 防止重复启动多个本地看门狗实例。
 
 默认地址（可用 `.env` 中的 `BACKEND_PORT` / `FRONTEND_PORT` / `VITE_PORT` / `VITE_API_PROXY` 修改，外部环境变量优先）：
 
@@ -95,7 +95,7 @@ Compose 服务拓扑：`web`（Nginx）、`api`、`servers`（RADIUS + 文件服
 
 `servers` 容器默认映射宿主机端口（均可在 `.env` 调整）：RADIUS 认证 / 计费 UDP `1812` / `1813`，FTP 控制 TCP `21`、被动端口 `30000-30100`、TFTP UDP `69`。文件服务器进程每秒轮询配置并自动重启对应服务；RADIUS 独立进程每秒轮询监听配置，页面保存监听地址 / 端口后自动热重载（新端口绑定失败会回滚到原监听并记录 `last_reload_error`），Docker 部署仍需同步调整 Compose 端口映射 / 环境变量并重建 `servers` 容器。RADIUS 与文件服务器每 10 秒写入运行心跳，页面超过 45 秒无心跳显示离线。
 
-> `api` / `servers` / `worker` / `beat` 复用后端镜像（默认 `netauto-api:latest`），`web` 默认 `netauto-web:latest`；可通过 `NETAUTO_API_IMAGE` / `NETAUTO_WEB_IMAGE` 指定 GHCR 预构建镜像（如 `ghcr.io/<owner>/<repo>:main-api` / `main-web`），随后 `docker compose pull && docker compose up -d`。本地构建时 `backend/Dockerfile` 与 `frontend/Dockerfile` 分别通过 `target: backend` / `target: web` 选择阶段。`api` / `worker` / `beat` 的 `stop_grace_period` 为 `10s`，`servers` 为 `15s`；全部服务均使用 `restart: unless-stopped`，容器异常退出由 Docker 自动拉起。`api` 容器启动命令启用 `--timeout-graceful-shutdown 5`；本地看门狗启动 API 开发进程时启用 `--timeout-graceful-shutdown 2` 并配合 `logs/.state/api.reloading` 标记缩短热重载停服窗口。
+> `api` / `servers` / `worker` / `beat` 复用后端镜像（默认 `netauto-api:latest`），`web` 默认 `netauto-web:latest`；可通过 `NETAUTO_API_IMAGE` / `NETAUTO_WEB_IMAGE` 指定 GHCR 预构建镜像（如 `ghcr.io/<owner>/<repo>:main-api` / `main-web`），随后 `docker compose pull && docker compose up -d`。本地构建时 `backend/Dockerfile` 与 `frontend/Dockerfile` 分别通过 `target: backend` / `target: web` 选择阶段。`api` / `worker` / `beat` 的 `stop_grace_period` 为 `10s`，`servers` 为 `15s`；全部服务均使用 `restart: unless-stopped`，容器异常退出或应用内自愈以退出码 75 主动退出后由 Docker 自动拉起（`api`、`servers` 的文件服务器 / RADIUS、`worker`、`beat` 均接入应用内自愈，`web` 的 Nginx 静态站点无应用内自愈，仅依赖容器退出后拉起）。`api` 容器启动命令启用 `--timeout-graceful-shutdown 5`；本地看门狗以单进程 Uvicorn 启动 API 开发进程并启用 `--timeout-graceful-shutdown 2`，代码热重载由看门狗监测 `backend/app` 下 `.py` 文件变更后防抖重启（不再使用 Uvicorn `--reload`）。
 
 ### 1.3 方式 B：手动前后端分离开发
 
@@ -314,7 +314,7 @@ NetAuto/
 ├── backend/
 │   ├── app/
 │   │   ├── api/                 # REST 接口：auth、automation、config、users、system、network、server-manage、notifications、reports、dashboard、realtime（SSE）
-│   │   ├── core/                # 配置、数据库、JWT、密码哈希、凭据加密、受信任代理解析（proxy.py）、日志设置与轮转、运行期状态与心跳（runtime_status.py）、时间工具（timeutil.py）、分页工具（pagination.py）、系统日志、实时推送事件总线（realtime.py）、依赖
+│   │   ├── core/                # 配置、数据库、JWT、密码哈希、凭据加密、受信任代理解析（proxy.py）、日志设置与轮转、运行期状态与控制文件（runtime_status.py）、应用内自愈（self_heal.py）、时间工具（timeutil.py）、分页工具（pagination.py）、系统日志、实时推送事件总线（realtime.py）、依赖
 │   │   ├── drivers/             # 设备驱动抽象、Netmiko 驱动、厂商注册表、SSH 旧算法兼容
 │   │   ├── models/              # SQLAlchemy 数据模型（自动化设备、业务工单、系统设置等）
 │   │   ├── schemas.py
@@ -361,13 +361,11 @@ NetAuto/
 │   ├── .state/                  # 统一收纳的隐藏运行期状态
 │   │   ├── .log_rotation_policy.json  # 跨进程共享的日志保留天数策略快照（日志固定每天 00:00 轮转）
 │   │   ├── locks/               # 跨进程日志写入锁文件（记录目标日志路径，供孤儿锁清理）
-│   │   ├── heartbeat/           # 服务运行时状态与主循环心跳（本地看门狗健康检查用）
-│   │   │   ├── file-server.json     # 文件服务器实际监听地址 / 端口
-│   │   │   ├── radius-server.json   # RADIUS 实际监听地址 / 端口
-│   │   │   ├── celery-worker.json   # Celery Worker 主循环心跳（每 5 秒刷新 heartbeat_at）
-│   │   │   └── celery-beat.json     # Celery Beat 主循环心跳（每 5 秒刷新 heartbeat_at）
+│   │   ├── heartbeat/           # 前端运行状态（供系统信息接口与手动重启确认前端已换新实例）
+│   │   │   └── frontend.json        # Vite 实际监听端口 / node PID / instance_token / 启动时间
 │   │   ├── watchdog.lock        # 本地看门狗单实例锁文件
 │   │   ├── watchdog.pid         # 后台看门狗 PID 记录（stop 命令据此定位进程）
+│   │   ├── watchdog.restart     # 页面「重启服务」手动重启请求文件（看门狗消费后清理）
 │   │   └── watchdog.stop        # 后台看门狗停止请求文件（控制台信号不可用时的兜底）
 │   ├── backend.log/<服务名>/<服务名>.log  # api / file-server / radius-server / celery-worker / celery-beat / watchdog
 │   ├── frontend.log/frontend.log
@@ -401,7 +399,7 @@ NetAuto/
 - **统一任务模式**（`celery` / `degraded_local` / `recovering`）由 `task_runner.py` 维护，任务分发、定时调度与设备锁共用同一状态。`celery` 模式正常时，异步业务任务（含定时任务的具体执行）由 Worker 执行；Beat 仅投递触发。API 健康检查访问汇总、Celery 状态监控、任务心跳、设备锁续期等辅助线程，以及手动备份等同步接口不属于异步派发范围；手动 AD 域同步已改为后台派发（`run_ldap_sync_task` / 本地线程），接口立即返回运行记录并轮询状态。Worker 执行单个任务时仍按任务并发数用进程内线程池并发操作多台设备。
 - **降级与恢复**：启动探测或运行中监控（每 15 秒检查在线 Worker 与 Beat 心跳；Beat 心跳键 TTL 30 秒）发现异常时进入 `degraded_local`，启动本地调度线程并将异步业务任务回退到本地有界队列执行（回退日志限频 60 秒）。Celery 恢复后先进入 `recovering`：停止本地调度并等待本地回退队列排空，再切回 `celery`。Celery 任务执行状态由业务表维护，不使用 Redis 保存结果（`task_ignore_result=True`），避免堆积 `celery-task-meta-*`。
 - **Celery 配置**：`task_ignore_result=True`、`worker_max_tasks_per_child=200`、`worker_prefetch_multiplier=1`、`visibility_timeout=6h`；不设置任务级总超时，单设备连接 / 命令超时由系统设置兜底。Celery 默认 `prefork`；本地看门狗拉起的 Worker 使用 `--pool=threads --concurrency=4`（`watchdog.py`），Docker Compose 的 `worker` 服务使用 `--pool=threads --concurrency=8`（`docker-compose.yml`）。这里统一用单进程多线程，是为了让 Beat 心跳小时汇总在同一个 Worker 进程内累计为一条日志，避免多进程各自汇总后重复写入。
-- **Celery 主循环心跳**：`celery_app.py` 通过 `worker_consumer` / `beat_scheduler` 分别启用 `NetAutoConsumer` 与 `NetAutoPersistentScheduler`（`backend/app/workers/celery_heartbeat.py`），只在 Worker 事件循环（异步 `hub.call_repeatedly` / 同步 `perform_pending_operations`）与 Beat 调度 `tick()` 主线程内每 5 秒刷新 `logs/.state/heartbeat/celery-worker.json` / `celery-beat.json`，不依赖后台线程、Redis 或 Broker；Beat 调度休眠时间上限同步限制为 5 秒，确保空闲时也持续刷新。该心跳与下方“Beat → Broker → Worker → Redis”链路心跳相互独立：前者供本地看门狗判断主循环是否卡死，后者供系统信息页判断整条 Beat 心跳链路是否存活。
+- **Celery 主循环自愈触达**：`celery_app.py` 通过 `worker_consumer` / `beat_scheduler` 分别启用 `NetAutoConsumer` 与 `NetAutoPersistentScheduler`（`backend/app/workers/celery_heartbeat.py`），只在 Worker 事件循环（异步 `hub.call_repeatedly` / 同步 `perform_pending_operations`）与 Beat 调度 `tick()` 主线程内每 5 秒调用 `SelfHealMonitor.touch()` 刷新“最后有效工作时间”，不依赖后台线程、Redis 或 Broker；Beat 调度休眠时间上限同步限制为 5 秒，确保空闲时也持续刷新；优雅关闭时先停止自愈监控，避免排空 / 停机耗时触发误退出。超过 `SELF_HEAL_TIMEOUT_SECONDS`（默认 300 秒）无推进时以退出码 75 主动退出，由看门狗或 Docker restart policy 拉起。该机制与下方“Beat → Broker → Worker → Redis”链路心跳相互独立：后者仍供系统信息页判断整条 Beat 心跳链路是否存活。
 
 ### 4.2 并发上限
 
@@ -431,53 +429,56 @@ NetAuto/
 
 | 形态 | 组成 | 适用场景 |
 | --- | --- | --- |
-| 本地开发 | 本地看门狗（`app.watchdog local`）+ Uvicorn（API）+ Vite（页面）+ 文件服务器 / RADIUS / Celery（可选）独立进程 | 日常开发、调试；单个服务异常时只自动拉起该服务（每服务 1 小时最多 2 次） |
+| 本地开发 | 本地看门狗（`app.watchdog local`）+ Uvicorn（API）+ Vite（页面）+ 文件服务器 / RADIUS / Celery（可选）独立进程 | 日常开发、调试；应用内自愈主动退出或进程退出时只自动拉起该服务（每服务 1 小时最多 2 次） |
 | 标准 Compose | web（Nginx）+ api + servers（RADIUS + FTP/TFTP 同容器）+ worker + beat + db + redis | 生产、批量下发、定时任务、RADIUS 认证 / 计费、FTP/TFTP；各容器异常退出由 Docker 重启策略自动拉起 |
 | 小规模单机 | api + db，`RUNTIME_MODE=eager` | 内网小规模、希望减少依赖（服务器进程可按需启动） |
 
 ### 5.2 本地服务看门狗（`backend/app/watchdog.py`）
 
-看门狗只用于本地部署，只依赖 Python 标准库，入口 `python -m app.watchdog local`（前台运行，Linux 启动脚本与调试使用）、`python -m app.watchdog start`（后台独立隐藏控制台启动，Windows 启动脚本使用）和 `python -m app.watchdog stop`（停止后台看门狗及全部受托管服务）。它对每个本地业务服务分别做进程存活与健康检查，**全程不连接数据库和 Redis**；数据库和 Redis 也不在停止 / 重启范围内。Docker 部署不使用看门狗，API 容器运行不带 `--reload` 的 `uvicorn`，各容器相互独立并通过 `restart: unless-stopped` 处理异常退出；Linux 本地模式下每个子服务使用独立会话 / 进程组，都不存在 Windows 共享控制台被 API 热重载信号连带关闭的问题。
+看门狗只用于本地部署，只依赖 Python 标准库，入口 `python -m app.watchdog local`（前台运行，Linux 启动脚本与调试使用）、`python -m app.watchdog start`（后台独立隐藏控制台启动，Windows 启动脚本使用）和 `python -m app.watchdog stop`（停止后台看门狗及全部受托管服务）。**看门狗只负责进程托管与“进程退出 → 拉起”**：启动阶段一次性等待 API `/health` 就绪后拉起依赖服务，运行期间不再做任何端口 / 健康探测，只检查托管进程是否退出（应用内自愈主动退出后同样由这里拉起）。看门狗全程不连接数据库和 Redis；数据库和 Redis 也不在停止 / 重启范围内。Docker 部署不使用看门狗，API 容器运行不带 `--reload` 的 `uvicorn`，各容器通过 `restart: unless-stopped` 处理异常退出；Linux 本地模式下每个子服务使用独立会话 / 进程组，Windows 下各服务运行在独立隐藏控制台，互不干扰。
 
-- **健康判定（进程退出 + 端口 / 健康检查 + Celery 主循环心跳）**：
-  - API：周期性请求 `GET /health`（绕过系统代理，单次超时默认 2 秒），要求 HTTP 200 且 JSON `status == "ok"`；
-  - 文件服务器：读取 `logs/.state/heartbeat/file-server.json`，对已启用的 FTP（TCP）/ TFTP（UDP）实际监听端口做占用探测；未启用的协议跳过，状态文件缺失或端口未监听判定异常；
-  - RADIUS 服务：读取 `logs/.state/heartbeat/radius-server.json`，探测认证 / 计费两个 UDP 实际监听端口；
-  - 前端 Vite：Vite 插件启动成功后将 node 进程 PID / `instance_token` / 实际监听端口原子写入 `logs/.state/heartbeat/frontend.json`，看门狗校验归属后对实际端口做本地 TCP 连接检查；Vite 配置 `strictPort: true`，端口被占用时直接启动失败由看门狗按退避重试，不会自动顺延端口造成探测失真；
-  - Celery Worker / Beat：不监听业务端口，除托管进程存活外，还读取 `logs/.state/heartbeat/celery-worker.json` / `celery-beat.json` 中由主循环每 5 秒刷新的 `heartbeat_at`（墙钟，展示用）与 `heartbeat_mono`（单调时钟，主判定依据）；看门狗每 3 秒检查一次，优先按单调时钟差值判断是否超过 `WATCHDOG_CELERY_HEARTBEAT_TIMEOUT`（默认 15 秒），避免 NTP / 手动改系统时间导致误判，旧状态文件缺 `heartbeat_mono` 时回退墙钟；连续失败达到 `WATCHDOG_FAILURE_THRESHOLD`（默认 2 次）才判定主循环挂死并只拉起该服务（进程仍存活但事件循环 / 调度循环卡死同样触发）。单次心跳读取失败时先间隔 500ms 复查一次；心跳文件读取遇到 Windows 文件短暂占用（`PermissionError` / WinError 5、32）按 100ms、200ms 短退避重试，写入端 `os.replace` 遇同类占用间隔 150ms 自动重试一次，降低 Windows 下临时替换 / 读取竞争导致的误判。
-  - **实例归属校验**：看门狗每次启动服务都生成独立 `NETAUTO_INSTANCE_TOKEN` 注入子进程环境，服务写入状态 / 心跳文件时自动带入 `instance_token`，看门狗按令牌判断文件是否属于当前托管实例（未提供令牌时兼容按 `pid` 校验）。这修复了 Windows 虚拟环境启动器 / Celery `spawn` 子进程实际代码 PID 与看门狗托管 PID 不同时，旧实例遗留或正常状态文件被误判的问题。
-  - 启动宽限期（默认 20 秒）内不因偶发探测失败触发故障，首次健康后进入运行监控；运行中所有服务（含 Celery Worker / Beat 主循环心跳）统一连续失败达到 `WATCHDOG_FAILURE_THRESHOLD`（默认 2 次）判定异常，任一次成功清零计数；进程退出立即判定异常。独立服务器启动并成功监听后把实际端口原子写入 `logs/.state/heartbeat/<服务名>.json`，停止时删除。
-  - **休眠恢复与热重载宽限**：看门狗主循环每轮比较墙钟间隔，达到 `WATCHDOG_RESUME_DETECT_GAP`（默认 10 秒）判定为系统从休眠 / 待机唤醒或主循环被冻结，清零所有服务连续失败计数并开启 `WATCHDOG_RESUME_GRACE`（默认 30 秒）恢复宽限；宽限期内暂停累计健康失败（进程退出仍立即判定异常），避免冻结数小时的心跳在唤醒瞬间被误判超时。API 进程在 lifespan 关闭阶段写入 `logs/.state/api.reloading` 标记、启动阶段清理；看门狗探测 `/health` 失败且标记在 `WATCHDOG_RELOAD_GRACE`（默认 30 秒）内时视为 uvicorn `--reload` 热重载窗口，暂停累计 API 失败且不消耗自动拉起配额；标记清理或过期后仍失败则按正常故障处理。
-- **本地模式 `local` / `start` / `stop`**：先拉起 API，健康后拉起文件服务器、RADIUS、Celery（`RUNTIME_MODE=celery` 时）与 Vite。看门狗作为父进程精确托管子进程树（Windows Job Object + 针对托管根 PID 的 `taskkill /T` 兜底；Linux / macOS 独立会话 / 进程组），不按进程名误杀。主循环每轮并发执行健康探测（API 请求、端口 / 状态文件读取、Celery 心跳检查在探测线程池中并行进行），单个服务异常（进程退出或健康检查未通过）时由该服务独立后台恢复线程执行停止、退避 / 窗口等待与重新拉起，主循环和其他服务继续运行；**API 异常或 API 热重载时都不影响文件服务器、RADIUS、Celery 与前端**。
-  - **Windows 独立隐藏控制台**：`start` 通过 `CREATE_NEW_CONSOLE` + `STARTF_USESHOWWINDOW / SW_HIDE` 为看门狗创建独立隐藏控制台；看门狗为 API、文件服务器、RADIUS、Celery Worker / Beat、前端各自创建独立隐藏控制台。Uvicorn `--reload` 在 Windows 上发出的 `CTRL_C_EVENT` 只作用于 API 自己的控制台，看门狗与其他服务不会收到；子进程 stdout / stderr 仍通过管道由看门狗统一写日志。停止单个服务时，看门狗通过隐藏辅助进程附加到该服务的独立控制台广播 `CTRL_BREAK` 做优雅停止，超时后按 Job Object / 进程树精确强杀，不依赖共享控制台信号；看门狗自身与每个服务的控制台互不干扰。
-  - **后台启动与停止**：`start` 启动看门狗后写入 `logs/.state/watchdog.pid` 并等待确认启动成功，启动脚本随后返回；看门狗运行中在 `logs/.state/watchdog.pid` 记录自身 PID 与进程创建时间标识（`process_created_at`）；`start` / `stop` 读取时校验 PID 存活且创建时间一致，避免看门狗退出后 PID 被其他进程复用时误判或误发控制台信号。`stop`（`stop_windows.bat` 调用）写入 `logs/.state/watchdog.stop` 停止请求并发送控制台 `CTRL_BREAK`（Linux 发送 `SIGTERM`），等待看门狗按“先依赖服务后 API”的顺序停止全部业务进程、清理 PID / 停止请求文件并释放 `logs/.state/watchdog.lock` 后退出；停止请求文件同时作为控制台信号失败时的兜底，看门狗主循环每个探测周期检查一次。
-- **页面手动重启（「系统设置 → 重启服务」）**：仅本地看门狗托管模式支持（API 进程带有 `NETAUTO_INSTANCE_TOKEN` 且 `logs/.state/watchdog.pid` 指向存活的看门狗）；`POST /api/system/settings/restart-services` 由管理员触发并记录系统日志，接口原子写入 `logs/.state/watchdog.restart` 后立即返回 202，看门狗主循环在 `not_before` 之后消费该请求，只为 `api` 与 `frontend` 启动各自后台恢复线程执行停止旧进程 → 拉起新进程，不占自动拉起配额、不影响文件服务器 / RADIUS / Celery / 数据库 / Redis；非法或过期请求文件启动 / 退出时自动清理。Docker 部署无本地看门狗，接口返回 409。前端确认后提交请求，等待 API 启动时间变化与前端同源首页可访问后自动整页刷新。
-- **自动拉起配额与退避**：按服务独立统计，初始启动、首次启动失败重试、页面手动重启与手动停止（`stop` / `stop_windows.bat` / 前台 `Ctrl+C`）不计入自动拉起次数；每个服务在 1 小时滑动窗口内最多自动拉起 2 次（`WATCHDOG_RESTART_LIMIT` / `WATCHDOG_RESTART_WINDOW`）。窗口内次数已满时不再永久停用，而是记录告警并等待最早一次拉起滑出窗口（`window_retry_delay`）后自动继续重试。运行期故障确认后与每次拉起失败均按 `WATCHDOG_RESTART_BACKOFF_SECONDS`（默认 `3,10,30,60,120,300` 秒）指数退避，稳定运行达到 `WATCHDOG_STABLE_BACKOFF_RESET`（默认 10 分钟）清零退避层级，稳定运行满 24 小时（`WATCHDOG_STABLE_RESET`）清空窗口计数；启动失败不占用自动拉起配额，仅按退避重试。手动停止（Windows 后台模式执行 `stop_windows.bat` 或 `python -m app.watchdog stop`；Linux 前台模式按 `Ctrl+C` 或关闭终端）会停止全部业务进程并干净退出，不触发自动重启。`logs/.state/watchdog.lock` 防止本地重复启动。
-- **监控范围**：只监控看门狗托管的本地业务进程（API、文件服务器、RADIUS、Celery Worker / Beat、前端 Vite），不监控也不管理数据库与 Redis。
-- **日志**：故障检测、退避重试、窗口满额等待、休眠恢复 / 热重载宽限、稳定运行重置等事件都写入 `logs/backend.log/watchdog/watchdog.log`。本地模式由看门狗进程内共享写入器将子进程 stdout / stderr 管道按服务分别头插写入 `logs/backend.log/<服务名>/<服务名>.log` 与 `logs/frontend.log/frontend.log`，并通过 `NETAUTO_LOG_SERVICE` 标识子进程服务、通过 `NETAUTO_LOG_STDOUT_CAPTURED=1` 让 Python 子进程只保留控制台流输出、不直接打开服务日志文件，避免 Windows 下多进程句柄导致轮转重命名失败，也避免重复落盘。日志名区分来源：`netauto.watchdog.local` 看门狗、`uvicorn*` API、`__main__` 独立服务器、`celery*` Worker/Beat。
+- **应用内自愈（`backend/app/core/self_heal.py`）**：每个关键业务进程内创建 `SelfHealMonitor`，由主循环线程（API 事件循环、Celery Worker / Beat 主循环、文件服务器配置轮询主循环、RADIUS 认证 / 计费监听线程与配置轮询循环）周期调用 `touch(组件名)` 刷新“最后有效工作时间”（基于 `time.monotonic` 单调时钟，不受 NTP / 手动改系统时间影响）；首次 `touch()` 后才启动后台监控线程，因此进程初始化阶段不会被误判。后台线程默认每 5 秒检查一次，任一已登记组件超过 `SELF_HEAL_TIMEOUT_SECONDS`（默认 300 秒 / 5 分钟）没有推进时，记录关键日志、刷新日志处理器并以约定退出码 **75**（EX_TEMPFAIL）主动退出，交由看门狗（本地）或 Docker restart policy 拉起；退出前会持锁按当前单调时钟复核一次，若组件已在复核期间恢复则不退出。监控线程感知到墙钟间隔明显超过检查周期（超过“检查间隔 + 10 秒”）时，视为系统休眠 / 待机恢复或监控线程被冻结，重置全部组件时间戳并跳过本次判定；服务优雅停止时先 `stop()` 监控线程，避免关闭清理耗时超过阈值触发误退出。各进程接入的组件：
+  - API：Uvicorn 主事件循环（`event-loop`，应用初始化完成后开始刷新）；
+  - Celery Worker：事件循环 / 同步循环主线程（`worker-loop`）；Celery Beat：调度循环 `tick()` 主线程（`beat-scheduler`），空闲休眠上限同步限制为 5 秒；
+  - 文件服务器：配置轮询主循环（`main-loop`，捕获异常后的退避重试同样计入有效推进）；
+  - RADIUS 服务：认证 UDP 服务循环（`auth-loop`）、计费 UDP 服务循环（`acct-loop`）与监听配置热重载循环（`config-loop`）。
+  - **盲区**：若进程因 GIL 长期被占满或硬死锁导致自愈监控线程本身也无法调度，则无法主动退出，此时需依赖人工介入；前端 Vite 与 Docker 中的 Nginx 静态站点没有应用内自愈，只依赖进程退出后由进程管理器拉起；数据库与 Redis 不在托管范围内。
+- **启动阶段与依赖顺序**：先拉起 API（单进程 Uvicorn，不再使用 `--reload`），启动阶段一次性请求 `GET /health`（绕过系统代理，单次超时默认 2 秒，要求 HTTP 200 且 JSON `status == "ok"`）；就绪后依次拉起已启用的文件服务器、RADIUS、Celery（`RUNTIME_MODE=celery` 时 Worker / Beat）与前端 Vite；在 `WATCHDOG_STARTUP_GRACE`（默认 20 秒）内未就绪或 API 启动阶段退出时，按“启动失败”处理（不计入自动拉起配额，按退避重试启动）。`RUNTIME_MODE=eager` 时不启动 Worker / Beat。`GET /health` 仅检查 API 自身，不因数据库 / Redis 抖动触发整套服务停机。
+- **运行期拉起（仅按进程退出）**：主循环默认每 `WATCHDOG_POLL_INTERVAL`（3 秒）检查一次各托管进程存活；任一服务进程退出（包括应用内自愈以退出码 75 主动退出）时，由该服务独立后台恢复线程执行“停止旧进程 → 指数退避 / 窗口判断 → 重新拉起”，主循环不被停止或拉起阻塞，其他服务继续运行；只有异常服务会被重启，不会牵连文件服务器、RADIUS、Celery 与前端。进程存活但主循环卡死的情况由应用内自愈负责（见上）。看门狗作为父进程精确托管子进程树（Windows Job Object + 针对托管根 PID 的 `taskkill /T` 兜底；Linux / macOS 独立会话 / 进程组），不按进程名误杀。
+- **API 代码变更重启（替代 Uvicorn `--reload`）**：看门狗周期比对 `backend/app` 下 `.py` 文件的路径 / 大小 / 修改时间快照，发现变更后在 `WATCHDOG_API_RELOAD_DEBOUNCE`（默认 1 秒）内防抖，随后只停止并重启 API 进程（不计入自动拉起配额），不因 `data` 下 SQLite 写入或其他目录变化触发；前端仍由 Vite 自身热更新。
+- **Windows 独立隐藏控制台**：`start` 通过 `CREATE_NEW_CONSOLE` + `STARTF_USESHOWWINDOW / SW_HIDE` 为看门狗创建独立隐藏控制台；看门狗为 API、文件服务器、RADIUS、Celery Worker / Beat、前端各自创建独立隐藏控制台，子进程 stdout / stderr 通过管道由看门狗统一写日志。停止单个服务时，看门狗通过隐藏辅助进程附加到该服务的独立控制台广播 `CTRL_BREAK` 做优雅停止，超时后按 Job Object / 进程树精确强杀，不依赖共享控制台信号；看门狗自身与每个服务的控制台互不干扰。
+- **后台启动与停止**：`start` 启动看门狗后写入 `logs/.state/watchdog.pid` 并等待确认启动成功，启动脚本随后返回；看门狗运行中在 `logs/.state/watchdog.pid` 记录自身 PID 与进程创建时间标识（`process_created_at`）；`start` / `stop` 读取时校验 PID 存活且创建时间一致，避免看门狗退出后 PID 被其他进程复用时误判或误发控制台信号。`stop`（`stop_windows.bat` 调用）写入 `logs/.state/watchdog.stop` 停止请求并发送控制台 `CTRL_BREAK`（Linux 发送 `SIGTERM`），等待看门狗按“先依赖服务后 API”的顺序停止全部业务进程、清理 PID / 停止请求文件并释放 `logs/.state/watchdog.lock` 后退出；停止请求文件同时作为控制台信号失败时的兜底，看门狗主循环每个周期检查一次。
+- **页面手动重启（「系统设置 → 重启服务」）**：仅本地看门狗托管模式支持（API 进程带有 `NETAUTO_INSTANCE_TOKEN` 且 `logs/.state/watchdog.pid` 指向存活的看门狗）；`POST /api/system/settings/restart-services` 由管理员触发并记录系统日志，接口原子写入 `logs/.state/watchdog.restart` 后立即返回 202，看门狗主循环在 `not_before` 之后消费该请求，只为 `api` 与 `frontend` 启动各自后台恢复线程执行停止旧进程 → 拉起新进程，不占自动拉起配额、不影响文件服务器 / RADIUS / Celery / 数据库 / Redis；非法或过期请求文件启动 / 退出时自动清理。前端确认后提交请求，等待 API 启动时间变化与前端同源首页可访问后自动整页刷新（前端 `logs/.state/heartbeat/frontend.json` 仍记录 node PID / `instance_token` / 实际监听端口 / 启动时间，供系统信息接口 `frontend_pid` / `frontend_started_at` 与重启确认使用，看门狗运行期不读取）。Docker 部署无本地看门狗，接口返回 409。
+- **自动拉起配额与退避**：按服务独立统计，初始启动、启动失败重试、API 代码变更重启、页面手动重启与手动停止（`stop` / `stop_windows.bat` / 前台 `Ctrl+C`）不计入自动拉起次数；每个服务在 1 小时滑动窗口内最多自动拉起 2 次（`WATCHDOG_RESTART_LIMIT` / `WATCHDOG_RESTART_WINDOW`）。窗口内次数已满时不再永久停用，而是记录告警并等待最早一次拉起滑出窗口（`window_retry_delay`）后自动继续重试。运行期进程退出确认后与每次拉起失败均按 `WATCHDOG_RESTART_BACKOFF_SECONDS`（默认 `3,10,30,60,120,300` 秒）指数退避，稳定运行达到 `WATCHDOG_STABLE_BACKOFF_RESET`（默认 10 分钟）清零退避层级，稳定运行满 24 小时（`WATCHDOG_STABLE_RESET`）清空窗口计数。手动停止（Windows 后台模式执行 `stop_windows.bat` 或 `python -m app.watchdog stop`；Linux 前台模式按 `Ctrl+C` 或关闭终端）会停止全部业务进程并干净退出，不触发自动重启。`logs/.state/watchdog.lock` 防止本地重复启动。
+- **监控范围**：看门狗只托管本地业务进程（API、文件服务器、RADIUS、Celery Worker / Beat、前端 Vite）并按其进程退出拉起，不监控也不管理数据库与 Redis。
+- **日志**：启动就绪等待、进程退出检测、自动拉起、启动失败重试、API 代码变更重启、手动重启、退避重试、窗口满额等待、稳定运行重置等事件都写入 `logs/backend.log/watchdog/watchdog.log`；应用内自愈触发的主动退出记录在各服务自身日志（`self_heal` 日志器）中。本地模式由看门狗进程内共享写入器将子进程 stdout / stderr 管道按服务分别头插写入 `logs/backend.log/<服务名>/<服务名>.log` 与 `logs/frontend.log/frontend.log`，并通过 `NETAUTO_LOG_SERVICE` 标识子进程服务、通过 `NETAUTO_LOG_STDOUT_CAPTURED=1` 让 Python 子进程只保留控制台流输出、不直接打开服务日志文件，避免 Windows 下多进程句柄导致轮转重命名失败，也避免重复落盘。日志名区分来源：`netauto.watchdog.local` 看门狗、`uvicorn*` API、`__main__` 独立服务器、`celery*` Worker/Beat。
 
 看门狗配置（可写在根目录 `.env`，本地由启动脚本导出；非法值会导致看门狗启动失败并退出）：
 
 | 变量 | 作用 | 默认值 |
 | --- | --- | --- |
-| `WATCHDOG_API_URL` | API 健康检查地址；本地默认 `http://127.0.0.1:${BACKEND_PORT}/health` | 见左 |
-| `WATCHDOG_POLL_INTERVAL` | 服务健康探测与监控间隔（秒，> 0） | `3` |
-| `WATCHDOG_HTTP_TIMEOUT` | 单次 `/health` 请求及本地 TCP 探测超时（秒，> 0） | `2` |
-| `WATCHDOG_FAILURE_THRESHOLD` | 运行监控中单服务判定异常所需连续失败次数（所有服务统一使用） | `2` |
-| `WATCHDOG_CELERY_HEARTBEAT_TIMEOUT` | Celery Worker / Beat 本地主循环心跳超过多少秒未刷新记为一次失败（秒，> 0），连续失败达到 `WATCHDOG_FAILURE_THRESHOLD` 判定挂死 | `15` |
-| `WATCHDOG_STARTUP_GRACE` | 单服务启动宽限期（秒，> 0） | `20` |
+| `WATCHDOG_API_URL` | API 启动就绪检查地址；本地默认 `http://127.0.0.1:${BACKEND_PORT}/health` | 见左 |
+| `WATCHDOG_POLL_INTERVAL` | 主循环进程退出检查与 API 代码变更检测间隔（秒，> 0） | `3` |
+| `WATCHDOG_HTTP_TIMEOUT` | 启动阶段单次 `/health` 就绪探测超时（秒，> 0） | `2` |
+| `WATCHDOG_STARTUP_GRACE` | API 启动就绪等待宽限期（秒，> 0），超时按启动失败重试且不计配额 | `20` |
 | `WATCHDOG_STOP_TIMEOUT` | 停止单个业务进程组的优雅等待秒数（> 0），超时强制结束 | `20` |
 | `WATCHDOG_RESTART_LIMIT` | 单服务滑动窗口内最多自动拉起次数（整数，>= 1） | `2` |
 | `WATCHDOG_RESTART_WINDOW` | 自动拉起次数滑动窗口（秒，> 0） | `3600` |
 | `WATCHDOG_STABLE_RESET` | 自动拉起后连续稳定运行多久清空该服务计数（秒，> 0） | `86400` |
-| `WATCHDOG_RESUME_DETECT_GAP` | 主循环墙钟间隔达到多少秒判定为系统休眠恢复 / 主循环冻结（秒，> 0） | `10` |
-| `WATCHDOG_RESUME_GRACE` | 休眠恢复后暂停累计健康失败的宽限期（秒，>= 0，0 关闭） | `30` |
-| `WATCHDOG_RELOAD_GRACE` | API 热重载标记有效宽限期（秒，>= 0，0 关闭） | `30` |
-| `WATCHDOG_RESTART_BACKOFF_SECONDS` | 连续失败 / 拉起失败的指数退避序列（逗号分隔秒数，每项 > 0） | `3,10,30,60,120,300` |
+| `WATCHDOG_API_RELOAD_DEBOUNCE` | API 代码文件变更防抖时间（秒，>= 0，0 关闭自动重启） | `1` |
+| `WATCHDOG_RESTART_BACKOFF_SECONDS` | 进程退出确认后 / 拉起失败的指数退避序列（逗号分隔秒数，每项 > 0） | `3,10,30,60,120,300` |
 | `WATCHDOG_STABLE_BACKOFF_RESET` | 稳定运行多久重置退避层级（秒，> 0） | `600` |
 
-> 修改 `WATCHDOG_*` 后需重新执行本地启动脚本。看门狗默认健康探测间隔为 **3 秒**；Celery 主循环每 5 秒刷新本地心跳，超过 15 秒未刷新记为一次失败，连续 2 次失败（约 15 + 3 秒，另加读取复查耗时）才判定挂死并只自动拉起异常服务。API 对 `/health` 的逐条访问日志和 `beat.heartbeat` 逐条日志均会被汇总为每小时一条（见第 7 节）。
+应用内自愈配置（`SELF_HEAL_*`，可写在根目录 `.env`，对所有接入自愈的进程生效；非法值记录告警并回退默认值，不会导致启动失败）：
 
+| 变量 | 作用 | 默认值 |
+| --- | --- | --- |
+| `SELF_HEAL_ENABLED` | 是否开启应用内自愈（`true` / `false`，仅调试时可临时关闭） | `true` |
+| `SELF_HEAL_TIMEOUT_SECONDS` | 主循环“最后有效工作时间”超过多少秒未推进时主动退出（秒，> 0） | `300` |
+| `SELF_HEAL_CHECK_INTERVAL_SECONDS` | 后台监控线程检查间隔（秒，> 0）；不允许超过超时阈值的一半，超过时自动收缩 | `5` |
+| `SELF_HEAL_RESUME_DETECT_GAP_SECONDS` | 监控线程相邻两轮墙钟间隔超过“检查间隔 + 该余量”时视为系统休眠恢复 / 线程被冻结并重置时间戳（秒，>= 0） | `10` |
+
+> 修改 `WATCHDOG_*` 或 `SELF_HEAL_*` 后需重新执行本地启动脚本 / 重启对应服务。看门狗默认每 **3 秒**检查一次进程存活，启动阶段一次性等待 API `/health` 就绪，运行期不做健康探测；应用内自愈默认每 5 秒检查一次、主循环 300 秒无推进时以退出码 75 退出，由看门狗或 Docker restart policy 拉起。API 对 `/health` 的逐条访问日志和 `beat.heartbeat` 逐条日志均会被汇总为每小时一条（见第 7 节）。
 ---
 
 ## 6. 环境变量与系统设置
@@ -501,6 +502,7 @@ NetAuto/
 | `REALTIME_REDIS_ENABLED` | SSE 事件是否通过 Redis Pub/Sub 跨进程广播；设为 `false` 时仅进程内推送（无 Redis 的单机部署可关闭） | `true` |
 | `RUNTIME_MODE` | 运行模式：`eager`（本地回退 runner：8 worker + 有界队列 128）/ `celery`（Worker + Beat，失联自动降级 `degraded_local`）；兼容旧环境变量 `TASK_MODE` | `eager`；Compose 用 `celery` |
 | `CELERY_DEGRADE_GRACE_SECONDS` | Celery 失联后设备锁宽限期（秒），0 表示立即降级 | `60`，范围 0~3600 |
+| `SELF_HEAL_*` | 应用内自愈参数（`SELF_HEAL_ENABLED` / `SELF_HEAL_TIMEOUT_SECONDS` / `SELF_HEAL_CHECK_INTERVAL_SECONDS` / `SELF_HEAL_RESUME_DETECT_GAP_SECONDS`，见 5.2；API、Celery Worker / Beat、文件服务器、RADIUS 进程生效） | 默认开启；超时 `300` 秒；检查间隔 `5` 秒；休眠恢复检测余量 `10` 秒 |
 | `DATA_DIR` | 运行数据目录（上传 / 下载中转、FTP/TFTP 共享根目录、布局默认值、Celery Beat 调度文件） | `./data`；Compose 为 `/app/data` |
 | `CREDENTIAL_KEY` | 设备密码、网络设备密码、传输密码、渠道 / RADIUS / AD 等敏感字段的 Fernet 密钥 | 空；为空时开发环境从 `SECRET_KEY` 派生；**生产必填且必须显式配置** |
 | `AUTO_CREATE_TABLES` | 启动时自动建表、初始化管理员与业务种子数据 | `true` |
@@ -535,7 +537,8 @@ NetAuto/
 | `BACKEND_PORT` | 本地开发后端端口 | `8000` |
 | `FRONTEND_PORT` | 本地开发前端端口 | `5173`（可由 `VITE_PORT` 派生） |
 | `VITE_PORT` / `VITE_API_PROXY` | Vite 开发服务器端口 / 后端代理地址 | `5173` / `http://localhost:8000` |
-| `WATCHDOG_*` | 看门狗参数（见 5.2） | 探测间隔 `3` 秒；所有服务连续失败阈值 `2` 次；Celery 主循环心跳超时 `15` 秒；每服务 1 小时最多自动拉起 2 次（满额等待窗口释放继续重试）；指数退避 3s→10s→30s→1min→2min→5min；稳定 10 分钟重置退避、24 小时清空窗口计数；休眠恢复 / API 热重载宽限各 30 秒 |
+| `WATCHDOG_*` | 看门狗参数（见 5.2） | 进程存活检查间隔 `3` 秒；启动阶段一次性等待 `/health`（宽限 `20` 秒）；API 代码变更防抖 `1` 秒；每服务 1 小时最多自动拉起 2 次（满额等待窗口释放继续重试）；指数退避 3s→10s→30s→1min→2min→5min；稳定 10 分钟重置退避、24 小时清空窗口计数 |
+| `SELF_HEAL_*` | 应用内自愈参数（见 5.2） | 默认开启；主循环 300 秒无推进时主动退出（退出码 75）；检查间隔 `5` 秒（自动收缩为超时阈值一半以内）；休眠恢复检测余量 `10` 秒 |
 
 ### 6.3 系统设置（`system_settings` 表）
 
@@ -575,15 +578,10 @@ logs/
 ├── .state/                         # 统一收纳的隐藏运行期状态
 │   ├── .log_rotation_policy.json   # 跨进程共享的日志保留天数策略快照（固定每天 00:00 轮转，API 启动 / 保存设置时原子更新）
 │   ├── locks/                      # 跨进程日志写入锁文件（msvcrt / flock，记录目标日志路径）
-│   ├── heartbeat/                  # 服务运行时状态与主循环心跳（本地看门狗健康检查用）
-│   │   ├── file-server.json        # 文件服务器实际监听地址 / 端口
-│   │   ├── radius-server.json      # RADIUS 实际监听地址 / 端口
-│   │   ├── celery-worker.json      # Celery Worker 主循环心跳（每 5 秒刷新 heartbeat_at / heartbeat_mono）
-│   │   ├── celery-beat.json        # Celery Beat 主循环心跳（每 5 秒刷新 heartbeat_at / heartbeat_mono）
-│   │   └── frontend.json           # 前端 Vite 实际监听端口 / 实例令牌（看门狗校验归属并探测实际端口）
-│   ├── api.reloading               # API 热重载标记（lifespan 关闭阶段写入 / 启动阶段清理）
+│   ├── heartbeat/                  # 前端运行状态（系统信息 frontend_pid / frontend_started_at 与手动重启确认用，看门狗运行期不读取）
+│   │   └── frontend.json           # 前端 Vite 实际监听端口 / node PID / instance_token / 启动时间
 │   ├── watchdog.lock               # 本地看门狗单实例锁文件
-│   ├── watchdog.pid                # 后台看门狗 PID 记录（start 写入 / stop 读取）
+│   ├── watchdog.pid                # 后台看门狗 PID 记录（start 写入 / stop 读取，含进程创建时间防 PID 复用）
 │   ├── watchdog.restart            # 页面「重启服务」手动重启请求文件（看门狗消费后清理）
 │   └── watchdog.stop               # 后台看门狗停止请求文件（stop 写入 / 看门狗退出时清理）
 ├── backend.log/
@@ -592,7 +590,7 @@ logs/
 │   ├── radius-server/radius-server.log # 独立 RADIUS 服务
 │   ├── celery-worker/celery-worker.log # Celery Worker（含 Celery Beat 心跳小时汇总）
 │   ├── celery-beat/celery-beat.log # Celery Beat 调度进程
-│   └── watchdog/watchdog.log       # 本地服务看门狗（故障检测、退避重试、窗口等待、休眠 / 热重载宽限、稳定运行重置）
+│   └── watchdog/watchdog.log       # 本地服务看门狗（启动就绪等待、进程退出拉起、API 代码变更重启、手动重启、退避重试、窗口等待、稳定运行重置）
 ├── frontend.log/
 │   └── frontend.log                # 前端 Vite 开发服务器输出（本地看门狗启动时写入）
 ├── task/
@@ -608,9 +606,9 @@ logs/
 - **保留天数策略跨进程热同步**：日志固定每天 00:00 按天轮转，API 启动及每次保存“日志和备份”设置时，把运行期保留日志天数原子写入 `logs/.state/.log_rotation_policy.json`；所有进程的共享写入器在轮转清理旧备份时读取该策略（按文件 `mtime` 检测变化自动切换），文件缺失或损坏时回退默认 90 天。API、watchdog、文件服务器、RADIUS、Celery Worker / Beat、`frontend.log` 与 `network/deploy.log` 均无需重启即应用最新保留天数；Docker 各容器通过共享 `./logs` 读取同一策略文件。旧 `logs/backend/`、`logs/frontend/`、`logs/server.log/` 目录不再生成新文件（旧轮转备份仍可被清理任务回收）。
 - **本地看门狗管道捕获与去重**：本地看门狗把子进程 `stdout / stderr` 接到管道，由进程内共享写入器按服务头插写入 `logs/backend.log/<服务名>/<服务名>.log` 与 `logs/frontend.log/frontend.log`，并通过 `NETAUTO_LOG_SERVICE` 注入服务名、通过 `NETAUTO_LOG_STDOUT_CAPTURED=1` 告知 Python 子进程只保留控制台流日志、不添加服务文件处理器（不直接打开日志文件），Uvicorn 日志也经管道统一落盘；Docker 容器或手动启动（未设置该变量）时保留控制台输出，并由各进程自动写入自己的服务日志文件（API 为 `logs/backend.log/api/api.log`）。Celery 心跳小时汇总在捕获模式下同样经控制台流管道写入 Worker 服务日志。
 - **API 服务日志**：写入 `logs/backend.log/api/api.log`，含 Uvicorn 启动、运行与访问日志，统一带本地时区时间戳。`uvicorn.access` 中 `GET /health` 记录被汇总过滤，由后台线程每小时通过 `app.health_access` 输出一条汇总：`[最近 1 小时] 探测 N 次，正常 X 次，异常 Y 次；异常时间：...`（正常指 HTTP 200，无请求周期不输出），汇总随 API 服务日志落入 `logs/backend.log/api/api.log`，其他接口访问日志保持原样。
-- **Celery Beat 心跳日志与状态**：`beat.heartbeat` 每 10 秒投递 / 接收的 INFO 逐条日志被过滤（WARNING 及以上仍实时输出，不影响其他任务日志）；执行结果在 Worker 进程的 `record_celery_beat_heartbeat()` 累计，每小时由后台线程通过 `app.celery_heartbeat` 输出汇总：`[最近 1 小时] 探测 N 次，正常 X 次，异常 Y 次；异常时间：...`，独立写入 `logs/backend.log/celery-worker/celery-worker.log`，不受 Celery 接管 root 日志器影响；Celery Beat 自身日志写入 `logs/backend.log/celery-beat/celery-beat.log`。该 Redis 链路心跳（Beat 投递 → Broker → Worker 消费执行 → 写 Redis 键 `netauto:celery:beat:heartbeat`，TTL 30 秒 → API 查询键存在）与本地主循环心跳 `logs/.state/heartbeat/celery-beat.json` 是两套独立机制：任一链路环节异常最终都会使系统信息页 Celery Beat 显示“未检测到心跳”，但悬停标签可通过 `beat_detail` 区分是键缺失 / 过期还是 Redis 读取失败，并了解整条链路可能故障点；主循环心跳则供本地看门狗独立于 Redis / Broker 判断 Beat 调度循环是否卡死。
+- **Celery Beat 心跳日志与状态**：`beat.heartbeat` 每 10 秒投递 / 接收的 INFO 逐条日志被过滤（WARNING 及以上仍实时输出，不影响其他任务日志）；执行结果在 Worker 进程的 `record_celery_beat_heartbeat()` 累计，每小时由后台线程通过 `app.celery_heartbeat` 输出汇总：`[最近 1 小时] 探测 N 次，正常 X 次，异常 Y 次；异常时间：...`，独立写入 `logs/backend.log/celery-worker/celery-worker.log`，不受 Celery 接管 root 日志器影响；Celery Beat 自身日志写入 `logs/backend.log/celery-beat/celery-beat.log`。该 Redis 链路心跳（Beat 投递 → Broker → Worker 消费执行 → 写 Redis 键 `netauto:celery:beat:heartbeat`，TTL 30 秒 → API 查询键存在）供系统信息页判断整条 Beat 心跳链路是否存活：任一链路环节异常最终都会使页面 Celery Beat 显示“未检测到心跳”，但悬停标签可通过 `beat_detail` 区分是键缺失 / 过期还是 Redis 读取失败，并了解整条链路可能故障点；Beat 调度循环本身是否卡死由应用内自愈判断（超过 `SELF_HEAL_TIMEOUT_SECONDS` 无推进时退出码 75 主动退出交由看门狗 / Docker 拉起）。
 - **业务日志**：`network/deploy.log`，最新置顶，通过统一写入器固定每天 00:00 按天轮转（多进程锁 + 原子替换，备份文件 `deploy_<YYYY-MM-DD_HH-MM-SS>.log`）；系统日志页“业务日志”标签支持关键词搜索、告警级别筛选（全部 / 仅错误 / 仅信息）与分页，共 8 列：时间、级别、模块、操作人、设备、状态、命令、信息。
-- **运行日志**：系统日志页“运行日志”标签（仅管理员可见）以只读方式转换展示 `logs/backend.log/<服务名>/<服务名>.log` 下 6 个后端服务（API 服务、文件服务器、RADIUS 服务器、Celery Worker、Celery Beat、看门狗）的**当前活跃日志**，不读取 `<服务名>_YYYY-MM-DD_HH-MM-SS.log` 轮转备份、不写数据库、不新增表字段、不复制日志文件，也不改变现有日志写入与轮转逻辑。仅保留智能关键事件：全部 WARNING / ERROR / CRITICAL 及多行异常堆栈合并展示；纳入服务启停、应用启动 / 关闭、运行模式切换与 Celery 恢复、看门狗启停 / 自动拉起 / 退避与窗口等待 / 休眠恢复与 API 热重载宽限 / 稳定运行计数重置、任务失败 / 重试等关键 INFO；过滤 HTTP 访问日志、正常健康检查 / Celery 心跳小时汇总、Celery 任务逐条 received / succeeded、Beat 逐条 Sending due task、普通调试与启动横幅等刷屏噪音。页面支持共用关键词搜索、服务筛选（全部 + 6 服务）、级别筛选（全部关键 / 警告 / 错误）、查询 / 重置 / 手动刷新与分页，表格列为时间、服务、级别、关键信息（多行堆栈保留换行并在单元格内滚动查看，单条超长截断）。后端 `GET /api/system/runtime-logs`（仅管理员）按文件 `mtime` / 大小做内存缓存，文件未变化不重复解析；运行日志不做 SSE 自动刷新，由用户手动刷新，避免无关事件覆盖当前查看内容。
+- **运行日志**：系统日志页“运行日志”标签（仅管理员可见）以只读方式转换展示 `logs/backend.log/<服务名>/<服务名>.log` 下 6 个后端服务（API 服务、文件服务器、RADIUS 服务器、Celery Worker、Celery Beat、看门狗）的**当前活跃日志**，不读取 `<服务名>_YYYY-MM-DD_HH-MM-SS.log` 轮转备份、不写数据库、不新增表字段、不复制日志文件，也不改变现有日志写入与轮转逻辑。仅保留智能关键事件：全部 WARNING / ERROR / CRITICAL 及多行异常堆栈合并展示；纳入服务启停、应用启动 / 关闭、运行模式切换与 Celery 恢复、看门狗启停 / 进程退出拉起 / 启动失败重试 / API 代码变更重启 / 手动重启 / 退避与窗口等待 / 稳定运行计数重置、任务失败 / 重试等关键 INFO（应用内自愈主动退出为 CRITICAL / ERROR 级别，始终保留）；过滤 HTTP 访问日志、正常健康检查 / Celery 心跳小时汇总、Celery 任务逐条 received / succeeded、Beat 逐条 Sending due task、普通调试与启动横幅等刷屏噪音。页面支持共用关键词搜索、服务筛选（全部 + 6 服务）、级别筛选（全部关键 / 警告 / 错误）、查询 / 重置 / 手动刷新与分页，表格列为时间、服务、级别、关键信息（多行堆栈保留换行并在单元格内滚动查看，单条超长截断）。后端 `GET /api/system/runtime-logs`（仅管理员）按文件 `mtime` / 大小做内存缓存，文件未变化不重复解析；运行日志不做 SSE 自动刷新，由用户手动刷新，避免无关事件覆盖当前查看内容。
 - **系统日志**：记录平台操作审计（含 Web 登录成功 / 失败结果、账号、原因与来源 IP），统一写入 `system.log/system_logs.log`，最新记录置顶。列表接口只读取文件尾部窗口（默认最多 4MB / 20000 行）并按 mtime/size 缓存，响应携带 `truncated` 标识是否被截断；报表中心统计通过流式遍历完整日志文件，不受该窗口限制。
 - **任务日志**：统一归档到 `task/<任务类型>/<执行时间>/...`（精确到秒，使用系统配置时区）：批量下发 `task/batch_deploy/<时间>/task_<id>/target_<id>.log`（同一任务所有目标共用开始时间目录），业务工单下发 `task/network_deploy/<时间>/task_<id>/target_<id>.log`，信息采集 `task/collector/<时间>/collector_<id>/run_<id>.log`；数据库只存 `log_path`，前端详情按需读取。单设备下发日志、单次采集日志均可直接下载。
 - **清理**：所有类型日志统一按“保留日志天数”（默认 90 天，范围 90~720 天）清理：启动时一次、运行期间每小时一次，Celery Beat 投递 `logs.cleanup` 任务；运行日志按文件修改时间删除超过天数的轮转备份（`backend.log/<服务名>/<服务名>_*.log`、`frontend.log/frontend_*.log`、`network/deploy_*.log`，并兼容清理旧目录 `backend/app_*.log`、`frontend/frontend_*.log`），始终保留当前活跃文件；`task/`、`system.log/` 及旧版 `tasks/`、`collectors/` 目录同样按文件修改时间清理超期文件（系统日志活跃文件 `system_logs.log` 始终保留），任务日志删除后同步清理 `task/` 下已空的任务类型 / 时间 / 任务目录。清理时会删除 `logs/.state/locks/` 中没有对应目标日志的孤儿锁（宽限 5 分钟内、仍被进程占用或对应日志仍存在的锁不会删除）。
@@ -633,7 +631,7 @@ logs/
 - **来源 IP**：默认取直连地址，仅直连命中 `TRUSTED_PROXIES`（IP / CIDR / 主机名）时采信 `X-Forwarded-For`，从右向左跳过受信任代理取最右侧客户端地址；`frontend/nginx.conf` 以 `$remote_addr` 覆盖式写入 `X-Forwarded-For` 防止客户端伪造；后端容器关闭 Uvicorn 代理头信任（`--no-proxy-headers`），统一由应用层解析来源 IP 与 HTTPS 协议。IP / CIDR 字面量优先匹配；主机名解析在后台守护线程执行，请求线程最多等待 200 毫秒，DNS 慢或解析失败时安全按未命中处理，不会阻塞登录 / 刷新等认证请求；正 / 负缓存 TTL 均从解析完成时刻起算。
 - **前端安全响应头**：`frontend/nginx.conf` 为静态页与 `/api` 代理响应统一添加 `Content-Security-Policy`（默认仅同源；`style-src` 保留 `'unsafe-inline'` 以兼容 Vue / Element Plus 运行时内联样式；禁用对象嵌入并限制 `base-uri` / `frame-ancestors` / `form-action`）与 `Strict-Transport-Security`（HTTPS 访问时浏览器缓存一年，含子域；纯 HTTP 内网访问时浏览器忽略该头），并继续保留 `X-Content-Type-Options`、`X-Frame-Options`、`Referrer-Policy`、`Permissions-Policy`。
 - **生产加固**：启动校验默认密钥、CORS 与 Mock；初始管理员使用随机一次性口令并强制首次改密；`SECRET_KEY` / `CREDENTIAL_KEY` / `POSTGRES_PASSWORD` 使用强随机值，`CORS_ORIGINS` 限定来源；`docker-compose.yml` 限制访问权限；FTP/TFTP 仅在受控内网开放；RADIUS UDP 仅可信网络开放并为不同 NAS 配置独立密钥。
-- **可靠性机制**：任务记录心跳与僵尸回收（见 4.4）；Celery 统一任务模式降级 / 恢复与设备锁域隔离；日志多进程锁 + 原子替换；本地服务看门狗并发健康探测与逐服务后台自动拉起（每服务 1 小时最多 2 次，满额等待窗口释放后继续重试；指数退避 3s→10s→30s→1min→2min→5min，稳定运行 10 分钟重置退避、24 小时清空窗口计数；休眠唤醒与 API 热重载有宽限期；Docker 容器异常退出由 `restart: unless-stopped` 自动拉起）；`GET /health` 只检查 API 自身，不因数据库 / Redis 抖动触发整套停机。
+- **可靠性机制**：任务记录心跳与僵尸回收（见 4.4）；Celery 统一任务模式降级 / 恢复与设备锁域隔离；日志多进程锁 + 原子替换；应用内自愈（API / Celery Worker / Beat / 文件服务器 / RADIUS 主循环超过阈值无推进时以退出码 75 主动退出，休眠恢复重置时间戳；前端 Vite 与 Docker Nginx 无应用内自愈）；本地服务看门狗只按进程退出逐服务后台拉起（每服务 1 小时最多 2 次，满额等待窗口释放后继续重试；指数退避 3s→10s→30s→1min→2min→5min，稳定运行 10 分钟重置退避、24 小时清空窗口计数；启动阶段一次性等待 API `/health`，运行期不做健康探测；API 代码变更防抖重启）；Docker 容器异常退出由 `restart: unless-stopped` 自动拉起；`GET /health` 只检查 API 自身，不因数据库 / Redis 抖动触发整套停机。
 
 ---
 
