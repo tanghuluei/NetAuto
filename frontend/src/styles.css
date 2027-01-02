@@ -759,6 +759,13 @@ select {
   margin-left: 0 !important;
 }
 
+/* 下拉菜单危险操作项（如批量删除）：文字使用危险色，悬停 / 聚焦时保持危险色以区别于普通操作项 */
+.el-dropdown-menu__item.dropdown-item-danger,
+.el-dropdown-menu__item.dropdown-item-danger:not(.is-disabled):hover,
+.el-dropdown-menu__item.dropdown-item-danger:not(.is-disabled):focus {
+  color: var(--el-color-danger);
+}
+
 .wb-table-wrap {
   flex: 1;
   min-height: 0;

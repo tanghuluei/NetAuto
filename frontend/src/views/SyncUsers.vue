@@ -399,6 +399,15 @@ async function submitBatchEdit() {
   }
 }
 
+// 批量操作下拉命令分发：编辑打开批量修改弹窗，删除走二次确认后批量删除
+function handleBatchCommand(command: string) {
+  if (command === 'edit') {
+    openBatchEditDialog()
+  } else if (command === 'delete') {
+    handleBatchDelete()
+  }
+}
+
 async function handleBatchDelete() {
   if (!selectedUsers.value.length) {
     ElMessage.warning('请先勾选需要删除的同步用户')
@@ -693,17 +702,24 @@ onUnmounted(() => {
             </div>
             <div class="wb-actions">
               <el-button :icon="Refresh" @click="refreshCurrent">刷新</el-button>
-              <el-button :disabled="!selectedUsers.length" @click="openBatchEditDialog">
-                批量编辑（{{ selectedUsers.length }}）
-              </el-button>
-              <el-button
-                type="danger"
-                plain
+              <!-- 批量操作下拉：未勾选用户时置灰禁用；批量编辑打开批量修改弹窗，批量删除走二次确认 -->
+              <el-dropdown
+                trigger="click"
                 :disabled="!selectedUsers.length"
-                @click="handleBatchDelete"
+                @command="handleBatchCommand"
               >
-                批量删除（{{ selectedUsers.length }}）
-              </el-button>
+                <el-button :disabled="!selectedUsers.length">
+                  批量操作（{{ selectedUsers.length }}）
+                </el-button>
+                <template #dropdown>
+                  <el-dropdown-menu>
+                    <el-dropdown-item command="edit">批量编辑</el-dropdown-item>
+                    <el-dropdown-item command="delete" divided class="dropdown-item-danger">
+                      批量删除
+                    </el-dropdown-item>
+                  </el-dropdown-menu>
+                </template>
+              </el-dropdown>
               <el-button type="primary" :icon="Connection" :loading="syncing" @click="handleSync">
                 {{ syncing ? '同步中…' : '立即同步' }}
               </el-button>

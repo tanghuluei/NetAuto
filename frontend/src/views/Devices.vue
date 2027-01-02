@@ -735,6 +735,15 @@ async function submitBatchEdit() {
   }
 }
 
+// 批量操作下拉命令分发：编辑打开批量修改弹窗，删除走二次确认后批量删除
+function handleBatchCommand(command: string) {
+  if (command === 'edit') {
+    openBatchEditDialog()
+  } else if (command === 'delete') {
+    handleBatchDelete()
+  }
+}
+
 async function handleBatchDelete() {
   if (!selectedDevices.value.length) {
     ElMessage.warning('请先勾选需要删除的设备')
@@ -864,20 +873,24 @@ onMounted(async () => {
             </template>
           </el-dropdown>
           <el-button :icon="DocumentCopy" @click="openCompareDialog">配置比对</el-button>
-          <el-button
+          <!-- 批量操作下拉：未勾选设备时置灰禁用；批量编辑打开批量修改弹窗，批量删除走二次确认 -->
+          <el-dropdown
+            trigger="click"
             :disabled="!selectedDevices.length"
-            @click="openBatchEditDialog"
+            @command="handleBatchCommand"
           >
-            批量编辑（{{ selectedDevices.length }}）
-          </el-button>
-          <el-button
-            type="danger"
-            plain
-            :disabled="!selectedDevices.length"
-            @click="handleBatchDelete"
-          >
-            批量删除（{{ selectedDevices.length }}）
-          </el-button>
+            <el-button :disabled="!selectedDevices.length">
+              批量操作（{{ selectedDevices.length }}）
+            </el-button>
+            <template #dropdown>
+              <el-dropdown-menu>
+                <el-dropdown-item command="edit">批量编辑</el-dropdown-item>
+                <el-dropdown-item command="delete" divided class="dropdown-item-danger">
+                  批量删除
+                </el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
           <el-button type="primary" :icon="Plus" @click="openCreate">新增设备</el-button>
         </div>
       </div>
