@@ -3,7 +3,7 @@ import { formatTime } from '../utils/format'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox, type FormInstance, type FormRules, type UploadFile } from 'element-plus'
-import { DocumentCopy, Download, MoreFilled, Plus, Refresh, RefreshLeft, Search, Upload, VideoPlay } from '@element-plus/icons-vue'
+import { DocumentCopy, Download, Plus, Refresh, RefreshLeft, Search, Upload, VideoPlay } from '@element-plus/icons-vue'
 import {
   backupDevice,
   batchDeleteDevices,
@@ -304,17 +304,6 @@ async function handleExport(mode: 'merge' | 'region') {
     ElMessage.error(getErrorMessage(error))
   } finally {
     exporting.value = false
-  }
-}
-
-/** 更多操作下拉统一分发：导入设备 / 配置比对 / 合并导出 / 分区域导出 */
-function handleMoreCommand(command: 'import' | 'merge' | 'region' | 'compare') {
-  if (command === 'import') {
-    openImport()
-  } else if (command === 'compare') {
-    openCompareDialog()
-  } else {
-    handleExport(command)
   }
 }
 
@@ -815,7 +804,7 @@ onMounted(async () => {
 <template>
   <div class="page page-fill workbench-page">
     <div class="wb-panel">
-      <!-- 工具栏：左侧筛选条件、右侧操作按钮；辅助操作收进“更多”下拉，批量操作仅勾选后显示 -->
+      <!-- 工具栏：左侧筛选条件、右侧操作按钮；所有按钮常显，批量操作未勾选设备时禁用 -->
       <div class="wb-toolbar">
         <div class="wb-filters">
           <SearchInput
@@ -864,24 +853,27 @@ onMounted(async () => {
         </div>
         <div class="wb-actions">
           <el-button :icon="Refresh" @click="loadDevices()">刷新</el-button>
-          <el-dropdown @command="handleMoreCommand">
-            <el-button :icon="MoreFilled" :loading="exporting">更多</el-button>
+          <el-button :icon="Upload" @click="openImport">导入</el-button>
+          <el-dropdown @command="handleExport">
+            <el-button :icon="Download" :loading="exporting">导出</el-button>
             <template #dropdown>
               <el-dropdown-menu>
-                <el-dropdown-item command="import" :icon="Upload">导入设备</el-dropdown-item>
-                <el-dropdown-item command="compare" :icon="DocumentCopy">配置比对</el-dropdown-item>
-                <el-dropdown-item command="merge" :icon="Download" divided>合并导出</el-dropdown-item>
-                <el-dropdown-item command="region" :icon="Download">分区域导出</el-dropdown-item>
+                <el-dropdown-item command="merge">合并导出</el-dropdown-item>
+                <el-dropdown-item command="region">分区域导出</el-dropdown-item>
               </el-dropdown-menu>
             </template>
           </el-dropdown>
-          <el-button v-if="selectedDevices.length" @click="openBatchEditDialog">
+          <el-button :icon="DocumentCopy" @click="openCompareDialog">配置比对</el-button>
+          <el-button
+            :disabled="!selectedDevices.length"
+            @click="openBatchEditDialog"
+          >
             批量编辑（{{ selectedDevices.length }}）
           </el-button>
           <el-button
-            v-if="selectedDevices.length"
             type="danger"
             plain
+            :disabled="!selectedDevices.length"
             @click="handleBatchDelete"
           >
             批量删除（{{ selectedDevices.length }}）
