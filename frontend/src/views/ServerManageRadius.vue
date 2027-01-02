@@ -1496,7 +1496,6 @@ onMounted(() => {
         <el-tab-pane label="NAS 客户端" name="nas">
           <div class="wb-toolbar">
             <div class="wb-filters">
-              <span class="muted wb-filter-hint">按来源 IP / NAS-IP-Address 匹配网段（更具体前缀优先），独立密钥优先于全局默认密钥</span>
               <SearchInput
                 v-model="nasKeyword"
                 class="wb-filter-search"
@@ -1563,7 +1562,6 @@ onMounted(() => {
         <el-tab-pane label="授权策略" name="policies">
           <div class="wb-toolbar">
             <div class="wb-filters">
-              <span class="muted wb-filter-hint">按优先级从小到大匹配，未命中任何策略时默认拒绝</span>
               <SearchInput
                 v-model="policyKeyword"
                 class="wb-filter-search"
