@@ -1194,7 +1194,6 @@ onMounted(() => {
         <el-tab-pane label="外部 RADIUS" name="external">
           <div class="wb-toolbar">
             <div class="wb-filters">
-              <span class="muted wb-filter-hint">主备与自动回退、探测与转发超时；交换机始终只需指向平台端口</span>
               <SearchInput
                 v-model="externalKeyword"
                 class="wb-filter-search"
