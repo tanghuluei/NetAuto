@@ -246,7 +246,7 @@ cd backend
 
 ### 2.8 RADIUS、工单与通知报表
 
-- **RADIUS**：实现分层拆分在 `backend/app/radius/`（`protocol.py` 协议报文与认证向量、`config.py` 配置读写与缓存失效、`builtin.py` 内置认证授权、`accounting.py` 计费会话、`probe.py` 节点探测、`proxy.py` 外部代理与熔断、`gateway.py` 主备网关、`dedup.py` UDP 重传去重、`runtime.py` 运行状态与指标、`sessions.py` / `audit.py` / `auth_test.py`），原 `app.services.radius_service` 与 `app.servers.radius_server` 保留兼容入口（原独立兼容模块 `app/services/radius_protocol.py` 已删除，协议实现统一位于 `app/radius/protocol.py`）。独立进程监听 UDP 认证（默认 1812）/ 计费（默认 1813），配置保存在 `radius_builtin_configs`（旧表 `radius_server_configs` 启动迁移）；支持 PAP、CHAP-Challenge 注入、Message-Authenticator 与计费 Request Authenticator 校验，报文解析严格校验长度与属性边界；NAS 客户端按单 IP / CIDR 配置独立密钥与厂商，更具体前缀优先，未匹配回退全局密钥；认证源可复用本地 `users` 或 `ldap.*` 任意 AD 账号绑定校验；授权策略按优先级匹配全部 / 用户名 / AD 组 / 平台角色，放行下发权限等级、VLAN（RFC 3580）、Filter-Id、超时与厂商属性，未命中默认拒绝。
+- **RADIUS**：实现分层拆分在 `backend/app/radius/`（`protocol.py` 协议报文与认证向量、`config.py` 配置读写与缓存失效、`builtin.py` 内置认证授权、`accounting.py` 计费会话、`probe.py` 节点探测、`proxy.py` 外部代理与熔断、`gateway.py` 主备网关、`dedup.py` UDP 重传去重、`runtime.py` 运行状态与指标、`sessions.py` / `audit.py` / `auth_test.py`），原 `app.services.radius_service` 与 `app.servers.radius_server` 保留兼容入口（原独立兼容模块 `app/services/radius_protocol.py` 已删除，协议实现统一位于 `app/radius/protocol.py`）。独立进程监听 UDP 认证（默认 1812）/ 计费（默认 1813），配置保存在 `radius_builtin_configs`（旧表 `radius_server_configs` 启动迁移）；支持 PAP、CHAP-Challenge 注入、Message-Authenticator 与计费 Request Authenticator 校验，报文解析严格校验长度与属性边界；NAS 客户端按单 IP / CIDR 配置独立密钥与厂商，更具体前缀优先，未匹配回退全局密钥；内置认证源在前端收敛为「认证模式」四选一：仅本地用户、仅 AD 域、本地优先（AD 兜底）、AD 优先（本地兜底），前端按模式展开为后端既有 `allow_local` / `allow_ldap` / `auth_order` 三个字段（API 与数据库表结构保持不变），本地源复用平台 `users` 表本地账号，AD 源复用 `ldap.*` 配置对任意 AD 账号做 bind 校验（无需先同步为平台用户）；授权策略按优先级匹配全部 / 用户名 / AD 组 / 平台角色，放行下发权限等级、VLAN（RFC 3580）、Filter-Id、超时与厂商属性，未命中默认拒绝。
 - **探测与代理**：外部服务器探测优先发送 Status-Server，剩余预算内回退合成 Access-Request（含 Message-Authenticator 与随机 User-Password），记录 `probe_method`、延迟、最近心跳与最近错误；代理转发支持单次超时与多节点共享的总超时预算、可选固定源 IP、失败指数退避熔断（5~60 秒，探测成功自动复位）、按入站 / 外部密钥重新加密签名、CHAP-Challenge 注入与响应重签。相同来源与原始报文的 UDP 重传在 TTL 内直接回放缓存响应（并发相同请求合并），运行指标记录 `dedup_hits` / `dropped_rate_limit` / `dropped_overload` / `auth_challenges` / `auth_errors` / `acct_accepts` / `acct_errors`；`GET /api/radius/runtime-status` 返回监听地址、配置摘要、最近热重载时间与错误。
 - **主备与热重载**：交换机统一指向平台端口，平台按当前主用侧转发；主用内置异常 / 停用 / 缺少认证源或密钥时回退外部；主用外部按优先级尝试在线服务器，全部不可用、熔断或总预算耗尽回退内置；认证失败与策略拒绝不触发回退，主用恢复自动切回。独立进程每秒轮询监听配置并热重载，新监听绑定失败时回滚原监听并写入 `last_reload_error`。并发信号量上限 64、单 IP 限流 200 次/秒、外部探测线程池上限 8。转发时审计记录 `backend`、`primary_source`、`fallback_from`、`fallback_reason` 等。
 - **RADIUS 管理页 UI**：与文件服务器等页面统一采用单卡一体化浅色工作台布局（`.wb-panel` 顶部 `.wb-toolbar` + 标准 `el-tabs` 横向标签页），卡片统一为 `el-card`，内置 RADIUS 页的运行状态卡片使用每行 4 格的紧凑 `el-descriptions` 指标网格（主值直接展示，通过 / 拒绝 / 挑战 / 异常等明细收纳在悬停提示中），配置表单使用标准横向 `el-form`，列表使用带列边框且支持拖拽表头调整列宽的 `el-table`；共 7 个标签页：内置 RADIUS、外部 RADIUS、NAS 客户端、授权策略、认证测试（模拟 / 真实 UDP）、计费会话、审计日志。顶部工具栏按当前标签页切换说明、筛选条件与操作按钮，默认进入「内置 RADIUS」并展示独立进程运行状态与监听 / 认证配置，保留全部筛选、分页、JSON 展开、弹窗表单校验与原有 API 逻辑。
@@ -709,7 +709,7 @@ API 以 `/api` 为前缀，按菜单分组：设备管理 `/api/automation/*`，
 - **Q10：文件服务器保存后未生效或 FTP 无法登录？**
   确认独立文件服务器进程在线（页面显示运行状态与心跳）；FTP 默认账号密码为 `ftp/ftp`，账号与密码不能为空（建议首次使用后修改）；修改端口 / 被动端口后同步防火墙 / Docker 映射。
 - **Q11：RADIUS 认证失败但账号密码正确？**
-  依次检查内置 RADIUS 是否启用、NAS 客户端 / 全局默认共享密钥是否与交换机一致、本地 / AD 认证源开关与顺序、授权策略是否有更高优先级拒绝规则；可用“认证测试”模拟定位。
+  依次检查内置 RADIUS 是否启用、NAS 客户端 / 全局默认共享密钥是否与交换机一致、认证模式是否与预期一致（仅本地用户 / 仅 AD 域 / 本地优先 / AD 优先）、授权策略是否有更高优先级拒绝规则；可用“认证测试”模拟定位。
 - **Q12：为什么审批人配置看不到管理员？**
   审批人下拉仅列出 `approver` 账号，`admin` 不显示但始终可审批；留空表示全部 `approver` 可审批。
 - **Q13：修改密码后其他页面提示登录失效？**

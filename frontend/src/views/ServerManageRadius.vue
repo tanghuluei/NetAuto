@@ -36,6 +36,7 @@ import MaskedPasswordInput from '../components/MaskedPasswordInput.vue'
 
 type TagType = 'primary' | 'success' | 'info' | 'warning' | 'danger'
 type TabName = 'builtin' | 'external' | 'nas' | 'policies' | 'test' | 'sessions' | 'audit'
+type RadiusAuthMode = 'local_only' | 'ldap_only' | 'local_first' | 'ldap_first'
 
 const activeTab = ref<TabName>('builtin')
 
@@ -55,10 +56,70 @@ const configForm = reactive({
   acct_port: 1813,
   default_secret: '',
   default_vendor: 'generic' as RadiusVendor,
-  allow_local: true,
-  allow_ldap: false,
-  auth_order: 'local_first' as 'local_first' | 'ldap_first'
+  auth_mode: 'local_only' as RadiusAuthMode
 })
+
+// 认证模式四选一：覆盖全部合法认证源组合，避免开关与顺序两套控件产生矛盾状态
+const authModeOptions: Array<{ value: RadiusAuthMode; label: string; tip: string }> = [
+  {
+    value: 'local_only',
+    label: '仅本地用户',
+    tip: '仅校验平台 users 表本地账号'
+  },
+  {
+    value: 'ldap_only',
+    label: '仅 AD 域',
+    tip: '仅校验 AD 域账号，复用系统设置中的 LDAP / AD 配置'
+  },
+  {
+    value: 'local_first',
+    label: '本地优先（AD 兜底）',
+    tip: '先校验本地账号，未通过时再尝试 AD 域'
+  },
+  {
+    value: 'ldap_first',
+    label: 'AD 优先（本地兜底）',
+    tip: '先校验 AD 域账号，未通过时再尝试本地账号'
+  }
+]
+
+const authModeTip = computed(
+  () => authModeOptions.find((item) => item.value === configForm.auth_mode)?.tip || ''
+)
+
+// 将后端 allow_local / allow_ldap / auth_order 归一为单一认证模式
+function resolveAuthMode(
+  allowLocal: boolean,
+  allowLdap: boolean,
+  authOrder: string
+): RadiusAuthMode {
+  if (allowLocal && allowLdap) {
+    return authOrder === 'ldap_first' ? 'ldap_first' : 'local_first'
+  }
+  return allowLdap ? 'ldap_only' : 'local_only'
+}
+
+// 将认证模式映射回后端既有字段，API 与数据库结构保持不变
+function authModePayload(mode: RadiusAuthMode): {
+  allow_local: boolean
+  allow_ldap: boolean
+  auth_order: 'local_first' | 'ldap_first'
+} {
+  if (mode === 'ldap_only') {
+    return { allow_local: false, allow_ldap: true, auth_order: 'ldap_first' }
+  }
+  if (mode === 'local_first') {
+    return { allow_local: true, allow_ldap: true, auth_order: 'local_first' }
+  }
+  if (mode === 'ldap_first') {
+    return { allow_local: true, allow_ldap: true, auth_order: 'ldap_first' }
+  }
+  return { allow_local: true, allow_ldap: false, auth_order: 'local_first' }
+}
+
+function authModeLabel(mode: RadiusAuthMode) {
+  return authModeOptions.find((item) => item.value === mode)?.label || mode
+}
 
 const vendorOptions: Array<{ value: RadiusVendor; label: string }> = [
   { value: 'generic', label: '通用 / 其他' },
@@ -84,9 +145,7 @@ async function loadBuiltinConfig() {
       acct_port: data.acct_port,
       default_secret: '',
       default_vendor: data.default_vendor || 'generic',
-      allow_local: data.allow_local,
-      allow_ldap: data.allow_ldap,
-      auth_order: data.auth_order || 'local_first'
+      auth_mode: resolveAuthMode(data.allow_local, data.allow_ldap, data.auth_order)
     })
   } catch (error) {
     ElMessage.error(getErrorMessage(error))
@@ -97,10 +156,6 @@ async function loadBuiltinConfig() {
 
 async function submitBuiltinConfig() {
   if (configSaving.value) return
-  if (!configForm.allow_local && !configForm.allow_ldap) {
-    ElMessage.warning('至少启用一种认证源（本地用户或 AD 域）')
-    return
-  }
   if (!builtinConfig.value?.has_default_secret && !configForm.default_secret.trim()) {
     ElMessage.warning('首次配置必须填写全局默认共享密钥')
     return
@@ -110,15 +165,15 @@ async function submitBuiltinConfig() {
     return
   }
   configSaving.value = true
+  // 认证模式在前端四选一，提交时展开为后端兼容的三个字段
+  const authPayload = authModePayload(configForm.auth_mode)
   const payload: Record<string, unknown> = {
     enabled: configForm.enabled,
     bind_host: configForm.bind_host.trim() || '0.0.0.0',
     auth_port: configForm.auth_port,
     acct_port: configForm.acct_port,
     default_vendor: configForm.default_vendor,
-    allow_local: configForm.allow_local,
-    allow_ldap: configForm.allow_ldap,
-    auth_order: configForm.auth_order
+    ...authPayload
   }
   if (configForm.default_secret.trim()) payload.default_secret = configForm.default_secret
   try {
@@ -1158,25 +1213,17 @@ onMounted(() => {
                     </span>
                   </div>
                 </el-form-item>
-                <el-form-item label="本地用户认证">
+                <el-form-item label="认证模式">
                   <div class="setting-row">
-                    <el-switch v-model="configForm.allow_local" />
-                    <span class="setting-tip">使用平台 users 表本地账号校验</span>
-                  </div>
-                </el-form-item>
-                <el-form-item label="AD 域认证">
-                  <div class="setting-row">
-                    <el-switch v-model="configForm.allow_ldap" />
-                    <span class="setting-tip">复用系统设置中的 LDAP / AD 配置</span>
-                  </div>
-                </el-form-item>
-                <el-form-item label="认证源顺序">
-                  <div class="setting-row">
-                    <el-select v-model="configForm.auth_order" style="width: 260px">
-                      <el-option label="先本地用户，后 AD 域" value="local_first" />
-                      <el-option label="先 AD 域，后本地用户" value="ldap_first" />
+                    <el-select v-model="configForm.auth_mode" style="width: 260px">
+                      <el-option
+                        v-for="item in authModeOptions"
+                        :key="item.value"
+                        :label="item.label"
+                        :value="item.value"
+                      />
                     </el-select>
-                    <span class="setting-tip">至少启用一种认证源</span>
+                    <span class="setting-tip">{{ authModeTip }}</span>
                   </div>
                 </el-form-item>
                 <div class="form-actions">
@@ -1321,12 +1368,7 @@ onMounted(() => {
                     <el-tag :type="builtinStateTagType" size="small" effect="plain">
                       {{ builtinStateLabel }}
                     </el-tag>
-                    <span class="muted">
-                      认证源 · {{ configForm.allow_local ? '本地' : ''
-                      }}{{ configForm.allow_local && configForm.allow_ldap ? ' + ' : ''
-                      }}{{ configForm.allow_ldap ? 'AD 域' : ''
-                      }}{{ !configForm.allow_local && !configForm.allow_ldap ? '未启用' : '' }}
-                    </span>
+                    <span class="muted">认证模式 · {{ authModeLabel(configForm.auth_mode) }}</span>
                   </div>
                 </el-descriptions-item>
                 <el-descriptions-item label="外部 RADIUS 服务器">
@@ -1756,7 +1798,7 @@ onMounted(() => {
                   {{
                     testForm.test_mode === 'udp'
                       ? '经过当前主备路由、外部代理转发与故障回退完整链路，等待标准 RADIUS 响应。'
-                      : '不依赖独立进程与端口，按内置认证源顺序校验并评估授权策略。'
+                      : '不依赖独立进程与端口，按内置认证模式校验并评估授权策略。'
                   }}
                 </el-descriptions-item>
                 <el-descriptions-item label="步骤 3 · 校验响应并写入审计">
