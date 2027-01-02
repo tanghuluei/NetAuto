@@ -2,7 +2,7 @@
 import { formatJson, formatTime } from '../utils/format'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'element-plus'
-import { Plus, Refresh, Search, VideoPlay } from '@element-plus/icons-vue'
+import { Plus, Refresh, RefreshLeft, Search, VideoPlay } from '@element-plus/icons-vue'
 import {
   createCollectionTask,
   createCollector,
@@ -24,6 +24,7 @@ import { type CollectionTask, type CollectionTaskDetail, type Collector, type Co
 import DevicePicker from '../components/DevicePicker.vue'
 import MappingDescriptionsTable, { type MappingCell } from '../components/MappingDescriptionsTable.vue'
 import PaginationBar from '../components/PaginationBar.vue'
+import SearchInput from '../components/SearchInput.vue'
 import { useListPagination } from '../composables/useListPagination'
 import { useLocalPagination } from '../composables/useLocalPagination'
 import { useSingleExpand } from '../utils/singleExpand'
@@ -759,62 +760,34 @@ onMounted(async () => {
   <!-- 方案 D：单卡一体化工作台，工具栏 + 标签页统一收进唯一面板 -->
   <div class="page page-fill workbench-page">
     <div class="wb-panel">
-      <!-- 顶部工具栏：左侧按当前标签页展示筛选条件，右侧展示全局操作按钮 -->
-      <div class="wb-toolbar">
-        <div v-if="activeTab === 'tasks'" class="wb-filters">
-        <el-select
-          v-model="collStatus"
-          placeholder="采集状态"
-          clearable
-          @change="searchCollTasks"
-          @clear="searchCollTasks"
-        >
-          <el-option label="采集中" value="running" />
-          <el-option label="成功" value="success" />
-          <el-option label="失败" value="failed" />
-          <el-option label="部分成功" value="partial" />
-          <el-option label="已取消" value="cancelled" />
-        </el-select>
-        <el-button type="primary" :icon="Search" @click="searchCollTasks">查询</el-button>
-        <el-button :icon="Refresh" @click="resetCollFilters">重置</el-button>
-      </div>
-      <div v-else-if="activeTab === 'templates'" class="wb-filters">
-        <el-input
-          v-model="collKeyword"
-          class="wb-filter-search"
-          placeholder="搜索模板名称 / 厂商"
-          clearable
-          :prefix-icon="Search"
-          @keyup.enter="applyCollKeyword"
-          @clear="applyCollKeyword"
-        />
-        <el-button type="primary" :icon="Search" @click="applyCollKeyword">查询</el-button>
-        <el-button :icon="Refresh" @click="resetCollKeyword">重置</el-button>
-      </div>
-
-        <div class="wb-actions">
-          <el-button :icon="Refresh" @click="refreshCurrent">刷新</el-button>
-        <el-button
-          v-if="activeTab === 'mapping'"
-          type="primary"
-          :loading="mappingSaving"
-          :disabled="!mappingRows.length"
-          @click="saveMapping"
-        >
-          保存映射
-        </el-button>
-        <el-button v-if="activeTab === 'tasks'" type="primary" :icon="Plus" @click="openRunDialog">
-          新建采集
-        </el-button>
-        <el-button v-if="activeTab === 'templates'" type="primary" :icon="Plus" @click="openCreate">
-          新建模板
-        </el-button>
-        </div>
-      </div>
-
+      <!-- 标签页：信息采集 / 采集模板 / 中英映射表，页签在面板顶部，各页签内独立工具栏 -->
       <el-tabs v-model="activeTab" class="page-tabs">
       <el-tab-pane label="信息采集" name="tasks">
-        <!-- 数据区：单卡内直线型表格，去掉外框与斑马纹 -->
+        <!-- 页签工具栏：采集状态筛选与刷新 / 新建采集 -->
+        <div class="wb-toolbar">
+          <div class="wb-filters">
+            <el-select
+              v-model="collStatus"
+              placeholder="采集状态"
+              clearable
+              @change="searchCollTasks"
+              @clear="searchCollTasks"
+            >
+              <el-option label="采集中" value="running" />
+              <el-option label="成功" value="success" />
+              <el-option label="失败" value="failed" />
+              <el-option label="部分成功" value="partial" />
+              <el-option label="已取消" value="cancelled" />
+            </el-select>
+            <el-button type="primary" :icon="Search" @click="searchCollTasks">查询</el-button>
+            <el-button :icon="RefreshLeft" @click="resetCollFilters">重置</el-button>
+          </div>
+          <div class="wb-actions">
+            <el-button :icon="Refresh" @click="refreshCurrent">刷新</el-button>
+            <el-button type="primary" :icon="Plus" @click="openRunDialog">新建采集</el-button>
+          </div>
+        </div>
+        <!-- 数据区：单卡内统一边框表格，无斑马纹 -->
         <div class="wb-table-wrap">
           <el-table
             v-loading="collLoading"
@@ -876,14 +849,31 @@ onMounted(async () => {
           v-model:page-size="collPageSize"
           :total="collTotal"
           variant="footer"
-          info="共 {{ collTotal }} 条采集记录"
+          :info="`共 ${collTotal} 条采集记录`"
           @page-change="handleCollPageChange"
           @size-change="handleCollSizeChange"
         />
       </el-tab-pane>
 
       <el-tab-pane label="采集模板" name="templates">
-        <!-- 数据区：单卡内直线型表格，去掉外框与斑马纹 -->
+        <!-- 页签工具栏：模板搜索与刷新 / 新建模板 -->
+        <div class="wb-toolbar">
+          <div class="wb-filters">
+            <SearchInput
+              v-model="collKeyword"
+              class="wb-filter-search"
+              placeholder="搜索模板名称 / 厂商"
+              @search="applyCollKeyword"
+            />
+            <el-button type="primary" :icon="Search" @click="applyCollKeyword">查询</el-button>
+            <el-button :icon="RefreshLeft" @click="resetCollKeyword">重置</el-button>
+          </div>
+          <div class="wb-actions">
+            <el-button :icon="Refresh" @click="refreshCurrent">刷新</el-button>
+            <el-button type="primary" :icon="Plus" @click="openCreate">新建模板</el-button>
+          </div>
+        </div>
+        <!-- 数据区：单卡内统一边框表格，无斑马纹 -->
         <div class="wb-table-wrap">
           <el-table
             v-loading="loading"
@@ -929,13 +919,30 @@ onMounted(async () => {
           v-model:page-size="tplPageSize"
           :total="filteredCollectors.length"
           variant="footer"
-          info="共 {{ filteredCollectors.length }} 个采集模板"
+          :info="`共 ${filteredCollectors.length} 个采集模板`"
           @page-change="handleTplPageChange"
           @size-change="handleTplSizeChange"
         />
       </el-tab-pane>
 
       <el-tab-pane label="中英映射表" name="mapping">
+        <!-- 页签工具栏：映射说明与刷新 / 保存映射 -->
+        <div class="wb-toolbar">
+          <div class="wb-filters">
+            <span class="muted">按采集模板维护 TextFSM 表头英文字段与中文名称的对照关系</span>
+          </div>
+          <div class="wb-actions">
+            <el-button :icon="Refresh" @click="refreshCurrent">刷新</el-button>
+            <el-button
+              type="primary"
+              :loading="mappingSaving"
+              :disabled="!mappingRows.length"
+              @click="saveMapping"
+            >
+              保存映射
+            </el-button>
+          </div>
+        </div>
         <!-- 数据区：中英映射表按内容自适应高度，外层保持可滚动 -->
         <div class="wb-table-wrap mapping-table-wrap">
           <MappingDescriptionsTable
@@ -951,7 +958,7 @@ onMounted(async () => {
           v-model:page-size="mappingPageSize"
           :total="mappingTotal"
           variant="footer"
-          info="共 {{ mappingTotal }} 个表头字段"
+          :info="`共 ${mappingTotal} 个表头字段`"
           @page-change="handleMappingPageChange"
           @size-change="handleMappingSizeChange"
         />

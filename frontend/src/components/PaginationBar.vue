@@ -11,8 +11,10 @@
  * 业务页面只需绑定 page / pageSize / total 并监听 page-change / size-change，
  * 不再重复书写 el-pagination 模板、分页选项、分页布局与零散样式。
  */
-import { computed } from 'vue'
+import { computed, useSlots } from 'vue'
 import { PAGE_SIZE_OPTIONS } from '../utils/pageSize'
+
+const slots = useSlots()
 
 type PaginationVariant = 'footer' | 'plain' | 'dialog'
 
@@ -48,6 +50,18 @@ const wrapperClass = computed(() => {
   return props.variant === 'dialog' ? 'dialog-pagination' : 'pagination'
 })
 
+/**
+ * 底栏已通过 info 属性或 info 插槽展示统计文案时，分页器不再重复渲染 total，
+ * 避免同一行出现两处总数；无左侧统计的底栏与其他变体仍由分页器展示 total。
+ */
+const paginationLayout = computed(() => {
+  const hasFooterInfo =
+    props.variant === 'footer' && (Boolean(props.info) || Boolean(slots.info))
+  return hasFooterInfo
+    ? 'sizes, prev, pager, next, jumper'
+    : 'total, sizes, prev, pager, next, jumper'
+})
+
 function onPageChange(value: number) {
   emit('update:page', value)
   emit('page-change', value)
@@ -69,7 +83,7 @@ function onSizeChange(value: number) {
       :page-size="pageSize"
       :page-sizes="PAGE_SIZE_OPTIONS"
       :total="total"
-      layout="total, sizes, prev, pager, next, jumper"
+      :layout="paginationLayout"
       @current-change="onPageChange"
       @size-change="onSizeChange"
     />

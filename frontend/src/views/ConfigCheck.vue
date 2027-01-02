@@ -2,7 +2,7 @@
 import { formatTime } from '../utils/format'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Delete, Plus, QuestionFilled, Refresh, Search, VideoPlay } from '@element-plus/icons-vue'
+import { Delete, Plus, QuestionFilled, Refresh, RefreshLeft, Search, VideoPlay } from '@element-plus/icons-vue'
 import {
   createConfigCheckRule,
   createConfigCheckRun,
@@ -18,6 +18,7 @@ import {
 import { type ConfigCheckConditionMode, type ConfigCheckItem, type ConfigCheckRule, type ConfigCheckRun, type ConfigCheckRunDetail, type ConfigCheckStep } from '../types'
 import DevicePicker from '../components/DevicePicker.vue'
 import PaginationBar from '../components/PaginationBar.vue'
+import SearchInput from '../components/SearchInput.vue'
 import { useListPagination } from '../composables/useListPagination'
 import { useLocalPagination } from '../composables/useLocalPagination'
 import { useSingleExpand } from '../utils/singleExpand'
@@ -718,59 +719,40 @@ onMounted(() => {
   <!-- 方案 D：单卡一体化工作台，工具栏 + 标签页统一收进唯一面板 -->
   <div class="page page-fill workbench-page">
     <div class="wb-panel">
-      <!-- 顶部工具栏：左侧按当前标签页展示筛选条件，右侧展示全局操作按钮 -->
-      <div class="wb-toolbar">
-        <div v-if="activeTab === 'runs'" class="wb-filters">
-          <el-input
-            v-model="runKeyword"
-            class="wb-filter-search"
-            placeholder="搜索规则名称 / 创建人"
-            clearable
-            :prefix-icon="Search"
-            @keyup.enter="searchRuns"
-            @clear="searchRuns"
-          />
-          <el-select
-            v-model="runStatus"
-            placeholder="检查状态"
-            clearable
-            class="status-select"
-            @change="searchRuns"
-            @clear="searchRuns"
-          >
-            <el-option label="等待中" value="pending" />
-            <el-option label="检查中" value="running" />
-            <el-option label="全部通过" value="success" />
-            <el-option label="存在未通过" value="failed" />
-          </el-select>
-          <el-button type="primary" :icon="Search" @click="searchRuns">查询</el-button>
-          <el-button :icon="Refresh" @click="resetRunFilters">重置</el-button>
-        </div>
-        <div v-else class="wb-filters">
-          <el-input
-            v-model="ruleKeyword"
-            class="wb-filter-search"
-            placeholder="搜索规则名称"
-            clearable
-            :prefix-icon="Search"
-            @keyup.enter="searchRules"
-            @clear="searchRules"
-          />
-          <el-button type="primary" :icon="Search" @click="searchRules">查询</el-button>
-          <el-button :icon="Refresh" @click="resetRuleFilters">重置</el-button>
-        </div>
-        <div class="wb-actions">
-          <el-button :icon="Refresh" @click="refreshCurrent">刷新</el-button>
-          <el-button v-if="activeTab === 'runs'" type="primary" :icon="Plus" @click="openRunDialog()">
-            新建检查
-          </el-button>
-          <el-button v-else type="primary" :icon="Plus" @click="openCreateRule">新建规则</el-button>
-        </div>
-      </div>
-
+      <!-- 标签页：检查记录 / 检查规则，页签在面板顶部，各页签内独立工具栏 -->
       <el-tabs v-model="activeTab" class="page-tabs">
       <el-tab-pane label="检查记录" name="runs">
-        <!-- 数据区：单卡内直线型表格，去掉外框与斑马纹 -->
+        <!-- 页签工具栏：左侧筛选条件，右侧刷新 / 新建检查 -->
+        <div class="wb-toolbar">
+          <div class="wb-filters">
+            <SearchInput
+              v-model="runKeyword"
+              class="wb-filter-search"
+              placeholder="搜索规则名称 / 创建人"
+              @search="searchRuns"
+            />
+            <el-select
+              v-model="runStatus"
+              placeholder="检查状态"
+              clearable
+              class="status-select"
+              @change="searchRuns"
+              @clear="searchRuns"
+            >
+              <el-option label="等待中" value="pending" />
+              <el-option label="检查中" value="running" />
+              <el-option label="全部通过" value="success" />
+              <el-option label="存在未通过" value="failed" />
+            </el-select>
+            <el-button type="primary" :icon="Search" @click="searchRuns">查询</el-button>
+            <el-button :icon="RefreshLeft" @click="resetRunFilters">重置</el-button>
+          </div>
+          <div class="wb-actions">
+            <el-button :icon="Refresh" @click="refreshCurrent">刷新</el-button>
+            <el-button type="primary" :icon="Plus" @click="openRunDialog()">新建检查</el-button>
+          </div>
+        </div>
+        <!-- 数据区：单卡内统一边框表格，无斑马纹 -->
         <div class="wb-table-wrap">
           <el-table
             v-loading="runLoading"
@@ -833,14 +815,31 @@ onMounted(() => {
           v-model:page-size="runPageSize"
           :total="runTotal"
           variant="footer"
-          info="共 {{ runTotal }} 条检查记录"
+          :info="`共 ${runTotal} 条检查记录`"
           @page-change="handleRunPageChange"
           @size-change="handleRunSizeChange"
         />
       </el-tab-pane>
 
       <el-tab-pane label="检查规则" name="rules">
-        <!-- 数据区：单卡内直线型表格，去掉外框与斑马纹 -->
+        <!-- 页签工具栏：左侧规则名称搜索，右侧刷新 / 新建规则 -->
+        <div class="wb-toolbar">
+          <div class="wb-filters">
+            <SearchInput
+              v-model="ruleKeyword"
+              class="wb-filter-search"
+              placeholder="搜索规则名称"
+              @search="searchRules"
+            />
+            <el-button type="primary" :icon="Search" @click="searchRules">查询</el-button>
+            <el-button :icon="RefreshLeft" @click="resetRuleFilters">重置</el-button>
+          </div>
+          <div class="wb-actions">
+            <el-button :icon="Refresh" @click="refreshCurrent">刷新</el-button>
+            <el-button type="primary" :icon="Plus" @click="openCreateRule">新建规则</el-button>
+          </div>
+        </div>
+        <!-- 数据区：单卡内统一边框表格，无斑马纹 -->
         <div class="wb-table-wrap">
           <el-table
             v-loading="rulesLoading"

@@ -2,7 +2,7 @@
 import { formatTime } from '../utils/format'
 import { onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'element-plus'
-import { Plus, Refresh, Search } from '@element-plus/icons-vue'
+import { Plus, Refresh, RefreshLeft, Search } from '@element-plus/icons-vue'
 import {
   createLocalUser,
   deleteLocalUser,
@@ -14,6 +14,7 @@ import { type Role, type User } from '../types'
 import { useAuthStore } from '../stores/auth'
 import { useListPagination } from '../composables/useListPagination'
 import PaginationBar from '../components/PaginationBar.vue'
+import SearchInput from '../components/SearchInput.vue'
 import MaskedPasswordInput from '../components/MaskedPasswordInput.vue'
 import { validatePasswordPolicy } from '../utils/password'
 import { useRealtime } from '../utils/realtime'
@@ -209,17 +210,14 @@ onMounted(() => {
       <!-- 工具栏：左侧筛选条件、右侧操作按钮 -->
       <div class="wb-toolbar">
         <div class="wb-filters">
-          <el-input
+          <SearchInput
             v-model="keyword"
             class="wb-filter-search"
             placeholder="搜索用户名 / 姓名"
-            clearable
-            :prefix-icon="Search"
-            @keyup.enter="search"
-            @clear="search"
+            @search="search"
           />
           <el-button type="primary" :icon="Search" @click="search">查询</el-button>
-          <el-button :icon="Refresh" @click="resetFilters">重置</el-button>
+          <el-button :icon="RefreshLeft" @click="resetFilters">重置</el-button>
         </div>
         <div class="wb-actions">
           <el-button :icon="Refresh" @click="loadUsers">刷新</el-button>
@@ -227,7 +225,7 @@ onMounted(() => {
         </div>
       </div>
 
-      <!-- 数据区：单卡内直线型表格，去掉外框与斑马纹 -->
+      <!-- 数据区：单卡内统一边框表格，无斑马纹 -->
       <div class="wb-table-wrap">
         <el-table
           v-loading="loading"
@@ -289,7 +287,7 @@ onMounted(() => {
         v-model:page-size="pageSize"
         :total="total"
         variant="footer"
-        info="共 {{ total }} 个用户"
+        :info="`共 ${total} 个用户`"
         @page-change="handlePageChange"
         @size-change="handleSizeChange"
       />

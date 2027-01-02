@@ -2,7 +2,7 @@
 import { formatTime } from '../utils/format'
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'element-plus'
-import { Plus, Refresh, Search, VideoPlay } from '@element-plus/icons-vue'
+import { Plus, Refresh, RefreshLeft, Search, VideoPlay } from '@element-plus/icons-vue'
 import {
   createScheduledTask,
   deleteScheduledTask,
@@ -20,6 +20,7 @@ import { type Collector, type DeviceOptions, type DiscoverPolicy, type DiscoverP
 import DevicePicker from '../components/DevicePicker.vue'
 import MaskedPasswordInput from '../components/MaskedPasswordInput.vue'
 import PaginationBar from '../components/PaginationBar.vue'
+import SearchInput from '../components/SearchInput.vue'
 import { useListPagination } from '../composables/useListPagination'
 import { useSingleExpand } from '../utils/singleExpand'
 import { useRealtime } from '../utils/realtime'
@@ -1123,50 +1124,50 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="page page-fill">
-    <div class="page-header">
-      <div class="header-filters">
-        <el-input
-          v-model="filterKeyword"
-          placeholder="搜索任务名称"
-          clearable
-          :prefix-icon="Search"
-          @keyup.enter="search"
-          @clear="search"
-        />
-        <el-select
-          v-model="filterKind"
-          placeholder="任务类型"
-          clearable
-          @change="search"
-          @clear="search"
-        >
-          <el-option label="自动备份" value="backup" />
-          <el-option label="自动巡检" value="inspect" />
-          <el-option label="自动保存" value="save" />
-          <el-option label="传输文件清理" value="transfer_cleanup" />
-          <el-option label="历史任务记录清理" value="history_cleanup" />
-          <el-option label="设备自动发现" value="discover" />
-          <el-option label="AD 域同步" value="ldap_sync" />
-        </el-select>
-        <el-button type="primary" :icon="Search" @click="search">查询</el-button>
-        <el-button :icon="Refresh" @click="resetFilters">重置</el-button>
+  <!-- 单卡一体化工作台：工具栏 + 表格 + 底栏统一收进唯一面板 -->
+  <div class="page page-fill workbench-page">
+    <div class="wb-panel">
+      <div class="wb-toolbar">
+        <div class="wb-filters">
+          <SearchInput
+            v-model="filterKeyword"
+            class="wb-filter-search"
+            placeholder="搜索任务名称"
+            @search="search"
+          />
+          <el-select
+            v-model="filterKind"
+            class="wb-filter-select--wide"
+            placeholder="任务类型"
+            clearable
+            filterable
+            @change="search"
+            @clear="search"
+          >
+            <el-option label="自动备份" value="backup" />
+            <el-option label="自动巡检" value="inspect" />
+            <el-option label="自动保存" value="save" />
+            <el-option label="传输文件清理" value="transfer_cleanup" />
+            <el-option label="历史任务记录清理" value="history_cleanup" />
+            <el-option label="设备自动发现" value="discover" />
+            <el-option label="AD 域同步" value="ldap_sync" />
+          </el-select>
+          <el-button type="primary" :icon="Search" @click="search">查询</el-button>
+          <el-button :icon="RefreshLeft" @click="resetFilters">重置</el-button>
+        </div>
+        <div class="wb-actions">
+          <el-button :icon="Refresh" @click="loadAll()">刷新</el-button>
+          <el-button type="primary" :icon="Plus" @click="openCreate">新建定时任务</el-button>
+        </div>
       </div>
-      <div class="header-actions">
-        <el-button :icon="Refresh" @click="loadAll">刷新</el-button>
-        <el-button type="primary" :icon="Plus" @click="openCreate">新建定时任务</el-button>
-      </div>
-    </div>
 
-    <el-card shadow="never">
-      <div class="table-wrap">
+      <div class="wb-table-wrap">
         <!-- 列宽压缩到 1440 视口全可见；操作列固定在右侧，窄屏横向滚动时仍可直接操作 -->
         <el-table
           v-loading="loading"
           :data="filteredScheduledTasks"
           height="100%"
           border
-          stripe
         >
           <el-table-column prop="name" label="任务名称" min-width="145" show-overflow-tooltip />
           <!-- 类型列宽度覆盖“设备自动发现”等最长标签，避免标签溢出单元格 -->
@@ -1224,16 +1225,17 @@ onMounted(() => {
         </el-table>
       </div>
 
-      <!-- 公共分页组件：列表页普通右对齐容器 -->
+      <!-- 底栏：公共分页组件统一左侧统计与右侧分页 -->
       <PaginationBar
         v-model:page="page"
         v-model:page-size="pageSize"
         :total="total"
-        variant="plain"
+        variant="footer"
+        :info="`共 ${total} 条定时任务`"
         @page-change="handlePage"
         @size-change="handlePageSize"
       />
-    </el-card>
+    </div>
 
     <el-dialog
       v-model="dialogVisible"

@@ -2,7 +2,7 @@
 import { formatTime } from '../utils/format'
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'element-plus'
-import { DocumentCopy, Plus, Refresh, Search } from '@element-plus/icons-vue'
+import { DocumentCopy, Plus, Refresh, RefreshLeft, Search } from '@element-plus/icons-vue'
 import {
   createTemplate,
   deleteTemplate,
@@ -15,6 +15,7 @@ import {
 import { type TemplateDetail, type TemplateItem } from '../types'
 import { useListPagination } from '../composables/useListPagination'
 import PaginationBar from '../components/PaginationBar.vue'
+import SearchInput from '../components/SearchInput.vue'
 import { useRealtime } from '../utils/realtime'
 
 const loading = ref(false)
@@ -300,17 +301,14 @@ onMounted(() => {
       <!-- 工具栏：左侧筛选条件、右侧操作按钮 -->
       <div class="wb-toolbar">
         <div class="wb-filters">
-          <el-input
+          <SearchInput
             v-model="filters.q"
             class="wb-filter-search"
             placeholder="搜索模板名称"
-            clearable
-            :prefix-icon="Search"
-            @keyup.enter="search"
-            @clear="search"
+            @search="search"
           />
           <el-button type="primary" :icon="Search" @click="search">查询</el-button>
-          <el-button :icon="Refresh" @click="resetFilters">重置</el-button>
+          <el-button :icon="RefreshLeft" @click="resetFilters">重置</el-button>
         </div>
         <div class="wb-actions">
           <el-button :icon="Refresh" @click="loadTemplates()">刷新</el-button>
@@ -318,7 +316,7 @@ onMounted(() => {
         </div>
       </div>
 
-      <!-- 数据区：单卡内直线型表格，去掉外框与斑马纹 -->
+      <!-- 数据区：单卡内统一边框表格，无斑马纹 -->
       <div class="wb-table-wrap">
         <el-table
           v-loading="loading"
@@ -368,12 +366,13 @@ onMounted(() => {
         </el-table>
       </div>
 
-      <!-- 底部：公共分页组件统一底栏分页布局 -->
+      <!-- 底栏：公共分页组件统一左侧统计与右侧分页 -->
       <PaginationBar
         v-model:page="page"
         v-model:page-size="pageSize"
         :total="total"
         variant="footer"
+        :info="`共 ${total} 个模板`"
         @page-change="handlePageChange"
         @size-change="handleSizeChange"
       />

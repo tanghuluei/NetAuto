@@ -2,7 +2,7 @@
 import { formatTime } from '../../utils/format'
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
-import { Refresh, Search } from '@element-plus/icons-vue'
+import { Refresh, RefreshLeft, Search } from '@element-plus/icons-vue'
 import {
   approveNetworkRequest,
   getErrorMessage,
@@ -13,6 +13,7 @@ import { useTabQuery } from '../../utils/tabQuery'
 import { useRealtime } from '../../utils/realtime'
 import { usePaginationSize } from '../../composables/useListPagination'
 import PaginationBar from '../../components/PaginationBar.vue'
+import SearchInput from '../../components/SearchInput.vue'
 import { type NetworkModule, type NetworkRequest } from '../../types'
 
 const appSettings = useAppSettingsStore()
@@ -192,17 +193,14 @@ onMounted(async () => {
       <!-- 顶部工具栏：左侧筛选条件、右侧刷新按钮 -->
       <div class="wb-toolbar">
         <div class="wb-filters">
-          <el-input
+          <SearchInput
             v-model="filters.keyword"
             class="wb-filter-search"
             placeholder="搜索 MAC / IP / 使用人 / 申请人"
-            clearable
-            :prefix-icon="Search"
-            @keyup.enter="search"
-            @clear="search"
+            @search="search"
           />
           <el-button type="primary" :icon="Search" @click="search">查询</el-button>
-          <el-button :icon="Refresh" @click="resetFilters">重置</el-button>
+          <el-button :icon="RefreshLeft" @click="resetFilters">重置</el-button>
         </div>
         <div class="wb-actions">
           <el-button :icon="Refresh" @click="loadAll">刷新</el-button>

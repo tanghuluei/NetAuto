@@ -2,7 +2,7 @@
 import { formatTime } from '../../utils/format'
 import { nextTick, reactive, ref } from 'vue'
 import type { FormInstance, FormRules } from 'element-plus'
-import { Connection, Plus, Refresh, Search } from '@element-plus/icons-vue'
+import { Connection, Plus, Refresh, RefreshLeft, Search } from '@element-plus/icons-vue'
 import {
   getDhcpBusinessTypes,
   getDhcpCampuses,
@@ -13,6 +13,7 @@ import DeployDialog from '../../components/network/DeployDialog.vue'
 import DeployLogDialog from '../../components/network/DeployLogDialog.vue'
 import { useNetworkRequestPage } from '../../composables/useNetworkRequestPage'
 import PaginationBar from '../../components/PaginationBar.vue'
+import SearchInput from '../../components/SearchInput.vue'
 import { useAppSettingsStore } from '../../stores/appSettings'
 import { useAuthStore } from '../../stores/auth'
 import { type NetworkRequest } from '../../types'
@@ -201,20 +202,17 @@ async function submit() {
             <el-option label="下发失败" value="failed" />
             <el-option label="已驳回" value="rejected" />
           </el-select>
-          <el-select v-model="filters.campus" placeholder="所属园区" clearable @change="search">
+          <el-select v-model="filters.campus" class="wb-filter-select--wide" placeholder="所属园区" clearable filterable @change="search">
             <el-option v-for="item in campuses" :key="item" :label="item" :value="item" />
           </el-select>
-          <el-input
+          <SearchInput
             v-model="filters.keyword"
             class="wb-filter-search"
             placeholder="搜索IP/MAC/使用人"
-            clearable
-            :prefix-icon="Search"
-            @keyup.enter="search"
-            @clear="search"
+            @search="search"
           />
           <el-button type="primary" :icon="Search" @click="search">查询</el-button>
-          <el-button :icon="Refresh" @click="resetFilters">重置</el-button>
+          <el-button :icon="RefreshLeft" @click="resetFilters">重置</el-button>
         </div>
         <div class="wb-actions">
           <el-button
@@ -369,7 +367,7 @@ async function submit() {
         v-model:page-size="pageSize"
         :total="total"
         variant="footer"
-        info="共 {{ total }} 条"
+        :info="`共 ${total} 条`"
         @page-change="handlePageChange"
         @size-change="handleSizeChange"
       />

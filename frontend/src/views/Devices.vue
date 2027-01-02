@@ -3,15 +3,7 @@ import { formatTime } from '../utils/format'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox, type FormInstance, type FormRules, type UploadFile } from 'element-plus'
-import {
-  DocumentCopy,
-  Download,
-  Plus,
-  Refresh,
-  Search,
-  Upload,
-  VideoPlay
-} from '@element-plus/icons-vue'
+import { DocumentCopy, Download, MoreFilled, Plus, Refresh, RefreshLeft, Search, Upload, VideoPlay } from '@element-plus/icons-vue'
 import {
   backupDevice,
   batchDeleteDevices,
@@ -40,6 +32,7 @@ import MaskedPasswordInput from '../components/MaskedPasswordInput.vue'
 import { useListPagination } from '../composables/useListPagination'
 import { useLocalPagination } from '../composables/useLocalPagination'
 import PaginationBar from '../components/PaginationBar.vue'
+import SearchInput from '../components/SearchInput.vue'
 import { type Backup, type BackupDiff, type Device, type DeviceImportResult, type Vendor } from '../types'
 import { usePageHeaderStore } from '../stores/pageHeader'
 import { useRealtime } from '../utils/realtime'
@@ -311,6 +304,17 @@ async function handleExport(mode: 'merge' | 'region') {
     ElMessage.error(getErrorMessage(error))
   } finally {
     exporting.value = false
+  }
+}
+
+/** 更多操作下拉统一分发：导入设备 / 配置比对 / 合并导出 / 分区域导出 */
+function handleMoreCommand(command: 'import' | 'merge' | 'region' | 'compare') {
+  if (command === 'import') {
+    openImport()
+  } else if (command === 'compare') {
+    openCompareDialog()
+  } else {
+    handleExport(command)
   }
 }
 
@@ -811,19 +815,23 @@ onMounted(async () => {
 <template>
   <div class="page page-fill workbench-page">
     <div class="wb-panel">
-      <!-- 工具栏：左侧筛选条件、右侧操作按钮；纵向紧凑、横向舒展 -->
+      <!-- 工具栏：左侧筛选条件、右侧操作按钮；辅助操作收进“更多”下拉，批量操作仅勾选后显示 -->
       <div class="wb-toolbar">
         <div class="wb-filters">
-          <el-input
+          <SearchInput
             v-model="filters.q"
             class="wb-filter-search"
             placeholder="搜索名称 / 地址 / 型号"
-            clearable
-            :prefix-icon="Search"
-            @keyup.enter="search"
-            @clear="search"
+            @search="search"
           />
-          <el-select v-model="filters.vendor" placeholder="厂商" clearable @change="search">
+          <el-select
+            v-model="filters.vendor"
+            class="wb-filter-select--wide"
+            placeholder="厂商"
+            clearable
+            filterable
+            @change="search"
+          >
             <el-option
               v-for="item in vendors"
               :key="item.code"
@@ -831,38 +839,49 @@ onMounted(async () => {
               :value="item.code"
             />
           </el-select>
-          <el-select v-model="filters.region" placeholder="设备区域" clearable @change="search">
+          <el-select
+            v-model="filters.region"
+            class="wb-filter-select--wide"
+            placeholder="设备区域"
+            clearable
+            filterable
+            @change="search"
+          >
             <el-option v-for="item in deviceRegions" :key="item" :label="item" :value="item" />
           </el-select>
-          <el-select v-model="filters.device_type" placeholder="设备类型" clearable @change="search">
+          <el-select
+            v-model="filters.device_type"
+            class="wb-filter-select--wide"
+            placeholder="设备类型"
+            clearable
+            filterable
+            @change="search"
+          >
             <el-option v-for="item in deviceTypes" :key="item" :label="item" :value="item" />
           </el-select>
           <el-button type="primary" :icon="Search" @click="search">查询</el-button>
-          <el-button :icon="Refresh" @click="resetFilters">重置</el-button>
+          <el-button :icon="RefreshLeft" @click="resetFilters">重置</el-button>
         </div>
         <div class="wb-actions">
           <el-button :icon="Refresh" @click="loadDevices()">刷新</el-button>
-          <el-button :icon="Upload" @click="openImport">导入</el-button>
-          <el-dropdown @command="handleExport">
-            <el-button :icon="Download" :loading="exporting">导出</el-button>
+          <el-dropdown @command="handleMoreCommand">
+            <el-button :icon="MoreFilled" :loading="exporting">更多</el-button>
             <template #dropdown>
               <el-dropdown-menu>
-                <el-dropdown-item command="merge">合并导出</el-dropdown-item>
-                <el-dropdown-item command="region">分区域导出</el-dropdown-item>
+                <el-dropdown-item command="import" :icon="Upload">导入设备</el-dropdown-item>
+                <el-dropdown-item command="compare" :icon="DocumentCopy">配置比对</el-dropdown-item>
+                <el-dropdown-item command="merge" :icon="Download" divided>合并导出</el-dropdown-item>
+                <el-dropdown-item command="region" :icon="Download">分区域导出</el-dropdown-item>
               </el-dropdown-menu>
             </template>
           </el-dropdown>
-          <el-button :icon="DocumentCopy" @click="openCompareDialog">配置比对</el-button>
-          <el-button
-            :disabled="!selectedDevices.length"
-            @click="openBatchEditDialog"
-          >
+          <el-button v-if="selectedDevices.length" @click="openBatchEditDialog">
             批量编辑（{{ selectedDevices.length }}）
           </el-button>
           <el-button
+            v-if="selectedDevices.length"
             type="danger"
             plain
-            :disabled="!selectedDevices.length"
             @click="handleBatchDelete"
           >
             批量删除（{{ selectedDevices.length }}）
@@ -871,7 +890,7 @@ onMounted(async () => {
         </div>
       </div>
 
-      <!-- 数据区：单卡内直线型表格，去掉外框与斑马纹，保留轻量悬停高亮；
+      <!-- 数据区：单卡内统一边框表格，无斑马纹，保留轻量悬停高亮；
            列宽按内容计算并收紧，窄屏时外层横向滚动，避免列被压缩导致文字竖排折行 -->
       <div class="wb-table-wrap">
         <div class="device-table-inner">
@@ -930,7 +949,7 @@ onMounted(async () => {
         @page-change="handlePageChange"
         @size-change="handleSizeChange"
       >
-        <template #info>已选 {{ selectedDevices.length }} 台设备</template>
+        <template #info>共 {{ total }} 台设备 · 已选 {{ selectedDevices.length }} 台</template>
       </PaginationBar>
     </div>
 
@@ -1268,12 +1287,17 @@ show running-config"
       :close-on-click-modal="false"
       class="pagination-dialog"
     >
-      <div class="toolbar">
+      <div class="dialog-toolbar">
         <span class="muted">该设备的备份记录</span>
         <el-button type="primary" :loading="backingId !== null" @click="backupNowFromDialog">
           立即备份
         </el-button>
-        <el-button type="primary" :disabled="selectedBackups.length !== 2" @click="openBackupDiff">
+        <el-button
+          class="dialog-toolbar-primary"
+          type="primary"
+          :disabled="selectedBackups.length !== 2"
+          @click="openBackupDiff"
+        >
           开始对比（{{ selectedBackups.length }}/2）
         </el-button>
       </div>
@@ -1285,9 +1309,7 @@ show running-config"
           :data="pagedBackupRows"
           row-key="id"
           height="100%"
-          border
-          stripe
-          @selection-change="handleBackupSelectionChange"
+          border          @selection-change="handleBackupSelectionChange"
         >
           <el-table-column type="selection" width="46" :selectable="canSelectBackup" :reserve-selection="true" />
           <el-table-column prop="id" label="ID" width="70" />
@@ -1339,17 +1361,16 @@ show running-config"
       :close-on-click-modal="false"
       class="pagination-dialog"
     >
-      <div class="toolbar">
-        <el-input
+      <div class="dialog-toolbar">
+        <SearchInput
           v-model="compareKeyword"
+          class="wb-filter-search"
           placeholder="搜索设备名称 / 备份 ID"
-          clearable
-          :prefix-icon="Search"
-          style="width: 240px"
         />
         <el-button :icon="Refresh" @click="loadCompareRows">刷新</el-button>
         <span class="muted">所有设备的备份记录，勾选任意两份进行比对</span>
         <el-button
+          class="dialog-toolbar-primary"
           type="primary"
           :disabled="compareSelected.length !== 2"
           @click="openCompareDiff"
@@ -1365,7 +1386,6 @@ show running-config"
           :data="pagedCompareRows"
           row-key="id"
           border
-          stripe
           height="100%"
           @selection-change="handleCompareSelectionChange"
         >

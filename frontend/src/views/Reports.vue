@@ -2,7 +2,7 @@
 import { formatTime } from '../utils/format'
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'element-plus'
-import { Plus, Refresh, Search } from '@element-plus/icons-vue'
+import { Plus, Refresh, RefreshLeft, Search } from '@element-plus/icons-vue'
 import {
   createReport,
   deleteReport,
@@ -14,6 +14,7 @@ import {
 import { type ReportRecord, type ReportSection } from '../types'
 import { useListPagination } from '../composables/useListPagination'
 import PaginationBar from '../components/PaginationBar.vue'
+import SearchInput from '../components/SearchInput.vue'
 import { useRealtime } from '../utils/realtime'
 
 type TagType = 'primary' | 'success' | 'info' | 'warning' | 'danger'
@@ -231,14 +232,11 @@ onMounted(() => {
       <!-- 工具栏：左侧筛选条件、右侧操作按钮 -->
       <div class="wb-toolbar">
         <div class="wb-filters">
-          <el-input
+          <SearchInput
             v-model="filters.q"
             class="wb-filter-search"
             placeholder="搜索报表名称"
-            clearable
-            :prefix-icon="Search"
-            @keyup.enter="search"
-            @clear="search"
+            @search="search"
           />
           <el-select v-model="filters.report_type" placeholder="报表类型" clearable @change="search">
             <el-option v-for="item in reportTypes" :key="item.value" :label="item.label" :value="item.value" />
@@ -250,7 +248,7 @@ onMounted(() => {
             <el-option label="生成失败" value="failed" />
           </el-select>
           <el-button type="primary" :icon="Search" @click="search">查询</el-button>
-          <el-button :icon="Refresh" @click="resetFilters">重置</el-button>
+          <el-button :icon="RefreshLeft" @click="resetFilters">重置</el-button>
         </div>
         <div class="wb-actions">
           <el-button :icon="Refresh" @click="loadReports()">刷新</el-button>
@@ -258,7 +256,7 @@ onMounted(() => {
         </div>
       </div>
 
-      <!-- 数据区：单卡内直线型表格，去掉外框与斑马纹 -->
+      <!-- 数据区：单卡内统一边框表格，无斑马纹 -->
       <div class="wb-table-wrap">
         <!-- 列宽压缩到 1440 视口全可见；操作列固定右侧且不遮挡创建 / 完成时间 -->
         <el-table v-loading="loading" :data="reports" height="100%">
@@ -317,7 +315,7 @@ onMounted(() => {
         v-model:page-size="pageSize"
         :total="total"
         variant="footer"
-        info="共 {{ total }} 份报表"
+        :info="`共 ${total} 份报表`"
         @page-change="handlePageChange"
         @size-change="handleSizeChange"
       />
@@ -382,7 +380,7 @@ onMounted(() => {
                 {{ section.title }}
                 <span class="muted">共 {{ section.rows?.length || 0 }} 行</span>
               </div>
-              <!-- 详情明细表统一去掉外框与斑马纹，与全站直线型表格风格一致 -->
+              <!-- 详情明细表统一使用边框样式、不使用斑马纹，与全站表格风格一致 -->
               <el-table :data="section.rows || []" size="small" max-height="360">
                 <el-table-column type="index" label="#" width="60" />
                 <el-table-column

@@ -2,7 +2,7 @@
 import { formatTime } from '../utils/format'
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Connection, FolderOpened, Refresh, Search } from '@element-plus/icons-vue'
+import { Connection, FolderOpened, Refresh, RefreshLeft, Search } from '@element-plus/icons-vue'
 import {
   batchDeleteSyncUsers,
   batchUpdateSyncUsers,
@@ -17,6 +17,7 @@ import {
 import { type LdapBrowseNode, type LdapConfig, type LdapSyncRun, type Role, type User } from '../types'
 import { useListPagination } from '../composables/useListPagination'
 import PaginationBar from '../components/PaginationBar.vue'
+import SearchInput from '../components/SearchInput.vue'
 import MaskedPasswordInput from '../components/MaskedPasswordInput.vue'
 import { useRealtime } from '../utils/realtime'
 
@@ -675,52 +676,40 @@ onUnmounted(() => {
   <!-- 根节点：标签页列表页采用单卡一体化工作台布局 -->
   <div class="page page-fill workbench-page">
     <div class="wb-panel">
-      <!-- 全局工具栏：刷新 / 批量操作 / 立即同步，保持原有按钮条件与绑定 -->
-      <div class="wb-toolbar">
-        <div class="wb-actions">
-          <el-button :icon="Refresh" @click="refreshCurrent">刷新</el-button>
-          <el-button
-            v-if="activeTab === 'users'"
-            :disabled="!selectedUsers.length"
-            @click="openBatchEditDialog"
-          >
-            批量编辑（{{ selectedUsers.length }}）
-          </el-button>
-          <el-button
-            v-if="activeTab === 'users'"
-            type="danger"
-            plain
-            :disabled="!selectedUsers.length"
-            @click="handleBatchDelete"
-          >
-            批量删除（{{ selectedUsers.length }}）
-          </el-button>
-          <el-button type="primary" :icon="Connection" :loading="syncing" @click="handleSync">
-            {{ syncing ? '同步中…' : '立即同步' }}
-          </el-button>
-        </div>
-      </div>
-
-      <!-- 标签页：同步用户 / AD 域配置，各页签独立工具栏、表格底栏或表单滚动区 -->
+      <!-- 标签页：同步用户 / AD 域配置，页签在面板顶部，各页签独立工具栏、表格底栏或表单滚动区 -->
       <el-tabs v-model="activeTab" class="page-tabs">
         <el-tab-pane label="同步用户" name="users">
-          <!-- 页签工具栏：用户搜索与查询 / 重置 -->
+          <!-- 页签工具栏：左侧用户搜索与查询 / 重置，右侧刷新 / 批量操作 / 立即同步 -->
           <div class="wb-toolbar">
             <div class="wb-filters">
-              <el-input
+              <SearchInput
                 v-model="keyword"
                 class="wb-filter-search"
                 placeholder="搜索用户名 / 姓名"
-                clearable
-                :prefix-icon="Search"
-                @keyup.enter="search"
-                @clear="search"
+                @search="search"
               />
               <el-button type="primary" :icon="Search" @click="search">查询</el-button>
-              <el-button :icon="Refresh" @click="resetFilters">重置</el-button>
+              <el-button :icon="RefreshLeft" @click="resetFilters">重置</el-button>
+            </div>
+            <div class="wb-actions">
+              <el-button :icon="Refresh" @click="refreshCurrent">刷新</el-button>
+              <el-button :disabled="!selectedUsers.length" @click="openBatchEditDialog">
+                批量编辑（{{ selectedUsers.length }}）
+              </el-button>
+              <el-button
+                type="danger"
+                plain
+                :disabled="!selectedUsers.length"
+                @click="handleBatchDelete"
+              >
+                批量删除（{{ selectedUsers.length }}）
+              </el-button>
+              <el-button type="primary" :icon="Connection" :loading="syncing" @click="handleSync">
+                {{ syncing ? '同步中…' : '立即同步' }}
+              </el-button>
             </div>
           </div>
-          <!-- 页签数据区：单卡内直线型表格，去掉外框与斑马纹 -->
+          <!-- 页签数据区：单卡内统一边框表格，无斑马纹 -->
           <div class="wb-table-wrap">
             <el-table
               v-loading="loading"
@@ -761,17 +750,20 @@ onUnmounted(() => {
             v-model:page-size="pageSize"
             :total="total"
             variant="footer"
-            info="共 {{ total }} 个同步用户"
+            :info="`共 ${total} 个同步用户`"
             @page-change="handlePageChange"
             @size-change="handleSizeChange"
           />
         </el-tab-pane>
 
         <el-tab-pane label="AD 域配置" name="config">
-          <!-- 页签工具栏：配置说明（原页头配置说明） -->
+          <!-- 页签工具栏：配置说明与刷新 -->
           <div class="wb-toolbar">
             <div class="wb-filters">
               <span class="muted">配置 AD 域（LDAP）连接信息并保存，随后在「同步用户」页执行同步</span>
+            </div>
+            <div class="wb-actions">
+              <el-button :icon="Refresh" @click="refreshCurrent">刷新</el-button>
             </div>
           </div>
           <!-- 表单滚动区：保留原有 AD 域配置表单全部字段与操作 -->
@@ -981,18 +973,16 @@ onUnmounted(() => {
         </span>
       </div>
       <div class="scope-search-bar">
-        <el-input
+        <SearchInput
           v-model="scopeKeyword"
+          class="wb-filter-search"
           placeholder="搜索 OU / 容器 / 组 / 用户（名称 / 账号）"
-          clearable
-          :prefix-icon="Search"
-          @keyup.enter="searchScopeDirectory"
-          @clear="resetScopeSearch"
+          @search="searchScopeDirectory"
         />
         <el-button type="primary" :icon="Search" :loading="scopeSearching" @click="searchScopeDirectory">
           查询
         </el-button>
-        <el-button :icon="Refresh" @click="resetScopeSearch">重置</el-button>
+        <el-button :icon="RefreshLeft" @click="resetScopeSearch">重置</el-button>
       </div>
       <div class="scope-dialog-selected">
         <span class="muted">

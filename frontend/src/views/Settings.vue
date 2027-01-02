@@ -497,33 +497,33 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="page page-fill" v-loading="loading">
-    <div class="page-header">
-      <div class="header-filters">
-        <span class="muted">运行参数修改后立即生效，仅前端 / API 更新后需重启服务</span>
+  <!-- 单卡一体化工作台：工具栏固定顶部，系统信息与设置页签在 wb-body 内整体纵向滚动 -->
+  <div class="page page-fill workbench-page" v-loading="loading">
+    <div class="wb-panel">
+      <div class="wb-toolbar">
+        <div class="wb-filters">
+          <span class="muted">运行参数修改后立即生效，仅前端 / API 更新后需重启服务</span>
+        </div>
+        <div class="wb-actions">
+          <el-button :icon="Refresh" @click="load()">刷新</el-button>
+          <el-button
+            type="warning"
+            plain
+            :icon="RefreshRight"
+            :loading="restarting"
+            :disabled="saving"
+            title="重启前端 Web 与后端 API 服务"
+            @click="restartServices"
+          >
+            {{ restarting ? '重启中...' : '重启服务' }}
+          </el-button>
+          <el-button type="primary" :loading="saving" @click="save">保存设置</el-button>
+        </div>
       </div>
-      <div class="header-actions">
-        <el-button :icon="Refresh" @click="load()">刷新</el-button>
-        <el-button
-          type="warning"
-          plain
-          :icon="RefreshRight"
-          :loading="restarting"
-          :disabled="saving"
-          title="重启前端 Web 与后端 API 服务"
-          @click="restartServices"
-        >
-          {{ restarting ? '重启中...' : '重启服务' }}
-        </el-button>
-        <el-button type="primary" :loading="saving" @click="save">保存设置</el-button>
-      </div>
-    </div>
-
-    <el-card v-if="systemInfo" shadow="never" class="mb-16 system-info-card">
-      <template #header>
-        <span class="card-header">系统信息</span>
-      </template>
-      <!-- 运行状态：运行模式（配置值 runtime_mode：eager / celery）、任务模式（实际运行状态 task_mode：celery / degraded_local / recovering）、Celery / Redis / 设备锁健康与任务积压，故障时一眼定位 -->
+      <div class="wb-body settings-body">
+        <section v-if="systemInfo" class="system-info-section">
+          <div class="system-info-heading">系统信息</div>
+          <!-- 运行状态：运行模式（配置值 runtime_mode：eager / celery）、任务模式（实际运行状态 task_mode：celery / degraded_local / recovering）、Celery / Redis / 设备锁健康与任务积压，故障时一眼定位 -->
       <div class="system-info-section-title">运行状态</div>
       <el-descriptions :column="4" border size="small">
         <el-descriptions-item label="运行模式">{{ systemInfo.runtime_mode }}</el-descriptions-item>
@@ -626,17 +626,16 @@ onBeforeUnmount(() => {
           <span class="path-value" :title="diskFreeText">{{ diskFreeText }}</span>
         </el-descriptions-item>
       </el-descriptions>
-    </el-card>
+        </section>
 
-    <el-card shadow="never">
-      <el-tabs v-model="activeTab" class="page-tabs">
+        <el-tabs v-model="activeTab" class="page-tabs settings-tabs">
         <el-tab-pane
           v-for="group in groups"
           :key="group.key"
           :label="group.label"
           :name="group.key"
         >
-          <!-- 业务工单分组项较多：按功能拆分子分组并两列卡片展示，说明文字完整换行，表单区可纵向滚动 -->
+          <!-- 业务工单分组项较多：按功能拆分子分组并两列卡片展示，说明文字完整换行，随 wb-body 整体纵向滚动 -->
           <div v-if="group.key === 'network'" class="network-settings">
             <section
               v-for="section in networkSections"
@@ -711,35 +710,76 @@ onBeforeUnmount(() => {
             </el-form-item>
           </el-form>
         </el-tab-pane>
-      </el-tabs>
-    </el-card>
+        </el-tabs>
+      </div>
+    </div>
   </div>
 </template>
 
 <style scoped>
-/* 系统信息卡片按内容自适应高度，不参与 .page-fill 下卡片的 flex: 1 均分，避免表格下方出现大片白色留白 */
-.page.page-fill > .el-card.system-info-card {
+/* 系统信息块按内容自适应高度，作为 wb-body 内第一个分组 */
+.system-info-section {
   flex: 0 0 auto;
+  margin-bottom: 12px;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--el-bg-color);
 }
 
-/* 系统信息表格紧贴卡片边框并铺满左右宽度，压缩单元格上下留白提升紧凑性 */
-.system-info-card :deep(.el-card__body) {
+.system-info-heading {
+  padding: 8px 12px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--el-text-color-primary);
+  border-bottom: 1px solid var(--el-border-color-lighter);
+  background: var(--el-fill-color-light);
+}
+
+/* 设置页内容整体在 wb-body 内纵向滚动：取消全局标签页固定高度弹性布局，避免内容被裁剪 */
+.settings-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+
+.wb-body.settings-body :deep(.el-tabs) {
+  flex: 0 0 auto;
+  min-height: auto;
+  display: block;
+  margin: 0;
+}
+
+.wb-body.settings-body :deep(.el-tabs__header) {
+  margin: 0;
   padding: 0;
 }
 
+.wb-body.settings-body :deep(.el-tabs__content) {
+  display: block;
+  overflow: visible;
+}
+
+.wb-body.settings-body :deep(.el-tab-pane) {
+  display: block;
+  height: auto;
+  overflow: visible;
+  padding-top: 10px;
+}
+
 /* 各描述表共用固定列宽：标签列定宽、其余值列等宽，table-layout: fixed 保证跨表列线纵向对齐 */
-.system-info-card :deep(.el-descriptions__table) {
+.system-info-section :deep(.el-descriptions__table) {
   width: 100%;
   table-layout: fixed;
 }
 
-.system-info-card :deep(.el-descriptions__cell) {
+.system-info-section :deep(.el-descriptions__cell) {
   padding: 3px 10px;
   line-height: 20px;
   overflow-wrap: anywhere;
 }
 
-.system-info-card :deep(.el-descriptions__label) {
+.system-info-section :deep(.el-descriptions__label) {
   width: 150px;
   white-space: nowrap;
   overflow: hidden;
@@ -752,7 +792,7 @@ onBeforeUnmount(() => {
 }
 
 /* 长路径 / 磁盘容量单行省略，完整内容通过 title 查看 */
-.system-info-card :deep(.path-value) {
+.system-info-section :deep(.path-value) {
   display: block;
   min-width: 0;
   white-space: nowrap;
@@ -769,25 +809,19 @@ onBeforeUnmount(() => {
   background: var(--el-fill-color-light);
 }
 
-/* 普通分组表单区：固定高度卡片内允许纵向滚动，短屏 / 较长分组不会被裁剪 */
+/* 普通分组表单区：随 wb-body 整体滚动，短屏 / 较长分组不会被裁剪 */
 .setting-form {
-  flex: 1;
-  min-height: 0;
   max-width: none;
-  overflow-y: auto;
   padding-right: 2px;
 }
 
-/* 业务工单分组：四个子分组按两列卡片排布，整体可纵向滚动兼容窄屏与矮屏 */
+/* 业务工单分组：四个子分组按两列卡片排布，随 wb-body 整体滚动兼容窄屏与矮屏 */
 .network-settings {
-  flex: 1;
-  min-height: 0;
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   align-content: start;
   gap: 10px 12px;
-  padding: 10px 16px 12px;
-  overflow-y: auto;
+  padding: 0;
 }
 
 .network-setting-section {

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
+import { RefreshLeft } from '@element-plus/icons-vue'
 import {
   getDeviceIds,
   getDevices,
@@ -10,6 +11,7 @@ import {
 import type { Device, Vendor } from '../types'
 import { useListPagination } from '../composables/useListPagination'
 import PaginationBar from './PaginationBar.vue'
+import SearchInput from './SearchInput.vue'
 
 const props = withDefaults(
   defineProps<{
@@ -156,14 +158,12 @@ onMounted(() => {
       class="pagination-dialog"
     >
       <div class="picker-toolbar">
-        <el-input
+        <SearchInput
           v-model="filters.q"
           placeholder="搜索名称 / 地址 / 站点"
-          clearable
-          @keyup.enter="search"
-          @clear="search"
+          @search="search"
         />
-        <el-select v-model="filters.vendor" placeholder="厂商" clearable @change="search">
+        <el-select v-model="filters.vendor" placeholder="厂商" clearable filterable @change="search">
           <el-option
             v-for="item in vendors"
             :key="item.code"
@@ -172,7 +172,7 @@ onMounted(() => {
           />
         </el-select>
         <el-button type="primary" @click="search">查询</el-button>
-        <el-button @click="resetFilters">重置</el-button>
+        <el-button :icon="RefreshLeft" @click="resetFilters">重置</el-button>
       </div>
 
       <div class="picker-actions">
@@ -236,7 +236,7 @@ onMounted(() => {
 
 .picker-toolbar {
   display: grid;
-  grid-template-columns: minmax(180px, 2fr) repeat(2, minmax(110px, 1fr)) auto auto;
+  grid-template-columns: minmax(180px, 2fr) minmax(120px, 1fr) auto auto;
   gap: 8px;
   margin-bottom: 8px;
 }

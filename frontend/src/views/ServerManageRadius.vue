@@ -2,16 +2,7 @@
 import { formatBytes, formatJson, formatTime } from '../utils/format'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'element-plus'
-import {
-  Connection,
-  Document,
-  Link,
-  Plus,
-  Promotion,
-  Refresh,
-  Search,
-  Setting
-} from '@element-plus/icons-vue'
+import { Connection, Document, Link, Plus, Promotion, Refresh, RefreshLeft, Search, Setting } from '@element-plus/icons-vue'
 import {
   createRadiusExternalServer,
   createRadiusNasClient,
@@ -39,6 +30,7 @@ import {
 import { type RadiusAuditLog, type RadiusBuiltinConfig, type RadiusExternalServer, type RadiusFailoverConfig, type RadiusNasClient, type RadiusPolicy, type RadiusPrimarySource, type RadiusSession, type RadiusVendor } from '../types'
 import { useListPagination } from '../composables/useListPagination'
 import PaginationBar from '../components/PaginationBar.vue'
+import SearchInput from '../components/SearchInput.vue'
 import { useRealtime } from '../utils/realtime'
 import MaskedPasswordInput from '../components/MaskedPasswordInput.vue'
 
@@ -1064,122 +1056,22 @@ onMounted(() => {
   <!-- 单卡一体化工作台（与文件服务器等页面统一），弹窗保留为 wb-panel 的兄弟节点 -->
   <div class="page page-fill workbench-page radius-page">
     <div class="wb-panel">
-      <!-- 顶部工具栏：按当前标签页展示说明与筛选条件，右侧展示当前页操作按钮 -->
-      <div class="wb-toolbar">
-        <div class="wb-filters">
-          <span v-if="activeTab === 'overview'" class="muted">
-            RADIUS 前置代理概览：内置服务、主备路由、外部服务器与近期审计事件
-          </span>
-          <span v-else-if="activeTab === 'server'" class="muted">
-            平台自身作为 RADIUS 服务端提供认证、授权与计费；监听配置保存后独立进程自动热重载
-          </span>
-          <template v-else-if="activeTab === 'external'">
-            <span class="muted">主备与自动回退、探测与转发超时；交换机始终只需指向平台端口</span>
-            <el-input
-              v-model="externalKeyword"
-              class="wb-filter-search"
-              placeholder="搜索名称 / 地址 / 状态"
-              clearable
-              :prefix-icon="Search"
-            />
-          </template>
-          <template v-else-if="activeTab === 'nas'">
-            <span class="muted">按来源 IP / NAS-IP-Address 匹配网段（更具体前缀优先），独立密钥优先于全局默认密钥</span>
-            <el-input
-              v-model="nasKeyword"
-              class="wb-filter-search"
-              placeholder="搜索名称 / 网段 / 厂商"
-              clearable
-              :prefix-icon="Search"
-            />
-          </template>
-          <template v-else-if="activeTab === 'policies'">
-            <span class="muted">按优先级从小到大匹配，未命中任何策略时默认拒绝</span>
-            <el-input
-              v-model="policyKeyword"
-              class="wb-filter-search"
-              placeholder="搜索名称 / 匹配内容 / 备注"
-              clearable
-              :prefix-icon="Search"
-            />
-          </template>
-          <span v-else-if="activeTab === 'test'" class="muted">
-            模拟模式复用内置认证逻辑，真实 UDP 模式验证监听端口、共享密钥、签名校验与主备回退完整链路
-          </span>
-          <template v-else-if="activeTab === 'sessions'">
-            <el-input
-              v-model="sessionFilters.q"
-              class="wb-filter-search"
-              placeholder="搜索用户名 / 会话 ID / NAS / 帧 IP"
-              clearable
-              :prefix-icon="Search"
-              @keyup.enter="searchSessions"
-              @clear="searchSessions"
-            />
-            <el-select v-model="sessionFilters.status" placeholder="会话状态" clearable @change="searchSessions">
-              <el-option label="在线" value="active" />
-              <el-option label="已停止" value="stopped" />
-            </el-select>
-            <el-button type="primary" :icon="Search" @click="searchSessions">查询</el-button>
-            <el-button :icon="Refresh" @click="resetSessionFilters">重置</el-button>
-          </template>
-          <template v-else-if="activeTab === 'audit'">
-            <el-input
-              v-model="logFilters.q"
-              class="wb-filter-search"
-              placeholder="搜索用户名 / NAS / 结果消息"
-              clearable
-              :prefix-icon="Search"
-              @keyup.enter="searchLogs"
-              @clear="searchLogs"
-            />
-            <el-select v-model="logFilters.event_type" placeholder="事件类型" clearable @change="searchLogs">
-              <el-option label="认证 / 授权" value="auth" />
-              <el-option label="计费" value="accounting" />
-              <el-option label="平台登录" value="platform" />
-            </el-select>
-            <el-select v-model="logFilters.status" placeholder="状态" clearable @change="searchLogs">
-              <el-option label="认证通过 / 成功" value="accept" />
-              <el-option label="认证拒绝" value="reject" />
-              <el-option label="异常 / 失败" value="error" />
-              <el-option label="处理中" value="pending" />
-            </el-select>
-            <el-button type="primary" :icon="Search" @click="searchLogs">查询</el-button>
-            <el-button :icon="Refresh" @click="resetLogFilters">重置</el-button>
-          </template>
-        </div>
-        <div class="wb-actions">
-          <template v-if="activeTab === 'overview'">
-            <el-button :icon="Refresh" @click="loadOverview">刷新总览</el-button>
-            <el-button :icon="Promotion" @click="goTab('test')">发起认证测试</el-button>
-            <el-button type="primary" :icon="Setting" @click="goTab('server')">服务配置</el-button>
-          </template>
-          <el-button v-else-if="activeTab === 'server'" :icon="Refresh" @click="loadBuiltinConfig">刷新状态</el-button>
-          <template v-else-if="activeTab === 'external'">
-            <el-button :icon="Refresh" @click="loadExternalTab">刷新状态</el-button>
-            <el-button type="primary" :icon="Plus" @click="openCreateExternal">新增外部 RADIUS 服务器</el-button>
-          </template>
-          <template v-else-if="activeTab === 'nas'">
-            <el-button :icon="Refresh" @click="loadNasClients">刷新</el-button>
-            <el-button type="primary" :icon="Plus" @click="openCreateNas">新增 NAS 客户端</el-button>
-          </template>
-          <template v-else-if="activeTab === 'policies'">
-            <el-button :icon="Refresh" @click="loadPolicies">刷新</el-button>
-            <el-button type="primary" :icon="Plus" @click="openCreatePolicy">新增策略</el-button>
-          </template>
-          <template v-else-if="activeTab === 'test'">
-            <el-button :icon="Refresh" @click="loadNasClients">刷新 NAS 列表</el-button>
-            <el-button type="primary" plain :icon="Document" @click="goTab('audit')">查看审计日志</el-button>
-          </template>
-          <el-button v-else-if="activeTab === 'sessions'" :icon="Refresh" @click="loadSessions()">刷新会话</el-button>
-          <el-button v-else-if="activeTab === 'audit'" :icon="Refresh" @click="loadAuditLogs()">刷新日志</el-button>
-        </div>
-      </div>
+      <!-- 各标签页工具栏随页签展示说明、筛选与操作，统一为“页签在上、筛选在下”的层级 -->
 
       <!-- 标签页导航：沿用全站 wb-panel > el-tabs 规范，8 个模块横向切换 -->
       <el-tabs v-model="activeTab" class="page-tabs">
         <!-- 运行总览 -->
         <el-tab-pane label="运行总览" name="overview">
+          <div class="wb-toolbar">
+            <div class="wb-filters">
+              <span class="muted">RADIUS 前置代理概览：内置服务、主备路由、外部服务器与近期审计事件</span>
+            </div>
+            <div class="wb-actions">
+              <el-button :icon="Refresh" @click="loadOverview()">刷新总览</el-button>
+              <el-button :icon="Promotion" @click="goTab('test')">发起认证测试</el-button>
+              <el-button type="primary" :icon="Setting" @click="goTab('server')">服务配置</el-button>
+            </div>
+          </div>
           <div class="wb-body" v-loading="overviewLoading">
             <el-card shadow="never" class="mb-16 radius-status-card">
               <template #header>
@@ -1370,6 +1262,14 @@ onMounted(() => {
 
         <!-- 内置 RADIUS 服务 -->
         <el-tab-pane label="内置服务" name="server">
+          <div class="wb-toolbar">
+            <div class="wb-filters">
+              <span class="muted">平台自身作为 RADIUS 服务端提供认证、授权与计费；监听配置保存后独立进程自动热重载</span>
+            </div>
+            <div class="wb-actions">
+              <el-button :icon="Refresh" @click="loadBuiltinConfig()">刷新状态</el-button>
+            </div>
+          </div>
           <div class="wb-body" v-loading="configLoading">
             <el-card shadow="never" class="mb-16 radius-status-card">
               <template #header>
@@ -1560,6 +1460,23 @@ onMounted(() => {
 
         <!-- 外部 RADIUS 服务器与主备路由 -->
         <el-tab-pane label="外部 RADIUS" name="external">
+          <div class="wb-toolbar">
+            <div class="wb-filters">
+              <span class="muted wb-filter-hint">主备与自动回退、探测与转发超时；交换机始终只需指向平台端口</span>
+              <SearchInput
+                v-model="externalKeyword"
+                class="wb-filter-search"
+                placeholder="搜索名称 / 地址 / 状态"
+              />
+              <el-button :icon="RefreshLeft" :disabled="!externalKeyword" @click="externalKeyword = ''">
+                重置
+              </el-button>
+            </div>
+            <div class="wb-actions">
+              <el-button :icon="Refresh" @click="loadExternalTab()">刷新状态</el-button>
+              <el-button type="primary" :icon="Plus" @click="openCreateExternal">新增外部 RADIUS 服务器</el-button>
+            </div>
+          </div>
           <div class="wb-body">
             <el-card shadow="never" class="mb-16" v-loading="failoverLoading">
               <template #header>
@@ -1804,6 +1721,23 @@ onMounted(() => {
 
         <!-- NAS 客户端 -->
         <el-tab-pane label="NAS 客户端" name="nas">
+          <div class="wb-toolbar">
+            <div class="wb-filters">
+              <span class="muted wb-filter-hint">按来源 IP / NAS-IP-Address 匹配网段（更具体前缀优先），独立密钥优先于全局默认密钥</span>
+              <SearchInput
+                v-model="nasKeyword"
+                class="wb-filter-search"
+                placeholder="搜索名称 / 网段 / 厂商"
+              />
+              <el-button :icon="RefreshLeft" :disabled="!nasKeyword" @click="nasKeyword = ''">
+                重置
+              </el-button>
+            </div>
+            <div class="wb-actions">
+              <el-button :icon="Refresh" @click="loadNasClients()">刷新</el-button>
+              <el-button type="primary" :icon="Plus" @click="openCreateNas">新增 NAS 客户端</el-button>
+            </div>
+          </div>
           <div class="wb-table-wrap" v-loading="nasLoading">
             <el-table :data="filteredNasClients" height="100%">
               <el-table-column prop="name" label="名称" min-width="150" />
@@ -1854,6 +1788,23 @@ onMounted(() => {
 
         <!-- 授权策略 -->
         <el-tab-pane label="授权策略" name="policies">
+          <div class="wb-toolbar">
+            <div class="wb-filters">
+              <span class="muted wb-filter-hint">按优先级从小到大匹配，未命中任何策略时默认拒绝</span>
+              <SearchInput
+                v-model="policyKeyword"
+                class="wb-filter-search"
+                placeholder="搜索名称 / 匹配内容 / 备注"
+              />
+              <el-button :icon="RefreshLeft" :disabled="!policyKeyword" @click="policyKeyword = ''">
+                重置
+              </el-button>
+            </div>
+            <div class="wb-actions">
+              <el-button :icon="Refresh" @click="loadPolicies()">刷新</el-button>
+              <el-button type="primary" :icon="Plus" @click="openCreatePolicy">新增策略</el-button>
+            </div>
+          </div>
           <div class="wb-table-wrap dense-table" v-loading="policiesLoading">
             <!-- 授权策略列宽按 1440 视口压缩，操作列固定右侧 -->
             <el-table :data="filteredPolicies" height="100%">
@@ -1930,6 +1881,15 @@ onMounted(() => {
 
         <!-- 认证测试 -->
         <el-tab-pane label="认证测试" name="test">
+          <div class="wb-toolbar">
+            <div class="wb-filters">
+              <span class="muted">模拟模式复用内置认证逻辑，真实 UDP 模式验证监听端口、共享密钥、签名校验与主备回退完整链路</span>
+            </div>
+            <div class="wb-actions">
+              <el-button :icon="Refresh" @click="loadNasClients()">刷新 NAS 列表</el-button>
+              <el-button type="primary" plain :icon="Document" @click="goTab('audit')">查看审计日志</el-button>
+            </div>
+          </div>
           <div class="wb-body">
             <el-card shadow="never" class="mb-16">
               <template #header>
@@ -2085,6 +2045,25 @@ onMounted(() => {
 
         <!-- 计费会话 -->
         <el-tab-pane label="计费会话" name="sessions">
+          <div class="wb-toolbar">
+            <div class="wb-filters">
+              <SearchInput
+                v-model="sessionFilters.q"
+                class="wb-filter-search"
+                placeholder="搜索用户名 / 会话 ID / NAS / 帧 IP"
+                @search="searchSessions"
+              />
+              <el-select v-model="sessionFilters.status" placeholder="会话状态" clearable @change="searchSessions">
+                <el-option label="在线" value="active" />
+                <el-option label="已停止" value="stopped" />
+              </el-select>
+              <el-button type="primary" :icon="Search" @click="searchSessions">查询</el-button>
+              <el-button :icon="RefreshLeft" @click="resetSessionFilters">重置</el-button>
+            </div>
+            <div class="wb-actions">
+              <el-button :icon="Refresh" @click="loadSessions()">刷新会话</el-button>
+            </div>
+          </div>
           <div class="wb-table-wrap dense-table" v-loading="sessionsLoading">
             <!-- 计费会话无操作列，压缩时间 / 流量等列宽使最右侧停止时间与下线原因在 1440 视口可见 -->
             <el-table :data="sessions" height="100%">
@@ -2150,6 +2129,38 @@ onMounted(() => {
 
         <!-- 审计日志 -->
         <el-tab-pane label="审计日志" name="audit">
+          <div class="wb-toolbar">
+            <div class="wb-filters">
+              <SearchInput
+                v-model="logFilters.q"
+                class="wb-filter-search"
+                placeholder="搜索用户名 / NAS / 结果消息"
+                @search="searchLogs"
+              />
+              <el-select v-model="logFilters.event_type" placeholder="事件类型" clearable @change="searchLogs">
+                <el-option label="认证 / 授权" value="auth" />
+                <el-option label="计费" value="accounting" />
+                <el-option label="平台登录" value="platform" />
+              </el-select>
+              <el-select
+                v-model="logFilters.status"
+                class="wb-filter-select--wide"
+                placeholder="状态"
+                clearable
+                @change="searchLogs"
+              >
+                <el-option label="认证通过 / 成功" value="accept" />
+                <el-option label="认证拒绝" value="reject" />
+                <el-option label="异常 / 失败" value="error" />
+                <el-option label="处理中" value="pending" />
+              </el-select>
+              <el-button type="primary" :icon="Search" @click="searchLogs">查询</el-button>
+              <el-button :icon="RefreshLeft" @click="resetLogFilters">重置</el-button>
+            </div>
+            <div class="wb-actions">
+              <el-button :icon="Refresh" @click="loadAuditLogs()">刷新日志</el-button>
+            </div>
+          </div>
           <div class="wb-table-wrap dense-table" v-loading="logsLoading">
             <!-- 审计日志压缩列宽与单元格左右间距，确保 1440 视口下 11 列完整展示 -->
             <el-table :data="logs" height="100%">

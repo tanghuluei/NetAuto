@@ -7,8 +7,8 @@ import { readTableColumnWidths, saveTableColumnWidths } from '../utils/tableColu
 // 全局替换 el-table：拖拽表头调整列宽后按「路由 + 表格列结构」保存到 localStorage，重新进入页面时恢复。
 // 所有列宽按精确像素恢复，并让整张表始终铺满容器：左右外边框固定，只有列与列之间的分隔线可拖动。
 // Element Plus 仅在 border=true 时启用表头列宽拖拽，因此全局统一开启 border，
-// 使系统日志及其他页面（含弹窗、展开子表）的所有 el-table 都具备相同的拖拽列宽能力，
-// 各表原有的 stripe / 高度 / 列定义保持不变。
+// 使系统日志及其他页面（含弹窗、展开子表）的所有 el-table 都具备相同的拖拽列宽能力；
+// 全站统一为带边框、无斑马纹的表格风格，各表原有的高度 / 列定义保持不变。
 defineOptions({ name: 'ElTable', inheritAttrs: false })
 
 type TableColumnLike = {

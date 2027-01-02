@@ -287,9 +287,14 @@ def list_system_logs(
     q: str = "",
     action: str = "",
     username: str = "",
+    actions: str = Query("", description="逗号分隔的动作码白名单，仅返回命中项"),
     _: User = Depends(require_admin),
 ):
     logs, truncated = _load_system_logs()
+    if actions.strip():
+        # 页面只展示指定白名单动作码的日志；过滤必须发生在分页前，保证 total 与列表口径一致
+        allowed_actions = {item.strip() for item in actions.split(",") if item.strip()}
+        logs = [log for log in logs if str(log.get("action") or "") in allowed_actions]
     if q.strip():
         # 空格分隔多个关键词，所有关键词都命中才算匹配（可同时搜索操作、用户、详情等）
         keywords = [item for item in q.strip().lower().split() if item]

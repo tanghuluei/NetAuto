@@ -2,7 +2,7 @@
 import { formatTime } from '../utils/format'
 import { computed, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
-import { Refresh, Search } from '@element-plus/icons-vue'
+import { Refresh, RefreshLeft, Search } from '@element-plus/icons-vue'
 import {
   getNetworkBusinessLogs,
   getRuntimeLogs,
@@ -14,6 +14,7 @@ import { type NetworkBusinessLogItem, type RuntimeLogItem, type SystemLog } from
 import { formatNetworkStatusText, localizeNetworkLogText } from '../utils/network'
 import { useListPagination } from '../composables/useListPagination'
 import PaginationBar from '../components/PaginationBar.vue'
+import SearchInput from '../components/SearchInput.vue'
 import { useTabQuery } from '../utils/tabQuery'
 import { useRealtime } from '../utils/realtime'
 
@@ -33,7 +34,7 @@ if (!auth.isAdmin && (activeTab.value === 'business' || activeTab.value === 'run
 const loading = ref(false)
 const logs = ref<SystemLog[]>([])
 const total = ref(0)
-// 三个标签页共用顶部一个搜索框，按当前标签页匹配不同字段
+// 三个标签页各自工具栏内的搜索框共用同一关键词，按当前标签页匹配不同字段
 const keyword = ref('')
 const searchPlaceholder = computed(() => {
   if (activeTab.value === 'business') {
@@ -63,7 +64,8 @@ const SERVER_MANAGE_LOG_ACTIONS = [
   'server_manage.radius.policy.delete'
 ]
 
-// 白名单内的操作才会展示；template.generate、collector.run 等内部步骤不显示
+// 白名单内的操作才会展示；template.generate、collector.run 等内部步骤不显示。
+// 白名单通过接口 actions 参数下传到后端，在分页前过滤，保证 total 与列表分页口径一致。
 const SYSTEM_LOG_WHITELIST = [
   'login',
   'logout',
@@ -130,10 +132,6 @@ const SYSTEM_LOG_WHITELIST = [
   'network.undo'
 ]
 
-const visibleLogs = computed(() =>
-  logs.value.filter((log) => SYSTEM_LOG_WHITELIST.includes(log.action))
-)
-
 // 业务日志：读取接口按时间倒序返回，最新在最上
 const businessLoading = ref(false)
 const businessLogs = ref<NetworkBusinessLogItem[]>([])
@@ -158,9 +156,15 @@ const runtimeLevel = ref('')
 async function loadLogs(showLoading = true) {
   if (showLoading) loading.value = true
   try {
-    const params: Record<string, unknown> = {
+    const params: {
+      page: number
+      page_size: number
+      q?: string
+      actions?: string
+    } = {
       page: page.value,
-      page_size: pageSize.value
+      page_size: pageSize.value,
+      actions: SYSTEM_LOG_WHITELIST.join(',')
     }
     if (keyword.value.trim()) params.q = keyword.value.trim()
     const result = await getSystemLogs(params)
@@ -619,72 +623,31 @@ onMounted(reloadActive)
 </script>
 
 <template>
-  <div class="page page-fill">
-    <div class="page-header">
-      <div class="header-filters">
-        <el-input
-          v-model="keyword"
-          :placeholder="searchPlaceholder"
-          clearable
-          :prefix-icon="Search"
-          @keyup.enter="search"
-          @clear="search"
-        />
-        <el-select
-          v-if="activeTab === 'business' && auth.isAdmin"
-          v-model="businessLevel"
-          class="level-select"
-          placeholder="告警级别"
-          @change="search"
-        >
-          <el-option label="全部级别" value="" />
-          <el-option label="仅错误" value="error" />
-          <el-option label="仅信息" value="info" />
-        </el-select>
-        <el-select
-          v-if="activeTab === 'runtime' && auth.isAdmin"
-          v-model="runtimeService"
-          class="runtime-service-select"
-          placeholder="全部服务"
-          @change="search"
-        >
-          <el-option label="全部服务" value="" />
-          <el-option
-            v-for="item in RUNTIME_LOG_SERVICES"
-            :key="item.value"
-            :label="item.label"
-            :value="item.value"
-          />
-        </el-select>
-        <el-select
-          v-if="activeTab === 'runtime' && auth.isAdmin"
-          v-model="runtimeLevel"
-          class="level-select"
-          placeholder="全部关键"
-          @change="search"
-        >
-          <el-option label="全部关键" value="" />
-          <el-option label="警告" value="warning" />
-          <el-option label="错误" value="error" />
-        </el-select>
-        <el-button type="primary" :icon="Search" @click="search">查询</el-button>
-        <el-button :icon="Refresh" @click="resetFilters">重置</el-button>
-      </div>
-      <div class="header-actions">
-        <el-button :icon="Refresh" @click="reloadActive">刷新</el-button>
-      </div>
-    </div>
-
-    <el-card shadow="never">
+  <!-- 单卡一体化工作台：页签在面板顶部，各页签内独立工具栏、表格与底栏 -->
+  <div class="page page-fill workbench-page">
+    <div class="wb-panel">
       <el-tabs v-model="activeTab" class="page-tabs" @tab-change="onTabChange">
         <el-tab-pane label="系统日志" name="audit">
-          <div class="table-wrap">
+          <div class="wb-toolbar">
+            <div class="wb-filters">
+              <SearchInput
+                v-model="keyword"
+                class="wb-filter-search"
+                :placeholder="searchPlaceholder"
+                @search="search"
+              />
+              <el-button type="primary" :icon="Search" @click="search">查询</el-button>
+              <el-button :icon="RefreshLeft" @click="resetFilters">重置</el-button>
+            </div>
+            <div class="wb-actions">
+              <el-button :icon="Refresh" @click="reloadActive">刷新</el-button>
+            </div>
+          </div>
+          <div class="wb-table-wrap">
             <el-table
               v-loading="loading"
-              :data="visibleLogs"
+              :data="logs"
               height="100%"
-              border
-              stripe
             >
               <el-table-column prop="id" label="ID" width="80" />
               <el-table-column prop="username" label="用户" width="130">
@@ -716,161 +679,208 @@ onMounted(reloadActive)
             </el-table>
           </div>
 
-          <!-- 公共分页组件：普通标签页容器 -->
+          <!-- 底栏：公共分页组件统一左侧统计与右侧分页 -->
           <PaginationBar
             v-model:page="page"
             v-model:page-size="pageSize"
             :total="total"
-            variant="plain"
+            variant="footer"
+            :info="`共 ${total} 条系统日志`"
             @page-change="handlePageChange"
             @size-change="handleSizeChange"
           />
         </el-tab-pane>
 
         <el-tab-pane v-if="auth.isAdmin" label="业务日志" name="business">
-          <div class="business-pane">
-            <div class="table-wrap">
-              <el-table
-                v-loading="businessLoading"
-                :data="businessLogs"
-                height="100%"
-                border
-                stripe
+          <div class="wb-toolbar">
+            <div class="wb-filters">
+              <SearchInput
+                v-model="keyword"
+                class="wb-filter-search"
+                :placeholder="searchPlaceholder"
+                @search="search"
+              />
+              <el-select
+                v-model="businessLevel"
+                class="level-select"
+                placeholder="告警级别"
+                @change="search"
               >
-                <el-table-column prop="timestamp" label="时间" width="165" />
-                <el-table-column prop="level" label="级别" width="85" align="center">
-                  <template #default="{ row }">
-                    <el-tag :type="businessLevelTagType(row.level)" size="small">
-                      {{ formatBusinessLevel(row.level) }}
-                    </el-tag>
-                  </template>
-                </el-table-column>
-                <el-table-column label="模块" width="120">
-                  <template #default="{ row }">{{ formatBusinessModule(row.module) }}</template>
-                </el-table-column>
-                <el-table-column label="操作人" width="100">
-                  <template #default="{ row }">{{ row.operator || '-' }}</template>
-                </el-table-column>
-                <el-table-column label="设备" min-width="140" show-overflow-tooltip>
-                  <template #default="{ row }">{{ row.device || '-' }}</template>
-                </el-table-column>
-                <el-table-column label="状态" width="90">
-                  <template #default="{ row }">
-                    <el-tag v-if="row.status" :type="businessStatusTagType(row.status)" size="small">
-                      {{ formatBusinessStatus(row.status, row.status_label) }}
-                    </el-tag>
-                    <span v-else>-</span>
-                  </template>
-                </el-table-column>
-                <el-table-column label="命令" min-width="190">
-                  <template #default="{ row }">
-                    <div class="detail-cell">{{ row.command || '-' }}</div>
-                  </template>
-                </el-table-column>
-                <el-table-column label="信息" min-width="240">
-                  <template #default="{ row }">
-                    <div class="detail-cell">{{ row.message || '-' }}</div>
-                  </template>
-                </el-table-column>
-                <template #empty>
-                  <el-empty description="暂无业务日志" :image-size="72" />
-                </template>
-              </el-table>
+                <el-option label="全部级别" value="" />
+                <el-option label="仅错误" value="error" />
+                <el-option label="仅信息" value="info" />
+              </el-select>
+              <el-button type="primary" :icon="Search" @click="search">查询</el-button>
+              <el-button :icon="RefreshLeft" @click="resetFilters">重置</el-button>
             </div>
-
-            <!-- 公共分页组件：普通标签页容器 -->
-            <PaginationBar
-              v-model:page="businessPage"
-              v-model:page-size="businessPageSize"
-              :total="businessTotal"
-              variant="plain"
-              @page-change="handleBusinessPageChange"
-              @size-change="handleBusinessSizeChange"
-            />
+            <div class="wb-actions">
+              <el-button :icon="Refresh" @click="reloadActive">刷新</el-button>
+            </div>
           </div>
+          <div class="wb-table-wrap">
+            <el-table
+              v-loading="businessLoading"
+              :data="businessLogs"
+              height="100%"
+            >
+              <el-table-column prop="timestamp" label="时间" width="165" />
+              <el-table-column prop="level" label="级别" width="85" align="center">
+                <template #default="{ row }">
+                  <el-tag :type="businessLevelTagType(row.level)" size="small">
+                    {{ formatBusinessLevel(row.level) }}
+                  </el-tag>
+                </template>
+              </el-table-column>
+              <el-table-column label="模块" width="120">
+                <template #default="{ row }">{{ formatBusinessModule(row.module) }}</template>
+              </el-table-column>
+              <el-table-column label="操作人" width="100">
+                <template #default="{ row }">{{ row.operator || '-' }}</template>
+              </el-table-column>
+              <el-table-column label="设备" min-width="140" show-overflow-tooltip>
+                <template #default="{ row }">{{ row.device || '-' }}</template>
+              </el-table-column>
+              <el-table-column label="状态" width="90">
+                <template #default="{ row }">
+                  <el-tag v-if="row.status" :type="businessStatusTagType(row.status)" size="small">
+                    {{ formatBusinessStatus(row.status, row.status_label) }}
+                  </el-tag>
+                  <span v-else>-</span>
+                </template>
+              </el-table-column>
+              <el-table-column label="命令" min-width="190">
+                <template #default="{ row }">
+                  <div class="detail-cell">{{ row.command || '-' }}</div>
+                </template>
+              </el-table-column>
+              <el-table-column label="信息" min-width="240">
+                <template #default="{ row }">
+                  <div class="detail-cell">{{ row.message || '-' }}</div>
+                </template>
+              </el-table-column>
+              <template #empty>
+                <el-empty description="暂无业务日志" :image-size="72" />
+              </template>
+            </el-table>
+          </div>
+
+          <!-- 底栏：公共分页组件统一左侧统计与右侧分页 -->
+          <PaginationBar
+            v-model:page="businessPage"
+            v-model:page-size="businessPageSize"
+            :total="businessTotal"
+            variant="footer"
+            :info="`共 ${businessTotal} 条业务日志`"
+            @page-change="handleBusinessPageChange"
+            @size-change="handleBusinessSizeChange"
+          />
         </el-tab-pane>
 
         <el-tab-pane v-if="auth.isAdmin" label="运行日志" name="runtime">
-          <div class="business-pane">
-            <!-- 运行日志说明条：向用户解释关键日志过滤范围、看门狗仅按进程退出拉起、应用内自愈超时以退出码 75 主动退出后等待拉起 -->
-            <div class="runtime-log-note" role="note">
-              <div>
-                <strong>说明：</strong>本页只读展示 <span class="mono-inline">logs/backend.log</span> 下 6 个后端服务当前活跃日志中的关键信息（不写数据库，点击“刷新”重新读取），保留全部警告 / 错误 / 严重日志及服务启停、进程退出拉起、启动失败重试、API 代码变更重启、手动重启、应用内自愈主动退出等关键事件。
-              </div>
-              <div>
-                本地看门狗仅负责启动阶段就绪等待与“进程退出 → 拉起”，不做运行期健康探测；服务主循环卡死时由应用内自愈在超过阈值（默认 300 秒）无有效推进后记录严重日志并以退出码 75 主动退出，再由看门狗或 Docker 重新拉起（前端 Vite 与 Docker Nginx 无应用内自愈，仅依赖进程退出后拉起）。
-              </div>
-            </div>
-
-            <div class="table-wrap">
-              <el-table
-                v-loading="runtimeLoading"
-                :data="runtimeLogs"
-                height="100%"
-                border
-                stripe
+          <div class="wb-toolbar">
+            <div class="wb-filters">
+              <SearchInput
+                v-model="keyword"
+                class="wb-filter-search"
+                :placeholder="searchPlaceholder"
+                @search="search"
+              />
+              <el-select
+                v-model="runtimeService"
+                class="runtime-service-select"
+                placeholder="全部服务"
+                @change="search"
               >
-                <el-table-column prop="timestamp" label="时间" width="170" />
-                <el-table-column label="服务" width="125">
-                  <template #default="{ row }">
-                    {{ row.service_label || row.service || '-' }}
-                  </template>
-                </el-table-column>
-                <el-table-column prop="level" label="级别" width="85" align="center">
-                  <template #default="{ row }">
-                    <el-tag :type="runtimeLevelTagType(row.level)" size="small">
-                      {{ row.level_label || row.level || '-' }}
-                    </el-tag>
-                  </template>
-                </el-table-column>
-                <el-table-column label="关键信息" min-width="480">
-                  <template #default="{ row }">
-                    <div class="detail-cell runtime-message">{{ row.message || '-' }}</div>
-                  </template>
-                </el-table-column>
-                <template #empty>
-                  <el-empty description="暂无运行日志" :image-size="72" />
-                </template>
-              </el-table>
+                <el-option label="全部服务" value="" />
+                <el-option
+                  v-for="item in RUNTIME_LOG_SERVICES"
+                  :key="item.value"
+                  :label="item.label"
+                  :value="item.value"
+                />
+              </el-select>
+              <el-select
+                v-model="runtimeLevel"
+                class="level-select"
+                placeholder="全部关键"
+                @change="search"
+              >
+                <el-option label="全部关键" value="" />
+                <el-option label="警告" value="warning" />
+                <el-option label="错误" value="error" />
+              </el-select>
+              <el-button type="primary" :icon="Search" @click="search">查询</el-button>
+              <el-button :icon="RefreshLeft" @click="resetFilters">重置</el-button>
             </div>
-
-            <!-- 公共分页组件：普通标签页容器 -->
-            <PaginationBar
-              v-model:page="runtimePage"
-              v-model:page-size="runtimePageSize"
-              :total="runtimeTotal"
-              variant="plain"
-              @page-change="handleRuntimePageChange"
-              @size-change="handleRuntimeSizeChange"
-            />
+            <div class="wb-actions">
+              <el-button :icon="Refresh" @click="reloadActive">刷新</el-button>
+            </div>
           </div>
+          <!-- 运行日志说明条：向用户解释关键日志过滤范围、看门狗仅按进程退出拉起、应用内自愈超时以退出码 75 主动退出后等待拉起 -->
+          <div class="runtime-log-note" role="note">
+            <div>
+              <strong>说明：</strong>本页只读展示 <span class="mono-inline">logs/backend.log</span> 下 6 个后端服务当前活跃日志中的关键信息（不写数据库，点击“刷新”重新读取），保留全部警告 / 错误 / 严重日志及服务启停、进程退出拉起、启动失败重试、API 代码变更重启、手动重启、应用内自愈主动退出等关键事件。
+            </div>
+            <div>
+              本地看门狗仅负责启动阶段就绪等待与“进程退出 → 拉起”，不做运行期健康探测；服务主循环卡死时由应用内自愈在超过阈值（默认 300 秒）无有效推进后记录严重日志并以退出码 75 主动退出，再由看门狗或 Docker 重新拉起（前端 Vite 与 Docker Nginx 无应用内自愈，仅依赖进程退出后拉起）。
+            </div>
+          </div>
+
+          <div class="wb-table-wrap">
+            <el-table
+              v-loading="runtimeLoading"
+              :data="runtimeLogs"
+              height="100%"
+            >
+              <el-table-column prop="timestamp" label="时间" width="170" />
+              <el-table-column label="服务" width="125">
+                <template #default="{ row }">
+                  {{ row.service_label || row.service || '-' }}
+                </template>
+              </el-table-column>
+              <el-table-column prop="level" label="级别" width="85" align="center">
+                <template #default="{ row }">
+                  <el-tag :type="runtimeLevelTagType(row.level)" size="small">
+                    {{ row.level_label || row.level || '-' }}
+                  </el-tag>
+                </template>
+              </el-table-column>
+              <el-table-column label="关键信息" min-width="480">
+                <template #default="{ row }">
+                  <div class="detail-cell runtime-message">{{ row.message || '-' }}</div>
+                </template>
+              </el-table-column>
+              <template #empty>
+                <el-empty description="暂无运行日志" :image-size="72" />
+              </template>
+            </el-table>
+          </div>
+
+          <!-- 底栏：公共分页组件统一左侧统计与右侧分页 -->
+          <PaginationBar
+            v-model:page="runtimePage"
+            v-model:page-size="runtimePageSize"
+            :total="runtimeTotal"
+            variant="footer"
+            :info="`共 ${runtimeTotal} 条运行日志`"
+            @page-change="handleRuntimePageChange"
+            @size-change="handleRuntimeSizeChange"
+          />
         </el-tab-pane>
       </el-tabs>
-    </el-card>
-
+    </div>
   </div>
 </template>
 
 <style scoped>
-/* 系统日志搜索框较宽，单独覆盖统一筛选宽度；级别下拉保持窄宽度 */
-.page-header .header-filters .el-input {
-  width: 240px;
-}
-
-.page-header .header-filters .level-select {
-  width: 110px;
+/* 级别下拉保持窄宽度，避免筛选栏占用过多横向空间 */
+.wb-filters .level-select {
+  width: 120px;
 }
 
 /* 运行日志服务筛选：6 个服务的显示名较长，下拉框略宽避免文字截断 */
-.page-header .header-filters .runtime-service-select {
-  width: 150px;
-}
-
-.business-pane {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
+.wb-filters .runtime-service-select {
+  width: 170px;
 }
 
 .detail-cell {

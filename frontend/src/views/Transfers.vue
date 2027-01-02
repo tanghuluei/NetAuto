@@ -2,7 +2,7 @@
 import { formatBytes } from '../utils/format'
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox, type UploadUserFile } from 'element-plus'
-import { Plus, Refresh, Search, UploadFilled, VideoPlay } from '@element-plus/icons-vue'
+import { Plus, Refresh, RefreshLeft, Search, UploadFilled, VideoPlay } from '@element-plus/icons-vue'
 import {
   createTransfer,
   deleteTransfer,
@@ -18,6 +18,7 @@ import MaskedPasswordInput from '../components/MaskedPasswordInput.vue'
 import { useListPagination } from '../composables/useListPagination'
 import { useLocalPagination } from '../composables/useLocalPagination'
 import PaginationBar from '../components/PaginationBar.vue'
+import SearchInput from '../components/SearchInput.vue'
 import { useRealtime } from '../utils/realtime'
 
 type TagType = 'primary' | 'success' | 'info' | 'warning' | 'danger'
@@ -479,14 +480,11 @@ onMounted(async () => {
       <!-- 工具栏：左侧筛选条件、右侧操作按钮 -->
       <div class="wb-toolbar">
         <div class="wb-filters">
-          <el-input
+          <SearchInput
             v-model="keyword"
             class="wb-filter-search"
             placeholder="搜索名称 / 远端路径 / 创建人"
-            clearable
-            :prefix-icon="Search"
-            @keyup.enter="search"
-            @clear="search"
+            @search="search"
           />
           <el-select
             v-model="statusFilter"
@@ -504,7 +502,7 @@ onMounted(async () => {
             <el-option label="已取消" value="cancelled" />
           </el-select>
           <el-button type="primary" :icon="Search" @click="search">查询</el-button>
-          <el-button :icon="Refresh" @click="resetFilters">重置</el-button>
+          <el-button :icon="RefreshLeft" @click="resetFilters">重置</el-button>
         </div>
         <div class="wb-actions">
           <el-button :icon="Refresh" @click="loadJobs()">刷新</el-button>
@@ -512,7 +510,7 @@ onMounted(async () => {
         </div>
       </div>
 
-      <!-- 数据区：单卡内直线型表格，去掉外框与斑马纹，窄屏横向滚动保持列宽 -->
+      <!-- 数据区：单卡内统一边框表格，无斑马纹，窄屏横向滚动保持列宽 -->
       <div class="wb-table-wrap">
         <div class="transfer-table-inner">
           <!-- 列宽压缩到 1440 视口全可见；操作列固定在右侧，窄屏横向滚动时仍可直接操作 -->
@@ -591,7 +589,7 @@ onMounted(async () => {
         v-model:page-size="pageSize"
         :total="total"
         variant="footer"
-        info="共 {{ total }} 条记录"
+        :info="`共 ${total} 条记录`"
         @page-change="handlePageChange"
         @size-change="handleSizeChange"
       />
@@ -773,7 +771,7 @@ onMounted(async () => {
           </el-descriptions>
 
           <div class="section-title">设备与文件进度</div>
-          <!-- 详情明细表统一去掉外框，与全站直线型表格风格一致 -->
+          <!-- 详情明细表统一使用边框样式、不使用斑马纹，与全站表格风格一致 -->
           <div class="pagination-table-wrap">
             <el-table :data="pagedTargets" row-key="id" height="100%" size="small">
               <el-table-column label="设备" min-width="150">

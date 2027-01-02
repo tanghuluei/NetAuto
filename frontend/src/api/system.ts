@@ -110,6 +110,8 @@ export async function getSystemLogs(params: {
   q?: string
   action?: string
   username?: string
+  /** 逗号分隔的动作码白名单，由后端在分页前过滤，保证 total 与列表展示口径一致 */
+  actions?: string
 } = {}): Promise<Paginated<SystemLog>> {
   const { data } = await client.get('/system/logs', { params })
   return toPage<SystemLog>(data)

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox, type UploadFile } from 'element-plus'
-import { Plus, Refresh, Search, Upload } from '@element-plus/icons-vue'
+import { Plus, Refresh, RefreshLeft, Search, Upload } from '@element-plus/icons-vue'
 import {
   createDhcpServer,
   createNetworkDevice,
@@ -24,6 +24,7 @@ import MaskedPasswordInput from '../../components/MaskedPasswordInput.vue'
 import type { DhcpServer, NetworkDevice, NetworkImportResult } from '../../types'
 import { useTabQuery } from '../../utils/tabQuery'
 import { useRealtime } from '../../utils/realtime'
+import SearchInput from '../../components/SearchInput.vue'
 
 interface DeviceForm {
   id: number | null
@@ -455,89 +456,60 @@ onMounted(() => {
   <div class="page page-fill workbench-page">
     <!-- 单卡一体化面板：顶部全局工具栏 + 标签页清单 -->
     <div class="wb-panel">
-      <!-- 工具栏：筛选条件随当前标签页切换，右侧为当前页签操作按钮 -->
-      <div class="wb-toolbar">
-        <div v-if="activeTab === 'device'" class="wb-filters">
-          <el-input
-            v-model="devQuery.keyword"
-            class="wb-filter-search"
-            placeholder="设备名称 / 管理IP"
-            clearable
-            :prefix-icon="Search"
-            @keyup.enter="loadDevices"
-            @clear="loadDevices"
-          />
-          <el-select
-            v-model="devQuery.device_type"
-            placeholder="业务类型"
-            clearable
-            filterable
-            @change="loadDevices"
-          >
-            <el-option v-for="item in deviceBizTypes" :key="item" :label="item" :value="item" />
-          </el-select>
-          <el-select
-            v-model="devQuery.location"
-            placeholder="楼栋/位置"
-            clearable
-            filterable
-            @change="loadDevices"
-          >
-            <el-option v-for="item in locationTags" :key="item" :label="item" :value="item" />
-          </el-select>
-          <el-select
-            v-model="devQuery.wifi_name"
-            placeholder="WiFi名称"
-            clearable
-            filterable
-            @change="loadDevices"
-          >
-            <el-option v-for="item in wifiNames" :key="item" :label="item" :value="item" />
-          </el-select>
-          <el-button type="primary" :icon="Search" @click="loadDevices">查询</el-button>
-          <el-button :icon="Refresh" @click="resetDeviceFilters">重置</el-button>
-        </div>
-        <div v-else class="wb-filters">
-          <el-input
-            v-model="dhcpQuery.keyword"
-            class="wb-filter-search"
-            placeholder="服务器名称 / IP"
-            clearable
-            :prefix-icon="Search"
-            @keyup.enter="loadDhcpServers"
-            @clear="loadDhcpServers"
-          />
-          <el-select
-            v-model="dhcpQuery.campus"
-            placeholder="所属园区"
-            clearable
-            @change="loadDhcpServers"
-          >
-            <el-option v-for="item in campuses" :key="item" :label="item" :value="item" />
-          </el-select>
-          <el-button type="primary" :icon="Search" @click="loadDhcpServers">查询</el-button>
-          <el-button :icon="Refresh" @click="resetDhcpFilters">重置</el-button>
-        </div>
-        <div class="wb-actions">
-          <el-button :icon="Refresh" @click="refreshActive">刷新</el-button>
-          <template v-if="activeTab === 'device'">
-            <!-- 导入 / 导出为辅助操作，统一使用默认按钮样式，仅主要操作使用 primary -->
-            <el-button :icon="Upload" @click="openImport('devices')">导入</el-button>
-            <el-button @click="exportList('devices')">导出</el-button>
-            <el-button type="primary" :icon="Plus" @click="openDeviceForm()">添加设备</el-button>
-          </template>
-          <template v-else>
-            <!-- 导入 / 导出为辅助操作，统一使用默认按钮样式，仅主要操作使用 primary -->
-            <el-button :icon="Upload" @click="openImport('dhcp-servers')">导入</el-button>
-            <el-button @click="exportList('dhcp-servers')">导出</el-button>
-            <el-button type="primary" :icon="Plus" @click="openDhcpForm()">添加DHCP服务器</el-button>
-          </template>
-        </div>
-      </div>
-
+      <!-- 标签页：网络设备清单 / DHCP服务器清单，页签在面板顶部，各页签内独立工具栏 -->
       <el-tabs v-model="activeTab" class="page-tabs">
         <el-tab-pane :label="`网络设备清单 (${deviceTotal})`" name="device">
-          <!-- 数据区：单卡内直线型表格，去掉外框与斑马纹 -->
+          <!-- 页签工具栏：设备筛选与导入 / 导出 / 添加设备 -->
+          <div class="wb-toolbar">
+            <div class="wb-filters">
+              <SearchInput
+                v-model="devQuery.keyword"
+                class="wb-filter-search"
+                placeholder="设备名称 / 管理IP"
+                @search="loadDevices"
+              />
+              <el-select
+                v-model="devQuery.device_type"
+                class="wb-filter-select--wide"
+                placeholder="业务类型"
+                clearable
+                filterable
+                @change="loadDevices"
+              >
+                <el-option v-for="item in deviceBizTypes" :key="item" :label="item" :value="item" />
+              </el-select>
+              <el-select
+                v-model="devQuery.location"
+                class="wb-filter-select--wide"
+                placeholder="楼栋/位置"
+                clearable
+                filterable
+                @change="loadDevices"
+              >
+                <el-option v-for="item in locationTags" :key="item" :label="item" :value="item" />
+              </el-select>
+              <el-select
+                v-model="devQuery.wifi_name"
+                class="wb-filter-select--wide"
+                placeholder="WiFi名称"
+                clearable
+                filterable
+                @change="loadDevices"
+              >
+                <el-option v-for="item in wifiNames" :key="item" :label="item" :value="item" />
+              </el-select>
+              <el-button type="primary" :icon="Search" @click="loadDevices">查询</el-button>
+              <el-button :icon="RefreshLeft" @click="resetDeviceFilters">重置</el-button>
+            </div>
+            <div class="wb-actions">
+              <el-button :icon="Refresh" @click="refreshActive">刷新</el-button>
+              <!-- 导入 / 导出为辅助操作，统一使用默认按钮样式，仅主要操作使用 primary -->
+              <el-button :icon="Upload" @click="openImport('devices')">导入</el-button>
+              <el-button @click="exportList('devices')">导出</el-button>
+              <el-button type="primary" :icon="Plus" @click="openDeviceForm()">添加设备</el-button>
+            </div>
+          </div>
+          <!-- 数据区：单卡内统一边框表格，无斑马纹 -->
           <div class="wb-table-wrap">
             <!-- 列宽压缩到 1440 视口全可见；操作列固定右侧，窄屏横向滚动时仍可直接操作 -->
             <el-table :data="devices" v-loading="devLoading" height="100%">
@@ -612,7 +584,37 @@ onMounted(() => {
         </el-tab-pane>
 
         <el-tab-pane :label="`DHCP服务器清单 (${dhcpTotal})`" name="dhcp">
-          <!-- 数据区：单卡内直线型表格，去掉外框与斑马纹 -->
+          <!-- 页签工具栏：DHCP 服务器筛选与导入 / 导出 / 添加服务器 -->
+          <div class="wb-toolbar">
+            <div class="wb-filters">
+              <SearchInput
+                v-model="dhcpQuery.keyword"
+                class="wb-filter-search"
+                placeholder="服务器名称 / IP"
+                @search="loadDhcpServers"
+              />
+              <el-select
+                v-model="dhcpQuery.campus"
+                class="wb-filter-select--wide"
+                placeholder="所属园区"
+                clearable
+                filterable
+                @change="loadDhcpServers"
+              >
+                <el-option v-for="item in campuses" :key="item" :label="item" :value="item" />
+              </el-select>
+              <el-button type="primary" :icon="Search" @click="loadDhcpServers">查询</el-button>
+              <el-button :icon="RefreshLeft" @click="resetDhcpFilters">重置</el-button>
+            </div>
+            <div class="wb-actions">
+              <el-button :icon="Refresh" @click="refreshActive">刷新</el-button>
+              <!-- 导入 / 导出为辅助操作，统一使用默认按钮样式，仅主要操作使用 primary -->
+              <el-button :icon="Upload" @click="openImport('dhcp-servers')">导入</el-button>
+              <el-button @click="exportList('dhcp-servers')">导出</el-button>
+              <el-button type="primary" :icon="Plus" @click="openDhcpForm()">添加DHCP服务器</el-button>
+            </div>
+          </div>
+          <!-- 数据区：单卡内统一边框表格，无斑马纹 -->
           <div class="wb-table-wrap">
             <el-table :data="dhcpServers" v-loading="dhcpLoading" height="100%">
               <el-table-column prop="id" label="ID" width="60" />

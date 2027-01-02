@@ -2,7 +2,7 @@
 import { formatTime } from '../utils/format'
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'element-plus'
-import { Plus, Refresh, Search, VideoPlay } from '@element-plus/icons-vue'
+import { Plus, Refresh, RefreshLeft, Search, VideoPlay } from '@element-plus/icons-vue'
 import {
   checkBatchDeploy,
   createBatchDeploy,
@@ -394,7 +394,7 @@ onMounted(() => {
             <el-option label="已取消" value="cancelled" />
           </el-select>
           <el-button type="primary" :icon="Search" @click="search">查询</el-button>
-          <el-button :icon="Refresh" @click="resetFilters">重置</el-button>
+          <el-button :icon="RefreshLeft" @click="resetFilters">重置</el-button>
         </div>
         <div class="wb-actions">
           <el-button :icon="Refresh" @click="loadTasks()">刷新</el-button>
@@ -402,7 +402,7 @@ onMounted(() => {
         </div>
       </div>
 
-      <!-- 数据区：单卡内直线型表格，去掉外框与斑马纹，窄屏横向滚动保持列宽 -->
+      <!-- 数据区：单卡内统一边框表格，无斑马纹，窄屏横向滚动保持列宽 -->
       <div class="wb-table-wrap">
         <div class="batch-table-inner">
           <el-table
@@ -462,7 +462,7 @@ onMounted(() => {
         v-model:page-size="pageSize"
         :total="total"
         variant="footer"
-        info="共 {{ total }} 条记录"
+        :info="`共 ${total} 条记录`"
         @page-change="handlePageChange"
         @size-change="handleSizeChange"
       />

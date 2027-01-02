@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
-import { Plus, Refresh, Search } from '@element-plus/icons-vue'
+import { Plus, Refresh, RefreshLeft, Search } from '@element-plus/icons-vue'
 import {
   createCommandTemplate,
   deleteCommandTemplate,
@@ -13,6 +13,7 @@ import {
 } from '../../api'
 import type { CommandTemplateItem, NetworkModule } from '../../types'
 import { useRealtime } from '../../utils/realtime'
+import SearchInput from '../../components/SearchInput.vue'
 
 interface TemplateForm {
   name: string
@@ -364,14 +365,11 @@ onMounted(() => {
       <!-- 工具栏：左侧筛选条件、右侧操作按钮 -->
       <div class="wb-toolbar">
         <div class="wb-filters">
-          <el-input
+          <SearchInput
             v-model="filterKeyword"
             class="wb-filter-search"
             placeholder="搜索模板名称 / 描述 / 型号"
-            clearable
-            :prefix-icon="Search"
-            @keyup.enter="loadTemplates"
-            @clear="loadTemplates"
+            @search="loadTemplates"
           />
           <el-select
             v-model="filterBizType"
@@ -384,7 +382,7 @@ onMounted(() => {
             <el-option label="国际网权限" value="international" />
           </el-select>
           <el-button type="primary" :icon="Search" @click="loadTemplates">查询</el-button>
-          <el-button :icon="Refresh" @click="resetFilters">重置</el-button>
+          <el-button :icon="RefreshLeft" @click="resetFilters">重置</el-button>
         </div>
         <div class="wb-actions">
           <el-button :icon="Refresh" @click="loadTemplates">刷新</el-button>
@@ -392,7 +390,7 @@ onMounted(() => {
         </div>
       </div>
 
-      <!-- 数据区：单卡内直线型表格，去掉外框与斑马纹 -->
+      <!-- 数据区：单卡内统一边框表格，无斑马纹 -->
       <div class="wb-table-wrap">
         <el-table :data="templates" v-loading="loading" height="100%">
           <el-table-column prop="name" label="模板名称" min-width="130" show-overflow-tooltip />
